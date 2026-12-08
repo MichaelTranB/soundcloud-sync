@@ -5,7 +5,7 @@ choice for Soulseek (dj.py's options, soulseek.sh). Run with ffmpeg installed (i
 
 Made-up songs (pink noise, which has sound all the way up like music does) and temp folders stand in: nothing of
 yours is read or written, Soulseek is never asked, and the Keychain is never read."""
-import json, os, shutil, subprocess, tempfile, unittest
+import json, os, shutil, subprocess, tempfile, time, unittest
 from unittest import mock
 
 import audio, dj, soulseek
@@ -88,6 +88,8 @@ class RealFiles(unittest.TestCase):
     def test_judge_throws_back_a_fake(self):
         self.assertIn("lower-quality", soulseek.judge(self.fake, "Nobody - Noise", 8))
         self.assertEqual(soulseek.judge(self.true, "Nobody - Noise", 8), "")
+        # two fakes already thrown back for the track: the next one is kept (the page asks instead)
+        self.assertEqual(soulseek.judge(self.fake, "Nobody - Noise", 8, sound=False), "")
 
 
 class KeptFiles(unittest.TestCase):
@@ -120,6 +122,21 @@ class KeptFiles(unittest.TestCase):
         with mock.patch.object(audio, "fake", return_value="made from a lower-quality file"):
             soulseek.check_all(self.d, self.d)
         self.assertEqual(soulseek.suspects(self.d)[self.song], "another version: x")
+
+
+class Strikes(unittest.TestCase):
+    def test_fakes_never_rest_a_track(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        now = int(time.time())
+        fake = soulseek.FAKE + ": nothing above 16 kHz"
+        with open(os.path.join(d, soulseek.WRONG), "w") as f:
+            for i in range(3):
+                f.write(f"L\t{now}\t{100 + i}\tpeer\tx.mp3\tcheck\t{fake}\n")
+            f.write(f"M\t{now}\t5\tpeer\tx.mp3\tcheck\tit is 3:00 long, the playlist's song is 4:00\n")
+        got = soulseek.strikes(d)
+        self.assertNotIn("L", got)
+        self.assertEqual(got["M"][0], 1)
 
 
 class Option(unittest.TestCase):

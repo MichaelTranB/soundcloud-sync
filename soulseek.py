@@ -39,6 +39,10 @@ CHECKED = "soulseek-checked.json"  # each kept file, looked at once: file -> [by
 #   1 once a FLAC was also played through to its end (damaged), 1 once its sound was looked at for a fake (audio.fake)]
 DAMAGED = "the file is damaged: parts of it don't play"  # thrown back by itself, never only marked
 STRIKES, STRIKE_DAYS = 3, 30  # 3 wrong files in a row for one track: Soulseek has only other songs by that name
+# A fake (audio.fake) is thrown back twice for a track; the third copy cut off the same way is kept and only shown
+# on the page (a few real masters do stop that low, so he decides). Fakes never count toward the rest above.
+FAKE_TRIES = 2
+from audio import FAKE  # (how a fake's reason starts)
 # Words that don't say which song it is.
 FILLER = set("the and with feat featuring free download remix flip edit bootleg vip rework mashup refix original mix "
              "version extended radio prod official audio".split())
@@ -434,7 +438,7 @@ def damaged(path):
     return broken and m.hexdigest() != info["md5"]
 
 
-def judge(path, name, secs, remote="", thrown=(), damage=None):
+def judge(path, name, secs, remote="", thrown=(), damage=None, sound=True):
     """Is this file the playlist's song? "" when it is, else why not, in plain words. name: "Uploader - Title" as on
     the playlist; secs: the playlist song's length (0 = unknown, or the upload is only a clip); remote: the file's
     name on the peer's computer; thrown: the sizes of files already thrown back for this track.
@@ -443,7 +447,8 @@ def judge(path, name, secs, remote="", thrown=(), damage=None):
       - a different song named inside: wrong, whatever the length;
       - "(A Remix)" asked for, "(B Remix)" in the file's name: another version;
       - a FLAC that doesn't play through as its own checksum says: damaged (DAMAGED);
-      - a "320" or lossless file made from a lower-quality one (its sound stops at 16-18.5 kHz: audio.fake)."""
+      - a "320" or lossless file made from a lower-quality one (its sound stops at 16-18.5 kHz: audio.fake); not
+        with sound=False (two fakes already thrown back for this track: the page asks instead)."""
     try:
         if os.path.getsize(path) in thrown:
             return "the same file that was thrown back before"
@@ -474,6 +479,8 @@ def judge(path, name, secs, remote="", thrown=(), damage=None):
         theirs = version_words(other)
         if mine and theirs and not mine & theirs:
             return f"another version: {other}"[:160]
+    if not sound:
+        return ""
     import audio
     return audio.fake(path)
 
@@ -543,6 +550,8 @@ def strikes(d):
     """link -> (files thrown back for it, when the last one was, who, why)."""
     out = {}
     for link, when, _, _, _, who, why in load_wrong(d):
+        if who == "check" and why.startswith(FAKE):  # (a fake says nothing about the song being on Soulseek)
+            continue
         out[link] = (out.get(link, (0,))[0] + 1, int(when), who, why)
     return out
 
@@ -865,7 +874,10 @@ def record(d, slsk):
             p = done.get((artist.lower(), title.lower()))
             if p and link not in have and os.path.exists(p):
                 at = src.get(link, ("", ""))
-                why = judge(p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in wrong if w[0] == link})
+                mine = [w for w in wrong if w[0] == link]
+                fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
+                why = judge(p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine},
+                            sound=fakes < FAKE_TRIES)
                 if why and throw_back(d, p, link, "check", why, at):
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue

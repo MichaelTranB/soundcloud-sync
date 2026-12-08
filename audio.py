@@ -135,10 +135,13 @@ def cutoff(levels):
     return 0
 
 
+FAKE = "made from a lower-quality file"
+
+
 def fake(path):
     """Why this file is a fake ("" when it isn't, or can't be told): made from a lower-quality file."""
     cut = cutoff(bands(path))
-    return f"made from a lower-quality file: nothing above {cut:g} kHz (a real 320 or lossless file reaches 20)" if cut else ""
+    return f"{FAKE}: nothing above {cut:g} kHz (a real 320 or lossless file reaches 20)" if cut else ""
 
 
 if __name__ == "__main__":
