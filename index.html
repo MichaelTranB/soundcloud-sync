@@ -317,7 +317,7 @@
     <p>Every file is checked to be real audio and virus scanned. Anything else is quarantined.</p>
 
     <h3>Why Full Disk Access?</h3>
-    <p>For SoundCloud only. It uses the sign-in already in your browser, and macOS keeps that locked. Full Disk Access unlocks it. Your sign-in only ever goes to SoundCloud.</p>
+    <p>For SoundCloud only. It uses the sign-in already in your browser, and macOS keeps that locked. macOS has no smaller switch for that one folder, so it's called Full Disk Access. The Crate only reads the sign-in, and it only ever goes to SoundCloud.</p>
 
     <h3>What it uses</h3>
     <p>Free, open-source tools on your Mac: <b>yt-dlp</b> (SoundCloud), <b>sockseek</b> (Soulseek), <b>ClamAV</b> (virus scan). No account, no AI, nothing uploaded.</p>
@@ -579,7 +579,7 @@ function steps(s) {
       btn: 'Paste a link', go: to('url') },
     signin && { done: s.signIn === 'ok', title: s.signIn === 'missing' ? 'Pick the browser you use for SoundCloud' : 'Turn on Full Disk Access',
       how: s.signIn === 'missing' ? `${bn} isn't on this Mac. Under "Or find them on your profile" below, pick the browser you use for SoundCloud.`
-        : s.helper ? `${bn} keeps your SoundCloud sign-in in a folder macOS locks. This lets The Crate use it, so you get the original files without typing a password here. The button opens System Settings and Finder: drag "Crate Helper" into the list and switch it on.`
+        : s.helper ? `${bn} keeps your SoundCloud sign-in in a folder macOS locks. This lets The Crate use it, so you get the original files without typing a password here. macOS has no smaller switch for that one folder; The Crate only reads the sign-in. The button opens System Settings and Finder: drag "Crate Helper" into the list and switch it on.`
         : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
       btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
