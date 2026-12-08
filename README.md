@@ -34,7 +34,8 @@ The page ticks off each step by itself:
    your Mac (the page says when it's paused for space). No Spotify sign-in, nothing changes in Spotify.
 2. **Turn on Full Disk Access** (SoundCloud playlists only). Why: your browser keeps your SoundCloud sign-in in a
    folder macOS locks, and this switch lets The Crate use it, so you get original files without typing a SoundCloud
-   password into it. The sign-in only ever goes to SoundCloud. The button opens System Settings and a Finder window:
+   password into it. macOS has no smaller switch for that one folder, hence the name; The Crate only reads the sign-in,
+   and it only ever goes to SoundCloud. The button opens System Settings and a Finder window:
    drag **Crate Helper** into the list and switch it on.
 3. **Sign in to SoundCloud** in your web browser (Safari, Chrome, Brave, Edge or Firefox), as usual. Artists who allow downloads give their
    original WAV/FLAC only to signed-in people.
