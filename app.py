@@ -780,15 +780,13 @@ def problem():
     b = browser()
     name = {"chrome": "Chrome", "safari": "Safari", "brave": "Brave", "edge": "Edge", "firefox": "Firefox"}.get(b, "")
     if name and ("operation not permitted" in log or "permission denied" in log or sign_in_status(b) == "blocked"):
-        return ("Originals need one switch: System Settings > Privacy & Security > Full Disk Access > turn on "
-                "Crate Helper. Until then, missing tracks come from Soulseek and the shops.")
+        return "Originals need Full Disk Access turned on for Crate Helper."
     state = login_state(log)
     if name and state in ("none", "invalid"):
         where = f"{name} (profile \"{_login['profile']}\")" if _login["profile"] else name
-        first = ("SoundCloud's sign-in in {w} has run out" if state == "invalid"
-                 else "You're not signed in to SoundCloud in {w}").format(w=where)
-        return (f"{first}, so the artists' original files can't download. Sign in with the link below "
-                "and come back here: this clears within seconds.")
+        first = ("SoundCloud sign-in ran out in {w}" if state == "invalid"
+                 else "Not signed in to SoundCloud in {w}").format(w=where)
+        return f"{first}, so originals can't download."
     if "unable to download" in log and "getaddrinfo" in log or "network is unreachable" in log:
         return "The last sync couldn't reach SoundCloud (no internet). It will try again tonight."
     return ""

@@ -174,8 +174,8 @@
   button.play { background: transparent; border: 1px solid var(--line); color: var(--text); width: 36px; height: 36px; padding: 0; flex: none; font-size: 12px; line-height: 1; }
   button.play.on { background: var(--hot); border-color: var(--hot); }
   .tag.low { color: var(--warn); border-color: #6b5a1a; }
-  .fix { margin: 8px 0 0 78px; color: var(--dim); font-size: 14.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: baseline; }
-  .fix button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 14.5px; }
+  .fix { margin: 6px 0 0 78px; color: var(--dim); font-size: 13.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: baseline; }
+  .fix button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 13.5px; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 20px; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
   #player[hidden] { display: none; }
   #player b { flex: 0 1 300px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
@@ -385,7 +385,7 @@
     </ol>
   </section>
   <section class="setup" id="usbAsk" hidden aria-live="polite"></section>
-  <div class="hd"><b>Your decks</b><small>Where your songs stand in each DJ app. Updates by itself after every sync and when you plug in your USB.</small>
+  <div class="hd"><b>Your decks</b>
     <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></div>
   <div class="help" id="hDecks" hidden>
     <p><b>Update decks now</b> sends new songs, genres, tempo and key to your USB and rekordbox right away. rekordbox is written only while it's closed; it catches up when you close it.</p>
@@ -397,8 +397,8 @@
   </div>
   <div class="decks" id="decks"></div>
   <details class="fold" id="moreUsb">
-  <summary><b>USB folders, checks &amp; backup</b><span>How songs sit on your USB, copy from another USB, the club check, backup and repair</span></summary>
-  <div class="hd"><b>USB folders</b><small>How your songs sit inside The Crate's folder on your USB.</small>
+  <summary><b>USB folders, checks &amp; backup</b></summary>
+  <div class="hd"><b>USB folders</b>
     <button class="q" data-help="hFolders" aria-expanded="false" aria-label="How USB folders work">?</button></div>
   <div class="help" id="hFolders" hidden>
     <p><b>By genre</b> files each song under its first genre, like EDM/Dubstep or Other/Hip Hop. A song with any EDM genre counts as EDM. New songs are filed by themselves.</p>
@@ -415,7 +415,7 @@
   <div class="club" id="backup" hidden></div>
   </details>
 
-  <div class="hd"><b>Genres</b><small>Each genre is a playlist on your decks. Tap one to see its songs.</small>
+  <div class="hd"><b>Genres</b>
     <button class="q" data-help="hGenres" aria-expanded="false" aria-label="How genres work">?</button></div>
   <div class="help" id="hGenres" hidden>
     <p>A song's genre comes from the file, from SoundCloud, or from its sound. Your own pick always wins: press <b>Edit</b> on a song.</p>
@@ -431,7 +431,7 @@
   </div>
   <div class="note" id="note" role="status"></div>
 
-  <div class="hd gap"><b>Songs</b><small>Tick songs, then choose what to do with them.</small>
+  <div class="hd gap"><b>Songs</b>
     <button class="q" data-help="hSongs" aria-expanded="false" aria-label="How the song list's buttons work">?</button></div>
   <div class="help" id="hSongs" hidden>
     <p><b>Convert to AIFF</b>: the same sound, in a file every club deck plays. The original goes to the Trash once the AIFF is checked; playlists and cues follow. <span id="autoSay"></span></p>
@@ -718,15 +718,16 @@ function nameLine(song) {
   const n = song.name;
   const send = async (body, saying) => { checking.set(song.file, saying || 'Writing the name…'); draw(); await post('/api/dj/naming', body); checking.delete(song.file); draw(); };
   if (checking.has(song.file)) return el('div', { className: 'fix' }, el('span', { className: 'spin' }), checking.get(song.file));
-  if (n.from !== undefined) return el('div', { className: 'fix' }, 'Name fixed. It was "' + n.from + '".', link('Undo', () => send({ undo: song.file }, 'Putting the old name back…')));
+  if (n.from !== undefined) return el('div', { className: 'fix', title: 'It was "' + n.from + '"' }, 'Renamed', link('Undo', () => send({ undo: song.file }, 'Putting the old name back…')));
   const fine = link(n.kind === 'ask' ? 'Keep as it is' : "It's fine", () => post('/api/dj/naming', { fine: song.file }));
-  if (n.kind === 'wrong') return el('div', { className: 'fix' }, 'May be the wrong song: it was got as "' + n.want + '". Listen first.',
+  if (n.kind === 'wrong') return el('div', { className: 'fix', title: 'It was got as "' + n.want + '". Listen first.' }, 'Maybe the wrong song',
     link('Wrong file', () => throwAway(song, 'Throw "' + song.title + '" away?\n\nIt goes to the Trash and leaves your decks and your USB. Soulseek is asked for the right one.', 'In the Trash. Soulseek is being asked for the right one.')),
-    link('Right song: fix its name', () => send({ set: song.file, n: 1 })), fine);
-  if (n.kind === 'ask') return el('div', { className: 'fix' }, 'Which name is right?',
+    link('Right song', () => send({ set: song.file, n: 1 })), fine);
+  if (n.kind === 'ask') return el('div', { className: 'fix' }, 'Name:',
     ...n.ways.map((w, i) => link(asName(w), () => send({ set: song.file, n: i + 1 }))), fine);
   const fix = link('Fix', () => send({ fix: song.file }, 'Checking a music catalogue…'));
-  return el('div', { className: 'fix' }, n.sure ? 'Name looks off. Should be "' + asName(n.ways[0]) + '".' : 'Title and artist may be mixed up.', fix, fine);
+  return el('div', { className: 'fix', title: n.sure ? 'Should be "' + asName(n.ways[0]) + '"' : 'Title and artist may be mixed up' },
+    n.sure ? 'Name: ' + asName(n.ways[0]) + '?' : 'Name mixed up?', fix, fine);
 }
 
 function setGenres(song, list) {
@@ -809,11 +810,11 @@ function row(song) {
     el('span', { className: 'tag' + (song.low ? ' low' : ''), textContent: song.low ? song.kind + ' ' + song.kbps : song.kind,
       title: song.low ? 'Below gig quality: ' + song.kbps + ' kbps' : '' }), edit);
   const li = el('li', {}, top);
-  if (song.better) li.append(el('div', { className: 'fix' }, 'Looking for a better copy on Soulseek. You keep this one until it lands.',
+  if (song.better) li.append(el('div', { className: 'fix', title: 'On Soulseek. You keep this one until it lands.' }, 'Looking for a better copy',
     link('Stop looking', () => post('/api/dj/better', { key: song.key, off: true }))));
   else if (song.low) {
     const own = song.key.startsWith('file:');  // a file with no SoundCloud note: kept until the better copy is in
-    const fix = el('div', { className: 'fix' }, 'Below gig quality (' + song.kbps + ' kbps): thin on a club system.');
+    const fix = el('div', { className: 'fix', title: 'Below gig quality: thin on a club system' }, 'Low quality');
     fix.append(link('Find a better copy', () => own ? post('/api/dj/better', { key: song.key })
       : throwAway(song, 'Look for a better copy of "' + song.title + '" on Soulseek?\n\nThis is the file from SoundCloud itself, so it goes to the Trash now (off your decks and your USB too) and Soulseek is asked for a better one.',
         'In the Trash. Soulseek is being asked for a better copy.')));
@@ -822,25 +823,26 @@ function row(song) {
   }
   if (song.check) {
     const by = (f, saying) => () => post('/api/dj/tempo', { key: song.key, by: f }).then(ok => ok && say(saying));
-    li.append(el('div', { className: 'fix' }, 'Check the tempo: ' + song.bpm + ' here, ' + song.check + ' by a second count.',
+    li.append(el('div', { className: 'fix', title: song.bpm + ' here, ' + song.check + ' by a second count' }, 'Tempo ' + song.bpm + ' or ' + song.check + '?',
       link('×2', by(2, 'Doubled. Every deck gets the new grid.')), link('÷2', by(0.5, 'Halved. Every deck gets the new grid.')),
       link('Keep ' + song.bpm, by(1, 'Kept at ' + song.bpm + '.'))));
   }
-  if (song.back) li.append(el('div', { className: 'fix' }, 'Now an AIFF. The original is in the Trash.',
-    link('Undo', () => post('/api/dj/aiff', { undo: [song.file] }))));
-  if (song.mp3back) li.append(el('div', { className: 'fix' }, 'Now a 320 MP3. The lossless original is in iCloud.',
-    link('Undo', () => post('/api/dj/mp3', { undo: [song.file] }))));
+  // What was done to this song, each with its Undo: one quiet line, the details on hover.
+  const done = [];
+  const did = (txt, tip, go) => done.push(el('span', { title: tip }, txt + ' ', link('Undo', go)));
+  if (song.back) did('Now AIFF', 'The original is in the Trash', () => post('/api/dj/aiff', { undo: [song.file] }));
+  if (song.mp3back) did('Now 320 MP3', 'The lossless original is in iCloud', () => post('/api/dj/mp3', { undo: [song.file] }));
   if (song.deep) li.append(el('div', { className: 'fix' }, '32-bit: no club deck plays it.',
     link('Make a 24-bit copy', () => post('/api/dj/aiff', { files: [song.file], deep: true }).then(ok => ok &&
       say('Making a 24-bit copy: no difference you can hear. The original goes to the Trash; Undo brings it back.')))));
   else if (song.left) li.append(el('div', { className: 'fix' }, 'Not converted: ' + song.left));
-  if (song.filled) li.append(el('div', { className: 'fix' }, 'Added ' + song.filled.join(', ') + '.',
-    link('Undo', () => post('/api/dj/details', { undo: song.file }))));
+  if (song.filled) did('Added ' + song.filled.join(', '), '', () => post('/api/dj/details', { undo: song.file }));
+  if (done.length) li.append(el('div', { className: 'fix done' }, ...done));
   if (song.name) li.append(nameLine(song));
   if (song.ask) {
     const on = look.has(song.file);
-    li.append(el('div', { className: 'fix' }, 'Cover and details: not sure which is right.',
-      link(on ? 'Hide' : 'Show ' + song.ask.length + ' to choose from', () => { on ? look.delete(song.file) : look.add(song.file); draw(); })));
+    li.append(el('div', { className: 'fix' }, 'Cover: pick one',
+      link(on ? 'Hide' : 'Show ' + song.ask.length, () => { on ? look.delete(song.file) : look.add(song.file); draw(); })));
     if (on) {
       const c = el('div', { className: 'cands' });
       song.ask.forEach((a, i) => {
@@ -882,29 +884,32 @@ function draw() {
   else if (S.waiting || saving) { d.append(el('span', { className: 'spin' }), 'Saved'); dn.textContent = 'your decks update in a few seconds'; }
   else { d.append(el('span', { className: 'dot ' + (S.problem ? 'warn' : 'ok') }), S.problem ? 'Needs a look' : 'Decks up to date'); dn.textContent = 'updates by itself after every sync'; }
   $('run').disabled = S.busy;
-  const a = $('alert'); a.hidden = !S.problem; a.textContent = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '') : '';
+  // One short line: no time stamp, no PROBLEM word; what's in brackets is on hover.
+  const a = $('alert'), pr = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '').replace(/PROBLEM:?\s*/, '') : '';
+  a.hidden = !S.problem; a.textContent = pr.replace(/\s*\([^)]*\)/g, ''); a.title = pr;
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
+  const short = l => what(l).replace(/PROBLEM:?\s*/, '').split(/;| \(/)[0];  // the gist; the whole line is on hover
   const light = l => /PROBLEM/.test(l) ? ' warn' : /was left alone|leaves it alone/.test(l) ? '' : ' ok';
   const dk = $('decks'); dk.textContent = '';
   const deck = (name, where, l, idle, dot, extra) => dk.append(el('div', { className: 'row' },
     el('span', { className: 'dot' + (l ? light(l) : dot || '') }), el('b', {}, name, el('small', { textContent: where })),
-    el('span', { className: 'say' }, l ? what(l) : idle, extra || ''), el('time', { textContent: l ? when(l) : '' })));
+    el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || ''), el('time', { textContent: l ? when(l) : '' })));
   const stick = S.usb ? 'on "' + S.usb + '"' : 'on your USB';
-  const away = !S.usb ? 'No USB chosen yet: pick one on The Crate\'s main page.' : !S.usbIn ? 'Not plugged in: it catches up when you plug it in.' : '';
-  if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up on this Mac yet: the next sync sets it up. Your decks work them out when you load a song meanwhile.', ' warn');
-  deck('Engine DJ', stick, away ? '' : S.engine ? S.lastEngine : '', away || (S.engine ? 'Ready: filled in at the next update.' : 'No Engine DJ library on it yet: plug it into the deck once and it makes one.'));
-  deck('rekordbox', 'on this Mac', S.rekordbox ? S.lastRekordbox : '', S.rekordbox ? 'Ready: filled in at the next update.' : 'rekordbox is not on this Mac. Nothing to do: install it and its library fills in by itself.');
-  deck('rekordbox', stick, away ? '' : S.lastRekordboxUsb, away || 'Ready: filled in at the next update.');
-  deck('Serato', stick, away ? '' : S.lastSerato, away || 'Ready: filled in at the next update.');
+  const away = !S.usb ? 'No USB chosen yet' : !S.usbIn ? 'Not plugged in' : '';
+  if (!S.analyser) deck('Tempo and key', 'on this Mac', '', 'Not set up yet: the next sync does it', ' warn');
+  deck('Engine DJ', stick, away ? '' : S.engine ? S.lastEngine : '', away || (S.engine ? 'Ready' : 'No library yet: plug it into the deck once'));
+  deck('rekordbox', 'on this Mac', S.rekordbox ? S.lastRekordbox : '', S.rekordbox ? 'Ready' : 'Not installed');
+  deck('rekordbox', stick, away ? '' : S.lastRekordboxUsb, away || 'Ready');
+  deck('Serato', stick, away ? '' : S.lastSerato, away || 'Ready');
   // cue points in step (cues.py): the last run's line, and Undo while there is something it sent
   const cue = (S.fix || {}).lastCues || '', back = el('button', { className: 'ghost mini', textContent: 'Undo' });
   back.onclick = () => { say('Putting the last cue changes back.'); post('/api/dj/cues', { undo: true }); };
   const cuesOn = el('button', { textContent: 'Switch on' });
   cuesOn.onclick = () => setOpt({ cues: true }, 'Cues are kept in step again.');
-  if ((S.options || {}).cues === false) deck('Cues', 'every deck', '', 'Switched off: each deck keeps its own cues.', '', el('span', {}, '  ', cuesOn));
-  else deck('Cues', 'every deck', away ? '' : cue, away || 'In step: a cue you set on one deck reaches the others at the next update.', away ? '' : ' ok',
+  if ((S.options || {}).cues === false) deck('Cues', 'every deck', '', 'Switched off', '', el('span', {}, '  ', cuesOn));
+  else deck('Cues', 'every deck', away ? '' : cue, away || 'In step', away ? '' : ' ok',
     !away && / sent to /.test(cue) ? el('span', {}, '  ', back) : '');
   const cn = $('cuesNote'), notes = (S.fix || {}).cuesNote || [];
   cn.hidden = !notes.length; cn.textContent = notes.length ? 'Not carried: ' + notes.join('; ') + '.' : '';
@@ -914,12 +919,12 @@ function draw() {
   if (S.recognise) {
     const off = el('button', { textContent: 'Switch off' });
     off.onclick = () => { if (confirm('Stop recognising songs by their sound? What it already learned stays.')) post('/api/dj/recognise', { key: '' }); };
-    deck('Song recognition', 'by sound', S.lastRecognise, 'On: the first pass takes a few minutes.', ' ok', el('span', {}, '  ', off));
-  } else deck('Song recognition', 'by sound', '', S.analyser ? 'Not set up yet: one step, in the card above.' : 'Comes with tempo and key (see above).', S.analyser ? ' warn' : '');
+    deck('Song recognition', 'by sound', S.lastRecognise, 'On', ' ok', el('span', {}, '  ', off));
+  } else deck('Song recognition', 'by sound', '', S.analyser ? 'Not set up yet' : 'Comes with tempo and key', S.analyser ? ' warn' : '');
   // the club check (club.py): green is fine, amber would go wrong in a club, grey is worth knowing
   const cl = $('club'), checks = S.club || [], fix = checks.filter(r => r.ok === false).length;
   cl.hidden = !checks.length; cl.textContent = '';
-  cl.append(el('h2', {}, 'Club check', el('small', { textContent: fix ? fix + (fix === 1 ? ' thing' : ' things') + ' to sort out before a gig' : 'what a club\'s decks need from your USB' }), ask('club', 'How the club check works')),
+  cl.append(el('h2', {}, 'Club check', el('small', { textContent: fix ? fix + (fix === 1 ? ' thing' : ' things') + ' to sort out' : '' }), ask('club', 'How the club check works')),
     notes2('club', ['Checks your USB against what club decks need: how it is formatted, the kinds of files, the right lists.',
       'Green is fine. Amber would go wrong in a club. Grey is worth knowing.', 'It only reads: this check changes nothing on your USB.']));
   checks.forEach(r => cl.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (r.ok === true ? ' ok' : r.ok === false ? ' warn' : '') }),
@@ -939,7 +944,7 @@ function draw() {
     .sort((a, b) => b.mine - a.mine || b.when - a.when);
   const stickName = '"' + S.usb + '"', bkRow = (dot, say, sub) => bk.append(el('div', { className: 'row' }, dot, el('div', {}, say, sub || '')));
   bk.hidden = !S.usb; bk.textContent = '';
-  bk.append(el('h2', {}, 'Backup & repair', el('small', { textContent: 'what your decks saved on your USB, kept ' + placeIs }), ask('backup', 'How backup and repair work')),
+  bk.append(el('h2', {}, 'Backup & repair', el('small', { textContent: '' }), ask('backup', 'How backup and repair work')),
     notes2('backup', ['Each time you plug in your USB, its rekordbox, Engine DJ and Serato libraries (cues, grids, playlists, history) and any song only it has are copied ' + (B.place === 'off' ? 'nowhere while backup is off (Back up now still makes one, on this Mac)' : placeIs) + '. That only reads the USB.',
       'Lost or broken USB? Plug in a new one and press Repair: every song, playlist and cue comes back. What is on it now is backed up first.',
       'A USB that will not open at all has to be erased first, in Disk Utility: that step is yours.',

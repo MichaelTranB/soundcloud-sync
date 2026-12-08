@@ -96,9 +96,10 @@
   .pre { flex: 1; min-width: 0; display: flex; align-items: center; background: #09090e; border: 1px solid var(--line); border-radius: 10px; padding-left: 14px; font-size: 15px; color: var(--dim); }
   .pre:focus-within { outline: 2px solid var(--hot); outline-offset: 2px; }
   .pre input { border: 0; background: transparent; padding-left: 0; outline: 0; }
-  .alert { margin-top: 32px; padding: 14px 18px; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
+  .alert { margin-top: 32px; padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .alert + .strip { margin-top: 14px; }
   .note { color: var(--dim); font-size: 14.5px; margin-top: 10px; min-height: 18px; }
+  .note:empty { display: none; }
   .note.bad { color: var(--warn); }
   /* A "?" beside each card's title opens two to four plain lines: how it works, what it never touches, how to undo. */
   .lab { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; } .lab label { margin: 0; flex: 1; }
@@ -126,9 +127,10 @@
   .tag { font: 700 13px var(--mono); padding: 3px 7px; border-radius: 5px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
   .tag.lossless { color: var(--ok); border-color: #35502a; }
   .tag.low { color: #e0a040; border-color: #6b4a1a; }
-  li a { color: var(--dim); font-size: 14.5px; text-decoration: none; border-bottom: 1px dotted var(--dim); white-space: nowrap; }
+  li a { color: var(--dim); font-size: 13.5px; text-decoration: none; border-bottom: 1px dotted var(--dim); white-space: nowrap; }
   #buy li.shop .n { flex-basis: 100%; }  /* still to get: the name on its line, the links together under it */
-  li .shops { color: var(--dim); font-size: 14.5px; margin-left: 8px; }
+  li .shops { color: var(--dim); font-size: 13.5px; margin-left: 4px; }
+  #buy li.shop { gap: 4px 10px; }
   li a.free { color: var(--ok); border-bottom-style: solid; border-color: var(--ok); font-weight: 700; }
   li a:hover { color: var(--hot); border-color: var(--hot); }
   .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
@@ -243,7 +245,8 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   footer { color: var(--dim); font-size: 14px; margin-top: 56px; }
   .stat a.inl, #scplNote a { color: var(--text); font-size: 14px; text-underline-offset: 3px; }
-  .alert .fix { display: inline-block; margin: 12px 0 0; padding: 10px 18px; font-size: 15px; }
+  .alert .fix { display: inline-block; margin: 0; padding: 8px 16px; font-size: 15px; }
+  .alert[hidden] { display: none; }
   #startNote { margin: 0 0 12px; } #startNote:empty { display: none; }
   .every { color: var(--dim); font-size: 14.5px; align-self: center; white-space: nowrap; }
   #syncTime { flex: 0 1 140px; color-scheme: dark; }
@@ -272,7 +275,7 @@
   <header>
     <div>
       <div class="brand"><img src="/icon.svg" alt=""><h1>The <span>Crate</span></h1></div>
-      <div class="sub">Download your SoundCloud, Apple Music or Spotify playlist straight to your USB.</div>
+      <div class="sub">SoundCloud, Spotify and Apple Music playlists, straight to your USB.</div>
       <nav class="helplinks" aria-label="Help">
         <button id="startShow" hidden>Setup <span id="startLeft"></span></button>
         <button id="faqOpen" aria-haspopup="dialog">How it works</button>
@@ -358,7 +361,7 @@
         <p><b>Undo:</b> remove a playlist, or Liked Songs, with its ×. Its files stay on your Mac.</p>
       </div>
       <div class="row"><input id="url" placeholder="Paste a playlist link" spellcheck="false" autocapitalize="off" autocomplete="off"><button class="act" id="saveUrl">Add</button></div>
-      <div class="note" id="urlNote">Works with SoundCloud, Spotify and Apple Music, and your Spotify Liked Songs. Tap a saved one to sync it.</div>
+      <div class="note" id="urlNote"></div>
       <div class="lists" id="saved"></div>
       <div class="note" id="likedNote" hidden></div>
       <details id="likedOpts" hidden><summary>Liked Songs options</summary>
@@ -377,7 +380,7 @@
         </select>
         <button class="ghost" id="connect">Connect</button>
       </div>
-      <div class="note" id="profNote">Uses the SoundCloud sign-in already in that browser. No password typed here.</div>
+      <div class="note" id="profNote"></div>
       <div class="lists" id="lists"></div>
       </details>
     </div>
@@ -392,7 +395,7 @@
       <div class="row"><select id="usb"></select><button class="act" id="copy" title="Copies new songs to your USB and updates its DJ lists now. Only adds.">Copy Now</button></div>
       <div class="usbprog" id="usbProg" hidden><span id="usbIcon"></span><progress id="usbBar" max="1" value="0"></progress><span id="usbPct"></span></div>
       <div class="note" id="usbNote" role="status" aria-live="polite"></div>
-      <label class="note"><input type="checkbox" id="eject"> Eject the USB once a sync has put its new tracks on it, so you can just pull it out (never mid-sync)</label>
+      <label class="note"><input type="checkbox" id="eject"> Eject when done</label>
     </div>
   </section>
   <details class="fold" id="moreSetup">
@@ -425,13 +428,12 @@
         <p>Your password stays in your Mac's Keychain. <b>Change</b> signs in as someone else.</p>
       </div>
       <div id="slskOk" hidden><span class="dot ok"></span>Signed in as <b id="slskName"></b>
-        <button class="ghost" id="slskChange" style="margin-left:10px;padding:7px 14px;font-size:14px">Change</button>
-        <div class="note">Every sync looks here for what SoundCloud won't give.</div></div>
+        <button class="ghost" id="slskChange" style="margin-left:10px;padding:7px 14px;font-size:14px">Change</button></div>
       <div id="slskForm"><div class="note" id="slskStatus" style="margin:0 0 10px"></div>
       <div class="row"><input id="slskUser" placeholder="Soulseek name" spellcheck="false" autocapitalize="off" autocomplete="off">
         <input id="slskPass" type="password" placeholder="Password" autocomplete="new-password">
         <button class="act" id="slskSave">Sign in</button></div>
-      <div class="note" id="slskNote">New to Soulseek? Make up a name and a new password; the account is made for you. Kept in your Mac's Keychain.</div>
+      <div class="note" id="slskNote">New? Any name and password makes an account.</div>
       </div>
     </div>
     <div class="field">
@@ -443,7 +445,7 @@
         <p><b>Never:</b> deletes anything.</p>
       </div>
       <div class="row"><span class="every">Every day at</span><input id="syncTime" type="time" step="300" required></div>
-      <div class="note" id="timeNote">Keep your Mac on and plugged in at this time. If it's asleep, it syncs when it wakes.</div>
+      <div class="note" id="timeNote"></div>
     </div>
     </section>
   </details>
@@ -546,23 +548,23 @@ function render(s) {
   if (document.activeElement !== $('loFloor')) $('loFloor').value = lo.floorGb || 10;
   $('loOrder').value = lo.order || 'edm';
   // A sign-in problem gets its fix right there: the SoundCloud sign-in link, or the Full Disk Access setting.
-  if ($('alert').dataset.p !== s.problem) $('alert').dataset.p = s.problem, $('alert').replaceChildren(s.problem,
-    ...(/signed in to SoundCloud|sign-in in .* has run out/.test(s.problem) ? [el('br'), scLink('Sign in to SoundCloud ↗', 'btn fix')]
-      : /Full Disk Access/.test(s.problem) ? [el('br'), el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })] : []));
+  if ($('alert').dataset.p !== s.problem) $('alert').dataset.p = s.problem, $('alert').replaceChildren(el('span', { textContent: s.problem }),
+    ...(/signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/.test(s.problem) ? [scLink('Sign in ↗', 'btn fix')]
+      : /Full Disk Access/.test(s.problem) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })] : []));
   $('nHave').textContent = s.have.length; $('cHave').textContent = s.have.length || '';
   const capNote = s.capped && s.service === 'apple' ? 'Apple Music shows only the first 300 songs. To get the rest, see Your playlists.'
     : s.capped && s.service === 'spotify' ? 'Spotify shows only the first 100 songs. To get the rest, see Your playlists.'
     : s.missing ? `${s.missing} song${s.missing > 1 ? 's' : ''} didn't load from Spotify. The next sync tries again.` : '';
   $('unread').hidden = !s.unread && !capNote;
   $('unread').textContent = capNote ? capNote
-    : s.unread ? `Plus ${s.unread} song${s.unread > 1 ? 's' : ''} SoundCloud wouldn't show us yet (it slows down anyone who asks too fast). The next sync asks again.` : '';
+    : s.unread ? `Plus ${s.unread} song${s.unread > 1 ? 's' : ''} SoundCloud hasn't shown yet. The next sync asks again.` : '';
   $('nBuy').textContent = s.buy.length;
   if (Date.now() - urlSaid > 12000) say('urlNote', s.service === 'spotify' && s.capped
       ? 'Spotify shows the first 100 songs. For all of them: in the Spotify app, click a song, press ⌘A, then ⌘C, and paste here. (Web player: click the first song, Shift-click the last, ⌘C.)'
       : s.service === 'spotify' && s.pasted ? `All ${s.pasted} songs are in. Added more in Spotify? Copy and paste them here again.`
       : s.service === 'apple' ? (s.capped ? 'Apple Music shows only the first 300 songs. Split bigger playlists into parts of 300 or fewer.'
         : 'Apple Music playlists: up to 300 songs each.')
-      : 'Works with SoundCloud, Spotify and Apple Music, and your Spotify Liked Songs. Tap a saved one to sync it.', false, true);
+      : '', false, true);
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
 }
 
@@ -575,27 +577,27 @@ function steps(s) {
   const to = (id, block) => () => { const e = $(id); if (e.closest('details')) e.closest('details').open = true; e.scrollIntoView({ block: block || 'center', behavior: 'smooth' }); e.focus({ preventScroll: true }); };
   return [
     { done: !!s.playlist, title: 'Add a playlist',
-      how: 'Open your playlist in SoundCloud, Spotify or Apple Music, tap Share › Copy link, and paste it below.',
+      how: 'Share › Copy link, then paste it below.',
       btn: 'Paste a link', go: to('url') },
     signin && { done: s.signIn === 'ok', title: s.signIn === 'missing' ? 'Pick the browser you use for SoundCloud' : 'Turn on Full Disk Access',
-      how: s.signIn === 'missing' ? `${bn} isn't on this Mac. Under "Or find them on your profile" below, pick the browser you use for SoundCloud.`
-        : s.helper ? `${bn} keeps your SoundCloud sign-in in a folder macOS locks. This lets The Crate use it, so you get the original files without typing a password here. macOS has no smaller switch for that one folder; The Crate only reads the sign-in. The button opens System Settings and Finder: drag "Crate Helper" into the list and switch it on.`
+      how: s.signIn === 'missing' ? `${bn} isn't on this Mac. Pick another below.`
+        : s.helper ? `Drag "Crate Helper" into the list and switch it on, so The Crate can read your ${bn} SoundCloud sign-in. It only reads it.`
         : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
       btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
-      how: s.scChecking ? 'Checking your SoundCloud sign-in…' : 'Artists who allow downloads only give the original file to people who are signed in. Sign in, come back here, and this ticks within seconds.',
+      how: s.scChecking ? 'Checking your SoundCloud sign-in…' : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
     { done: s.soulseekReady && !s.soulseekBad, title: 'Sign in to Soulseek (recommended)',
-      how: 'Finds what SoundCloud, Spotify and Apple Music won\'t give you. Free: make up a name and a new password below.',
+      how: 'Finds what the services won\'t give. Free.',
       btn: 'Go to Soulseek', go: to('slskUser') },
     { done: s.safety.virusScan, title: 'Virus scanner',
-      how: s.virusBusy ? 'Installing… (a few minutes; about 400 MB to download)' : s.virusFailed || 'Checks every download before it\'s kept. Free, no password.',
+      how: s.virusBusy ? 'Installing… (a few minutes; about 400 MB to download)' : s.virusFailed || 'Checks every download. Free.',
       btn: s.virusBusy ? '' : s.virusFailed ? 'Try again' : 'Install it', go: () => openStep('virus') },
     { done: !!s.usb, title: 'Choose your USB (optional)',
-      how: 'Plug in your DJ USB and pick it. New tracks copy over by themselves.', btn: 'Pick the USB', go: to('usb') },
+      how: 'New tracks copy over by themselves.', btn: 'Pick the USB', go: to('usb') },
     { done: !!s.lastRun, title: 'Run your first sync',
-      how: s.running ? 'Running. The first one takes a while (Soulseek is searched slowly so nobody gets blocked).'
-        : 'After this, it runs by itself every day at ' + clock(s.syncTime || '03:10') + ' (change it under Auto sync). Keep your Mac on then.', btn: s.running ? '' : 'Sync Now', go: () => $('sync').click() },
+      how: s.running ? 'Running. The first one takes a while.'
+        : 'Then daily at ' + clock(s.syncTime || '03:10') + '.', btn: s.running ? '' : 'Sync Now', go: () => $('sync').click() },
   ].filter(Boolean);
 }
 let startKey = '', startHidden = false;
@@ -752,13 +754,14 @@ function why(t, s) {
   if (/^https?:\/\//.test(t.free)) {
     const run = s.helperRun;
     if (run && run.on === t.link) return ['work', (AGENT[run.who] || 'Your assistant') + ' is getting this…'];
-    if ((s.watching || []).includes(t.link)) return ['wait', 'Watching the Downloads folder on your Mac for this track… finish the download and leave the file there; it\'s added by itself.'];
+    if ((s.watching || []).includes(t.link)) return ['wait', 'Waiting for it in Downloads…'];
     const no = (s.inboxWhy || {})[t.link];
     if (no) return ['bad', no];
     const nd = t.needs || {}, [k, chip] = NEEDS[nd.kind] || ['act', ''];
-    return [k, nd.note || 'Free from the artist: tap Free Download.', chip, nd.by];
+    return [k, nd.note || '', chip, nd.by];
   }
-  return [/^On Soulseek/.test(t.why) ? 'near' : /^Not (on|found)/.test(t.why) ? 'far' : '', t.why];
+  // Not found: said once above the list. A row only says so when it's the hopeful kind (a sharer was away).
+  return /^On Soulseek/.test(t.why) ? ['near', '', 'Sharer away'] : ['', ''];
 }
 // Three groups, never mixed: being fetched right now, not looked for yet, and looked for but not found.
 const live = t => t.state === 'downloading' || t.state === 'searching';
@@ -776,20 +779,20 @@ function haveRow(t) {
   const where = t.link.includes('spotify.com') ? 'Spotify' : t.link.includes('soundcloud.com') ? 'SoundCloud' : '';
   const offUsb = !s.usb ? '' : `\n\nIt also comes off your USB "${s.usb}" ` + (s.usbPlugged ? 'right now' : 'the next time you plug it in') + ", into the USB's own Trash.";
   const facts = ['File: ' + t.name + '.' + ext, t.came && t.came !== t.name + '.' + ext ? 'came as ' + t.came : '',
-    t.secs ? mmss(t.secs) + (t.want ? (lengthOff(t) ? ' (' : ', same as ') + where + ' ' + mmss(t.want) + (lengthOff(t) ? ')' : '') : '') : ''].filter(Boolean);
+    t.secs ? mmss(t.secs) + (t.want ? (lengthOff(t) ? ' (' : ', same as ') + where + ' ' + mmss(t.want) + (lengthOff(t) ? ')' : '') : '') : '',
+    t.kind + (t.kbps ? ' ' + t.kbps + ' kbps' : ''), t.mb + ' MB', t.src ? 'from ' + t.src : ''].filter(Boolean);
+  // One chip: the most important thing about this file. The rest is on hover over the name.
+  const chip = t.wrong ? ['low', 'Looks wrong', "Probably not the playlist's song: " + t.wrong]
+    : lengthOff(t) ? ['low', 'Length differs', "Over 5 seconds off the song's length: listen to check"]
+    : t.kbps && t.kbps < 318 ? ['low', t.kbps + ' kbps', 'Below 320 kbps: buy the lossless one from a shop']
+    : (s.justGot || []).includes(t.name) ? ['new', 'New', 'Just picked up from your Downloads folder']
+    : [LOSSLESS.includes(t.kind) ? 'lossless' : '', t.kind, ''];
   return el('li', {},
     el('button', { className: 'play' + (playing === t.file ? ' on' : ''), textContent: playing === t.file ? '❚❚' : '▶',
       title: playing === t.file ? 'Stop' : 'Listen', ariaLabel: (playing === t.file ? 'Stop ' : 'Listen to ') + t.name, onclick: () => listen(t.file) }),
-    el('span', { className: 'n' },
-      t.link ? el('a', { className: 'song', href: t.link, target: '_blank', rel: 'noopener', title: 'The song on ' + where }, t.song || t.name) : t.song || t.name,
-      el('small', { textContent: facts.join(' · ') })),
-    ...(lengthOff(t) ? [el('span', { className: 'tag low', title: "The file's length differs from the song's by over 5 seconds: listen to check", textContent: 'Length differs' })] : []),
-    ...(t.wrong ? [el('span', { className: 'tag low', title: 'Probably not the playlist\'s song: ' + t.wrong, textContent: 'Looks wrong' })] : []),
-    el('span', { className: 'tag' + (LOSSLESS.includes(t.kind) ? ' lossless' : ''), textContent: t.kind }),
-    ...(t.kbps && t.kbps < 318 ? [el('span', { className: 'tag low', title: 'Below 320 kbps: the file the artist uploaded is low quality. Buy the lossless one from a shop.', textContent: t.kbps + ' kbps' })] : []),
-    el('span', { className: 'tag', textContent: t.mb + ' MB' }),
-    ...((s.justGot || []).includes(t.name) ? [el('span', { className: 'tag new', title: 'Just picked up from your Downloads folder', textContent: 'New' })] : []),
-    ...(t.src ? [el('span', { className: 'tag', title: t.src === 'Soulseek' ? 'Found on Soulseek; replaced by the artist\'s own file when it comes' : 'Fetched from the artist\'s own free-download link', textContent: t.src })] : []),
+    el('span', { className: 'n', title: facts.join('\n') },
+      t.link ? el('a', { className: 'song', href: t.link, target: '_blank', rel: 'noopener' }, t.song || t.name) : t.song || t.name),
+    el('span', { className: 'tag ' + chip[0], title: chip[2] || facts.join('\n'), textContent: chip[1] }),
     el('button', { className: 'ghost', title: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
       textContent: last && last.rekordboxSoon === t.file ? 'Opens when your decks are updated…' : 'Open in rekordbox',
       onclick: ev => { const b = ev.currentTarget;
@@ -845,57 +848,52 @@ function draw() {
   const doubted = s.have.filter(t => t.wrong);
   $('have').replaceChildren(
     ...(doubted.length && !q ? [el('div', { className: 'wrongs' },
-      `${doubted.length} Soulseek file${doubted.length === 1 ? " doesn't" : "s don't"} look like the playlist's song. `,
+      `${doubted.length} may be the wrong song · `,
       el('button', { className: 'undo', textContent: doubted.length === 1 ? 'Throw it back' : 'Throw them all back',
         onclick: throwBack({ all: true }, `Throw back ${doubted.length === 1 ? 'this file' : `these ${doubted.length} files`}?\n\n` +
           doubted.map(t => `${t.name}: ${t.wrong}`).slice(0, 12).join('\n') + (doubted.length > 12 ? '\n…' : '') +
           '\n\nThey go to the Trash, are never taken again, and The Crate starts looking for the right ones right away.' + offUsb(true)) }))] : []),
     ...(off.length && !q ? [el('div', { className: 'checks' },
-      `${checked - off.length} of ${checked} match their song's length. ${off.length} ${off.length === 1 ? 'is' : 'are'} off by over 5 seconds: often an extended mix, sometimes the wrong song. `,
-      el('button', { className: 'undo', textContent: onlyOff ? 'Show all' : 'Show ' + (off.length === 1 ? 'it' : 'them'), onclick: () => { onlyOff = !onlyOff; draw(); } }))] : []),
+      el('span', { title: `${checked - off.length} of ${checked} match their song's length. These are off by over 5 seconds: often an extended mix, sometimes the wrong song.` },
+        `${off.length} off by 5 s+ · `),
+      el('button', { className: 'undo', textContent: onlyOff ? 'Show all' : 'Show', onclick: () => { onlyOff = !onlyOff; draw(); } }))] : []),
     ...(shown.length ? shown.flatMap((t, i) => [
       ...(t.liked && !(shown[i - 1] || {}).liked ? [el('li', { className: 'grp' }, t.file.split('/')[0])] : []),
       haveRow(t)])
-    : [el('div', { className: 'empty', textContent: q ? 'No match.' : 'Nothing yet. Tracks whose artists allow downloads land here in their original quality.' })]));
+    : [el('div', { className: 'empty', textContent: q ? 'No match.' : 'Nothing yet.' })]));
 
   for (const x of document.querySelectorAll('.tabs button')) x.setAttribute('aria-selected', x.dataset.v === view);
   const line = (cls, txt) => el('div', { className: cls, textContent: txt });
-  const step = (n, txt) => el('div', { className: 'step' }, el('b', { textContent: n }), el('span', { textContent: txt }));
-  const auto = 'Bought or unlocked one yourself? Leave the file in the Downloads folder on your Mac: it moves into your music and off this list by itself.';
   const got = (s.justGot || []).length ? [line('got', '✓ Got it: ' + s.justGot.join(', ') + ' ' + (s.justGot.length > 1 ? 'are' : 'is') + ' now in On your Mac.')] : [];
   $('viewNote').replaceChildren(...got, ...(view === 'wait'
-    ? [line('', !s.soulseekReady ? 'Sign in to Soulseek above and the next sync looks for these. Or buy them now.'
-      : s.running ? 'The sync looks for these one at a time, slowly, so Soulseek never blocks you.'
-      : 'The next sync looks for these, one at a time.')]
+    ? [line('', !s.soulseekReady ? 'Sign in to Soulseek above to look for these.' : 'The next sync looks for these.')]
     : view === 'miss'
-    ? [line('lead', 'Searched on Soulseek: no top-quality copy yet.'),
-      el('div', { className: 'key' }, ...MISS.map(([k, label]) => {
+    ? [el('div', { className: 'key' }, ...MISS.map(([k, label]) => {
         const b = el('button', { className: k }, label, el('b', { textContent: count(missBy(miss, k), missBy(missAll, k)) }));
         b.setAttribute('aria-pressed', missView === k);
         b.onclick = () => { missView = k; try { localStorage.setItem('crateMiss', k); } catch (e) {} draw(); };
         return b; })),
-      line('', MISS_NOTE[missView]), line('', auto)]
+      line('', 'Not on Soulseek in top quality yet. Buy one, or drop the file in Downloads.')]
     : s.helperRun ? [el('div', { className: 'run' }, el('span', { className: 'spin' }),
         `${AGENT[s.helperRun.who] || 'Your assistant'} is getting them: ${s.helperRun.done} of ${s.helperRun.n} done`,
         el('span', { className: 'bar' }, el('i', { style: `width:${Math.round(100 * s.helperRun.done / Math.max(1, s.helperRun.n))}%` }))),
-      line('', 'Keep Chrome open. Each file is checked and moved into your music as it lands.')]
-    : [line('lead', 'Free from the artist, in three steps:'),
-      step('1', 'Tap Free Download and do what the page asks (often a follow).'),
-      step('2', 'Leave the file in the Downloads folder on your Mac.'),
-      step('3', 'The Crate checks it, moves it into your music and ticks it off here. Nothing to tidy up.'),
+      line('', 'Keep Chrome open.')]
+    : [line('', 'Tap Free Download and leave the file in Downloads. It moves in by itself.'),
       // Claude or Codex can do the clicking: the button opens a short guide, set up for what this Mac has.
       ...(freeAll.length ? [el('div', { className: 'agents' }, el('button', { className: 'ghost',
         onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them'))] : [])]));
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
-  const missRow = t => { const [k, txt, chip, by] = why(t, s); return el('li', { className: 'shop' },
-    nameEl(t), el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
+  const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
+    const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),
       ...(chip ? [el('b', { className: 'chip', textContent: chip })] : []), txt,
       // set by Claude, Codex or you: who said so, and a way to take it back
       ...(BY[by] ? [el('span', { className: 'by', textContent: ' · ' + (by === 'you' ? 'set by you' : 'checked by ' + BY[by]) }),
         el('button', { className: 'undo', title: 'Clear this, so the song counts as free again', onclick: () => call('/api/needs', { link: t.link, kind: '' }) }, 'Not right?')] : []),
       // The file was turned away only for its length: one tap says it IS this song (still quality and safety checked)
-      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }) }, 'Use this file')] : [])),
-    ...shopLinks(t)); };
+      ...((s.inboxFile || {})[t.link] ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: t.link }) }, 'Use this file')] : []))] : []),
+    ...shopLinks(t));
+    if (t.why) row.title = t.why;
+    return row; };
   const waitRow = t => el('li', { className: s.soulseekReady ? '' : 'shop' }, nameEl(t),
     ...(t.state === 'queued' ? [el('span', { className: 'state' }, el('i', { className: 'dot' }), 'Next up')] : []),
     ...(s.soulseekReady ? [] : shopLinks(t)));
@@ -908,9 +906,6 @@ function draw() {
 }
 // Not found, split two ways: shared on Soulseek but the sharers were away (it'll likely come), or not there at all.
 const MISS = [['all', 'All'], ['near', 'Sharers away'], ['far', 'Not on Soulseek']];
-const MISS_NOTE = { all: 'Mostly remixes and flips that only live on SoundCloud.',
-  near: 'Someone shares it, but they were offline or busy: the app will try again next sync.',
-  far: 'No top-quality copy on Soulseek: buy it or ask the artist.' };
 const missBy = (l, k) => k === 'all' ? l : l.filter(t => (/^On Soulseek/.test(t.why) ? 'near' : 'far') === k);
 let missView = 'all';
 try { missView = localStorage.getItem('crateMiss') || 'all'; } catch (e) {}
@@ -946,7 +941,7 @@ function paintSetup(s) {
   const sw = { ok: s.scLogin === 'none' || s.scLogin === 'invalid' ? ['warn', 'Not signed in (' + bn + ')'] : ['ok', (s.scLogin === 'ok' ? 'Signed in, ' : s.scChecking ? 'Checking sign-in, ' : 'Via ') + bn], blocked: ['warn', 'Needs Full Disk Access'], missing: ['warn', bn + ' not found'], off: ['', 'Off'] }[s.signIn] || ['', 'Off'];
   if (s.playlist && !s.saved.some(p => !SERVICE[host(p.url)])) sw.splice(0, 2, '', 'Not needed');  // Spotify and Apple Music only
   $('signWord').replaceChildren(el('i', { className: 'dot ' + sw[0] }), sw[1],
-    ...(s.signIn === 'ok' && (s.scLogin === 'none' || s.scLogin === 'invalid') ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
+    ...(s.signIn === 'ok' && (s.scLogin === 'none' || s.scLogin === 'invalid') && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
   $('usbWord').replaceChildren(el('i', { className: 'dot ' + (s.usbPlugged ? 'ok' : s.usb ? 'warn' : '') }),
     !s.usb ? 'No USB chosen' : s.usbPlugged ? s.usb : s.usb + ' (unplugged)');
 
@@ -978,10 +973,10 @@ function paintSetup(s) {
     : s.usbAsk && s.usbAsk.state === 'no' ? 'Paused: you said not now, so ' + s.usb + ' is left alone.'
     : res && !res.ok ? res.text
     : res ? res.text
-    : !s.usb ? 'Pick your USB once. After that it fills by itself.'
-    : s.usbPlugged ? 'New tracks copy over after every sync.'
-    : s.usbBehind ? 'New tracks since the last copy: plug in ' + s.usb + ' and they go on by themselves.'
-    : 'Tracks wait here and copy the moment it is plugged in.', !cp && res && !res.ok);
+    : !s.usb ? 'Pick your USB once.'
+    : s.usbPlugged ? ''
+    : s.usbBehind ? 'New tracks waiting for ' + s.usb + '.'
+    : 'Copies when plugged in.', !cp && res && !res.ok);
 
   // Signed in and working: just the green status. Otherwise the reason and the sign-in boxes.
   const slskGood = s.soulseekReady && !s.soulseekBad;
@@ -1156,11 +1151,11 @@ function likedLine(l) {
   $('likedNote').hidden = $('likedOpts').hidden = !l;
   if (!l || Date.now() - likedSaid < 12000) return;
   const n = x => (x || 0).toLocaleString();
-  const parts = [`${n(l.total)} songs`, l.edm != null ? `${n(l.edm)} EDM` : '', l.other ? `${n(l.other)} other` : '', l.have ? `${n(l.have)} on your Mac` : ''].filter(Boolean);
-  const next = l.reading ? l.reading
-    : l.paused ? `Paused: only ${l.freeGb} GB free on your Mac. Free up space and it carries on.`
-    : l.queued ? `${n(l.queued)} being looked for now.` : 'The next sync starts on them.';
-  say('likedNote', 'Liked Songs: ' + parts.join(' · ') + '. ' + next, !!l.paused);
+  const parts = [`♥ ${n(l.total)} songs`, l.have ? `${n(l.have)} on your Mac` : '',
+    l.reading ? l.reading : l.paused ? `Paused: ${l.freeGb} GB free` : l.queued ? `${n(l.queued)} looking` : ''].filter(Boolean);
+  say('likedNote', parts.join(' · '), !!l.paused);
+  $('likedNote').title = [l.edm != null ? `${n(l.edm)} EDM` : '', l.other ? `${n(l.other)} other` : ''].filter(Boolean).join(' · ') +
+    (l.paused ? '. Free up space on your Mac and it carries on.' : '');
 }
 let slskEdit = false;
 $('slskChange').onclick = () => { slskEdit = true; tick(); };
@@ -1173,7 +1168,7 @@ $('slskSave').onclick = () => {
 $('slskPass').onkeydown = e => { if (e.key === 'Enter') $('slskSave').click(); };
 $('url').onkeydown = e => { if (e.key === 'Enter') $('saveUrl').click(); };
 $('connect').onclick = () => {
-  busy = true; $('connect').disabled = true; say('profNote', 'Reading your playlists. Your Mac may ask once to let it use the browser sign-in: choose Always Allow.');
+  busy = true; $('connect').disabled = true; say('profNote', 'Reading your playlists. If your Mac asks, choose Always Allow.');
   call('/api/connect', { profile: $('profile').value.trim().replace(/^.*soundcloud\.com\//i, '').replace(/^@/, '').replace(/[\/?].*$/, ''), browser: $('browser').value })
     .then(s => say('profNote', s.playlists.length + ' found. Pick the one to sync.'))
     .catch(e => say('profNote', e.message, true))
