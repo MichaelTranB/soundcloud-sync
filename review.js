@@ -49,9 +49,8 @@
 
   function wrongRow(t) {
     return el('li', {}, play(t),
-      el('span', { className: 'n' }, song(t),
-        el('small', { textContent: `The file says: ${said(t.artist, t.title)}` }),
-        el('small', { textContent: t.why.charAt(0).toUpperCase() + t.why.slice(1) + '.' })),
+      el('span', { className: 'n', title: t.why.charAt(0).toUpperCase() + t.why.slice(1) + '.' }, song(t),
+        el('small', { textContent: `File says: ${said(t.artist, t.title)}` })),
       el('button', { className: 'ghost', textContent: 'Open in rekordbox', title: 'Opens this file in rekordbox on your Mac',
         onclick: () => call('/api/dj/rekordbox', { file: t.file }).then(() => {}, e => alert(e.message)) }),
       el('button', { className: 'ghost', textContent: "It's the right song",
@@ -100,7 +99,6 @@
     if (d.error) body.push(el('div', { className: 'note bad', textContent: d.error }));
     if (w.length) body.push(
       el('h2', {}, el('span', {}, 'Maybe the wrong song ', el('em', { textContent: w.length }))),
-      el('div', { className: 'note', textContent: "What's inside these files names another song or artist than the playlist. Listen first: keep it, or throw it away and another copy is looked for." }),
       el('ul', {}, ...w.map(wrongRow)));
     if (t.length) {
       const shown = all ? t : t.slice(0, 15);
@@ -109,8 +107,7 @@
           el('button', { textContent: d.busy ? 'Tidying…' : 'Tidy all', disabled: !!d.busy,
             title: 'Every song below gets exactly the title and artist its playlist shows. Undo puts any back.',
             onclick: e => { if (confirm(`Give all ${t.length} songs the name their playlist shows?\n\nOnly the names change, never the sound. Undo puts any back.`)) act({ tidy: 'all' }, e.currentTarget); } })),
-        el('div', { className: 'note', textContent: d.busy ? 'Tidying the names now. They change one by one.'
-          : 'The right songs, named a little differently from their playlist. Tidy gives each exactly the playlist\'s title and artist, so rekordbox shows clean titles.' }),
+        ...(d.busy ? [el('div', { className: 'note', textContent: 'Tidying the names now…' })] : []),
         el('ul', {}, ...shown.map(tidyRow)),
         ...(t.length > shown.length ? [el('button', { className: 'ghost', style: 'margin-top:12px', textContent: `Show all ${t.length}`, onclick: () => { all = true; draw(); } })] : []));
     }

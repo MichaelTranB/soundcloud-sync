@@ -31,7 +31,7 @@
 
   const STEPS = {
     home: [
-      { title: 'Welcome to The Crate', text: 'Start here: paste a playlist, pick your USB, press Sync Now. Everything else is optional and tucked away under More.' },
+      { title: 'Welcome to The Crate', text: 'Paste a playlist, pick your USB, press Sync Now. The rest is optional, under More.' },
       { target: () => q('#start'), title: 'Your checklist', text: 'Each step ticks itself when it\'s done. Hide it any time; Setup under the title brings it back.' },
       { target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link and press Add. Copied your Spotify Liked Songs? Paste those here too. Tap a saved playlist to sync it.' },
       { target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',
@@ -47,7 +47,7 @@
     ],
     dj: [
       { title: 'The Library Manager', text: 'Every song with its tempo, key and genres, put onto your decks by itself after each sync.' },
-      { target: () => q('.strip'), title: 'At a glance', text: 'One line: how many songs, how many are sorted into genres, and whether your decks are up to date. The one red button, Update decks now, is top right.' },
+      { target: () => q('.strip'), title: 'At a glance', text: 'Songs, genres and whether your decks are up to date, in one line.' },
       { target: section('#decks'), ready: () => q('#decks') && q('#decks').children.length,
         note: 'Your decks (Engine DJ, rekordbox, Serato) show here once songs are synced and a USB is chosen.',
         title: 'Your decks', text: 'Where your songs stand in each DJ app. They update by themselves; your own playlists are never touched.' },
@@ -60,7 +60,7 @@
         text: 'Tick songs, then Convert to AIFF, Add cover & details, or Put on USB. Every change has Undo on its row.' },
       { target: () => q('#q'), title: 'Find a song', text: 'Search by song, artist, genre, key or format. Press ▶ on a song to hear it.' },
       { target: () => q('#run'), title: 'Update decks now', text: 'Sends new songs, genres, tempo and key to your USB and rekordbox. rekordbox has to be closed.' },
-      { target: () => q('#optsOpen'), title: 'Options', text: 'Every switch lives here: 320 MP3s (lossless originals kept in iCloud), USB layout, cues, backup. Each one can be changed back.' },
+      { target: () => q('#optsOpen'), title: 'Options', text: 'Every switch lives here, and each can be changed back.' },
       { target: () => q('#faqLink'), title: 'Questions?', next: 'Done',
         text: 'The FAQ has search and a short answer for everything. "Take the tour" replays this any time.' },
     ],
