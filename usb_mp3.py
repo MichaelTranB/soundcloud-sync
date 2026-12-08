@@ -172,7 +172,7 @@ def give_back(dir, usb, rec):
             continue
         p = usb + k.split(":", 1)[1]
         if os.path.isfile(p):
-            if os.path.getsize(p) != v["size"] or not os.path.isfile(usb + v["mp3"]):
+            if os.path.getsize(p) != v["size"] or not os.path.isfile(usb + v["mp3"]) or sha(p) != v["sha"]:
                 rec["skip"][k] = "changed on the USB since its copy was kept: left as it is"
                 rec["pending"].pop(k)
                 continue
@@ -477,16 +477,19 @@ def go(dir, usb):
     analysed = engine_analysed(usb)
     total, made, why = len(todo), 0, ""
     note(dir, 0, total)
+    taken = set()  # each MP3 name once (song.flac and song.wav side by side: the first only; a USB ignores case)
     with ThreadPoolExecutor(WORKERS) as pool:  # (the work is in ffmpeg and lame)
         for at in range(0, total, BATCH):
             batch = []
             for rel in todo[at:at + BATCH]:
-                if os.path.exists(usb + target(rel)):
+                name = nfc(target(rel)).casefold()
+                if os.path.exists(usb + target(rel)) or name in taken:
                     rec["skip"][key(usb, rel)] = "an MP3 by that name is already there"
                 elif nfc(rel) in analysed:  # Engine DJ counts its cues in samples, and starts an MP3 a little later
                     rec["skip"][key(usb, rel)] = "Engine DJ has its cues: left lossless"
                 else:
                     batch.append(rel)
+                    taken.add(name)
             need = sum(os.path.getsize(usb + r) for r in batch if os.path.isfile(usb + r))
             why = stop_why(dir, usb, need)
             if why:

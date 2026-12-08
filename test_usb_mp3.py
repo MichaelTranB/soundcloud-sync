@@ -110,6 +110,18 @@ class UsbMp3(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.usb + rel))
         self.assertIn(um.key(self.usb, rel), rec["skip"])
 
+    def test_give_back_leaves_a_same_size_edit(self):
+        rel = "/Contents/A/one.flac"
+        um.make(self.usb, rel)
+        to, sha = um.keep(self.dir, self.usb, rel)
+        um.swap(self.dir, self.usb, {rel: {"mp3": um.target(rel), "rate": 44100}})
+        rec = um.load(self.dir)
+        rec["pending"][um.key(self.usb, rel)] = {"kept": to, "sha": "0" * 64, "mp3": um.target(rel),
+                                                  "size": os.path.getsize(self.usb + rel)}
+        with mock.patch.object(backup, "look", return_value={to: "c"}):
+            self.assertEqual(um.give_back(self.dir, self.usb, rec), 0)
+        self.assertTrue(os.path.isfile(self.usb + rel))
+
     def test_no_icloud_changes_nothing(self):
         with mock.patch.object(backup, "cloud", return_value=""):
             self.assertEqual(um.run(self.dir, self.usb), 1)
