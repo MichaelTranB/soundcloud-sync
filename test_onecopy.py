@@ -29,9 +29,11 @@ class OneCopy(unittest.TestCase):
         self.at = {os.path.basename(r): r for r in SONGS}
         self.engine(["../SoundCloud Sync/EDM/a.mp3", "../SoundCloud Sync/d.mp3"])
         self.cfg = {"mode": "group", "other": layout.OTHER, "all": True, "one": True}
+        self.room, layout.ROOM = layout.ROOM, 0  # the temp folder is on this Mac's disk: its free space isn't the test
 
     def tearDown(self):
         shutil.rmtree(self.usb), shutil.rmtree(self.dir)
+        layout.ROOM = self.room
 
     def put(self, rel, data):
         p = os.path.join(self.dest, rel)

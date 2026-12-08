@@ -7,7 +7,7 @@ is read or written."""
 import os, subprocess, tempfile, unittest
 from unittest import mock
 
-CLOUD = tempfile.mkdtemp()
+CLOUD = os.environ.get("CRATE_ICLOUD") or tempfile.mkdtemp()  # one stand-in iCloud for every test file
 os.environ["CRATE_ICLOUD"] = CLOUD
 
 import aiff, backup, mp3  # noqa: E402

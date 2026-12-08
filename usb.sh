@@ -82,6 +82,11 @@ if rsync -a --ignore-existing --out-format='%n' --files-from="$LIST" "$SRC/" "$C
   # The decks' libraries (dj.py): the tracks now on the USB join its Engine DJ library, and rekordbox on this Mac
   # catches up. Before any eject, and not back until it's written. A sync does the listening itself, at its end.
   [ -z "$MID" ] && VOLUMES="${VOLUMES:-/Volumes}" python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"
+  # The USB's own lossless songs (outside The Crate's folder) become 320 MP3s too, in the background, with their
+  # playlists, cues and analysis kept (usb_mp3.py: each original kept in iCloud Drive before it leaves the USB). Only
+  # while "Keep MP3 copies" is on and the USB stays in after the copy.
+  [ -z "$MID" ] && [ -z "$VOLUMES" ] && [ ! -e "$DIR/usb-eject.txt" ] && [ -x "$PY" ] && grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null \
+    && "$PY" "$DIR/usb_mp3.py" start "$DIR" "$DEST" 2>>"$DIR/dj.log"
   # The 4 KB "._" file macOS writes beside each file on a USB that isn't Mac-formatted: decks and phone apps show
   # them as broken tracks, so they're taken off The Crate's folder (usbsafe.py; only those files, nothing else).
   python3 "$DIR/usbsafe.py" clean "$CRATE" 2>>"$DIR/usb.log"
