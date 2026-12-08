@@ -36,6 +36,7 @@
   /* Help sits under the title as quiet links, not buttons. */
   .helplinks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 12px; }
   .helplinks button, .helplinks a { background: none; border: 0; padding: 2px 0; font: inherit; font-weight: 600; font-size: 14.5px; color: var(--dim); text-decoration: none; border-radius: 4px; cursor: pointer; }
+  .helplinks #update { color: var(--ok); }
   .helplinks button:hover, .helplinks a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
   button.lib svg { width: 19px; height: 19px; flex: none; }
   .spin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: r 1s linear infinite; vertical-align: -1px; margin-right: 8px; }
@@ -277,6 +278,7 @@
       <div class="brand"><img src="/icon.svg" alt=""><h1>The <span>Crate</span></h1></div>
       <div class="sub">SoundCloud, Spotify and Apple Music playlists, straight to your USB.</div>
       <nav class="helplinks" aria-label="Help">
+        <button id="update" hidden title="A new version of The Crate is ready">Update</button>
         <button id="startShow" hidden>Setup <span id="startLeft"></span></button>
         <button id="faqOpen" aria-haspopup="dialog">How it works</button>
         <button id="tourOpen">Take the tour</button>
@@ -539,7 +541,14 @@ function paintAsk(u) {
     el('p', { textContent: 'This USB already has things on it, so nothing is touched until you say so.' }), ul, el('div', { className: 'btns' }, yes, no));
 }
 
+let version = '', updateAsked = false;
 function render(s) {
+  if (version && s.version && s.version !== version) return location.reload();  // updated: the new page
+  version = s.version || version;
+  const up = $('update'); up.hidden = !s.update && !s.updating && !(updateAsked && !s.updateSaid);
+  up.disabled = s.updating || (updateAsked && !s.updateSaid);
+  up.replaceChildren(...(up.disabled ? [el('span', { className: 'spin' }), 'Updating'] : ['Update']));
+  if (s.updateSaid && updateAsked) { updateAsked = false; say('urlNote', s.updateSaid, true); }
   paintAsk(s.usbAsk);
   $('alert').hidden = !s.problem;
   likedLine(s.liked);
@@ -1202,6 +1211,8 @@ $('copy').onclick = () => {
   call('/api/copy', {}).catch(e => { copyAsked = 0; $('copy').disabled = false; $('copy').setAttribute('aria-busy', false); $('copy').replaceChildren('Copy Now');
     $('usbProg').hidden = true; say('usbNote', e.message, true); });
 };
+$('update').onclick = () => { updateAsked = true; $('update').disabled = true;
+  call('/api/update', {}).catch(e => { updateAsked = false; $('update').disabled = false; say('urlNote', e.message, true); }); };
 $('sync').onclick = () => call('/api/sync', {}).catch(e => say('urlNote', e.message, true));
 
 $('q').oninput = draw;
