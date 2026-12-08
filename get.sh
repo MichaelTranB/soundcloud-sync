@@ -11,6 +11,7 @@ if ! xcode-select -p >/dev/null 2>&1; then
 fi
 if [ -d "$D/.git" ]; then
   echo "Updating The Crate in $D ..."
+  git -C "$D" config core.fileMode false  # (the install makes its scripts runnable: not a change of yours)
   git -C "$D" pull -q --ff-only || { echo "Couldn't update. Check the internet and try again."; exit 1; }
 else
   echo "Downloading The Crate into $D ..."

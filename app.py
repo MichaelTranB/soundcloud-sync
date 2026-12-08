@@ -429,6 +429,45 @@ def reload_jobs():
             os.remove(flag)
 
 
+_upd = {"at": 0.0, "behind": 0, "busy": False}
+VERSION = subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def update_check():
+    """How many steps The Crate is behind GitHub's main, looked up at most once an hour while the page is open (in
+    the background: the page never waits on it). 0 when this copy isn't on main or can't step forward cleanly."""
+    if _upd["busy"] or time.time() - _upd["at"] < 3600:
+        return
+    _upd.update(busy=True, at=time.time())
+
+    def look():
+        g = lambda *a: subprocess.run(["git", "-C", DIR, *a], capture_output=True, text=True, timeout=60)
+        try:
+            if g("symbolic-ref", "-q", "--short", "HEAD").stdout.strip() == "main" and \
+                    g("fetch", "-q", "origin", "main").returncode == 0 and \
+                    g("merge-base", "--is-ancestor", "HEAD", "origin/main").returncode == 0:
+                _upd["behind"] = int(g("rev-list", "--count", "HEAD..origin/main").stdout.strip() or 0)
+            else:
+                _upd["behind"] = 0
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            _upd["at"] -= 3000  # no internet: tried again in 10 minutes
+        finally:
+            _upd["busy"] = False
+    threading.Thread(target=look, daemon=True).start()
+
+
+def updating():
+    """True while update.sh runs (Update on the page). A good update restarts the page, so this ends with it."""
+    p = _upd.get("proc")
+    return bool(p) and p.poll() is None
+
+
+def update_said():
+    """Why the update asked for on this page didn't happen (update.log's last line), else ""."""
+    last = (read("update.log").splitlines() or [""])[-1]
+    return last.split("  ", 1)[-1] if _upd.get("proc") and not updating() and "Couldn't update" in last else ""
+
+
 def usb_copy():
     """The copy to the USB running now (usb.sh writes .usb-copy): its stage ("checking" the files first, then
     "copying"), the tracks copied so far and how many it's copying. None when no copy runs."""
@@ -838,6 +877,7 @@ def song_of():
 
 
 def state():
+    update_check()
     apply_sync_time()  # a time picked while a sync ran goes in once it's done
     acct = account()
     have = []
@@ -926,6 +966,8 @@ def state():
         # new tracks passed the safety check since the last copy: they go on the next time it's plugged in
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
+        "version": VERSION, "update": _upd["behind"], "updating": updating(),
+        "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
@@ -2031,6 +2073,13 @@ class Handler(BaseHTTPRequestHandler):
             subprocess.Popen([os.path.join(DIR, "sync.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
             time.sleep(0.4)
+        elif self.path == "/api/update":  # Update: the newest version (update.sh), on its own as it restarts the page
+            if sync_running() or usb_copy() or dj.busy(DIR):
+                return self.send(409, {"error": "Busy right now. Update again once it's done."})
+            if not updating():
+                _upd["proc"] = subprocess.Popen(["/bin/zsh", os.path.join(DIR, "update.sh")], start_new_session=True,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _upd["at"] = 0.0  # looked up again once it's done
         elif self.path == "/api/open":
             if open_for_setup(str(body.get("what", ""))):
                 return self.send(404, {"error": "not found"})
