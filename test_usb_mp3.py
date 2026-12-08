@@ -44,6 +44,11 @@ class UsbMp3(unittest.TestCase):
         self.assertEqual(um.waiting(self.dir, self.usb),
                          ["/Contents/A/one.flac", "/Contents/B/three.flac", "/Contents/B/two.wav"])
 
+    def test_off_leaves_the_usb(self):
+        with mock.patch.object(backup, "cloud", return_value=CLOUD):
+            self.assertEqual(um.run(self.dir, self.usb), 0)
+        self.assertFalse(os.path.exists(self.usb + "/Contents/A/one.mp3"))
+
     def test_names(self):
         self.assertEqual(um.target("/Contents/A/one.flac"), "/Contents/A/one.mp3")
         self.assertEqual(um.hidden("/Contents/A/one.flac"), "/Contents/A/.one.crate-usbmp3.mp3")

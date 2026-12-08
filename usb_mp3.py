@@ -467,6 +467,8 @@ def go(dir, usb):
         for f in files:
             if f.endswith(HIDDEN + ".mp3") and f.startswith("."):
                 os.remove(os.path.join(root, f))
+    if not mp3.load(dir)["on"]:  # only while "Keep MP3 copies" is on (what's already made still gets its room back)
+        return 0
     todo = waiting(dir, usb, rec)
     room_up = backup.quota()
     if todo and room_up is not None and room_up < sum(os.path.getsize(usb + r) for r in todo) + (5 << 30):
