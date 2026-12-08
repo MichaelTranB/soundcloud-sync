@@ -104,18 +104,26 @@ pass() {
 }
 : >"$DIR/soulseek-run.log"
 prep
+# Downloads (Options on the Library Manager page, dj-settings.json "fast"): Best, the start, looks for lossless
+# first (made into a true 320 here when 320 MP3s are on); Fast takes 320 MP3s only, with the whole time for them.
+FAST=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("fast") is True)' "$DIR/dj-settings.json" 2>/dev/null)
+[ "$SLSK_FAST" ] && FAST=$SLSK_FAST  # (tests)
 if [ "$(rows)" -gt 0 ]; then
-  UNTIL=$(( START + HOURS * 2400 ))
-  RESULT="lossless pass: $(pass --format flac,wav,aiff,aif,alac --pref-format flac,wav,aiff,aif)"
-  cp "$DIR/soulseek-run.log" "$DIR/soulseek-lossless.log"
-  prep
+  LOGS=(); RESULT=""
+  if [ "$FAST" != True ]; then
+    UNTIL=$(( START + HOURS * 2400 ))
+    RESULT="lossless pass: $(pass --format flac,wav,aiff,aif,alac --pref-format flac,wav,aiff,aif)"
+    cp "$DIR/soulseek-run.log" "$DIR/soulseek-lossless.log"
+    LOGS=(soulseek-lossless.log)
+    prep
+  fi
   if [ "$(rows)" -gt 0 ]; then
     UNTIL=$END
-    RESULT="$RESULT; 320 MP3 pass: $(pass --format mp3 --min-bitrate 320 --strict-conditions)"
+    RESULT="${RESULT:+$RESULT; }320 MP3 pass: $(pass --format mp3 --min-bitrate 320 --strict-conditions)"
   fi
   # Tracks no pass found at all are searched again after a wait (soulseek.py: 1, 2, 4, then 7 days). Only tracks
-  # both passes searched count (a pass stopped by the time limit didn't reach them all), and none after a crash.
-  case "$RESULT" in *FAILED*) ;; *) python3 "$DIR/soulseek.py" missed "$DIR" "$SLSK" "soulseek-lossless.log" "soulseek-pass.log" >>"$LOG" 2>&1 ;; esac
+  # every pass searched count (a pass stopped by the time limit didn't reach them all), and none after a crash.
+  case "$RESULT" in *FAILED*) ;; *) python3 "$DIR/soulseek.py" missed "$DIR" "$SLSK" "${LOGS[@]}" "soulseek-pass.log" >>"$LOG" 2>&1 ;; esac
   say "Soulseek: ${RESULT}"
   # Only a sign-in or a crash that the second try didn't get past is a problem; a peer that doesn't answer is
   # normal (the next one is tried).
