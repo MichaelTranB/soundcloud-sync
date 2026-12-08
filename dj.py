@@ -27,7 +27,8 @@ EDM_ALL, REST_ALL = "EDM (all)", "Other (all)"  # every EDM song in one, and eve
 WRITTEN = "dj-written.json"  # the genre each deck library showed for each track after The Crate last wrote it
 OPTS = "dj-settings.json"  # the page's Options: what runs by itself here, each one yours to switch
 DEFAULTS = {"cues": True,        # cue points kept in step between the decks' libraries (cues.py)
-            "likedApart": True}  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
+            "likedApart": True,  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
+            "fast": False}       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
 
 
 def options(dir):

@@ -120,7 +120,9 @@ const FAQ = [
 
   // ---- Soulseek and quality
   { t: 'soulseek', id: 'quality', q: 'What quality do I get?', k: '320 kbps lossless flac wav aiff mp3 bitrate',
-    a: '<p><b>Lossless</b> (WAV, FLAC, AIFF) or <b>320 kbps</b> MP3, never a recorded stream. The page flags any file under 320 kbps. The artist\'s own upload replaces a Soulseek file when it arrives.</p>' },
+    a: '<p><b>Lossless</b> (WAV, FLAC, AIFF) or <b>320 kbps</b> MP3, never a recorded stream. A fake 320 (made from a lower-quality file) is sent back and looked for again. The page flags any file under 320 kbps. The artist\'s own upload replaces a Soulseek file when it arrives.</p>' },
+  { t: 'soulseek', id: 'best-or-fast', q: 'Soulseek: Best or Fast?', k: 'fast best mp3 lossless flac 320 speed download option',
+    a: '<p><b>Best</b> (the start) looks for lossless first, then a real 320 MP3. <b>Fast</b> takes 320 MP3s only. Both are gig quality. Switch it in <b>Options</b> on the Library Manager page.</p>' },
   { t: 'soulseek', id: 'what-is-soulseek', q: 'What is Soulseek, and do I need an account?', k: 'slsk login sign in password keychain sockseek',
     a: '<p>A free network where people share music. It\'s the last fallback, for what SoundCloud, Spotify and Apple Music won\'t give you.</p><p>Make up a name and a new password you use nowhere else; the account is created the first time. It\'s kept in your Mac\'s Keychain. It only downloads: your files are never shared.</p>' },
   { t: 'soulseek', id: 'right-song', q: 'How does it know it\'s the right song?', k: 'wrong version remix length check judge',

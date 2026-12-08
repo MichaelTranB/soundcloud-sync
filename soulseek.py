@@ -36,7 +36,7 @@ MOVED = "soulseek-moved.tsv"  # each file flatten() moved: where it was, where i
 BETTER = "better.tsv"  # songs you asked a better copy of (friend.py): looked for like the to-get list
 USB_THROWN = "usb-thrown.tsv"  # each file you threw back on the page: where it was, its bytes (usb_tidy.py)
 CHECKED = "soulseek-checked.json"  # each kept file, looked at once: file -> [bytes, time, why it looks wrong or "",
-#   1 once a FLAC was also played through to its end (damaged)]
+#   1 once a FLAC was also played through to its end (damaged), 1 once its sound was looked at for a fake (audio.fake)]
 DAMAGED = "the file is damaged: parts of it don't play"  # thrown back by itself, never only marked
 STRIKES, STRIKE_DAYS = 3, 30  # 3 wrong files in a row for one track: Soulseek has only other songs by that name
 # Words that don't say which song it is.
@@ -442,7 +442,8 @@ def judge(path, name, secs, remote="", thrown=(), damage=None):
       - 5 to 15 s off: only kept when the song named inside the file is this one;
       - a different song named inside: wrong, whatever the length;
       - "(A Remix)" asked for, "(B Remix)" in the file's name: another version;
-      - a FLAC that doesn't play through as its own checksum says: damaged (DAMAGED)."""
+      - a FLAC that doesn't play through as its own checksum says: damaged (DAMAGED);
+      - a "320" or lossless file made from a lower-quality one (its sound stops at 16-18.5 kHz: audio.fake)."""
     try:
         if os.path.getsize(path) in thrown:
             return "the same file that was thrown back before"
@@ -473,7 +474,8 @@ def judge(path, name, secs, remote="", thrown=(), damage=None):
         theirs = version_words(other)
         if mine and theirs and not mine & theirs:
             return f"another version: {other}"[:160]
-    return ""
+    import audio
+    return audio.fake(path)
 
 
 def lengths(d):
@@ -637,14 +639,17 @@ def check_all(d, slsk):
         flac = path.lower().endswith(".flac")
         old = seen.get(path)
         if isinstance(old, list) and old[:2] == [st.st_size, int(st.st_mtime)] and \
-                (len(old) > 3 or not flac or not ff):  # (a FLAC looked at before damage was: looked at once more)
+                (len(old) > 3 and old[3] or not flac or not ff):  # (a FLAC looked at before damage was: once more)
             out[path] = old
+            if len(old) < 5:  # kept before the fake check was: its sound looked at once
+                import audio
+                out[path] = old[:3] + [old[3] if len(old) > 3 else 0, 1]
+                out[path][2] = old[2] or audio.fake(path)
         else:
             hurt = damaged(path) if flac and ff else None
             out[path] = [st.st_size, int(st.st_mtime),
                          judge(path, name, length_of(secs, link, name), came.get(path, ("", ""))[1], damage=bool(hurt))]
-            if hurt is not None:  # (looked at to its end: not again while the file stays the same)
-                out[path].append(1)
+            out[path] += [int(hurt is not None), 1]  # (played to its end: not again while the file stays the same)
     if out != seen:
         dump(d, CHECKED, out)
     return out
