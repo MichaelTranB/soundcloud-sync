@@ -171,6 +171,11 @@ straight into your decks' libraries, with no dragging and no clicks:
   same sound (compared sample for sample), with its details and cover. Only once the AIFF is checked does the
   FLAC go to the Trash, so no song is ever there twice, and its playlists and cues follow the new file. FLACs you
   already had, and WAVs, are your pick in the song list. **Undo** brings the original back.
+- **Lossless songs already on the USB:** with **Keep MP3 copies** on, FLACs and WAVs on the USB outside The Crate's
+  folder (a rekordbox export's `Contents`, say) become 320 MP3s too, in the background after a copy. Their
+  playlists, cues and analysis follow them in rekordbox and Engine DJ. Each original goes to iCloud Drive
+  (Lossless originals, USB *name*) and leaves the USB only once iCloud has it. A song Engine DJ holds cues for stays
+  lossless.
 - **32-bit songs:** no club deck plays a 32-bit file, so a new one becomes a 24-bit AIFF by itself: no difference
   you can hear, the original in the Trash, **Undo** to bring it back. One you already had says so on its row and
   offers **Make a 24-bit copy**. A 32-bit FLAC needs `ffmpeg` on the Mac to be read (The Crate doesn't install
