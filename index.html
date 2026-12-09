@@ -160,6 +160,9 @@
   .find { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
   .find input { flex: 1; max-width: 420px; }
   .find small { color: var(--dim); font-size: 14px; }
+  li .wave { flex-basis: 100%; display: flex; align-items: center; gap: 10px; }
+  li .wave canvas { flex: 1; min-width: 0; height: 44px; cursor: pointer; touch-action: none; display: block; }
+  li .wave small { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   li .why { flex-basis: 100%; color: var(--dim); font-size: 14.5px; margin-top: -2px; }
   li .why.act { color: var(--ok); }
   /* Not found, by how hopeful it is: shared on Soulseek but the sharers were away (calm blue, it'll come), or not
@@ -802,6 +805,7 @@ function haveRow(t) {
     el('span', { className: 'n', title: facts.join('\n') },
       t.link ? el('a', { className: 'song', href: t.link, target: '_blank', rel: 'noopener' }, t.song || t.name) : t.song || t.name),
     el('span', { className: 'tag ' + chip[0], title: chip[2] || facts.join('\n'), textContent: chip[1] }),
+    ...(playing === t.file ? [waveBox] : []),
     el('button', { className: 'ghost', title: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
       textContent: last && last.rekordboxSoon === t.file ? 'Opens when your decks are updated…' : 'Open in rekordbox',
       onclick: ev => { const b = ev.currentTarget;
@@ -1012,6 +1016,7 @@ $('djOpen').onclick = () => { location.href = '/dj'; };  // genres, tempo and ke
 const player = new Audio(); let playing = '';
 function marks() {
   for (const b of document.querySelectorAll('#have button.play')) { b.classList.remove('on'); b.textContent = '▶'; }
+  waveBox.remove();
 }
 function listen(file) {
   const same = playing === file;
@@ -1019,9 +1024,46 @@ function listen(file) {
   if (same) return;
   playing = file; player.src = '/play?f=' + encodeURIComponent(file);
   player.play().catch(() => { /* the error handler says why */ });
+  wave = null;
+  fetch('/wave?f=' + encodeURIComponent(file)).then(r => r.ok ? r.json() : null)
+    .then(w => { if (w && playing === file) { wave = w; drawWave(); } }).catch(() => { /* the plain bar stays */ });
   if (last) render(last);
+  drawWave();
 }
 player.onended = () => { playing = ''; marks(); };
+// Under the song that is playing: its waveform (app.py's /wave), the part already heard in red. Tap or drag
+// anywhere on it to jump there. Without a waveform it is a plain bar that works the same way.
+let wave = null;
+const waveCv = el('canvas', { ariaLabel: 'Waveform: tap or drag to jump' }), waveAt = el('small');
+const waveBox = el('div', { className: 'wave' }, waveCv, waveAt);
+function drawWave() {
+  const c = waveCv, d = player.duration || (wave && wave.secs) || 0, t = player.currentTime || 0;
+  const clock = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
+  waveAt.textContent = d ? clock(t) + ' / ' + clock(d) : '';
+  if (!c.isConnected || !c.clientWidth) return;
+  const k = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
+  const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h);
+  const at = d ? t / d : 0;
+  if (!wave) {
+    x.fillStyle = '#3a3a48'; x.fillRect(0, h / 2 - 2, w, 4);
+    x.fillStyle = '#c8102e'; x.fillRect(0, h / 2 - 2, w * at, 4); return;
+  }
+  const n = wave.top.length, bar = w / n;
+  for (let i = 0; i < n; i++) {
+    const done = i / n < at, top = Math.max(1, wave.top[i] / 255 * h), avg = Math.min(top, Math.max(1, wave.avg[i] / 255 * h * 1.4));
+    x.fillStyle = done ? '#6b1c2a' : '#3a3a48'; x.fillRect(i * bar, (h - top) / 2, Math.max(.5, bar - .3), top);
+    x.fillStyle = done ? '#c8102e' : '#c3c1d0'; x.fillRect(i * bar, (h - avg) / 2, Math.max(.5, bar - .3), avg);
+  }
+}
+function jump(e) {
+  const d = player.duration || (wave && wave.secs), r = waveCv.getBoundingClientRect();
+  if (d && r.width) { player.currentTime = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * d; drawWave(); }
+}
+waveCv.onpointerdown = e => { waveCv.setPointerCapture(e.pointerId); jump(e); };
+waveCv.onpointermove = e => { if (e.buttons) jump(e); };
+player.ontimeupdate = drawWave; player.onloadedmetadata = drawWave;
+window.addEventListener('resize', drawWave);
 player.onerror = () => {
   if (!playing) return;
   const file = playing; playing = ''; marks();
