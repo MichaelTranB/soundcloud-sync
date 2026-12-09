@@ -739,7 +739,9 @@ def smart_serato(dir, src, usb, rels, data, marks, problems):
     next run (details.py notes it), as for any tag change."""
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
-    import details, serato
+    import details, layout, place, serato
+    folder = place.folder(usb, dir)
+    there = layout.places(folder, rels)
     changed = []
     for rel in rels:
         song = data["songs"].get(rel) or {}
@@ -750,6 +752,9 @@ def smart_serato(dir, src, usb, rels, data, marks, problems):
             have = serato.cues(path)
             if have is None:  # a kind of file Serato's cues can't be put in
                 continue
+            copy = os.path.join(folder, there.get(rel, rel))
+            if os.path.isfile(copy) and (serato.cues(copy) or {}) != have:  # cues set on the USB's copy: the Mac's
+                continue  # would replace it on the next run, so this song is left as it is
             add, left = smart_fill(song["points"], [(f"hot:{LETTERS[i]}", v) for i, v in have.items() if i < 8],
                                    smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False)
             if add:
@@ -778,12 +783,15 @@ def smart_mark(data, marks, done_places):
             song["noroom"] = True
 
 
-def smart_held(data, places, writes, done, marks):
+def smart_held(data, places, writes, done, marks, rels):
     """The songs whose smart cues wait for rekordbox on this Mac (it was open): dj.py runs again without the USB for
     them, until a run gets them in."""
     mac = [p for p in places if p.kind == "mac"]
     if mac and (not mac[0].writable or (writes.get(mac[0].name) and mac[0].name not in done)):
-        data["held"] = sorted(set(data.get("held") or []) | {m[0] for m in marks if m[2]})
+        songs = data["songs"]
+        data["held"] = sorted(set(data.get("held") or []) | {m[0] for m in marks if m[2]} | {
+            r for r in rels if mac[0].cues(r) is not None and (songs.get(r) or {}).get("points")
+            and not {"mac", "truth"} & set((songs.get(r) or {}).get("done") or [])})
     else:
         data["held"] = []
 
@@ -983,7 +991,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             done = apply(places, usb, writes, backups, problems, is_open)
             smart_serato(dir, src, usb, rels, data, marks, problems)
             smart_mark(data, marks, done | {"serato"})
-            smart_held(data, places, writes, done, marks)
+            smart_held(data, places, writes, done, marks, rels)
             smartcues.save(dir, data)
             n = len({m[0] for m in marks if m[2] and m[1] in done | {"serato"}})
             return {"line": ", ".join(([f"smart cues on {n} song{'s' * (n != 1)}"] if n else []) + problems[:1]),
@@ -1023,7 +1031,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         if smart:
             smart_serato(dir, src, usb, rels, data, marks, problems)
             smart_mark(data, marks, done | {"truth", "serato"})
-            smart_held(data, places, writes, done, marks)
+            smart_held(data, places, writes, done, marks, rels)
             smartcues.save(dir, data)
         # what each place holds now becomes its starting point for next time
         for rel in rels:
