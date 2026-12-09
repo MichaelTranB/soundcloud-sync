@@ -196,19 +196,21 @@ class NoRoom(Exception):
     """The tag has no spare room for the cues: the file would grow."""
 
 
-def add_cues(path, new, same_size=False):
+def add_cues(path, new, same_size=False, replace=False):
     """Puts the hot cues in ({pad: {"ms", "name", "color"}}) on pads that are empty; everything else in the tag,
     and the rest of the file's tags, stay as they are. same_size: only in the tag's spare room, the file's size kept
-    (else NoRoom, nothing written)."""
+    (else NoRoom, nothing written). replace: the given pads are set as given instead (None: the pad emptied)."""
     from mutagen.id3 import GEOB
     tags = _id3(path)
     frames = [f for f in tags.getall("GEOB") if f.desc == MARKERS]
     entries = _entries(frames[0].data if frames else b"")
     if not entries:
         entries = [("COLOR", b"\x00\xff\xff\xff"), ("BPMLOCK", b"\x00")]
+    if replace:
+        entries = [(n, d) for n, d in entries if not (n == "CUE" and len(d) >= 2 and d[1] in new)]
     used = {d[1] for n, d in entries if n == "CUE" and len(d) >= 2}
     for pad, v in sorted(new.items()):
-        if pad in used or not 0 <= pad < 8:
+        if v is None or pad in used or not 0 <= pad < 8:
             continue
         rgb = bytes.fromhex(v.get("color", "#cc0000")[1:7])
         entries.append(("CUE", b"\x00" + bytes([pad]) + struct.pack(">I", int(v["ms"])) + b"\x00" + rgb +

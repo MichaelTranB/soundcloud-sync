@@ -231,6 +231,9 @@ def save(dir, data):
     os.replace(tmp, os.path.join(dir, FILE))
 
 
+KEEP = ("placed", "noroom", "asked", "kept", "gone", "off", "rev", "srev")  # what stays when a song is worked out again
+
+
 def find(dir, src, rels, pssi, budget=240.0, data=None):
     """Works out the parts of the songs not done yet (or changed since), for up to budget seconds; the rest next
     run. pssi: {rel: (ext, dat)} where rekordbox has analysed the song. Returns the data (saved)."""
@@ -257,7 +260,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None):
             got = points(path, pssi.get(rel))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
-        songs[rel] = {**{k: v for k, v in have.items() if k in ("placed", "noroom")}, **got,
+        songs[rel] = {**{k: v for k, v in have.items() if k in KEEP}, **got,
                       "v": VERSION, "size": st.st_size, "rb": rb}
         changed = True
     if changed:
