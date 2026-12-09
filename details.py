@@ -755,7 +755,7 @@ def fill(d, src, rels, say=None, show=False, again=False):
             pass
     pairs = dj.pair(d, src, rels, dj.listing(d))
     import genres
-    table = genres.lookup(genres.load(d)["list"])
+    table = genres.table_of(genres.load(d))
     asks, now, n = _load(d, ASK, {}), int(time.time()), {"filled": 0, "fields": 0, "ask": 0, "none": 0}
     for i, rel in enumerate(rels):
         if show:

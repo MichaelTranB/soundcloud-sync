@@ -9,7 +9,9 @@ playlist of every genre it has. Where a genre comes from, best first:
   5. a genre word in the title ("... (DnB Flip)")
 Anything none of these settle goes to "No genre yet" on the page, one click to fix.
 
-genres.json (yours, git-ignored): {"list": [the genres you use], "songs": {song: [genres you picked]}}.
+genres.json (yours, git-ignored): {"list": [the genres you use], "songs": {song: [genres you picked]},
+"also": {genre: [the names it had before you renamed it, or the genres you deleted into it]}}. A renamed genre
+keeps catching what its old name caught ("Drum & Bass" renamed "DnB" still takes a song tagged "jungle").
 A song is known by its SoundCloud link when it has one (so your pick survives the Soulseek copy being replaced by
 the artist's own file), else by its file name."""
 import json, os, re, unicodedata
@@ -52,14 +54,21 @@ def norm(s):
     return re.sub(r"[\s_]+", "-", s)
 
 
+ALSO_N = {norm(k): v for k, v in ALSO.items()}  # "ROCK" (a renamed Rock) keeps Rock's other names
+
+
 def load(dir):
     try:
-        g = json.load(open(os.path.join(dir, FILE)))
+        with open(os.path.join(dir, FILE)) as f:
+            g = json.load(f)
     except (OSError, ValueError):
         g = {}
     names = [str(x).strip() for x in g.get("list") or DEFAULT if str(x).strip()]
     songs = {k: [str(x) for x in v] for k, v in (g.get("songs") or {}).items() if isinstance(v, list)}
-    return {"list": list(dict.fromkeys(names)), "songs": songs}
+    also = {str(k): [str(x) for x in v] for k, v in (g.get("also") or {}).items() if isinstance(v, list)} \
+        if isinstance(g.get("also"), dict) else {}
+    was = {str(k): str(v) for k, v in g["was"].items()} if isinstance(g.get("was"), dict) else {}
+    return {"list": list(dict.fromkeys(names)), "songs": songs, "also": also, "was": was}
 
 
 def save(dir, g):
@@ -69,14 +78,96 @@ def save(dir, g):
     os.replace(p + ".tmp", p)
 
 
-def lookup(names):
-    """Every way of writing a genre -> the name on your list. Your own genres match by their own name."""
+def lookup(names, also=None):
+    """Every way of writing a genre -> the name on your list. Your own genres match by their own name, and a
+    renamed one by its old names too (also: {name: [old names]})."""
     table = {}
     for name in names:
         table[norm(name)] = name
-        for other in ALSO.get(name, "").split():
-            table.setdefault(other, name)
+    for name in names:
+        for old in [name, *(also or {}).get(name, [])]:
+            table.setdefault(norm(old), name)
+            for other in ALSO_N.get(norm(old), "").split():
+                table.setdefault(other, name)
     return table
+
+
+def table_of(g):
+    """lookup() for your list as saved (genres.json), renamed genres' old names included."""
+    return lookup(g["list"], g.get("also"))
+
+
+def find(g, name):
+    """The name on your list (or on a song) that this one means, however it is written; None if none."""
+    n = norm(name)
+    return next((x for x in [*g["list"], *(y for v in g["songs"].values() for y in v)] if norm(x) == n), None)
+
+
+def rename(g, old, new):
+    """Rename a genre on your list and on every song you gave it. A name already on your list merges the two:
+    every song of the old one is in the other one now. Songs keep their order of genres (the main one stays
+    first). Returns an error to show, or None."""
+    was, new = find(g, old), " ".join(str(new or "").split())[:40]
+    if not was:
+        return f"{old} isn't on your list."
+    if not new or not new.isprintable() or new == NONE:
+        return "Type a genre name."
+    into = next((x for x in g["list"] if norm(x) == norm(new) and x != was), None) or new
+    if into == was:
+        return None
+    merge = into in g["list"]
+    first = g.setdefault("was", {}).pop(was, was)  # the starting genre it was first (its tempo range: tempo.OCTAVE)
+    if not merge and first != into:
+        g["was"][into] = first
+    if was in g["list"]:
+        at = g["list"].index(was)
+        g["list"] = [x for x in g["list"] if x != was]
+        if into not in g["list"]:
+            g["list"].insert(at, into)
+    g["songs"] = {k: list(dict.fromkeys(into if x == was else x for x in v)) for k, v in g["songs"].items()}
+    old_names = [was, *g["also"].pop(was, [])]
+    g["also"][into] = [x for x in dict.fromkeys([*g["also"].get(into, []), *old_names]) if norm(x) != norm(into)]
+    if not g["also"][into]:
+        g["also"].pop(into)
+    return None
+
+
+def remove(g, name):
+    """Take a genre off your list and off every song you gave it. A song left with no genre of yours goes back to
+    automatic (its other labels, or "No genre yet"), so nothing is stuck empty by a delete."""
+    same = {x for x in [*g["list"], *(y for v in g["songs"].values() for y in v)] if norm(x) == norm(name)}
+    g["list"] = [x for x in g["list"] if x not in same]
+    for k, v in list(g["songs"].items()):
+        left = [x for x in v if x not in same]
+        if left:
+            g["songs"][k] = left
+        elif v:  # it had only this one: automatic again, rather than pinned to nothing
+            g["songs"].pop(k)
+    for x in same:
+        g["also"].pop(x, None)
+        g.get("was", {}).pop(x, None)
+
+
+def bulk(g, now, keys, name, how):
+    """Several songs at once. now: {key: the genres it has now}. how "add": the genre joins each song's genres (its
+    main one stays first; a song with none gets it as its main one). how "move": it becomes each song's only
+    genre. A new name joins your list. Each song becomes your pick. Returns an error to show (nothing changed),
+    or None."""
+    name = find(g, name) or name
+    full = [k for k in keys if how == "add" and len(now.get(k, [])) >= 8 and
+            not any(norm(x) == norm(name) for x in now[k])]
+    if full:
+        return f"{len(full)} of those songs already have 8 genres: take one off first."
+    if norm(name) not in {norm(x) for x in g["list"]}:
+        g["list"].append(name)
+    for k in keys:
+        have = list(now.get(k, []))
+        if how != "add":
+            g["songs"][k] = [name]
+        elif any(norm(x) == norm(name) for x in have):  # already has it: its order (main genre) stays
+            g["songs"][k] = list(dict.fromkeys(name if norm(x) == norm(name) else x for x in have))
+        else:
+            g["songs"][k] = [*have, name]
 
 
 def match(raw, table):
@@ -89,7 +180,7 @@ def match(raw, table):
 
 def decide(song, g, table=None):
     """(genres, where they came from). song: {key, tag_genre, sc_genre, mb_genres, sc_tags, title}."""
-    table = table or lookup(g["list"])
+    table = table or table_of(g)
     mine = g["songs"].get(song.get("key", ""))
     if mine is not None:
         return list(dict.fromkeys(mine)), "your pick"
