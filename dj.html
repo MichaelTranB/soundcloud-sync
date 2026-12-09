@@ -35,6 +35,12 @@
   input, select { background: #09090e; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font: 15px inherit; font-family: inherit; min-width: 0; }
   input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
   .spin { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: r 1s linear infinite; vertical-align: -1px; margin-right: 8px; }
+  .skel { display: block; height: 14px; border-radius: 6px; background: linear-gradient(90deg, #22222c 25%, #34343f 50%, #22222c 75%) 0 0 / 200% 100%; animation: shimmer 1.2s linear infinite; }
+  .stat b.skel { width: 3ch; height: 28px; }
+  .decks .skel, #songs .skel { height: 18px; margin: 15px 0; }
+  .pills .skel { width: 84px; height: 34px; border-radius: 999px; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
   @keyframes r { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 
@@ -368,9 +374,9 @@
 
   <div class="alert" id="alert" hidden></div>
   <div class="strip">
-    <div class="stat"><b id="sAll">&nbsp;</b><small>songs</small></div>
-    <div class="stat"><b id="sSorted">&nbsp;</b><small>sorted into genres</small></div>
-    <div class="stat"><b id="sNone">&nbsp;</b><small>with no genre yet</small></div>
+    <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
+    <div class="stat"><b class="skel" id="sSorted">&nbsp;</b><small>sorted into genres</small></div>
+    <div class="stat"><b class="skel" id="sNone">&nbsp;</b><small>with no genre yet</small></div>
     <div class="stat"><b class="word" id="sDecks">&nbsp;</b><small id="sDecksNote">&nbsp;</small></div>
   </div>
   <section class="setup" id="setup" hidden aria-labelledby="setupHead">
@@ -395,7 +401,7 @@
     <p id="cuesNote" hidden></p>
     <p id="usbOk" hidden></p>
   </div>
-  <div class="decks" id="decks"></div>
+  <div class="decks" id="decks" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
   <details class="fold" id="moreUsb">
   <summary><b>USB folders, checks &amp; backup</b></summary>
   <div class="hd"><b>USB folders</b>
@@ -424,7 +430,7 @@
     <p id="hLiked" hidden></p>
     <p>Removing a genre only takes it off the list. No song is deleted, and a change reaches your decks in a few seconds.</p>
   </div>
-  <div class="pills" id="pills"></div>
+  <div class="pills" id="pills" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
   <div class="addrow" id="addRow" hidden>
     <input id="addName" maxlength="40" placeholder="A new genre, like Melodic Bass" aria-label="New genre name">
     <button id="addGo">Add</button>
@@ -456,7 +462,7 @@
     <button class="ghost" id="doNames" hidden>Fix names</button>
     <div class="state" id="doing" role="status" hidden></div>
   </div>
-  <ul id="songs"></ul>
+  <ul id="songs" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i></ul>
   <button class="ghost" id="more" hidden></button>
   <div id="player" hidden>
     <b id="pName"></b>
@@ -525,6 +531,7 @@ async function load() {
     const r = await fetch('/api/dj'); const t = await r.text();
     if (r.ok && t !== raw && !saving) { raw = t; S = JSON.parse(t); draw(); }
   } catch (e) { /* the app is restarting: the next round gets it */ }
+  if (!S) unskel();
 }
 async function post(path, body) {
   saving++;
@@ -873,8 +880,14 @@ function pill(label, count, key, cls) {
   return b;
 }
 
+// the placeholders go the moment the first answer is drawn, or fails
+function unskel() {
+  document.querySelectorAll('.stat b.skel').forEach(b => b.classList.remove('skel'));
+  ['decks', 'pills', 'songs'].forEach(id => { const n = $(id); if (n.querySelector('.skel')) n.textContent = ''; n.removeAttribute('aria-hidden'); });
+}
 function draw() {
   if (!S) return;
+  unskel();
   const songs = S.songs, none = songs.filter(s => !s.genres.length && !s.apart).length, liked = songs.filter(s => s.liked).length;
   $('sAll').textContent = songs.length; $('sSorted').textContent = songs.filter(s => s.genres.length).length; $('sNone').textContent = none;
   // where the decks stand
