@@ -13,7 +13,7 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import dj_analyze, friend, genres, layout, liked, naming, recognise, tempo, usb_ask, usb_tidy
+import dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, tempo, usb_ask, usb_tidy
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -206,6 +206,8 @@ def follow(dir, src):
     rename(CACHE)
     rename(tempo.NOTE)
     rename(recognise.FILE)
+    with okmark.held(dir):
+        rename(okmark.FILE)  # a song you marked OK stays OK where it moved (its "path" follows too)
     rename(WRITTEN, inner=True)
     # a name that was fixed stays fixed, with its undo (naming.py)
     naming.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})

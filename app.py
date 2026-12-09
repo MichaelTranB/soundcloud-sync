@@ -6,7 +6,7 @@ in the browser cannot press the buttons.
 """
 import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, links, playlists, safety, soulseek, tour
-import aiff, club, details, dj, friend, genres, layout, liked, mp3, recognise, scplaylists, usb_ask, waveform
+import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import backup, mp3tools, naming, owncloud, place, tempo
 
@@ -1035,6 +1035,7 @@ def state():
     have = []
     free = {l.split("\t")[2] for l in read("free.tsv").splitlines() if l.count("\t") == 2}
     wrong = soulseek.suspects(DIR)  # Soulseek files that don't look like their playlist song, and why
+    oks = okmark.rels(DIR)  # songs you marked OK: no warning on them
     slsk = soulseek.ours(DIR, SLSK)
     by_name, by_link, by_path = song_of()
     came, spot = soulseek.load_from(DIR), {}
@@ -1064,7 +1065,7 @@ def state():
                     peer = (came.get(p) or ("", ""))[1]
                     have.append({"name": name, "kind": ext[1:].upper(), "mb": mb, "kbps": kbps,
                                  "src": "Soulseek" if old == soulseek.OLD or p in slsk else "Free download" if p in free else "",
-                                 "file": os.path.join(old, f), "wrong": wrong.get(p, ""),
+                                 "file": os.path.join(old, f), "wrong": wrong.get(p, ""), "ok": os.path.join(old, f) in oks,
                                  "song": title or by_link.get(link, (None,))[0] or "", "link": link or "",
                                  "secs": secs, "want": want, "came": re.split(r"[\\/]", peer)[-1] if peer else "",
                                  "liked": bool(old) and old != soulseek.OLD})
@@ -1385,11 +1386,12 @@ def dj_state():
     g = genres.load(DIR)
     lib = dj.library(DIR, OUT)
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
+    oks = okmark.rels(DIR)  # songs you marked OK: not called below gig quality
     songs = [{"key": s["key"], "title": s["title"], "artist": s["artist"], "bpm": s["bpm"], "tone": s["musical_key"],
               "bpmFrom": tempo.SOURCES.get(s["bpm_from"], ""),
               "check": round(float(s.get("bpm3") or s.get("own_bpm") or 0), 1) if s.get("check") else 0,
               "genres": s["genres"], "from": s["from"], "heard": s["heard"], "playlist": s["playlist"],
-              "sounds": s["sounds_like"], "file": s["rel"], "kbps": kbps_of(s), "low": low_song(s),
+              "sounds": s["sounds_like"], "file": s["rel"], "kbps": kbps_of(s), "low": low_song(s) and s["rel"] not in oks, "ok": s["rel"] in oks,
               "lists": s["lists"], "friend": s["friend"], "better": s["rel"] in looked,
               "kind": os.path.splitext(s["rel"])[1][1:].upper(),
               "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or []} for s in lib]
@@ -1596,6 +1598,35 @@ def better_back(file):
             rows = [r for r in rows if r[6] != file]
         if rows != was:
             friend.save_wanted(DIR, rows)
+
+
+def song_do(body):
+    """The ⋯ menu beside a song (both pages). "ok": the song is fine as it is, so no check doubts it again (okmark.py);
+    "unok" takes that back; "delete": to the Trash (never rm), and its USB copy goes too (usb-thrown.tsv), but unlike
+    "Wrong or bad file" it isn't looked for again and nobody is banned. Returns an error line, or None when done."""
+    do, file = str(body.get("do", "")), str(body.get("file", ""))
+    if do == "unok":
+        okmark.unmark(DIR, file)
+        return None
+    p = song_path(file)
+    if not p:
+        return "That file isn't on your Mac any more."
+    if do == "ok":
+        return None if okmark.mark(DIR, OUT, file) else "That file isn't on your Mac any more."
+    if do != "delete":
+        return "Which action?"
+    with soulseek.locked(DIR):
+        try:
+            size = os.path.getsize(p)
+        except OSError:
+            return "That file isn't on your Mac any more."
+        if not soulseek.trash(DIR, p, "deleted"):
+            return "That file couldn't be moved to the Trash."
+        with open(os.path.join(DIR, soulseek.USB_THROWN), "a") as f:
+            f.write(f"{p}\t{size}\n")
+    better_back(file)  # a better copy being looked for: looked for no more
+    dj_run(0)  # the decks' playlists follow, and its copy on the USB goes (now, or when the USB is next in)
+    return None
 
 
 def genre_name(raw):
@@ -1873,6 +1904,8 @@ def dj_post(path, body):
             return "rekordbox isn't on this Mac."
         rekordbox_open(rb, str(body.get("file", "")), p)  # (a run can take minutes: the song waits for it)
         return None
+    if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete
+        return song_do(body)
     if path == "/api/dj/show":  # a song's file in Finder (for a kind of file the browser can't play)
         p = song_path(body.get("file", ""))
         if not p:
@@ -1979,8 +2012,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state())
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path == "/review.js":  # Check new downloads, on the main page
-            with open(os.path.join(DIR, "review.js"), "rb") as fh:
+        if self.path in ("/review.js", "/songmenu.js"):  # Check new downloads; the ⋯ menu beside each song (both pages)
+            with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
         if self.path in ("/tour.js", "/faq") or self.path.startswith("/faq?"):  # the tour, and the searchable FAQ page
             f = "tour.js" if self.path == "/tour.js" else "faq.html"
@@ -2314,6 +2347,10 @@ class Handler(BaseHTTPRequestHandler):
             better_back(file)  # (a better copy asked for on the Library Manager page keeps its own list)
             dj_run(0)  # the decks' playlists follow, and its copy on the USB goes too (now, or when the USB is next in)
             search_again()  # and Soulseek is asked for another copy now, not at the next sync
+        elif self.path == "/api/song":  # the ⋯ menu on the main page: Mark OK, its Undo, Delete
+            err = song_do(body)
+            if err:
+                return self.send(400, {"error": err})
         elif self.path == "/api/watch":
             link = str(body.get("link", ""))
             if link:

@@ -761,39 +761,44 @@ def fill(d, src, rels, say=None, show=False, again=False):
         if show:
             note(d, i, len(rels))
         path = os.path.join(src, rel)
-        miss = missing(path)
-        if not miss:
-            continue
-        st = os.stat(path)
-        old = asks.get(rel)
-        if old and old.get("size") == st.st_size and old.get("mtime") == int(st.st_mtime) and \
-                (old.get("candidates") or (not again and now - old.get("at", 0) < AGAIN)):
-            continue
-        r = raw.get((pairs.get(rel) or {}).get("url", ""))
         try:
-            cands, wants, secs, reached = look(d, src, rel, soundcloud_row(r) if r else None)
-        except Exception as e:
-            say(f"details: {rel}: couldn't look it up ({str(e)[:120]})")
-            continue
-        write, covers, ask = decide(cands, wants, secs, table)
-        write = {k: v for k, v in write.items() if k in miss}
-        cover = _cover(covers) if "cover" in miss and covers else None
-        done = _apply(d, src, rel, write, cover) if write or cover else []
-        if done:
-            n["filled"] += 1
-            n["fields"] += len(done)
-        left = missing(path)
-        st = os.stat(path)
-        ask = [c for c in ask if any(c.get(f) for f in left)]  # only candidates that would fill something
-        if left and ask:
-            asks[rel] = {"missing": left, "candidates": ask, "at": now, "size": st.st_size, "mtime": int(st.st_mtime)}
-            n["ask"] += 1
-        elif left and reached and not done:
-            asks[rel] = {"missing": left, "candidates": [], "at": now, "size": st.st_size, "mtime": int(st.st_mtime)}
-            n["none"] += 1
-        else:
-            asks.pop(rel, None)
-        _save(d, ASK, asks)
+            miss = missing(path)
+            if not miss:
+                continue
+            st = os.stat(path)
+            old = asks.get(rel)
+            if old and old.get("size") == st.st_size and old.get("mtime") == int(st.st_mtime) and \
+                    (old.get("candidates") or (not again and now - old.get("at", 0) < AGAIN)):
+                continue
+            r = raw.get((pairs.get(rel) or {}).get("url", ""))
+            try:
+                cands, wants, secs, reached = look(d, src, rel, soundcloud_row(r) if r else None)
+            except Exception as e:
+                say(f"details: {rel}: couldn't look it up ({str(e)[:120]})")
+                continue
+            write, covers, ask = decide(cands, wants, secs, table)
+            write = {k: v for k, v in write.items() if k in miss}
+            cover = _cover(covers) if "cover" in miss and covers else None
+            done = _apply(d, src, rel, write, cover) if write or cover else []
+            if done:
+                n["filled"] += 1
+                n["fields"] += len(done)
+            left = missing(path)
+            st = os.stat(path)
+            ask = [c for c in ask if any(c.get(f) for f in left)]  # only candidates that would fill something
+            if left and ask:
+                asks[rel] = {"missing": left, "candidates": ask, "at": now, "size": st.st_size, "mtime": int(st.st_mtime)}
+                n["ask"] += 1
+            elif left and reached and not done:
+                asks[rel] = {"missing": left, "candidates": [], "at": now, "size": st.st_size, "mtime": int(st.st_mtime)}
+                n["none"] += 1
+            else:
+                asks.pop(rel, None)
+            _save(d, ASK, asks)
+        except Exception:
+            if os.path.exists(path):
+                raise
+            continue  # the file left while it was looked up (made into an AIFF or a 320 MP3): its new file is next
     if show:
         try:
             os.remove(os.path.join(d, PROGRESS))
