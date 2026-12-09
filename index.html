@@ -783,6 +783,8 @@ const waiting = t => !live(t) && (t.state === 'queued' || !searched(t));
 let last = null;
 // A song on the Mac, with what lets you be sure it's the right one: the playlist's name for it (a link to the song),
 // the file's own name and where it came from, both lengths, a quick listen, and rekordbox for the waveform.
+// How far a file's length is off the song's: "6 s longer", "1:12 shorter".
+const gap = t => { const d = Math.round(t.secs - t.want), a = Math.abs(d); return (a < 60 ? a + ' s' : mmss(a)) + (d > 0 ? ' longer' : ' shorter'); };
 const mmss = n => Math.floor(n / 60) + ':' + String(Math.round(n % 60)).padStart(2, '0');
 const lengthOff = t => t.want > 0 && t.secs > 0 && Math.abs(t.secs - t.want) > 5;
 let only = '';  // '' every song, 'wrong' the ones that may be the wrong song, 'off' the ones off by 5 s+
@@ -795,7 +797,7 @@ function haveRow(t) {
     t.kind + (t.kbps ? ' ' + t.kbps + ' kbps' : ''), t.mb + ' MB', t.src ? 'from ' + t.src : ''].filter(Boolean);
   // One chip: the most important thing about this file. The rest is on hover over the name.
   const chip = t.wrong ? ['low', 'Looks wrong', "Probably not the playlist's song: " + t.wrong]
-    : lengthOff(t) ? ['low', 'Length differs', "Over 5 seconds off the song's length: listen to check"]
+    : lengthOff(t) ? ['low', gap(t), 'This file ' + mmss(t.secs) + (where ? ' · ' + where + ' ' : ' · the song ') + mmss(t.want)]
     : t.kbps && t.kbps < 318 ? ['low', t.kbps + ' kbps', 'Below 320 kbps: buy the lossless one from a shop']
     : (s.justGot || []).includes(t.name) ? ['new', 'New', 'Just picked up from your Downloads folder']
     : [LOSSLESS.includes(t.kind) ? 'lossless' : '', t.kind, ''];
@@ -1041,7 +1043,9 @@ const waveBox = el('div', { className: 'wave' }, waveCv, waveAt);
 function drawWave() {
   const c = waveCv, d = player.duration || (wave && wave.secs) || 0, t = player.currentTime || 0;
   const clock = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
-  waveAt.textContent = d ? clock(t) + ' / ' + clock(d) : '';
+  const song = last && last.have.find(x => x.file === playing), src = song && song.link || '';
+  const orig = song && lengthOff(song) ? ' · ' + (src.includes('spotify.com') ? 'Spotify' : src.includes('soundcloud.com') ? 'SoundCloud' : 'song') + ' ' + clock(song.want) : '';
+  waveAt.textContent = d ? clock(t) + ' / ' + clock(d) + orig : '';
   if (!c.isConnected || !c.clientWidth) return;
   const k = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
   if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
