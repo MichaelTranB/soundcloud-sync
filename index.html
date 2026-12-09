@@ -565,10 +565,11 @@ function render(s) {
   if (document.activeElement !== $('loFolder')) $('loFolder').value = lo.folder || '';
   if (document.activeElement !== $('loFloor')) $('loFloor').value = lo.floorGb || 10;
   $('loOrder').value = lo.order || 'edm';
-  // A sign-in problem gets its fix right there: the SoundCloud sign-in link, or the Full Disk Access setting.
+  // A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a damaged USB's Repair.
   if ($('alert').dataset.p !== s.problem) $('alert').dataset.p = s.problem, $('alert').replaceChildren(el('span', { textContent: s.problem }),
     ...(/signed in to SoundCloud|sign-in (in \S+ has )?ran out|sign-in in \S+ has run out/.test(s.problem) ? [scLink('Sign in ↗', 'btn fix')]
-      : /Full Disk Access/.test(s.problem) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })] : []));
+      : /Full Disk Access/.test(s.problem) ? [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })]
+      : /BACKUP PROBLEM: .* looks damaged/.test(s.problem) ? [el('a', { className: 'btn fix', textContent: 'Repair', href: '/dj#repair' })] : []));
   $('nHave').textContent = s.have.length; $('cHave').textContent = s.have.length || '';
   const capNote = s.capped && s.service === 'apple' ? 'Apple Music shows only the first 300 songs. To get the rest, see Your playlists.'
     : s.capped && s.service === 'spotify' ? 'Spotify shows only the first 100 songs. To get the rest, see Your playlists.'

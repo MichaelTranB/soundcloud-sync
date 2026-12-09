@@ -511,7 +511,7 @@ const crateName = () => (S && S.place && S.place.name) || 'SoundCloud Sync';  //
 let picks = new Set();        // the songs ticked in the list (their files)
 let look = new Set();         // songs whose "which one is it?" candidates are open
 let inList = [];              // the songs in the list right now (what "Select all" ticks)
-let fixUsb = false, fixPick = '';  // "Repair this USB" is open, and the backup picked in it ("USB name\nbackup")
+let fixUsb = location.hash === '#repair', fixPick = '';  // "Repair this USB" is open, and the backup picked in it ("USB name\nbackup")
 let jobs = { aiff: false, details: false, naming: false };  // which of the list's jobs was running at the last look
 let checking = new Map();     // songs whose name is being checked or written right now: what the row says meanwhile
 // The to-do lists among the pills: each shows only while it has songs.
@@ -1301,7 +1301,7 @@ $('pRb').onclick = async () => {
 $('recKey').onkeydown = e => { if (e.key === 'Enter') saveKey(); };
 $('addName').onkeydown = e => { if (e.key === 'Enter') addGenre(); };
 document.addEventListener('visibilitychange', load);
-load(); setInterval(load, 4000);
+load().then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 </script>
 <script src="/tour.js" defer></script>
 </body>

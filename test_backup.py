@@ -117,5 +117,15 @@ class Restore(unittest.TestCase):
         self.assertNotIn("From a friend/only here.mp3", files)  # the songs wait for iCloud: this Mac keeps its room
 
 
+class Wrong(unittest.TestCase):
+    def test_sidecars_are_not_damage(self):
+        d = tempfile.mkdtemp()
+        for name, data, bad in [("ANLZ0000.DAT", b"PMAI", False), ("._ANLZ0000.DAT", b"\0\5\26\7", False),
+                                ("USBMNG.DAT", b"PMNG", False), ("ANLZ0000.EXT", b"junk", True)]:
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+            self.assertEqual(bool(backup.wrong(d, "PIONEER/USBANLZ/P01/0001/" + name, os.path.join(d, name))), bad, name)
+
+
 if __name__ == "__main__":
     unittest.main()
