@@ -9,7 +9,7 @@ import os, tempfile, unittest, wave
 
 import numpy as np
 
-import cues, serato, smartcues
+import cues, serato, smartcues, smartedit
 
 BPM, RATE = 128.0, 44100
 BAR = 4 * 60 / BPM
@@ -162,6 +162,266 @@ class Smart(unittest.TestCase):
         cues.smart_held(data, [], {}, set(), [], ["a.mp3", "b.mp3"])
         self.assertEqual(data["held"], ["a.mp3"])
 
+
+class Fake(cues.Place):
+    """A library in memory: {rel: {key: cue}}."""
+    def __init__(self, name, kind, have, writable=True):
+        super().__init__(name, kind, {r: {"cues": dict(c)} for r, c in have.items()}, writable)
+
+
+def fake_apply(places, usb, writes, backups, problems, is_open):
+    by = {p.name: p for p in places}
+    for name, w in writes.items():
+        if by[name].writable:
+            for rel, keys in w.items():
+                for k, v in keys.items():
+                    by[name].have[rel]["cues"].pop(k, None) if v is None else by[name].have[rel]["cues"].update({k: v})
+    return {n for n in writes if by[n].writable}
+
+
+PTS = [{"s": 0.0, "label": "Intro"}, {"s": 30.0, "label": "Build-up"}, {"s": 45.0, "label": "Drop"}]
+
+
+class Aim(unittest.TestCase):
+    """Smart cues only where you have none, by your choice, and your edits of them on the page (smartedit.py)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
+        os.makedirs(self.src)
+        for n in ("a.mp3", "b.mp3"):
+            open(os.path.join(self.src, n), "wb").close()
+        self.old = cues.gather, cues.apply, cues.smart_find
+        cues.apply = fake_apply
+        cues.smart_find = lambda dir, src, rels, places, budget, data=None: data
+
+    def tearDown(self):
+        cues.gather, cues.apply, cues.smart_find = self.old
+        self.tmp.cleanup()
+
+    def run_sync(self, places, smart="all", keep=False):
+        cues.gather = lambda src, usb, rels, mac_db, is_open, problems: (places, [], [])
+        return cues.sync(self.dir, self.src, "", rels=["a.mp3", "b.mp3"], smart=smart, keep=keep,
+                         is_open=lambda: False)
+
+    def seed(self, **extra):
+        data = {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, **extra}
+                          for r in ("a.mp3", "b.mp3")}, "since": 0}
+        smartcues.save(self.dir, data)
+
+    def test_none_own(self):
+        self.assertTrue(smartedit.none_own([], PTS))
+        self.assertTrue(smartedit.none_own([0.1], PTS))  # one at the very start counts as none
+        self.assertTrue(smartedit.none_own([0.1, 0.12], PTS))  # (the same spot in two libraries)
+        self.assertFalse(smartedit.none_own([0.1, 40.0], PTS))
+        self.assertFalse(smartedit.none_own([40.0], PTS))
+
+    def test_modes(self):
+        self.assertEqual([smartedit.mode(v) for v in (True, False, None, "all", "x")], ["new", "off", "new", "all", "new"])
+        data = {"songs": {"a.mp3": {"asked": True}, "b.mp3": {"off": True}}, "since": 2e9}
+        a, b = (os.path.join(self.src, n) for n in ("a.mp3", "b.mp3"))
+        self.assertTrue(smartedit.wanted(data, "a.mp3", "off", a))  # asked for: always
+        self.assertFalse(smartedit.wanted(data, "b.mp3", "all", b))  # taken off: not again
+        self.assertFalse(smartedit.wanted(data, "c.mp3", "new", a))  # older than the choice
+        self.assertTrue(smartedit.wanted(data, "c.mp3", "all", a))
+        data["since"] = 0
+        self.assertTrue(smartedit.wanted(data, "c.mp3", "new", a))
+        self.assertFalse(smartedit.wanted(data, "c.mp3", "off", a))
+
+    def test_song_cued_anywhere_is_skipped_everywhere(self):
+        """a.mp3 has one cue of yours on the USB only: no smart cues anywhere. b.mp3 has one at its start only."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {"hot:C": {"ms": 40000, "name": "mine"}},
+                                       "b.mp3": {"hot:A": {"ms": 0, "name": ""}}})
+        self.run_sync([mac, usb])
+        self.assertEqual(mac.cues("a.mp3"), {})
+        self.assertEqual(usb.cues("a.mp3"), {"hot:C": {"ms": 40000, "name": "mine"}})
+        self.assertEqual(sorted(v["name"] for v in mac.cues("b.mp3").values()), ["Build-up", "Drop", "Intro"])
+        self.assertEqual(usb.cues("b.mp3")["hot:A"], {"ms": 0, "name": ""})  # yours, never moved
+        data = smartcues.load(self.dir)
+        self.assertTrue(data["songs"]["a.mp3"].get("own"))
+
+    def test_off_and_asked(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {"hot:C": {"ms": 40000, "name": "mine"}}, "b.mp3": {}})
+        self.run_sync([mac], smart="off")
+        self.assertEqual(mac.cues("b.mp3"), {})
+        smartedit.queue(self.dir, {"op": "add", "files": ["a.mp3"]})  # "Add smart cues" on a song with yours
+        self.run_sync([mac], smart="off")
+        got = mac.cues("a.mp3")
+        self.assertEqual(got["hot:C"], {"ms": 40000, "name": "mine"})
+        self.assertEqual(sorted(v["name"] for v in got.values()), ["Build-up", "Drop", "Intro", "mine"])
+        self.assertEqual(mac.cues("b.mp3"), {})
+
+    def test_edits_reach_every_place_and_remove_only_ours(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb])
+        pts = {p["name"] if "name" in p else p["label"]: p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"])}
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pts["Drop"], "name": "Big drop"})
+        smartedit.queue(self.dir, {"op": "move", "f": "a.mp3", "id": pts["Build-up"], "s": 30.8})
+        smartedit.queue(self.dir, {"op": "delete", "f": "a.mp3", "id": pts["Intro"]})
+        self.run_sync([mac, usb])
+        for p in (mac, usb):
+            got = sorted((v["ms"], v["name"]) for v in p.cues("a.mp3").values())
+            self.assertEqual(got, [(30000, "Build-up"), (45000, "Big drop")], p.name)  # 31 s: the nearest bar
+        # on a deck you rename one: it's yours now, and "Remove smart cues" leaves it
+        k = next(k for k, v in usb.cues("b.mp3").items() if v["name"] == "Drop")
+        usb.have["b.mp3"]["cues"][k] = {**usb.cues("b.mp3")[k], "name": "My drop"}
+        smartedit.queue(self.dir, {"op": "remove", "files": ["b.mp3"]})
+        self.run_sync([mac, usb])
+        self.assertEqual(mac.cues("b.mp3"), {})
+        self.assertEqual([v["name"] for v in usb.cues("b.mp3").values()], ["My drop"])
+        self.assertTrue(smartedit.load(self.dir)["songs"]["b.mp3"].get("off"))
+        self.run_sync([mac, usb])  # taken off: not put back
+        self.assertEqual(mac.cues("b.mp3"), {})
+
+    def test_edits_wait_for_rekordbox(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        smartedit.queue(self.dir, {"op": "remove", "files": ["a.mp3"]})
+        mac.writable = False  # rekordbox open
+        self.run_sync([mac])
+        self.assertEqual(len(mac.cues("a.mp3")), 3)
+        self.assertIn("a.mp3", smartedit.load(self.dir)["held"])
+        mac.writable = True
+        self.run_sync([mac])
+        self.assertEqual(mac.cues("a.mp3"), {})
+
+    def test_both_asked_once(self):
+        """Songs that got smart cues before and have yours too: listed once, until Take them off or Keep."""
+        self.seed(done=["mac"], placed=3)
+        mine = {"hot:H": {"ms": 50000, "name": "mine"}}
+        mac = Fake("mac", "mac", {"a.mp3": {**mine, "hot:A": {"ms": 0, "name": "Intro", "color": "#00e0ff"}},
+                                 "b.mp3": {"hot:A": {"ms": 0, "name": "Intro"}}})
+        self.run_sync([mac])
+        self.assertEqual(smartcues.load(self.dir)["both"], ["a.mp3"])
+        smartedit.queue(self.dir, {"op": "takeoff", "files": ["a.mp3"]})
+        self.run_sync([mac])
+        self.assertEqual(mac.cues("a.mp3"), mine)
+        self.assertEqual(len(mac.cues("b.mp3")), 1)
+        data = smartcues.load(self.dir)
+        self.assertTrue(data["bothAsked"])
+        self.assertEqual(data["both"], [])
+
+    def test_kept_in_step(self):
+        """With cues kept in step, smart cues go through the shared cues; a delete still reaches every place."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb], keep=True)
+        self.assertEqual(len(usb.cues("a.mp3")), 3)
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "delete", "f": "a.mp3", "id": pid})
+        self.run_sync([mac, usb], keep=True)
+        for p in (mac, usb):
+            self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()), ["Build-up", "Intro"], p.name)
+
+
+    def test_only_cues_it_put_are_ours(self):
+        """A cue of yours with a smart cue's name and time is still yours when The Crate never put that point."""
+        self.seed(done=["mac"], put=[])
+        drop = {"hot:A": {"ms": 45000, "name": "Drop", "color": "#e62828"}}
+        mac = Fake("mac", "mac", {"a.mp3": dict(drop), "b.mp3": {}})
+        self.assertEqual(cues.smart_ours(smartedit.load(self.dir)["songs"]["a.mp3"], "mac", "a.mp3", drop), {})
+        smartedit.queue(self.dir, {"op": "remove", "files": ["a.mp3"]})
+        self.run_sync([mac])
+        self.assertEqual(mac.cues("a.mp3"), drop)
+
+    def test_placed_points_are_noted(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {"hot:A": {"ms": 0, "name": "x"}}})
+        self.run_sync([mac])
+        self.assertEqual(smartedit.load(self.dir)["songs"]["a.mp3"]["put"], ["0", "1", "2"])
+        self.assertEqual(smartedit.load(self.dir)["songs"]["b.mp3"]["put"], ["1", "2"])  # the start had a cue
+
+    def test_kept_in_step_edit_waits_for_rekordbox(self):
+        """A rename while rekordbox is open (cues kept in step) waits, and reaches it once it's closed."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], keep=True)
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        mac.writable = False
+        self.run_sync([mac], keep=True)
+        self.assertIn("a.mp3", smartedit.load(self.dir)["held"])
+        mac.writable = True
+        self.run_sync([mac], keep=True)
+        self.assertIn("Big drop", [v["name"] for v in mac.cues("a.mp3").values()])
+
+    def test_web_app_needs_no_numpy(self):
+        import subprocess, sys
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.modules['numpy'] = None; import app"],
+                           cwd=os.path.dirname(os.path.abspath(__file__)), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+
+    def test_move_keeps_your_memory_cue(self):
+        song = {"points": [{"s": 40.0, "label": "Drop", "id": "0"}], "put": ["0"], "done": ["mac"], "bar": 1.875}
+        have = {"mem:40000": {"ms": 40000, "name": "Drop"}, "mem:45000": {"ms": 45000, "name": "User memory"}}
+        song["points"][0]["was"], song["points"][0]["s"] = [[40.0, "Drop"]], 45.0
+        self.assertEqual(cues.smart_fix(song, "mac", "a.mp3", have), {"mem:40000": None})
+
+    def test_keep_switched_on_later(self):
+        """Smart cues put while cues weren't kept in step: an edit after switching it on still reaches them."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb], keep=True)
+        for p in (mac, usb):
+            self.assertIn("Big drop", [v["name"] for v in p.cues("a.mp3").values()], p.name)
+
+    def test_kept_in_step_new_cues_are_ours_at_once(self):
+        """Put in the shared cues this run: The Crate's straight away (Serato and the page don't take them for yours)."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        seen, old = [], cues.smart_serato
+        cues.smart_serato = lambda *a, **k: seen.append(a[7]("a.mp3", []))  # what Serato's check takes for yours
+        try:
+            self.run_sync([mac], keep=True)
+        finally:
+            cues.smart_serato = old
+        self.assertEqual(seen, [[]])
+        self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"]["put"], ["0", "1", "2"])
+
+    def test_failed_edit_write_waits(self):
+        """rekordbox opened between reading and writing: the rename is tried again."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        cues.apply = lambda *a: set()
+        self.run_sync([mac])
+        self.assertIn("a.mp3", smartedit.load(self.dir)["held"])
+        cues.apply = fake_apply
+        self.run_sync([mac])
+        self.assertIn("Big drop", [v["name"] for v in mac.cues("a.mp3").values()])
+
+    def test_new_place_gets_your_names(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        self.run_sync([mac])
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb])
+        self.assertIn("Big drop", [v["name"] for v in usb.cues("a.mp3").values()])
+        self.assertNotIn("Drop", [v["name"] for v in usb.cues("a.mp3").values()])
+
+    def test_asked_songs_not_worked_out_run_again(self):
+        """Add smart cues on more songs than one run works out: the rest run next time, even with the choice off."""
+        import dj
+        smartcues.save(self.dir, {"songs": {"a.mp3": {"asked": True, "done": []},
+                                            "b.mp3": {"points": [], "v": 1, "asked": True}}, "since": 0})
+        songs = [{"rel": "a.mp3"}, {"rel": "b.mp3"}]
+        self.assertTrue(dj.smart_due(self.dir, self.src, songs, "off"))
+        self.assertFalse(dj.smart_due(self.dir, self.src, songs[1:], "off"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ Standard library only. Tempo and key need the private Python dj-setup.sh sets up
 still reach the decks, which then analyse them on load."""
 import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
-import dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, tempo, usb_ask, usb_tidy
+import dj_analyze, friend, genres, layout, liked, naming, okmark, recognise, smartedit, tempo, usb_ask, usb_tidy
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -27,7 +27,7 @@ EDM_ALL, REST_ALL = "EDM (all)", "Other (all)"  # every EDM song in one, and eve
 WRITTEN = "dj-written.json"  # the genre each deck library showed for each track after The Crate last wrote it
 OPTS = "dj-settings.json"  # the page's Options: what runs by itself here, each one yours to switch
 DEFAULTS = {"cues": True,        # cue points kept in step between the decks' libraries (cues.py)
-            "smartCues": True,   # Intro, Build-up, Drop, Breakdown, Outro put in the empty hot cue pads (smartcues.py)
+            "smartCues": "new",  # Intro, Build-up, Drop... in the empty pads of: "off", "new" songs, "all" (smartedit.py)
             "likedApart": True,  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
             "fast": False,       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
             "gates": True,       # free downloads: Claude follows, likes and reposts by clicking, without asking (app.py)
@@ -43,6 +43,7 @@ def options(dir):
         got = {}
     got = got if isinstance(got, dict) else {}
     return {**{k: got[k] if isinstance(got.get(k), bool) else v for k, v in DEFAULTS.items()},
+            "smartCues": smartedit.mode(got.get("smartCues")),
             **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()}}
 
 
@@ -54,6 +55,11 @@ def set_options(dir, body):
             v = " ".join(v.split())
             if not v or len(v) > 140:
                 return "Write a short line (up to 140 characters)."
+        elif k == "smartCues":
+            if v not in smartedit.MODES:
+                return "That isn't one of the options."
+            if v == "new" and new[k] != "new":  # new songs: from now on
+                smartedit.queue(dir, {"op": "since"})
         elif k not in DEFAULTS or not isinstance(v, bool):
             return "That isn't one of the options."
         new[k] = v
@@ -596,9 +602,9 @@ def once(dir, src, volumes):
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
         rekordbox_usb(dir, src, songs, lists, stick, usb)
     o = options(dir)  # (each yours to switch off on the page)
-    if (stick and (o["cues"] or o["smartCues"])) or (o["smartCues"] and smart_due(dir, songs)):
+    if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"]):
         cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"])  # last: every
-        # library has its songs by now. Without the USB, only while smart cues have songs to do (rekordbox here)
+        # library has its songs by now. Without the USB, only while smart cues have songs or edits to do
     remember(dir, seen(dir, src, songs, stick) if wrote else there)
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
@@ -697,18 +703,25 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb):
             log(dir, said)
 
 
-def smart_due(dir, songs):
-    """Smart cues have songs to do without the USB: some not worked out yet, or waiting for rekordbox on this Mac
-    (it was open last time, couldn't be read, or wasn't installed yet: only once its library is there). smart-cues.json,
-    from cues.py."""
-    try:
-        with open(os.path.join(dir, "smart-cues.json")) as f:
-            data = json.load(f)
-        done = data["songs"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return bool(songs)
+def smart_due(dir, src, songs, how="all"):
+    """Smart cues have something to do without the USB: your edits on the page, songs your choice (how) names not
+    worked out yet, or ones waiting for rekordbox on this Mac (it was open last time, couldn't be read, or wasn't
+    installed yet: only once its library is there). smart-cues.json, from cues.py."""
+    if smartedit.pending(dir):
+        return True
+    data = smartedit.load(dir)
     lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
-    return (bool(data.get("held")) and os.path.isfile(lib)) or any(s["rel"] not in done for s in songs)
+    if data.get("held") and os.path.isfile(lib):
+        return True
+    todo = [s for s in songs if "v" not in (data["songs"].get(s["rel"]) or {})]  # not worked out yet
+    if any((data["songs"].get(s["rel"]) or {}).get("asked") for s in todo):  # asked for on the page, whatever the choice
+        return True
+    if how == "off":
+        return False
+    if "since" not in data:  # not run yet
+        return bool(songs)
+    return any(smartedit.wanted(data, s["rel"], how, os.path.join(src, s["rel"]))
+               for s in todo)
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True):

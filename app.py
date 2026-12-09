@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, mp3tools, naming, owncloud, place, tempo
+import backup, mp3tools, naming, owncloud, place, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1390,12 +1390,14 @@ def dj_state():
     lib = dj.library(DIR, OUT)
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
     oks = okmark.rels(DIR)  # songs you marked OK: not called below gig quality
+    sm = smartedit.view(DIR)  # smart cues, with your edits not yet run already in
+    smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     songs = [{"key": s["key"], "title": s["title"], "artist": s["artist"], "bpm": s["bpm"], "tone": s["musical_key"],
               "bpmFrom": tempo.SOURCES.get(s["bpm_from"], ""),
               "check": round(float(s.get("bpm3") or s.get("own_bpm") or 0), 1) if s.get("check") else 0,
               "genres": s["genres"], "from": s["from"], "heard": s["heard"], "playlist": s["playlist"],
               "sounds": s["sounds_like"], "file": s["rel"], "kbps": kbps_of(s), "low": low_song(s) and s["rel"] not in oks, "ok": s["rel"] in oks,
-              "lists": s["lists"], "friend": s["friend"], "better": s["rel"] in looked,
+              "smart": s["rel"] in smart, "lists": s["lists"], "friend": s["friend"], "better": s["rel"] in looked,
               "kind": os.path.splitext(s["rel"])[1][1:].upper(),
               "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or []} for s in lib]
     log = read("dj.log").splitlines()
@@ -1427,7 +1429,8 @@ def dj_state():
                     "naming": progress(".naming-progress"), "lastNames": last("names: ", "NAMES PROBLEM"),
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
-                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts()},
+                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm),
+                    "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()),
             "options": dj.options(DIR), "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -1445,14 +1448,65 @@ def dj_state():
             "problem": dj_problem(log[-6:])}
 
 
-def smart_counts():
+def smart_counts(data):
     """Smart cues (smart-cues.json, cues.py): [songs that got them, songs where some found no free pad]."""
+    songs = [s for s in data["songs"].values() if isinstance(s, dict)]
+    return [sum(1 for s in songs if s.get("placed") and s.get("points")), sum(1 for s in songs if s.get("noroom"))]
+
+
+def song_cues(rel):
+    """One song's cues for the player's waveform: yours (cues-seen.json, from cues.py) and The Crate's smart ones,
+    in seconds on the player's clock (an MP3 or M4A starts later in rekordbox, by its encoder's lead)."""
+    song = smartedit.view(DIR)["songs"].get(rel) or {}
     try:
-        with open(os.path.join(DIR, "smart-cues.json")) as f:
-            songs = json.load(f)["songs"].values()
-        return [sum(1 for s in songs if s.get("placed")), sum(1 for s in songs if s.get("noroom"))]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return [0, 0]
+        with open(os.path.join(DIR, "cues-seen.json")) as f:
+            own = json.load(f).get(rel) or []
+    except (OSError, ValueError, AttributeError):
+        own = []
+    shift = song.get("lead", 0) if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a") else 0
+    pts = [{"id": p["id"], "s": round(p["s"] - shift, 3), "label": p.get("label", ""), "name": smartedit.name(p),
+            "color": smartedit.COLORS.get(p.get("label", "").split(" ")[0], "#9aa0a6")}
+           for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
+    return {"own": [{"s": round(c[0] - shift, 3), "name": c[1], "color": c[2]} for c in own if isinstance(c, list)],
+            "smart": pts, "bar": song.get("bar") or 0, "shift": shift}
+
+
+def smart_do(body):
+    """The page's edits of smart cues (smartedit.py): kept until the next run takes them to every library."""
+    op = body.get("op")
+    if op not in ("rename", "move", "delete", "remove", "add", "removeall", "keep", "takeoff"):
+        return "That isn't something smart cues can do."
+    if op in ("keep", "takeoff"):  # the one-time question: songs with your cues that got smart cues too
+        sm = smartedit.view(DIR)
+        files = [r for r in sm.get("both") or [] if (sm["songs"].get(r) or {}).get("points")]
+        smartedit.queue(DIR, {"op": op, "files": files})
+    elif op == "removeall":
+        smartedit.queue(DIR, {"op": op})
+    elif op in ("remove", "add"):
+        files = [f for f in (body.get("files") if isinstance(body.get("files"), list) else [body.get("file")])
+                 if isinstance(f, str) and song_path(f)]
+        if not files:
+            return "That file isn't on your Mac any more."
+        smartedit.queue(DIR, {"op": op, "files": files})
+    else:
+        f, i = str(body.get("file") or ""), str(body.get("id") or "")
+        song = smartedit.view(DIR)["songs"].get(f) or {}
+        if not any(p["id"] == i for p in smartedit.ids(song)):
+            return "That smart cue isn't there any more."
+        o = {"op": op, "f": f, "id": i}
+        if op == "rename":
+            name = " ".join(str(body.get("name") or "").split())[:40]
+            if not name:
+                return "Type a name."
+            o["name"] = name
+        if op == "move":
+            try:
+                o["s"] = max(0.0, float(body.get("s")) + (song_cues(f)["shift"]))
+            except (TypeError, ValueError):
+                return "Drag it along the waveform."
+        smartedit.queue(DIR, o)
+    dj_run(3)
+    return None
 
 
 def one_copy(at, plugged):
@@ -1909,6 +1963,8 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete
         return song_do(body)
+    if path == "/api/dj/smart":  # smart cues: added to ticked songs, renamed, moved, taken off (smartedit.py)
+        return smart_do(body)
     if path == "/api/dj/show":  # a song's file in Finder (for a kind of file the browser can't play)
         p = song_path(body.get("file", ""))
         if not p:
@@ -2072,6 +2128,10 @@ class Handler(BaseHTTPRequestHandler):
             p = song_path((q.get("f") or [""])[0])
             got = p and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none") and waveform.get(DIR, p)
             return self.send(200, got) if got else self.send(404, {"error": "no waveform"})
+        if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            rel = (q.get("f") or [""])[0]
+            return self.send(200, song_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
         if self.path.split("?")[0] == "/to-soundcloud":  # the songs for SoundCloud playlists, for Claude, Codex or you
             return self.send(200, scplaylists.page(DIR).encode(), "text/html; charset=utf-8")
         if self.path == "/api/scpl":  # what each plugged-in USB offers for SoundCloud playlists, and the Options
