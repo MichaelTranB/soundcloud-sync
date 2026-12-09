@@ -77,6 +77,22 @@ class Mp3(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(kept, "House/a.flac")))
         self.assertEqual(mp3.waiting(self.dir, self.src), [])  # brought back by you: it stays lossless
 
+    def test_without_lame_ffmpeg_writes_the_320(self):
+        """An Intel Mac or an older macOS (no LAME of its own): the LAME inside ffmpeg, still 320 CBR, still checked."""
+        out = os.path.join(self.dir, "a.mp3")
+        with mock.patch.object(mp3, "tool", lambda n: "" if n == "lame" else FF.replace("ffmpeg", n)), \
+                mock.patch.object(mp3.mp3tools, "lame_here", lambda: False):
+            mp3.convert(os.path.join(self.src, "House/a.flac"), out)
+        from mutagen.mp3 import MP3, BitrateMode
+        m = MP3(out)
+        self.assertEqual((round(m.info.bitrate / 1000), m.info.bitrate_mode, str(m.tags["TIT2"])),
+                         (320, BitrateMode.CBR, "Swell"))
+        with mock.patch.object(mp3, "tool", lambda n: "" if n == "lame" else FF.replace("ffmpeg", n)), \
+                mock.patch.object(mp3.mp3tools, "lame_here", lambda: True):  # LAME due but not here yet: it waits
+            with self.assertRaises(aiff.Problem) as e:
+                mp3.convert(os.path.join(self.src, "House/a.flac"), os.path.join(self.dir, "b.mp3"))
+        self.assertFalse(e.exception.lasting)
+
     def test_wrong_mp3_never_passes(self):
         a, b = os.path.join(self.src, "House/a.flac"), os.path.join(self.dir, "other.mp3")
         song(b, codec="libmp3lame", secs=5)

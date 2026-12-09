@@ -125,6 +125,8 @@ python3 "$DIR/safety.py" check "$DIR" "$OUT" 2>>"$DIR/safety.log"
 # The DJ library (dj.py): tempo and key for the new tracks, then rekordbox on this Mac. The USB's Engine DJ library
 # follows in usb.sh, once the files are on it. dj-setup.sh brings the analyser if this Mac doesn't have it yet.
 zsh "$DIR/dj-setup.sh" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/dj.log"
+# The MP3 switch's tools (mp3tools.py), when it is on and they're missing: it writes its own lines in dj.log.
+grep -q '"on": true' "$DIR/mp3.json" 2>/dev/null && python3 "$DIR/mp3tools.py" setup "$DIR" >/dev/null 2>>"$DIR/dj.log"
 # Songs tidied on Check new downloads take their playlist's file name now, while nothing else is at work (review.py).
 PYD="$HOME/.local/share/crate-dj/python/bin/python3"
 [ -x "$PYD" ] && "$PYD" "$DIR/review.py" renames "$DIR" "$OUT" 2>&1 | sed "s/^/$(date '+%F %R')  /" >>"$DIR/dj.log"
