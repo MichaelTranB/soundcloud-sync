@@ -162,8 +162,12 @@
   .find { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
   .find input { flex: 1; max-width: 420px; }
   .find small { color: var(--dim); font-size: 14px; }
-  li .wave { flex-basis: 100%; display: flex; align-items: center; gap: 10px; }
-  li .wave canvas { flex: 1; min-width: 0; height: 44px; cursor: pointer; touch-action: none; display: block; }
+  li .wave { flex-basis: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; }
+  /* width 0: the drawing's own pixel size never widens the row (it would push the time off the list) */
+  li .wave canvas { flex: 1 1 0; width: 0; min-width: 0; height: 44px; cursor: pointer; touch-action: none; display: block; border-radius: 4px; }
+  li .wave canvas.loading { background: linear-gradient(90deg, #22222c 25%, #34343f 50%, #22222c 75%) 0 0 / 200% 100%; animation: shimmer 1.2s linear infinite; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { li .wave canvas.loading { animation: none; } }
   li .wave small { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   li .why { flex-basis: 100%; color: var(--dim); font-size: 14.5px; margin-top: -2px; }
   li .why.act { color: var(--ok); }
@@ -1030,9 +1034,9 @@ function listen(file) {
   if (same) return;
   playing = file; player.src = '/play?f=' + encodeURIComponent(file);
   player.play().catch(() => { /* the error handler says why */ });
-  wave = null;
-  fetch('/wave?f=' + encodeURIComponent(file)).then(r => r.ok ? r.json() : null)
-    .then(w => { if (w && playing === file) { wave = w; drawWave(); } }).catch(() => { /* the plain bar stays */ });
+  wave = null; waveCv.classList.add('loading');
+  const done = w => { if (playing !== file) return; wave = w || null; waveCv.classList.remove('loading'); drawWave(); };
+  fetch('/wave?f=' + encodeURIComponent(file)).then(r => r.ok ? r.json() : null).then(done, () => done(null));  // none: a plain bar
   if (last) render(last);
   drawWave();
 }
@@ -1046,13 +1050,14 @@ function drawWave() {
   const c = waveCv, d = player.duration || (wave && wave.secs) || 0, t = player.currentTime || 0;
   const clock = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
   const song = last && last.have.find(x => x.file === playing), src = song && song.link || '';
-  const orig = song && lengthOff(song) ? ' · ' + (src.includes('spotify.com') ? 'Spotify' : src.includes('soundcloud.com') ? 'SoundCloud' : 'song') + ' ' + clock(song.want) : '';
+  const orig = song && song.want > 0 ? ' · ' + (src.includes('spotify.com') ? 'Spotify' : src.includes('soundcloud.com') ? 'SoundCloud' : 'song') + ' ' + clock(song.want) : '';
   waveAt.textContent = d ? clock(t) + ' / ' + clock(d) + orig : '';
   if (!c.isConnected || !c.clientWidth) return;
   const k = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
   if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); }
   const x = c.getContext('2d'); x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, w, h);
   const at = d ? t / d : 0;
+  if (c.classList.contains('loading')) return;  // the shimmer shows until the waveform is in
   if (!wave) {
     x.fillStyle = '#3a3a48'; x.fillRect(0, h / 2 - 2, w, 4);
     x.fillStyle = '#c8102e'; x.fillRect(0, h / 2 - 2, w * at, 4); return;
