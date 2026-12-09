@@ -782,7 +782,7 @@ let last = null;
 // the file's own name and where it came from, both lengths, a quick listen, and rekordbox for the waveform.
 const mmss = n => Math.floor(n / 60) + ':' + String(Math.round(n % 60)).padStart(2, '0');
 const lengthOff = t => t.want > 0 && t.secs > 0 && Math.abs(t.secs - t.want) > 5;
-let onlyOff = false;
+let only = '';  // '' every song, 'wrong' the ones that may be the wrong song, 'off' the ones off by 5 s+
 function haveRow(t) {
   const s = last, ext = t.file.split('.').pop();
   const where = t.link.includes('spotify.com') ? 'Spotify' : t.link.includes('soundcloud.com') ? 'SoundCloud' : '';
@@ -818,7 +818,9 @@ function draw() {
   const s = last; if (!s) return;
   const w = words(), q = w.length > 0;
   const have = s.have.filter(t => hit(t.name + ' ' + (t.song || ''), w)).sort((x, y) => x.liked - y.liked);
-  const off = have.filter(lengthOff), shown = onlyOff && off.length ? off : have;
+  const off = have.filter(lengthOff), wrongs = have.filter(t => t.wrong);
+  const pick = only === 'wrong' ? wrongs : only === 'off' ? off : have, shown = pick.length ? pick : have;
+  const showBtn = v => el('button', { className: 'undo', textContent: only === v ? 'Show all' : 'Show', onclick: () => { only = only === v ? '' : v; draw(); } });
   const checked = have.filter(t => t.want > 0 && t.secs > 0).length;
   const nowAll = s.buy.filter(live), waitAll = s.buy.filter(waiting);
   // The tabs never overlap: with Getting now they add up to "Left to find" up top.
@@ -857,7 +859,7 @@ function draw() {
   const doubted = s.have.filter(t => t.wrong);
   $('have').replaceChildren(
     ...(doubted.length && !q ? [el('div', { className: 'wrongs' },
-      `${doubted.length} may be the wrong song · `,
+      `${doubted.length} may be the wrong song · `, showBtn('wrong'), ' · ',
       el('button', { className: 'undo', textContent: doubted.length === 1 ? 'Throw it back' : 'Throw them all back',
         onclick: throwBack({ all: true }, `Throw back ${doubted.length === 1 ? 'this file' : `these ${doubted.length} files`}?\n\n` +
           doubted.map(t => `${t.name}: ${t.wrong}`).slice(0, 12).join('\n') + (doubted.length > 12 ? '\n…' : '') +
@@ -865,7 +867,7 @@ function draw() {
     ...(off.length && !q ? [el('div', { className: 'checks' },
       el('span', { title: `${checked - off.length} of ${checked} match their song's length. These are off by over 5 seconds: often an extended mix, sometimes the wrong song.` },
         `${off.length} off by 5 s+ · `),
-      el('button', { className: 'undo', textContent: onlyOff ? 'Show all' : 'Show', onclick: () => { onlyOff = !onlyOff; draw(); } }))] : []),
+      showBtn('off'))] : []),
     ...(shown.length ? shown.flatMap((t, i) => [
       ...(t.liked && !(shown[i - 1] || {}).liked ? [el('li', { className: 'grp' }, t.file.split('/')[0])] : []),
       haveRow(t)])
