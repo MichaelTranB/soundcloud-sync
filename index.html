@@ -714,7 +714,10 @@ function paintHelper(force) {
       { title: 'Sign in to Claude', done: s.claudeSignedIn, acts: [el('button', { textContent: 'Sign in',
           onclick: e => helperAct(e.target, 'login-claude', () => {}) })], how: ['Opens its sign-in. Pick ', b('Claude account'), '.'] },
       { title: 'Start', done: helperDone.claude,
-        acts: [el('button', { textContent: 'Start', onclick: e => helperAct(e.target, 'claude', () => { helperDone.claude = true; $('helper').close(); }) })],
+        acts: [el('button', { textContent: 'Start', onclick: e => {
+          // the first run asks once about comments first, on the page (startClaude)
+          if (last && last.agentComment && !last.agentComment.commentAsked) { $('helper').close(); askComment = true; draw(); return; }
+          helperAct(e.target, 'claude', () => { helperDone.claude = true; $('helper').close(); }); } })],
         how: ['Runs by itself in Chrome. Anything only you can do shows on this page.'] }
     ] : [
       { title: 'Start Claude', done: helperDone.claude,

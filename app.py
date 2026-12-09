@@ -29,6 +29,7 @@ YTDLP = next((p for p in (shutil.which("yt-dlp"), os.path.expanduser("~/.local/b
                           "/usr/local/bin/yt-dlp") if p and os.access(p, os.X_OK)), "yt-dlp")
 _slsk = {"at": 0.0, "ok": False, "user": ""}
 _lists = threading.Lock()  # one change to saved.json / playlist.txt at a time (the server is threaded)
+_agent_start = threading.Lock()  # one assistant start at a time (/api/agent)
 
 
 def agent_app(who):
@@ -2223,74 +2224,75 @@ class Handler(BaseHTTPRequestHandler):
                 in_terminal("claude-login.command", f"exec {shlex.quote(agent_app('claude'))} auth login\n")
                 _auth["at"] = 0.0
                 return self.send(200, state())
-            h = helper_run()  # a background run going: nothing may take its place (its Stop would be lost)
-            if h and h.get("bg") and h.get("live"):
-                return self.send(409, {"error": "Claude is already getting them." if body.get("job") != "scpl"
-                                       else "Claude is getting the free downloads. Stop it first, or wait."})
-            app = agent_app(who)
-            if not app:
-                return self.send(400, {"error": "That assistant isn't on this Mac."})
-            if not chrome_app():
-                return self.send(400, {"error": "Get Google Chrome first: both assistants work in it."})
-            job = "scpl" if body.get("job") == "scpl" else "free"
-            if job == "scpl":  # USB songs into private SoundCloud playlists
-                task, n = scplaylists.brief(DIR, who, f"http://localhost:{PORT}/to-soundcloud")
-                if not n:
-                    return self.send(400, {"error": "No songs left to add: pick a USB's folders first."})
-            # With the "follow, like and repost for me" switch on, Claude needs nobody to answer it: it runs on its
-            # own in the background, and whatever needs the person shows on the page.
-            bg = who == "claude" and job == "free" and dj.options(DIR).get("gates", True)
-            if bg:
-                if not claude_signed_in(app):
-                    return self.send(400, {"error": "Sign in to Claude once first: open Terminal, type claude, and "
-                                                    "follow its steps. Then press the button again."})
-            if job == "free":
-                task, n = agent_task(who, alone=bg)
-                if not n:
-                    return self.send(400, {"error": "No free links to get right now."})
-            run = {"who": who, "job": job, "at": time.time(), "n": n,
-                   "links": [t for _, t, _ in free_rows()] if job == "free" else []}
-            with open(os.path.join(DIR, ".agent-run.json"), "w") as f:  # the page shows its progress
-                json.dump(run, f)
-            page = "/to-soundcloud" if job == "scpl" else "/free"
-            if bg:
-                # A check that runs each time Claude goes to stop: while free links are left, it's sent back to the
-                # list once (agent_stop.py), so nothing it meets mid-list ends the run early.
-                hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
-                settings = os.path.join(DIR, "agent-settings.json")
-                with open(settings, "w") as f:
-                    json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
-                run.update(bg=True, pid=in_background(claude_bg_args(app, settings, task), 12 if open_chrome(page) else 2))
-                with open(os.path.join(DIR, ".agent-run.json"), "w") as f:
+            with _agent_start:  # one start at a time: two at once would both pass the check below
+                h = helper_run()  # a background run going: nothing may take its place (its Stop would be lost)
+                if h and h.get("bg") and h.get("live"):
+                    return self.send(409, {"error": "Claude is already getting them." if body.get("job") != "scpl"
+                                           else "Claude is getting the free downloads. Stop it first, or wait."})
+                app = agent_app(who)
+                if not app:
+                    return self.send(400, {"error": "That assistant isn't on this Mac."})
+                if not chrome_app():
+                    return self.send(400, {"error": "Get Google Chrome first: both assistants work in it."})
+                job = "scpl" if body.get("job") == "scpl" else "free"
+                if job == "scpl":  # USB songs into private SoundCloud playlists
+                    task, n = scplaylists.brief(DIR, who, f"http://localhost:{PORT}/to-soundcloud")
+                    if not n:
+                        return self.send(400, {"error": "No songs left to add: pick a USB's folders first."})
+                # With the "follow, like and repost for me" switch on, Claude needs nobody to answer it: it runs on its
+                # own in the background, and whatever needs the person shows on the page.
+                bg = who == "claude" and job == "free" and dj.options(DIR).get("gates", True)
+                if bg:
+                    if not claude_signed_in(app):
+                        return self.send(400, {"error": "Sign in to Claude once first: open Terminal, type claude, and "
+                                                        "follow its steps. Then press the button again."})
+                if job == "free":
+                    task, n = agent_task(who, alone=bg)
+                    if not n:
+                        return self.send(400, {"error": "No free links to get right now."})
+                run = {"who": who, "job": job, "at": time.time(), "n": n,
+                       "links": [t for _, t, _ in free_rows()] if job == "free" else []}
+                with open(os.path.join(DIR, ".agent-run.json"), "w") as f:  # the page shows its progress
                     json.dump(run, f)
-                msg = (f"Claude is getting your {n} free links in Chrome. It follows, likes and reposts for you, "
-                       "closes each tab when it's done, and lists here anything only you can do.")
-            elif who == "claude":
-                # A Terminal window the friend watches and answers in: Claude with its Chrome connection, started
-                # in Downloads (where it renames the files), with the list as its first message.
-                brief = os.path.join(DIR, "agent-task.md")
-                with open(brief, "w") as f:
-                    f.write(task)
-                wait = "echo 'Waiting a moment for Chrome to start...'; sleep 12\n" if open_chrome(page) else ""
-                # A check that runs each time Claude goes to stop: while free links are left, it's sent back to
-                # the list once (agent_stop.py), so a sign-in or a question mid-list doesn't end the run.
-                hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
-                with open(os.path.join(DIR, "agent-settings.json"), "w") as f:
-                    json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
-                in_terminal("agent-run.command", f"cd {shlex.quote(os.path.expanduser('~/Downloads'))} || exit 1\n"
-                            f"{wait}exec {shlex.quote(app)} --chrome --settings "
-                            f"{shlex.quote(os.path.join(DIR, 'agent-settings.json'))} \"$(cat {shlex.quote(brief)})\"\n")
-                msg = (f"Claude is opening in Terminal with your {n} songs for SoundCloud. It works in Chrome and "
-                       "marks each one on the list as it goes." if job == "scpl" else
-                       f"Claude is opening in Terminal with your {n} free links. It asks you once what it may do "
-                       "(follow, repost...), then works in Chrome. Files come in here by themselves.")
-            else:
-                subprocess.run(["pbcopy"], input=task.encode(), check=False)
-                open_chrome(page)
-                subprocess.Popen(["open", app])
-                msg = (f"Codex is opening, and the request for your {n} " + ("songs for SoundCloud" if job == "scpl"
-                       else "free links") + " is copied: in a new Codex chat type @Chrome, pick it, then paste (⌘V).")
-            return self.send(200, dict(state(), agentMsg=msg))
+                page = "/to-soundcloud" if job == "scpl" else "/free"
+                if bg:
+                    # A check that runs each time Claude goes to stop: while free links are left, it's sent back to the
+                    # list once (agent_stop.py), so nothing it meets mid-list ends the run early.
+                    hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
+                    settings = os.path.join(DIR, "agent-settings.json")
+                    with open(settings, "w") as f:
+                        json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
+                    run.update(bg=True, pid=in_background(claude_bg_args(app, settings, task), 12 if open_chrome(page) else 2))
+                    with open(os.path.join(DIR, ".agent-run.json"), "w") as f:
+                        json.dump(run, f)
+                    msg = (f"Claude is getting your {n} free links in Chrome. It follows, likes and reposts for you, "
+                           "closes each tab when it's done, and lists here anything only you can do.")
+                elif who == "claude":
+                    # A Terminal window the friend watches and answers in: Claude with its Chrome connection, started
+                    # in Downloads (where it renames the files), with the list as its first message.
+                    brief = os.path.join(DIR, "agent-task.md")
+                    with open(brief, "w") as f:
+                        f.write(task)
+                    wait = "echo 'Waiting a moment for Chrome to start...'; sleep 12\n" if open_chrome(page) else ""
+                    # A check that runs each time Claude goes to stop: while free links are left, it's sent back to
+                    # the list once (agent_stop.py), so a sign-in or a question mid-list doesn't end the run.
+                    hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
+                    with open(os.path.join(DIR, "agent-settings.json"), "w") as f:
+                        json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
+                    in_terminal("agent-run.command", f"cd {shlex.quote(os.path.expanduser('~/Downloads'))} || exit 1\n"
+                                f"{wait}exec {shlex.quote(app)} --chrome --settings "
+                                f"{shlex.quote(os.path.join(DIR, 'agent-settings.json'))} \"$(cat {shlex.quote(brief)})\"\n")
+                    msg = (f"Claude is opening in Terminal with your {n} songs for SoundCloud. It works in Chrome and "
+                           "marks each one on the list as it goes." if job == "scpl" else
+                           f"Claude is opening in Terminal with your {n} free links. It asks you once what it may do "
+                           "(follow, repost...), then works in Chrome. Files come in here by themselves.")
+                else:
+                    subprocess.run(["pbcopy"], input=task.encode(), check=False)
+                    open_chrome(page)
+                    subprocess.Popen(["open", app])
+                    msg = (f"Codex is opening, and the request for your {n} " + ("songs for SoundCloud" if job == "scpl"
+                           else "free links") + " is copied: in a new Codex chat type @Chrome, pick it, then paste (⌘V).")
+                return self.send(200, dict(state(), agentMsg=msg))
         elif self.path == "/api/agent/stop":  # Stop on the page: ends the background run (its whole session)
             try:
                 run = json.loads(read(".agent-run.json") or "null") or {}

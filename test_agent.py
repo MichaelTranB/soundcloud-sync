@@ -185,6 +185,18 @@ class Agent(unittest.TestCase):
         self.assertTrue(h["stopped"])
         self.assertFalse(h["live"])
 
+    def test_two_starts_at_once_launch_one_run(self):
+        import threading
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(self.post("/api/agent", {"who": "claude", "job": "free"})["code"]))
+              for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.pids.append(self.run_file()["pid"])
+        self.assertEqual(sorted(got), [200, 409])
+
     def test_a_run_cut_off_before_its_report_is_not_done(self):
         with open(os.path.join(self.dir, "agent-run.log"), "w") as f:
             f.write('{"type": "system"}\n{"type": "assistant"}\n')
