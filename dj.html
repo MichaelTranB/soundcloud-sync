@@ -348,6 +348,7 @@
       <li>Runs at every update. The newest edit wins, and nothing is ever deleted.</li>
       <li><b>Undo</b> on the Cues line puts the last change back.</li>
       <li>Not carried: MP3 cues to or from the Prime 4, memory cues to the Prime 4, and beat grids. Each app keeps its own grid.</li>
+      <li><b>Smart cues</b> put Intro, Build-up, Drop, Breakdown and Outro in your empty hot cue pads; your own cues are never touched.</li>
     </ol>
 
     <h3>Backup and repair</h3>
@@ -396,6 +397,7 @@
   <div class="help" id="hDecks" hidden>
     <p><b>Update decks now</b> sends new songs, genres, tempo and key to your USB and rekordbox right away. rekordbox is written only while it's closed; it catches up when you close it.</p>
     <p><b>Cues</b> you set on the Prime 4, in rekordbox or on a club's decks reach the others. Newest wins, none is deleted, and <b>Undo</b> puts the last change back.</p>
+    <p><b>Smart cues</b> put Intro, Build-up, Drop, Breakdown and Outro in your empty hot cue pads. Your own cues are never touched.</p>
     <p><b>Never:</b> moves or deletes your own playlists, folders or files.</p>
     <p><b>Undo:</b> every library is copied to <b>dj-backups</b> first.</p>
     <p id="cuesNote" hidden></p>
@@ -924,6 +926,14 @@ function draw() {
   if ((S.options || {}).cues === false) deck('Cues', 'every deck', '', 'Switched off', '', el('span', {}, '  ', cuesOn));
   else deck('Cues', 'every deck', away ? '' : cue, away || 'In step', away ? '' : ' ok',
     !away && / sent to /.test(cue) ? el('span', {}, '  ', back) : '');
+  // smart cues (smartcues.py): Intro, Build-up, Drop, Breakdown, Outro in the empty hot cue pads
+  const sm = (S.fix || {}).smart || [0, 0], smOn = (S.options || {}).smartCues !== false;
+  const smSw = el('button', { className: 'ghost mini', textContent: smOn ? 'On' : 'Off' });
+  smSw.setAttribute('role', 'switch'); smSw.setAttribute('aria-checked', smOn); smSw.setAttribute('aria-label', 'Smart cues');
+  smSw.onclick = () => setOpt({ smartCues: !smOn }, smOn ? 'No new smart cues. The ones placed stay.' : 'Smart cues go into empty pads.');
+  deck('Smart cues', 'every deck', '', !smOn ? 'Switched off' : sm[0] ? sm[0].toLocaleString() + ' songs cued' +
+    (sm[1] ? ' · ' + sm[1].toLocaleString() + ' had no room' : '') : 'Starting with the next update', smOn ? ' ok' : '',
+    el('span', {}, '  ', smSw));
   const cn = $('cuesNote'), notes = (S.fix || {}).cuesNote || [];
   cn.hidden = !notes.length; cn.textContent = notes.length ? 'Not carried: ' + notes.join('; ') + '.' : '';
   // recognising songs by their sound (AcoustID and MusicBrainz, as MusicBrainz Picard does): until it is set up,
@@ -1177,6 +1187,8 @@ function drawOpts() {
     () => setOpt({ auto: !f.autoDetails }, f.autoDetails ? 'New songs are left as they are.' : 'New songs are filled in by themselves.', '/api/dj/details'));
   sw('Keep cues in step', 'A cue set on one deck reaches the others. Off: each deck keeps its own.', o.cues,
     () => setOpt({ cues: !o.cues }, o.cues ? 'Cues are left as they are on each deck.' : 'Cues are kept in step again.'));
+  sw('Smart cues', 'Intro, Build-up, Drop, Breakdown and Outro in your empty hot cue pads. Your own cues are never touched.', o.smartCues,
+    () => setOpt({ smartCues: !o.smartCues }, o.smartCues ? 'No new smart cues. The ones placed stay.' : 'Smart cues go into empty pads.'));
   sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
     () => setOpt({ likedApart: !o.likedApart }, o.likedApart ? 'Liked Songs are sorted into genres now.' : 'Liked Songs stay on their own list.'));
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));

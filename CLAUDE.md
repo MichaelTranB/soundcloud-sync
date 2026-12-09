@@ -162,7 +162,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   named after `liked.folder()`. A file moved inside the music folder is followed, not re-added: `dj.moved()`
   notes `was<TAB>is` in `dj-moved.tsv`, `dj.follow()` carries the records (and `aiff.json`, `details.json`) and
   `usb_tidy.tidy()` moves the USB's copy. The page's switches that aren't a card's own live in
-  `dj-settings.json` (`dj.options`, `POST /api/dj/options`: `cues`, `likedApart`); **Options** on `/dj` lists
+  `dj-settings.json` (`dj.options`, `POST /api/dj/options`: `cues`, `smartCues`, `likedApart`); **Options** on `/dj` lists
   every setting. A new feature's choice goes there, his way as the default.
 - **Cues in step (`cues.py`, last step of `dj.once()`, only with the chosen USB plugged in and allowed):** hot
   cues, memory cues and loops across Engine DJ on the USB, rekordbox on the Mac and the USB's rekordbox library
@@ -172,6 +172,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   files are written only while it is closed (`app.py` runs `dj.py` when it closes). Not carried, and said on the
   page (`cues-unmapped.txt`): MP3/M4A cues to or from Engine, memory cues to Engine, beat grids. Tests must set
   `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+- **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
+  Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in
+  `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists

@@ -50,7 +50,7 @@
       { target: () => q('.strip'), title: 'At a glance', text: 'Songs, genres and whether your decks are up to date, in one line.' },
       { target: section('#decks'), ready: () => q('#decks') && q('#decks').children.length,
         note: 'Your decks (Engine DJ, rekordbox, Serato) show here once songs are synced and a USB is chosen.',
-        title: 'Your decks', text: 'Where your songs stand in each DJ app. They update by themselves; your own playlists are never touched.' },
+        title: 'Your decks', text: 'Where your songs stand in each DJ app. They update by themselves; your own playlists are never touched. Smart cues mark Intro, Build-up, Drop, Breakdown and Outro in empty hot cue pads.' },
       { target: section('#folders'), open: () => q('#moreUsb'), title: 'USB folders', text: 'Folded under "USB folders, checks & backup". One folder, or EDM and Other, or by genre. It asks before moving anything, and One folder puts it all back.' },
       { target: () => q('#club'), open: () => q('#moreUsb'), title: 'Club check', text: 'Tells you what a club\'s decks need from your USB before a gig.' },
       { target: () => q('#backup'), open: () => q('#moreUsb'), title: 'Backup & repair', text: 'Your USB\'s libraries and any song only it has are backed up each time you plug it in, to iCloud. Lost or broken USB? Repair a new one and it all comes back.' },

@@ -27,6 +27,7 @@ EDM_ALL, REST_ALL = "EDM (all)", "Other (all)"  # every EDM song in one, and eve
 WRITTEN = "dj-written.json"  # the genre each deck library showed for each track after The Crate last wrote it
 OPTS = "dj-settings.json"  # the page's Options: what runs by itself here, each one yours to switch
 DEFAULTS = {"cues": True,        # cue points kept in step between the decks' libraries (cues.py)
+            "smartCues": True,   # Intro, Build-up, Drop, Breakdown, Outro put in the empty hot cue pads (smartcues.py)
             "likedApart": True,  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
             "fast": False}       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
 
@@ -583,8 +584,10 @@ def once(dir, src, volumes):
     wrote = rekordbox(dir, src, songs, lists) or wrote
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
         rekordbox_usb(dir, src, songs, lists, stick, usb)
-        if options(dir)["cues"]:  # (yours to switch off on the page)
-            cues(dir, src, stick, usb, [s["rel"] for s in songs])  # last: every library has its songs by now
+    o = options(dir)  # (each yours to switch off on the page)
+    if (stick and (o["cues"] or o["smartCues"])) or (o["smartCues"] and smart_due(dir, songs)):
+        cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"])  # last: every
+        # library has its songs by now. Without the USB, only while smart cues have songs to do (rekordbox here)
     remember(dir, seen(dir, src, songs, stick) if wrote else there)
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
@@ -683,21 +686,35 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb):
             log(dir, said)
 
 
-def cues(dir, src, stick, usb, rels=None, undo=False):
+def smart_due(dir, songs):
+    """Smart cues have songs to do without the USB: some not worked out yet, or waiting for rekordbox on this Mac
+    (it was open last time). smart-cues.json, from cues.py."""
+    try:
+        with open(os.path.join(dir, "smart-cues.json")) as f:
+            data = json.load(f)
+        done = data["songs"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return bool(songs)
+    return bool(data.get("held")) or any(s["rel"] not in done for s in songs)
+
+
+def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True):
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
     in rekordbox on this Mac or on a club's decks reach the other two. Nothing is ever deleted; undo puts the last
     run's replaced ones back. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
         return "The DJ tools aren't set up on this Mac yet." if undo else None
-    job = {"dir": dir, "src": src, "usb": stick, **({"undo": True} if undo else {"rels": rels})}
+    job = {"dir": dir, "src": src, "usb": stick, **({"undo": True} if undo else {"rels": rels, "smart": smart,
+                                                                                   "keep": keep})}
+    where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
                            input=json.dumps(job), capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
-        log(dir, f'CUES PROBLEM on "{usb}": took over 15 minutes and was stopped')
+        log(dir, f'CUES PROBLEM {where}: took over 15 minutes and was stopped')
         return "That took too long."
     if r.returncode:
-        log(dir, f'CUES PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, f'CUES PROBLEM {where}: ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
         return "The cues couldn't be read. Nothing was changed."
     if r.stdout.strip():
         log(dir, ("cues put back: " if undo else "cues: ") + r.stdout.strip().splitlines()[-1][:300])
