@@ -113,7 +113,9 @@ class Restore(unittest.TestCase):
         old = lambda dir, rel, path: "damaged" if rel.endswith("USBMNG.DAT") else ""  # (the rule before Dec 9)
         with mock.patch.object(backup, "wrong", old), mock.patch.object(backup, "looked", lambda rel: True):
             self.assertFalse(backup.run(self.dir, self.usb, self.src).get("ok", True))
-        self.put("From a friend/new.mp3", b"ID3" + b"n" * 3000)  # (something changed: a new backup is made)
+        got = backup.run(self.dir, self.usb, self.src)  # (nothing changed: still a new backup, not the marked one)
+        self.assertTrue(got.get("ok", True), got.get("why"))
+        self.put("From a friend/new.mp3", b"ID3" + b"n" * 3000)
         got = backup.run(self.dir, self.usb, self.src)
         self.assertTrue(got.get("ok", True), got.get("why"))
 
