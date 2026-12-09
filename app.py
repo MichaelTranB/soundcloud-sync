@@ -230,10 +230,14 @@ not a built-in browser.
 At the end, {end} in a short list what you got, and what you skipped and why.
 """
 
-GATES_ON = """Gate steps: you may follow, like and repost in my name (on SoundCloud, Spotify, Instagram...), by clicking
-only. Don't ask me first. Never write a comment, sign up with an email or phone number, or type anything into a
-gate. Skip a song whose gate can't be passed by those clicks alone (it wants a comment, an email...): mark it
-"Skipped" on the list page as below, with the reason in a few words ("needs a comment", "needs an email")."""
+GATES_ON = """Gate steps: you may follow, like and repost in my name (on SoundCloud, Spotify, Instagram...).
+Don't ask me first. Try those clicks first: most gates open with them alone. {comment}
+Never sign up with an email or phone number, or connect an account. Skip a song whose gate can't be passed that way (it wants an email...): mark it
+"Skipped" on the list page as below, with the reason in a few words ("needs an email")."""
+COMMENT_ON = """Only when a gate still won't open without a comment, post exactly this comment and nothing else: {text}
+Never type anything else into a gate."""
+COMMENT_OFF = """Never write a comment or type anything into a gate: a gate that wants a comment is one to skip
+("needs a comment")."""
 
 GATES_ASK = """Before you start, ask me ONCE which gate steps you may do in my name, so you don't have to ask again for each:
 following or liking on SoundCloud (or Spotify, Instagram...), reposting, a comment (and what text), signing up with
@@ -328,11 +332,14 @@ def agent_task(who="claude", gates=None, alone=False):
     switch when None). alone: Claude running in the background with no one to answer it (only with gates on), so
     whatever needs the person goes on the list page instead of into the chat."""
     n = len(free_rows())
-    gates = dj.options(DIR).get("gates", True) if gates is None else gates
+    o = dj.options(DIR)
+    gates = o["gates"] if gates is None else gates
     alone = alone and gates
+    said = " ".join(o["commentText"].split())[:140]  # the Options line: one line, the page's own limit
     return AGENT_BRIEF.format(
         lead="@Chrome " if who == "codex" else "", page=f"http://localhost:{PORT}/free", n=n,
-        gates=GATES_ON if gates else GATES_ASK, allowed="(follow, like, repost)" if gates else "I allowed",
+        gates=GATES_ON.format(comment=COMMENT_ON.format(text=json.dumps(said, ensure_ascii=False)) if o["comment"]
+                              else COMMENT_OFF) if gates else GATES_ASK, allowed="(follow, like, repost)" if gates else "I allowed",
         needs=NEEDS_PAGE if alone else NEEDS_TELL, cant="stop" if alone else "tell me and stop",
         end="write" if alone else "tell me"), n
 
@@ -1114,11 +1121,17 @@ def state():
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
         "have": have, "buy": buy, "watching": watching(), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
-        "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
+        "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
+        "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
                       if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])},
-        "justGot": [k for k, t in _just_got.items() if time.time() - t < 600],
+        "justGot": [k for k, t in sorted(freedl.load_json(DIR, freedl.JUST).items(), key=lambda x: -x[1])
+                    if time.time() - t < freedl.JUST_SECS],
+        # files from Downloads not kept in the last half hour (too short, too low, stopped by the safety check)
+        "notKept": [{"link": k, "text": v.get("text", ""), "file": bool(v.get("file") and os.path.exists(v["file"]))}
+                    for k, v in freedl.load_json(DIR, freedl.WHY).items()
+                    if isinstance(v, dict) and time.time() - v.get("at", 0) < freedl.JUST_SECS],
         "soulseekReady": soulseek_ready(), "soulseekUser": _slsk["user"],
         # the last run's sign-in was turned down (soulseek.sh logs "Soulseek PROBLEM" with the reason)
         "soulseekBad": bool(slsklog) and bool(re.search(r"PROBLEM.*(login|pass)", slsklog[-1], re.I)),
@@ -1844,7 +1857,7 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err:
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
             dj_run(0)
         return err
     if path == "/api/dj/rekordbox":  # the song handed to rekordbox, which comes to the front. Not while the decks'
@@ -2347,7 +2360,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 _watch = threading.Event()  # set by a Free Download click or the page coming back into view: look now
-_just_got = {}  # name: when, for tracks just picked up from Downloads (the page's "Got it")
 
 
 def watching():
@@ -2426,11 +2438,8 @@ def watch_downloads():
 
 
 def picked_up(got):
-    """Songs just taken from Downloads: marked new on the page, logged, and copied to the USB if it's plugged in."""
-    now = time.time()
-    for k in [k for k, t in _just_got.items() if now - t > 600]:
-        del _just_got[k]
-    _just_got.update({os.path.splitext(os.path.basename(g[2]))[0]: now for g in got})
+    """Songs just taken from Downloads (marked new on the page by freedl.record): logged, and copied to the USB if
+    it's plugged in."""
     with open(os.path.join(DIR, "free.log"), "a") as f:
         f.writelines(f"{time.strftime('%F %R')}  from Downloads: {os.path.basename(g[2])}\n" for g in got)
     subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,  # a page restart never stops it

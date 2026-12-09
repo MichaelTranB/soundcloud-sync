@@ -55,6 +55,7 @@ usb-keep.txt
 usb-eject.txt
 .free-*
 .inbox-*
+.just-got.*
 inbox-seen.txt
 .sockseek-*
 soulseek-missed.tsv

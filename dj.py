@@ -30,7 +30,10 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "smartCues": True,   # Intro, Build-up, Drop, Breakdown, Outro put in the empty hot cue pads (smartcues.py)
             "likedApart": True,  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
             "fast": False,       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
-            "gates": True}       # free downloads: Claude follows, likes and reposts by clicking, without asking (app.py)
+            "gates": True,       # free downloads: Claude follows, likes and reposts by clicking, without asking (app.py)
+            "comment": True,     # ...and when a gate won't open without a comment, posts commentText (else skips it)
+            "commentAsked": False}  # the comment choice was shown once (index.html asks at the first run)
+TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 
 
 def options(dir):
@@ -39,14 +42,19 @@ def options(dir):
     except (OSError, ValueError):
         got = {}
     got = got if isinstance(got, dict) else {}
-    return {k: got[k] if isinstance(got.get(k), bool) else v for k, v in DEFAULTS.items()}
+    return {**{k: got[k] if isinstance(got.get(k), bool) else v for k, v in DEFAULTS.items()},
+            **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()}}
 
 
 def set_options(dir, body):
     """Saves the switches the page sent. Returns an error to show, or None."""
     new = options(dir)
     for k, v in body.items():
-        if k not in DEFAULTS or not isinstance(v, bool):
+        if k in TEXTS and isinstance(v, str):
+            v = " ".join(v.split())
+            if not v or len(v) > 140:
+                return "Write a short line (up to 140 characters)."
+        elif k not in DEFAULTS or not isinstance(v, bool):
             return "That isn't one of the options."
         new[k] = v
     with open(os.path.join(dir, OPTS + ".tmp"), "w") as f:

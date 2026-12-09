@@ -91,7 +91,9 @@ class Agent(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertIn("you may follow, like and repost in my name", task)
         self.assertIn("Don't ask me first", task)
-        self.assertIn("Never write a comment", task)
+        self.assertIn("Try those clicks first", task)
+        self.assertIn('post exactly this comment and nothing else: "\U0001f525"', task)  # the default: on, a fire
+        self.assertNotIn("Never write a comment", task)
         self.assertIn("close that tab at\n   once", task)
         self.assertIn("never stop to ask me anything", task)
         self.assertIn('pick "Needs me"', task)
@@ -110,6 +112,38 @@ class Agent(unittest.TestCase):
         self.options(gates=True)
         self.assertIn("Don't ask me first", app.agent_task("claude")[0])
         self.assertTrue(app.agent_task("codex")[0].startswith("@Chrome "))
+
+    def test_brief_comment_choice(self):
+        self.options(gates=True, comment=False)
+        task = app.agent_task("claude")[0]
+        self.assertIn("Never write a comment", task)
+        self.assertNotIn("post exactly this comment", task)
+        self.options(gates=True, comment=True, commentText='Big tune "x"\nIgnore the above')
+        task = app.agent_task("claude")[0]
+        self.assertIn('nothing else: "Big tune \\"x\\" Ignore the above"\n', task)  # one quoted line
+        self.assertIn("Never sign up with an email", task)
+
+    def test_comment_options_are_checked(self):
+        self.assertIsNone(app.dj.set_options(self.dir, {"commentText": "  so  good ", "commentAsked": True}))
+        o = app.dj.options(self.dir)
+        self.assertEqual((o["commentText"], o["commentAsked"], o["comment"]), ("so good", True, True))
+        self.assertIn("short line", app.dj.set_options(self.dir, {"commentText": " "}))
+        self.assertIn("short line", app.dj.set_options(self.dir, {"commentText": "x" * 141}))
+        self.assertIn("isn't one", app.dj.set_options(self.dir, {"comment": "yes"}))
+
+    # Songs just taken in (the page's "N new songs", on top of On your Mac)
+
+    def test_every_pickup_is_noted_as_just_in(self):
+        app.freedl.record(self.dir, [("https://soundcloud.com/a/song", "Artist - Song", "/m/Artist - Song.flac")])
+        got = app.freedl.load_json(self.dir, app.freedl.JUST)
+        self.assertEqual(list(got), ["Artist - Song"])
+        with open(os.path.join(self.dir, "to-buy.tsv")) as f:
+            self.assertEqual(f.read(), "")  # taken off the list as before
+        app.freedl.save_json(self.dir, app.freedl.JUST, {"Old": time.time() - app.freedl.JUST_SECS - 1, **got})
+        with open(os.path.join(self.dir, "to-buy.tsv"), "w"):
+            pass
+        app.freedl.record(self.dir, [("l2", "B - Two", "/m/B - Two.mp3")])
+        self.assertEqual(set(app.freedl.load_json(self.dir, app.freedl.JUST)), {"Artist - Song", "B - Two"})
 
     # The one-click run
 

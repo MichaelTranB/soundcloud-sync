@@ -129,11 +129,16 @@ def file_name(out, name, ext, tag):
 
 
 def record(d, got):
-    """Adds (link, name, file) to free.tsv and takes those tracks off to-buy.tsv."""
+    """Adds (link, name, file) to free.tsv, notes them as just in (.just-got.json), and takes those tracks off
+    to-buy.tsv."""
     if not got:
         return
     with open(os.path.join(d, "free.tsv"), "a") as f:
         f.writelines("\t".join(g) + "\n" for g in got)
+    now = time.time()  # for the page: just in, on top of On your Mac for a while (whichever step took it)
+    with locked(d, ".just-got.lock"):
+        save_json(d, JUST, {**{k: t for k, t in load_json(d, JUST).items() if now - t < JUST_SECS},
+                            **{os.path.splitext(os.path.basename(g[2]))[0]: now for g in got}})
     done = {g[1] for g in got}
     path = os.path.join(d, "to-buy.tsv")
     with locked(d):
@@ -146,6 +151,7 @@ def record(d, got):
 
 CLAIM_MINS = 45  # how long after a Free Download click a new file in Downloads may count as that track
 CLAIMS, WHY = ".inbox-claims.json", ".inbox-why.json"
+JUST, JUST_SECS = ".just-got.json", 30 * 60  # songs just taken in (record()), and how long they count as new
 
 
 def load_json(d, name):

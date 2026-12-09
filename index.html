@@ -155,6 +155,7 @@
   #viewNote .key .near::before, #viewNote .key .far::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; background: currentColor; }
   #viewNote .near { color: #6cc4dc; } #viewNote .far { color: #f0a868; }
   #viewNote .got { color: var(--ok); font-weight: 600; }
+  #have li.fresh { background: color-mix(in srgb, var(--ok) 14%, transparent); border-radius: 6px; }
   #viewNote .agents { margin-top: 6px; }
   #viewNote .agents button { padding: 9px 16px; font-size: 14px; }
   h3 { font-size: 15px; font-weight: 600; color: var(--dim); margin: 28px 0 8px; display: flex; justify-content: space-between; align-items: center; }
@@ -750,15 +751,32 @@ function paintHelper(force) {
         ...(i === next ? [el('small', {}, ...x.how)] : [])),
       ...(x.done || i !== next || !(x.acts || []).length ? [] : [el('div', { className: 'acts' }, ...x.acts)]))),
     ...(helperMsg ? [el('p', { className: 'note bad', textContent: helperMsg })] : []),
-    el('p', { className: 'foot', textContent: alone ? 'Keep Chrome open. It follows, likes and reposts for you; never comments, pays or types a password.'
+    el('p', { className: 'foot', textContent: alone ? 'Keep Chrome open. It follows, likes and reposts for you, comments only if a gate needs it and you allowed it, and never pays or types a password.'
       : `Keep Chrome open. To stop, close the ${who === 'claude' ? 'Terminal window' : 'Codex chat'}. It never pays or types a password.` }));
 }
 // One click: Claude set up and allowed to follow, like and repost (Options) starts straight away, in the background.
 const claudeAlone = s => (s.agents || []).includes('claude') && s.claudeInChrome && s.chrome && s.claudeSignedIn && s.agentGates;
-let freeMsg = '', reportOpen = false;
+let freeMsg = '', reportOpen = false, askComment = false, askBox = null;
 function startClaude(btn) {
+  // The first run asks once what to do when a gate won't open without a comment (Options on the Library Manager
+  // page changes it later).
+  if (last && last.agentComment && !last.agentComment.commentAsked) { askComment = true; draw(); return; }
   btn.disabled = true; freeMsg = '';
   call('/api/agent', { who: 'claude', job: 'free' }).catch(e => { freeMsg = e.message; btn.disabled = false; draw(); });
+}
+function commentAsk() {  // kept between redraws, so what's typed stays
+  if (askBox) return askBox;
+  const t = el('input', { value: (last.agentComment || {}).commentText || '🔥', maxLength: 140 });
+  t.setAttribute('aria-label', 'The comment'); t.style.width = '6em';
+  const pick = on => async e => {
+    e.target.disabled = true;
+    try { await call('/api/dj/options', { comment: on, commentAsked: true, ...(on && t.value.trim() ? { commentText: t.value.trim() } : {}) }); }
+    catch (err) { freeMsg = err.message; askComment = false; askBox = null; draw(); return; }
+    askComment = false; askBox = null; last.agentComment = { ...last.agentComment, commentAsked: true }; startClaude(e.target);
+  };
+  return askBox = el('div', { className: 'agents' }, 'Most gates open with a click. If one wants a comment: ',
+    el('button', { className: 'ghost', onclick: pick(true) }, 'Post'), ' ', t, ' ',
+    el('button', { className: 'ghost', onclick: pick(false) }, 'Skip that song'));
 }
 // The free links line while (and just after) Claude or Codex works: progress, Stop, and what waits on you.
 function runNote(s, h, line) {
@@ -841,7 +859,7 @@ function haveRow(t) {
   const chip = t.wrong ? ['low', 'Looks wrong', "Probably not the playlist's song: " + t.wrong]
     : lengthOff(t) ? ['low', gap(t), 'This file ' + mmss(t.secs) + (where ? ' · ' + where + ' ' : ' · the song ') + mmss(t.want)]
     : t.kbps && t.kbps < 318 ? ['low', t.kbps + ' kbps', 'Below 320 kbps: buy the lossless one from a shop']
-    : (s.justGot || []).includes(t.name) ? ['new', 'New', 'Just picked up from your Downloads folder']
+    : (s.justGot || []).includes(t.name) ? ['new', 'New', 'Just came in: on top of the list for half an hour']
     : [LOSSLESS.includes(t.kind) ? 'lossless' : '', t.kind, ''];
   return el('li', {},
     el('button', { className: 'play' + (playing === t.file ? ' on' : ''), textContent: playing === t.file ? '❚❚' : '▶',
@@ -865,7 +883,9 @@ function haveRow(t) {
 function draw() {
   const s = last; if (!s) return;
   const w = words(), q = w.length > 0;
-  const have = s.have.filter(t => hit(t.name + ' ' + (t.song || ''), w)).sort((x, y) => x.liked - y.liked);
+  // Songs just taken in sit on top for half an hour (justGot), then go back to their place.
+  const fresh = new Set(s.justGot || []), isNew = t => !!t && fresh.has(t.name);
+  const have = s.have.filter(t => hit(t.name + ' ' + (t.song || ''), w)).sort((x, y) => isNew(y) - isNew(x) || x.liked - y.liked);
   const off = have.filter(lengthOff), wrongs = have.filter(t => t.wrong);
   const pick = only === 'wrong' ? wrongs : only === 'off' ? off : have, shown = pick.length ? pick : have;
   const showBtn = v => el('button', { className: 'undo', textContent: only === v ? 'Show all' : 'Show', onclick: () => { only = only === v ? '' : v; draw(); } });
@@ -917,13 +937,16 @@ function draw() {
         `${off.length} off by 5 s+ · `),
       showBtn('off'))] : []),
     ...(shown.length ? shown.flatMap((t, i) => [
-      ...(t.liked && !(shown[i - 1] || {}).liked ? [el('li', { className: 'grp' }, t.file.split('/')[0])] : []),
-      haveRow(t)])
+      ...(t.liked && !isNew(t) && !((shown[i - 1] || {}).liked && !isNew(shown[i - 1])) ? [el('li', { className: 'grp' }, t.file.split('/')[0])] : []),
+      isNew(t) ? (r => (r.classList.add('fresh'), r))(haveRow(t)) : haveRow(t)])
     : [el('div', { className: 'empty', textContent: q ? 'No match.' : 'Nothing yet.' })]));
 
   for (const x of document.querySelectorAll('.tabs button')) x.setAttribute('aria-selected', x.dataset.v === view);
   const line = (cls, txt) => el('div', { className: cls, textContent: txt });
-  const got = (s.justGot || []).length ? [line('got', '✓ Got it: ' + s.justGot.join(', ') + ' ' + (s.justGot.length > 1 ? 'are' : 'is') + ' now in On your Mac.')] : [];
+  const jg = s.justGot || [];
+  const got = [...(jg.length ? [line('got', '✓ ' + (jg.length > 1 ? jg.length + ' new songs: ' : 'New song: ') + jg.join(', ') + '. On top of On your Mac for now.')] : []),
+    ...(s.notKept || []).map(x => el('div', { className: 'need' }, '✗ Not kept: ' + x.text,
+      ...(x.file ? [' ', el('button', { className: 'ghost', onclick: () => call('/api/take', { link: x.link }) }, 'Use this file')] : [])))];
   $('viewNote').replaceChildren(...got, ...(view === 'wait'
     ? [line('', !s.soulseekReady ? 'Sign in to Soulseek above to look for these.' : 'The next sync looks for these.')]
     : view === 'miss'
@@ -937,7 +960,8 @@ function draw() {
     : [line('', 'Tap Free Download and leave the file in Downloads. It moves in by itself.'),
       // Claude or Codex can do the clicking. Claude set up and allowed to follow, like and repost starts with one
       // click; otherwise the button opens a short guide, set up for what this Mac has.
-      ...(freeAll.length ? [el('div', { className: 'agents' }, ...(claudeAlone(s) ? [
+      ...(freeAll.length && askComment && claudeAlone(s) ? [commentAsk()]
+      : freeAll.length ? [el('div', { className: 'agents' }, ...(claudeAlone(s) ? [
         el('button', { className: 'ghost', onclick: e => startClaude(e.target) }, '✨ Have ', agentName('claude'), ' download them'),
         el('button', { className: 'link', textContent: 'or Codex', onclick: () => { helperWho = 'codex'; openHelper('free'); } })]
         : [el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them')]))] : []),
