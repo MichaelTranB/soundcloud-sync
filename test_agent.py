@@ -197,6 +197,16 @@ class Agent(unittest.TestCase):
         self.pids.append(self.run_file()["pid"])
         self.assertEqual(sorted(got), [200, 409])
 
+    def test_a_long_run_keeps_its_stop(self):
+        self.post("/api/agent", {"who": "claude", "job": "free"})
+        run = self.run_file()
+        self.pids.append(run["pid"])
+        run["at"] -= 5 * 3600  # started five hours ago, still going
+        with open(os.path.join(self.dir, ".agent-run.json"), "w") as f:
+            json.dump(run, f)
+        self.assertTrue(app.helper_run()["live"])
+        self.assertEqual(self.post("/api/agent", {"who": "claude", "job": "scpl"})["code"], 409)
+
     def test_a_run_cut_off_before_its_report_is_not_done(self):
         with open(os.path.join(self.dir, "agent-run.log"), "w") as f:
             f.write('{"type": "system"}\n{"type": "assistant"}\n')

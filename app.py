@@ -305,9 +305,11 @@ def helper_run():
     except ValueError:
         return None
     now = time.time()
-    if not run or now - run.get("at", 0) > 3 * 3600 or run.get("job") == "scpl":
+    if not run or run.get("job") == "scpl":
         return None
     bg = bool(run.get("bg"))
+    if not bg and now - run.get("at", 0) > 3 * 3600:  # a background run counts while its process lives, however long
+        return None
     if bg:
         live = not run.get("stopped") and agent_ours(run.get("pid"))
         try:
