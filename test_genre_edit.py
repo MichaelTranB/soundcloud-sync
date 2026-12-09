@@ -43,6 +43,7 @@ class Rename(unittest.TestCase):
         self.assertEqual(g["list"][3], "ROCK")
         self.assertEqual(g["songs"]["a"], ["ROCK"])
         self.assertEqual(g["also"], {})
+        self.assertEqual(genres.match("indie", genres.table_of(g)), "ROCK")  # Rock's other names still count
 
     def test_bad_names(self):
         g = fresh()
@@ -73,6 +74,11 @@ class Bulk(unittest.TestCase):
         genres.bulk(g, {"a": ["Melodic Bass"]}, ["a"], "Melodic Bass", "add")
         self.assertEqual(g["list"][-1], "Melodic Bass")
         self.assertEqual(g["songs"]["a"], ["Melodic Bass"])
+
+    def test_adding_a_genre_a_song_already_has_changes_nothing(self):
+        g = fresh()
+        genres.bulk(g, {"a": ["Dubstep", "Riddim"]}, ["a"], "dubstep", "add")
+        self.assertEqual(g["songs"]["a"], ["Dubstep", "Riddim"])  # Dubstep stays the main genre
 
 
 class Page(unittest.TestCase):

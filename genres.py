@@ -54,6 +54,9 @@ def norm(s):
     return re.sub(r"[\s_]+", "-", s)
 
 
+ALSO_N = {norm(k): v for k, v in ALSO.items()}  # "ROCK" (a renamed Rock) keeps Rock's other names
+
+
 def load(dir):
     try:
         with open(os.path.join(dir, FILE)) as f:
@@ -83,7 +86,7 @@ def lookup(names, also=None):
     for name in names:
         for old in [name, *(also or {}).get(name, [])]:
             table.setdefault(norm(old), name)
-            for other in ALSO.get(old, "").split():
+            for other in ALSO_N.get(norm(old), "").split():
                 table.setdefault(other, name)
     return table
 
@@ -147,8 +150,13 @@ def bulk(g, now, keys, name, how):
     if norm(name) not in {norm(x) for x in g["list"]}:
         g["list"].append(name)
     for k in keys:
-        have = [x for x in now.get(k, []) if norm(x) != norm(name)]
-        g["songs"][k] = [*have[:7], name] if how == "add" else [name]
+        have = list(now.get(k, []))
+        if how != "add":
+            g["songs"][k] = [name]
+        elif any(norm(x) == norm(name) for x in have):  # already has it: its order (main genre) stays
+            g["songs"][k] = list(dict.fromkeys(name if norm(x) == norm(name) else x for x in have))
+        else:
+            g["songs"][k] = [*have[:7], name]
 
 
 def match(raw, table):
