@@ -402,5 +402,17 @@ class Aim(unittest.TestCase):
         self.run_sync([mac])
         self.assertIn("Big drop", [v["name"] for v in mac.cues("a.mp3").values()])
 
+    def test_new_place_gets_your_names(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        self.run_sync([mac])
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb])
+        self.assertIn("Big drop", [v["name"] for v in usb.cues("a.mp3").values()])
+        self.assertNotIn("Drop", [v["name"] for v in usb.cues("a.mp3").values()])
+
 if __name__ == "__main__":
     unittest.main()

@@ -675,7 +675,7 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None):
         ms = to_ms(p["s"])
         if ms < 0 or any(abs(ms - h) < bar_ms for h in hot):
             continue
-        cue = {"ms": ms, "name": p["label"], "color": smartcues.COLORS[p["label"].split(" ")[0]]}
+        cue = {"ms": ms, "name": p.get("name") or p["label"], "color": smartcues.COLORS[p["label"].split(" ")[0]]}
         if free:
             add[free.pop(0)] = cue
             hot.append(ms)
