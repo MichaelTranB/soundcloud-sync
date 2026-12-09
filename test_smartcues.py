@@ -414,5 +414,14 @@ class Aim(unittest.TestCase):
         self.assertIn("Big drop", [v["name"] for v in usb.cues("a.mp3").values()])
         self.assertNotIn("Drop", [v["name"] for v in usb.cues("a.mp3").values()])
 
+    def test_asked_songs_not_worked_out_run_again(self):
+        """Add smart cues on more songs than one run works out: the rest run next time, even with the choice off."""
+        import dj
+        smartcues.save(self.dir, {"songs": {"a.mp3": {"asked": True, "done": []},
+                                            "b.mp3": {"points": [], "v": 1, "asked": True}}, "since": 0})
+        songs = [{"rel": "a.mp3"}, {"rel": "b.mp3"}]
+        self.assertTrue(dj.smart_due(self.dir, self.src, songs, "off"))
+        self.assertFalse(dj.smart_due(self.dir, self.src, songs[1:], "off"))
+
 if __name__ == "__main__":
     unittest.main()

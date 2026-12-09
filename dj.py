@@ -713,12 +713,15 @@ def smart_due(dir, src, songs, how="all"):
     lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
     if data.get("held") and os.path.isfile(lib):
         return True
+    todo = [s for s in songs if "v" not in (data["songs"].get(s["rel"]) or {})]  # not worked out yet
+    if any((data["songs"].get(s["rel"]) or {}).get("asked") for s in todo):  # asked for on the page, whatever the choice
+        return True
     if how == "off":
         return False
     if "since" not in data:  # not run yet
         return bool(songs)
-    return any(s["rel"] not in data["songs"] and smartedit.wanted(data, s["rel"], how, os.path.join(src, s["rel"]))
-               for s in songs)
+    return any(smartedit.wanted(data, s["rel"], how, os.path.join(src, s["rel"]))
+               for s in todo)
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True):
