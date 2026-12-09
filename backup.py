@@ -526,9 +526,20 @@ def one_ok(dir, path):
         return True
 
 
+def looked(rel):
+    """A file wrong() checks at all (macOS's own "._" sidecar files and USBMNG.DAT are not)."""
+    low = rel.lower()
+    return (low.startswith("engine library/") and low.endswith(".db")) \
+        or low in ("pioneer/rekordbox/export.pdb", "pioneer/rekordbox/exportlibrary.db") \
+        or (low.startswith("pioneer/usbanlz/") and low.endswith((".dat", ".ext", ".2ex"))
+            and os.path.basename(low).startswith("anlz"))
+
+
 def wrong(dir, rel, path):
     """Why a library file just read from the USB can't be right ("" when it looks fine)."""
     low = rel.lower()
+    if not looked(rel):
+        return ""
     if low.startswith("engine library/") and low.endswith(".db"):
         return "" if sqlite_ok(path) else "its Engine DJ library is damaged"
     if low == "pioneer/rekordbox/export.pdb":
@@ -857,7 +868,7 @@ def _run(dir, usb, src, name, keep, fail):
         to = os.path.join(box, "files", *rel.split("/"))
         if held(rel, row):
             stands(rel, row)
-            if was.get(rel):
+            if was.get(rel) and looked(rel):  # (a mark from an older, wrong rule is not carried on)
                 bad[rel] = was[rel]
             continue
         try:

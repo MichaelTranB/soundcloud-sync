@@ -107,6 +107,16 @@ class Restore(unittest.TestCase):
             self.assertEqual(self.read(self.new, rel), self.read(self.usb, rel), rel)
         self.assertFalse(os.path.exists(os.path.join(self.new, "SoundCloud Sync", "a.mp3")))  # (usb.sh's copy)
 
+    def test_old_false_marks_are_not_carried_on(self):
+        backup.save(self.dir, place="mac")
+        self.put("PIONEER/USBANLZ/USBMNG.DAT", b"PMNG")
+        old = lambda dir, rel, path: "damaged" if rel.endswith("USBMNG.DAT") else ""  # (the rule before Dec 9)
+        with mock.patch.object(backup, "wrong", old), mock.patch.object(backup, "looked", lambda rel: True):
+            self.assertFalse(backup.run(self.dir, self.usb, self.src).get("ok", True))
+        self.put("From a friend/new.mp3", b"ID3" + b"n" * 3000)  # (something changed: a new backup is made)
+        got = backup.run(self.dir, self.usb, self.src)
+        self.assertTrue(got.get("ok", True), got.get("why"))
+
     def test_icloud_off_keeps_the_libraries_on_this_mac(self):
         backup.save(self.dir, place="icloud")
         with mock.patch.object(backup, "cloud", return_value=""):
