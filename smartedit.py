@@ -27,6 +27,17 @@ def mode(v):
     return v if v in MODES else "new"
 
 
+# each kind of point's colour (smartcues.py, the page): here, so the web app needn't load the analysis (NumPy)
+COLORS = {"Intro": "#00e0ff", "Build-up": "#ffa000", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
+
+
+def placed(song):
+    """The ids of the points The Crate has put on a deck (a song cued before these were noted: all of them)."""
+    if "put" in song:
+        return set(song["put"])
+    return {p["id"] for p in ids(song)} if song.get("done") else set()
+
+
 def name(p):
     return p.get("name") or p["label"]
 
@@ -58,10 +69,11 @@ def snap(song, s):
 
 def _off(song):
     """Every point of the song goes; the cues of them still where they were put are taken off at the next run."""
-    gone = song.setdefault("gone", [])
-    for p in song.get("points") or []:
-        gone += [[p["s"], name(p)]] + [list(w) for w in p.get("was") or []]
-    song["points"], song["placed"], song["off"] = [], 0, True
+    gone, mine = song.setdefault("gone", []), placed(song)
+    for p in ids(song):
+        if p["id"] in mine:  # (a point never put on a deck has no cue to take off: a cue there is yours)
+            gone += [[p["s"], name(p)]] + [list(w) for w in p.get("was") or []]
+    song["points"], song["placed"], song["off"], song["put"] = [], 0, True, []
     song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
     song.pop("asked", None)
     song.pop("noroom", None)
@@ -74,7 +86,7 @@ def apply(data, ops):
         kind, files = op.get("op"), op.get("files") or ([op["f"]] if op.get("f") else [])
         if kind in ("rename", "move", "delete"):
             song = songs.get(op.get("f"))
-            p = next((p for p in ids(song or {}) if p["id"] == op.get("id")), None)
+            p = next((p for p in ids(song or {}) if p["id"] == op.get("id") and p["id"] in placed(song)), None)
             if p is None:
                 continue
             was = [p["s"], name(p)]

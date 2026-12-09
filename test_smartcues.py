@@ -320,5 +320,42 @@ class Aim(unittest.TestCase):
             self.assertEqual(sorted(v["name"] for v in p.cues("a.mp3").values()), ["Build-up", "Intro"], p.name)
 
 
+    def test_only_cues_it_put_are_ours(self):
+        """A cue of yours with a smart cue's name and time is still yours when The Crate never put that point."""
+        self.seed(done=["mac"], put=[])
+        drop = {"hot:A": {"ms": 45000, "name": "Drop", "color": "#e62828"}}
+        mac = Fake("mac", "mac", {"a.mp3": dict(drop), "b.mp3": {}})
+        self.assertEqual(cues.smart_ours(smartedit.load(self.dir)["songs"]["a.mp3"], "mac", "a.mp3", drop), {})
+        smartedit.queue(self.dir, {"op": "remove", "files": ["a.mp3"]})
+        self.run_sync([mac])
+        self.assertEqual(mac.cues("a.mp3"), drop)
+
+    def test_placed_points_are_noted(self):
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {"hot:A": {"ms": 0, "name": "x"}}})
+        self.run_sync([mac])
+        self.assertEqual(smartedit.load(self.dir)["songs"]["a.mp3"]["put"], ["0", "1", "2"])
+        self.assertEqual(smartedit.load(self.dir)["songs"]["b.mp3"]["put"], ["1", "2"])  # the start had a cue
+
+    def test_kept_in_step_edit_waits_for_rekordbox(self):
+        """A rename while rekordbox is open (cues kept in step) waits, and reaches it once it's closed."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac], keep=True)
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        mac.writable = False
+        self.run_sync([mac], keep=True)
+        self.assertIn("a.mp3", smartedit.load(self.dir)["held"])
+        mac.writable = True
+        self.run_sync([mac], keep=True)
+        self.assertIn("Big drop", [v["name"] for v in mac.cues("a.mp3").values()])
+
+    def test_web_app_needs_no_numpy(self):
+        import subprocess, sys
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.modules['numpy'] = None; import app"],
+                           cwd=os.path.dirname(os.path.abspath(__file__)), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+
 if __name__ == "__main__":
     unittest.main()

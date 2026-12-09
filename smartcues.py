@@ -27,7 +27,7 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 # how big a change starts a new part (dB of bass, loudness, highs), and how near the loudest a drop is (dB)
 # (tuned on 31 bass songs against rekordbox's phrases, checked on 31 others)
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5}
-COLORS = {"Intro": "#00e0ff", "Build-up": "#ffa000", "Drop": "#e62828", "Breakdown": "#305aff", "Outro": "#b432ff"}
+from smartedit import COLORS  # noqa: E402,F401 (each kind's colour)
 
 
 def bars(grid):

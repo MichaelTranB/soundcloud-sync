@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, thr
 import audio, freedl, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, mp3tools, naming, owncloud, place, smartcues, smartedit, tempo
+import backup, mp3tools, naming, owncloud, place, smartedit, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1391,7 +1391,7 @@ def dj_state():
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
     oks = okmark.rels(DIR)  # songs you marked OK: not called below gig quality
     sm = smartedit.view(DIR)  # smart cues, with your edits not yet run already in
-    smart = {r for r, x in sm["songs"].items() if x.get("points")}
+    smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     songs = [{"key": s["key"], "title": s["title"], "artist": s["artist"], "bpm": s["bpm"], "tone": s["musical_key"],
               "bpmFrom": tempo.SOURCES.get(s["bpm_from"], ""),
               "check": round(float(s.get("bpm3") or s.get("own_bpm") or 0), 1) if s.get("check") else 0,
@@ -1465,7 +1465,8 @@ def song_cues(rel):
         own = []
     shift = song.get("lead", 0) if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a") else 0
     pts = [{"id": p["id"], "s": round(p["s"] - shift, 3), "label": p.get("label", ""), "name": smartedit.name(p),
-            "color": smartcues.COLORS.get(p.get("label", "").split(" ")[0], "#9aa0a6")} for p in smartedit.ids(song)]
+            "color": smartedit.COLORS.get(p.get("label", "").split(" ")[0], "#9aa0a6")}
+           for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     return {"own": [{"s": round(c[0] - shift, 3), "name": c[1], "color": c[2]} for c in own if isinstance(c, list)],
             "smart": pts, "bar": song.get("bar") or 0, "shift": shift}
 

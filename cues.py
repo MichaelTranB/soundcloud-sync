@@ -659,11 +659,12 @@ def anlz_write(usb, have, full, backups):
 SMART_PLACES = ("mac", "usbdb", "usbanlz")  # rekordbox's: they also take the points with no free pad, as memory cues
 
 
-def smart_fill(points, have, to_ms, bar_ms, memory):
+def smart_fill(points, have, to_ms, bar_ms, memory, put=None):
     """The smart points a place (or every place, as one) can take: ({key: cue} to add, how many found no free pad).
     have: the cues it holds, as [(key, cue)]. A point within a bar of a hot cue already there is left out (that part
     has its cue); the others go to the empty pads in time order. With no pad left: a memory cue where memory is
-    True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced."""
+    True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced. put: gets the
+    ids of the points that went in."""
     import smartcues
     taken = {k for k, _ in have}
     hot = [v["ms"] for k, v in have if k.startswith("hot:")]
@@ -679,11 +680,14 @@ def smart_fill(points, have, to_ms, bar_ms, memory):
             add[free.pop(0)] = cue
             hot.append(ms)
             every.append(ms)
-            continue
-        left += 1
-        if memory and f"mem:{ms}" not in taken and not any(abs(ms - h) < bar_ms for h in every):
+        else:
+            left += 1
+            if not (memory and f"mem:{ms}" not in taken and not any(abs(ms - h) < bar_ms for h in every)):
+                continue
             add[f"mem:{ms}"] = cue
             every.append(ms)
+        if put is not None and "id" in p:
+            put.append(p["id"])
     return add, left
 
 
@@ -711,7 +715,8 @@ def smart_ours(song, place, rel, cues):
     (or that you gave them on the page): {key: point id, or None for one you took off}. A cue you renamed or moved on
     a deck is yours. (The USB's DAT files keep no names: a nameless cue there goes by its time alone.)"""
     import smartedit
-    pts = smartedit.ids(song)
+    mine = smartedit.placed(song)
+    pts = [p for p in smartedit.ids(song) if p["id"] in mine]
     if not pts and not song.get("gone"):
         return {}
     to = smart_clock(place, rel, song.get("lead", 0))
@@ -776,16 +781,15 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
         if cues is None:
             continue
         out = smart_fix(song, p.kind, rel, cues)
+        if out and not p.writable:  # (kept in step: merge() holds the change too, but the page's edit waits here)
+            held.add(rel)
+            continue
         if keep and not apart:
             for key in smart_ours(song, p.kind, rel, cues):  # merge() mustn't take the old one for your edit
                 bases.setdefault(p.name, {})[key] = cues[key]
             out = {k: v for k, v in out.items() if v is None}
-        if not out:
-            continue
-        if p.writable:
+        if out:
             writes.setdefault(p.name, {}).setdefault(rel, {}).update(out)
-        else:
-            held.add(rel)
 
 
 def smart_own(rel, song, places, truth, more=()):
@@ -846,7 +850,7 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
     (rel, place name, cues placed, points without a pad)."""
     import smartedit
     done = set(song.get("done") or [])
-    pts, bar = song.get("points") or [], int(song.get("bar", 0) * 1000)
+    pts, bar = smartedit.ids(song), int(song.get("bar", 0) * 1000)
     if not pts or not bar:
         return
     there = [p for p in places if p.cues(rel) is not None]
@@ -865,25 +869,29 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
     if keep:
         if "truth" not in done and there:
             have = list(truth.items()) + [kv for p in there for kv in p.cues(rel).items()]
-            add, left = smart_fill(pts, have, smart_clock("mac", rel, 0), bar, True)
+            put = []
+            add, left = smart_fill(pts, have, smart_clock("mac", rel, 0), bar, True, put)
             truth.update({k: clean(v) for k, v in add.items()})
-            marks.append((rel, "truth", len(add), left))
+            marks.append((rel, "truth", len(add), left, put))
         for p in apart:
+            put = []
             add, left = smart_fill(pts, list(p.mp3[rel]["cues"].items()),
-                                   smart_clock("engine", rel, song.get("lead", 0)), bar, False)
+                                   smart_clock("engine", rel, song.get("lead", 0)), bar, False, put)
             if add:
                 writes.setdefault(p.name, {}).setdefault(rel, {}).update(add)
-            marks.append((rel, p.name, len(add), left))
+            marks.append((rel, p.name, len(add), left, put))
         return
     for p in todo:
         h = p.cues(rel) if p.cues(rel) is not None else p.mp3[rel]["cues"]
+        put = []
         add, left = smart_fill(pts, list(h.items()), smart_clock(p.kind, rel, song.get("lead", 0)), bar,
-                               p.kind in SMART_PLACES)
+                               p.kind in SMART_PLACES, put)
         add = {k: project(p.kind, k, v, "") for k, v in add.items()}
+        put = [i for i, v in zip(put, add.values()) if v]  # (put and add are in the same order)
         add = {k: v for k, v in add.items() if v}
         if add:
             writes.setdefault(p.name, {}).setdefault(rel, {}).update(add)
-        marks.append((rel, p.name, len(add), left))
+        marks.append((rel, p.name, len(add), left, put))
 
 
 def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, more: [], want=None):
@@ -929,16 +937,17 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
             if not song.get("asked") and not smartedit.none_own(mine(rel, [("serato", pads)]), song["points"]):
                 song["own"] = True
                 continue
-            add, left = smart_fill(song["points"], list(pads.items()),
-                                   smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False)
+            put = []
+            add, left = smart_fill(smartedit.ids(song), list(pads.items()),
+                                   smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False, put)
             if add:
                 try:
                     serato.add_cues(copy, {LETTERS.index(k[4:]): v for k, v in add.items()}, same_size=True)
                 except serato.NoRoom:
-                    add, left = {}, len(song["points"])
+                    add, left, put = {}, len(song["points"]), []
                 finally:
                     os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
-            marks.append((rel, name, len(add), left))
+            marks.append((rel, name, len(add), left, put))
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
 
@@ -946,13 +955,15 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
 def smart_mark(data, marks, done_places, places=(), writes=None):
     """Notes which places got each song's smart points (a place that could be written and had nothing to write for
     the song counts too), and the songs where some found no free pad."""
+    import smartedit
     idle = {p.name for p in places if p.writable}
-    for rel, name, n, left in marks:
+    for rel, name, n, left, *put in marks:
         if name not in done_places and not (name in idle and rel not in (writes or {}).get(name, {})):
             continue
         song = data["songs"].get(rel)
         if song is None:
             continue
+        song["put"] = sorted(smartedit.placed(song) | set(put[0] if put else []))
         song["done"] = sorted(set(song.get("done") or []) | {name})
         song["placed"] = song.get("placed", 0) + n
         if left:
