@@ -8,7 +8,7 @@ import glob, json, os, plistlib, re, shlex, shutil, subprocess, sys, threading, 
 import audio, freedl, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import backup, naming, owncloud, place, tempo
+import backup, mp3tools, naming, owncloud, place, tempo
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1255,7 +1255,8 @@ def dj_state():
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
-                    "mp3": mp3.load(DIR)["on"], "mp3Busy": progress(".mp3-progress"),
+                    "mp3": mp3.load(DIR)["on"], "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
+                    "mp3Tools": mp3tools.busy(),  # the first time: ffmpeg and LAME being fetched
                     "lastMp3": next((l for l in reversed(log[-40:]) if ("MP3: " in l or "MP3 PROBLEM" in l) and "USB MP3" not in l), ""),
                     "usbMp3": progress(".usb-mp3-progress"), "lastUsbMp3": last("USB MP3: ", "USB MP3 PROBLEM"),
                     "naming": progress(".naming-progress"), "lastNames": last("names: ", "NAMES PROBLEM"),
