@@ -1145,7 +1145,7 @@ function drawDoit(rows, songs) {
   const d = $('doing'); d.textContent = ''; d.hidden = !f.aiff && !f.mp3Busy && !f.usbMp3 && !f.details && !f.naming;
   if (f.naming) d.append(el('span', { className: 'spin' }), 'Checking names: ' + num(f.naming[0]) + ' of ' + num(f.naming[1]) + '. ');
   if (f.aiff) d.append(el('span', { className: 'spin' }), 'Converting to AIFF: ' + num(f.aiff[0]) + ' of ' + num(f.aiff[1]) + '. ');
-  if (f.mp3Busy) d.append(el('span', { className: 'spin' }), 'Making 320 MP3s: ' + num(f.mp3Busy[0]) + ' of ' + num(f.mp3Busy[1]) + '. ');
+  if (f.mp3Busy) d.append(el('span', { className: 'spin' }), f.mp3Tools ? 'Getting the tools that make MP3s (a one-time download)... ' : 'Making 320 MP3s: ' + num(f.mp3Busy[0]) + ' of ' + num(f.mp3Busy[1]) + '. ');
   if (f.usbMp3) d.append(el('span', { className: 'spin' }), 'USB songs to 320 MP3: ' + num(f.usbMp3[0]) + ' of ' + num(f.usbMp3[1]) + '. ');
   if (f.details) d.append(el('span', { className: 'spin' }), 'Looking up covers and details: ' + num(f.details[0]) + ' of ' + num(f.details[1]) + '.');
   // a job that has just ended says how it went

@@ -80,9 +80,11 @@ def _bands(path):
     with tempfile.TemporaryDirectory() as t:
         wav = os.path.join(t, "a.wav")
         # macOS's own reader first; some FLACs (ffmpeg's, common on Soulseek) it can't open, so ffmpeg when the
-        # Mac has it (never installed by us). Neither: None, and the file is let through as before.
+        # Mac has it (Homebrew's, or the one the MP3 switch brought: mp3tools.py). Neither: None, and the file is let
+        # through as before.
         import shutil
-        ff = shutil.which("ffmpeg") or next((p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
+        ff = shutil.which("ffmpeg") or next((p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg",
+                                                         os.path.expanduser("~/.local/bin/ffmpeg"))
                                               if os.path.exists(p)), None)
         ways = [["afconvert", "-f", "WAVE", "-d", f"LEI16@{RATE}", "-c", "1", path, wav]]
         if ff:

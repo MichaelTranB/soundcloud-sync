@@ -206,7 +206,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   and each sync, a no-op once done. `app.py`, `dj.py`, `genres.py` and `engine.py` stay standard library only and
   run on the Mac's own Python 3.9; without the analyser, tracks still reach the Engine library and the deck
   analyses them. Essentia is AGPLv3 (fine for a personal tool; a closed or paid version would need another analyser).
-- **`install.sh`:** (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
+- **The MP3 switch's tools (`mp3tools.py`):** ffmpeg and LAME come by themselves (switch-on, `install.sh`, each sync
+  while on; a no-op once there), into `~/.local/share/crate-mp3`, only when Homebrew's aren't there: Martin Riedl's
+  static ffmpeg 9.1 (sha256 pinned AND his Developer ID signature, team KU3N25YGLU), Homebrew's own lame and mpg123
+  bottles from ghcr (sha256 pinned; paths re-pointed in pure Python, ad hoc signed: no Xcode tools needed). LAME only
+  on Apple chips with macOS 15+ (Homebrew builds no other); elsewhere ffmpeg's built-in libmp3lame writes the same
+  320 CBR. Page shows "Getting the tools"; a failure is an MP3 PROBLEM. Tests never download (`test_mp3tools.py`).
+ (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
   line in `get.sh` (README); `uninstall.sh` removes it, music stays.
 - **Music lives in** `~/Music/SoundCloud Sync/`. State (`playlist.txt`, `usb.txt`, `archive.txt`, logs) is git-ignored.
 - **Sign-in:** standalone, no Claude needed. yt-dlp borrows the SoundCloud sign-in already in his browser (`browser.txt`, Chrome by default). macOS blocks reading it unless the job runs through Crate Helper (`crate-helper.c`, built by install.sh) with Full Disk Access on; without it the sync runs signed out and the page says so. SoundCloud's sign-in lasts about a day, so originals need soundcloud.com opened in that browser within a day.

@@ -24,10 +24,11 @@ iCloud Drive: a quarter of the room, and a file every deck plays.
   mp3.py pick DIR SRC     the songs named on stdin (a JSON list of names inside the music folder), then the decks
   mp3.py undo DIR SRC     the same, back
 
-Needs ffmpeg and lame (Homebrew) and mutagen (the DJ tools' own Python, dj-setup.sh)."""
+Needs ffmpeg and LAME, which The Crate brings itself when switched on (mp3tools.py; Homebrew's are used when there),
+and mutagen (the DJ tools' own Python, dj-setup.sh)."""
 import array, fcntl, json, math, os, shutil, subprocess, sys, time
 
-import aiff, backup, friend, soulseek, usb_tidy
+import aiff, backup, friend, mp3tools, soulseek, usb_tidy
 
 REC, TMP, PROGRESS, LOCK = "mp3.json", ".mp3-tmp", ".mp3-progress", ".mp3.lock"
 KINDS = (".flac", ".wav", ".aiff", ".aif")
@@ -54,9 +55,7 @@ def save(dir, rec):
     os.replace(os.path.join(dir, REC + ".tmp"), os.path.join(dir, REC))
 
 
-def tool(name):
-    return shutil.which(name) or next((p for p in (f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}")
-                                       if os.path.exists(p)), "")
+tool = mp3tools.find  # Homebrew's, else one on the PATH, else The Crate's own (mp3tools.py)
 
 
 def home(dir):
@@ -132,10 +131,10 @@ def details(src, out):
 
 def convert(path, out):
     """Writes path's MP3 at out. Raises Problem, leaving nothing behind, unless it plays as the original does."""
-    ff, lame = tool("ffmpeg"), tool("lame")
-    if not ff or not lame:
-        raise aiff.Problem("this Mac needs ffmpeg and lame to make MP3s (brew install ffmpeg lame)")
-    r = subprocess.run([tool("ffprobe") or ff.replace("ffmpeg", "ffprobe"), "-v", "error", "-select_streams", "a:0",
+    ff, probe, lame = tool("ffmpeg"), tool("ffprobe"), tool("lame")
+    if not ff or not probe or not (lame or not mp3tools.lame_here()):
+        raise aiff.Problem("the tools that make MP3s aren't on this Mac yet (The Crate gets them by itself: mp3tools.py)")
+    r = subprocess.run([probe, "-v", "error", "-select_streams", "a:0",
                         "-show_entries", "stream=sample_rate,channels", "-of", "json", path], capture_output=True, text=True)
     try:
         s = json.loads(r.stdout)["streams"][0]
@@ -149,8 +148,11 @@ def convert(path, out):
         dec = subprocess.Popen([ff, "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-map_metadata", "-1", *to,
                                 "-c:a", "pcm_s24le", "-f", "wav", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL)
-        enc = subprocess.run([lame, "--silent", "-b", "320", "--cbr", "-q", "0", "-", out], stdin=dec.stdout,
-                             capture_output=True)
+        # LAME itself; where The Crate can't bring it (an Intel Mac, an older macOS), the same LAME library inside
+        # ffmpeg at the same 320 kbps CBR and best quality (only the encoder's name in the MP3's header differs)
+        enc = subprocess.run([lame, "--silent", "-b", "320", "--cbr", "-q", "0", "-", out] if lame else
+                             [ff, "-v", "error", "-nostdin", "-f", "wav", "-i", "-", "-c:a", "libmp3lame", "-b:a", "320k",
+                              "-compression_level", "0", "-f", "mp3", "-y", out], stdin=dec.stdout, capture_output=True)
         dec.stdout.close()
         if dec.wait() or enc.returncode or not os.path.isfile(out):
             raise aiff.Problem("the MP3 couldn't be made: the original stays")
@@ -332,6 +334,8 @@ if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] not in ("auto", "pick", "undo"):
         sys.exit(__doc__)
     how, dir, src = sys.argv[1:]
+    if how != "undo" and load(dir)["on"] and not mp3tools.ready():
+        mp3tools.setup(dir)  # the first time: ffmpeg and LAME fetched (said on the page; a failure is an MP3 PROBLEM)
     if how == "auto":
         if load(dir)["on"]:
             aiff.safe(dir, src)  # a song that just arrived is checked first, so it is converted before it reaches the USB
