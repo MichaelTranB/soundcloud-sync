@@ -753,8 +753,8 @@ def smart_serato(dir, src, usb, rels, data, marks, problems):
             if have is None:  # a kind of file Serato's cues can't be put in
                 continue
             copy = os.path.join(folder, there.get(rel, rel))
-            if os.path.isfile(copy) and (serato.cues(copy) or {}) != have:  # cues set on the USB's copy: the Mac's
-                continue  # would replace it on the next run, so this song is left as it is
+            if os.path.isfile(copy) and (serato.saved(copy) or {}) != serato.saved(path):  # Serato saved something
+                continue  # on the USB's copy (cues, loops, grid): the Mac's would replace it, so it's left as it is
             add, left = smart_fill(song["points"], [(f"hot:{LETTERS[i]}", v) for i, v in have.items() if i < 8],
                                    smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False)
             if add:

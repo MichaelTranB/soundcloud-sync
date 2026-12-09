@@ -179,6 +179,16 @@ def cues(path):
     return out
 
 
+def saved(path):
+    """Everything Serato keeps in the song file (cues, loops, grid, overview...), to compare two copies; None for a
+    file it can't be in."""
+    tags = _id3(path)
+    if tags is None:
+        return None
+    return {f.desc: _entries(f.data) if f.desc == MARKERS else f.data
+            for f in tags.getall("GEOB") if f.desc.startswith("Serato")}
+
+
 def add_cues(path, new):
     """Puts the hot cues in ({pad: {"ms", "name", "color"}}) on pads that are empty; everything else in the tag,
     and the rest of the file's tags, stay as they are."""
