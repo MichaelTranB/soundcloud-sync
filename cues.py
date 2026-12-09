@@ -747,8 +747,8 @@ def smart_fix(song, place, rel, cues):
     """What a place must get so The Crate's smart cues on it are as on the page: {key: cue, or None to take off}."""
     import smartedit
     pts = {p["id"]: p for p in smartedit.ids(song)}
-    out = {}
-    for key, pid in smart_ours(song, place, rel, cues).items():
+    out, ours = {}, smart_ours(song, place, rel, cues)
+    for key, pid in ours.items():
         v, p = cues[key], pts.get(pid)
         if p is None:
             out[key] = None
@@ -759,6 +759,8 @@ def smart_fix(song, place, rel, cues):
         if key.startswith("mem:"):  # a memory cue is known by its time: moved, it's another one
             out[key] = None
             key = f"mem:{want['ms']}"
+            if cues.get(key) and key not in ours:  # one of yours is there already: it stays
+                continue
         out[key] = want
     return out
 
@@ -770,6 +772,11 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
     if not song.get("points") and not song.get("gone"):
         return
     if keep:
+        for p in places:  # (placed before cues were kept in step: the shared cues get them first)
+            have = p.cues(rel) if p.kind in ("mac", "usbdb") else None
+            for key in smart_ours(song, p.kind, rel, have or {}):
+                if key not in truth:
+                    truth[key] = clean(have[key])
         for key, v in smart_fix(song, "mac", rel, truth).items():
             if v is None:
                 truth.pop(key, None)

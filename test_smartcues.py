@@ -357,5 +357,23 @@ class Aim(unittest.TestCase):
                            cwd=os.path.dirname(os.path.abspath(__file__)), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-500:])
 
+    def test_move_keeps_your_memory_cue(self):
+        song = {"points": [{"s": 40.0, "label": "Drop", "id": "0"}], "put": ["0"], "done": ["mac"], "bar": 1.875}
+        have = {"mem:40000": {"ms": 40000, "name": "Drop"}, "mem:45000": {"ms": 45000, "name": "User memory"}}
+        song["points"][0]["was"], song["points"][0]["s"] = [[40.0, "Drop"]], 45.0
+        self.assertEqual(cues.smart_fix(song, "mac", "a.mp3", have), {"mem:40000": None})
+
+    def test_keep_switched_on_later(self):
+        """Smart cues put while cues weren't kept in step: an edit after switching it on still reaches them."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac, usb], keep=True)
+        for p in (mac, usb):
+            self.assertIn("Big drop", [v["name"] for v in p.cues("a.mp3").values()], p.name)
+
 if __name__ == "__main__":
     unittest.main()
