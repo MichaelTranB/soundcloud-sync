@@ -550,7 +550,7 @@ function paintAsk(u) {
     el('li', {}, el('b', { textContent: 'Cues: ' }), 'on The Crate\'s own songs only, kept in step with your other decks. None is deleted.'),
     el('li', {}, el('b', { textContent: 'Never: ' }), 'moves, renames or deletes your files, folders or playlists.'),
     el('li', {}, el('b', { textContent: 'Undo: ' }), 'each list is copied to dj-backups first, and you can stop any time.'));
-  if (u.trash) ul.append(el('li', {}, el('b', { textContent: 'To its Trash: ' }), u.trash.toLocaleString() + ' older '
+  if (u.trash) ul.append(el('li', {}, el('b', { textContent: 'To its Trash: ' }), u.trash.toLocaleString() + ' duplicate '
     + (u.trash === 1 ? 'copy' : 'copies') + ' of The Crate\'s own songs, swapped for the library\'s file.'));
   box.append(el('span', { className: 'badge', textContent: 'Your OK needed' }), el('h2', { textContent: 'Let The Crate add to "' + u.name + '"?' }),
     el('p', { textContent: 'This USB already has things on it, so nothing is touched until you say so.' }), ul, el('div', { className: 'btns' }, yes, no));
