@@ -305,6 +305,7 @@ def _setup(dir):
         if lame:
             try:
                 got = get_lame(tmp)
+                os.makedirs(os.path.join(HOME, "bin"), exist_ok=True)  # (also when ffmpeg was already here)
                 for f in sorted(os.listdir(got)):
                     if f != "lame":
                         os.replace(os.path.join(got, f), os.path.join(HOME, "bin", f))

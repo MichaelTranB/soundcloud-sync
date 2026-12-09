@@ -202,6 +202,19 @@ class Tools(unittest.TestCase):
             self.assertEqual(mp3tools.find("lame"), os.path.join(brew, "lame"))
         self.assertEqual(self.got, [])
 
+    def test_only_lame_missing(self):
+        brew = os.path.join(self.dir, "brew")
+        os.makedirs(brew)
+        for n in ("ffmpeg", "ffprobe"):
+            with open(os.path.join(brew, n), "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(os.path.join(brew, n), 0o755)
+        with mock.patch.object(mp3tools, "BREW", (brew,)):
+            self.assertTrue(mp3tools.setup(self.dir))
+            self.assertEqual(mp3tools.find("lame"), os.path.join(mp3tools.HOME, "bin", "lame"))
+        self.assertEqual(len(self.got), 2)
+        self.assertNotIn("PROBLEM", self.log())
+
     def test_a_new_pin_fetches_again(self):
         self.assertTrue(mp3tools.setup(self.dir))
         with open(os.path.join(mp3tools.HOME, "bin", ".ffmpeg"), "w") as f:
