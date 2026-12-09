@@ -43,6 +43,7 @@ STRIKES, STRIKE_DAYS = 3, 30  # 3 wrong files in a row for one track: Soulseek h
 # on the page (a few real masters do stop that low, so he decides). Fakes never count toward the rest above.
 FAKE_TRIES = 2
 from audio import FAKE  # (how a fake's reason starts)
+import okmark  # songs you marked OK: not doubted again
 # Words that don't say which song it is.
 FILLER = set("the and with feat featuring free download remix flip edit bootleg vip rework mashup refix original mix "
              "version extended radio prod official audio".split())
@@ -573,17 +574,19 @@ def save_from(d, came):
     os.replace(tmp, os.path.join(d, FROM))
 
 
-def trash(d, path):
+def trash(d, path, word="thrown back"):
     """Out of the music folder and into the Trash, never deleted (beside the app when the Trash can't be written).
-    Returns where it went, or "" when it couldn't be moved."""
+    A mark of "OK" on it goes (okmark.py). Returns where it went, or "" when it couldn't be moved."""
     name, ext = os.path.splitext(os.path.basename(path))
+    real = os.path.realpath(path)
     for folder in (os.path.expanduser("~/.Trash"), os.path.join(d, "Thrown back")):
         try:
             os.makedirs(folder, exist_ok=True)
             now = time.time()  # to the millisecond: a name of its own, so nothing in the Trash is written over
-            to = os.path.join(folder, f"{name} (thrown back {time.strftime('%Y-%m-%d %H%M%S', time.localtime(now))}"
+            to = os.path.join(folder, f"{name} ({word} {time.strftime('%Y-%m-%d %H%M%S', time.localtime(now))}"
                                       f".{int(now * 1000) % 1000:03d}){ext}")
             shutil.move(path, to)
+            okmark.forget(d, real)
             return to
         except OSError:
             continue
@@ -685,10 +688,12 @@ def sounds_wrong(d):
 
 
 def suspects(d):
-    """file -> why, for the kept files that don't look like, or don't sound like, their playlist song."""
+    """file -> why, for the kept files that don't look like, or don't sound like, their playlist song. Not the ones
+    you marked OK on the page (okmark.py): they are neither shown nor thrown back by themselves."""
     out = sounds_wrong(d)
     out.update({p: v[2] for p, v in load_checked(d).items() if isinstance(v, list) and len(v) >= 3 and v[2]})
-    return {p: why for p, why in out.items() if os.path.exists(p)}
+    fine = okmark.paths(d)
+    return {p: why for p, why in out.items() if os.path.exists(p) and os.path.realpath(p) not in fine}
 
 
 TRACK = re.compile(rb"https://soundcloud\.com/[\w-]+/[\w-]+")

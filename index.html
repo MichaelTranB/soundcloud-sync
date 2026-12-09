@@ -490,6 +490,7 @@
   </section>
   <footer id="foot"></footer>
 </main>
+<script src="/songmenu.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const LOSSLESS = ['WAV', 'FLAC', 'AIF', 'AIFF'];
@@ -793,39 +794,47 @@ let last = null;
 // How far a file's length is off the song's: "6 s longer", "1:12 shorter".
 const gap = t => { const d = Math.round(t.secs - t.want), a = Math.abs(d); return (a < 60 ? a + ' s' : mmss(a)) + (d > 0 ? ' longer' : ' shorter'); };
 const mmss = n => Math.floor(n / 60) + ':' + String(Math.round(n % 60)).padStart(2, '0');
-const lengthOff = t => t.want > 0 && t.secs > 0 && Math.abs(t.secs - t.want) > 5;
 let only = '';  // '' every song, 'wrong' the ones that may be the wrong song, 'off' the ones off by 5 s+
+// A song marked OK on its ⋯ menu is fine as it is: no length or kbps warning, no "looks wrong".
+const offBy = t => t.want > 0 && t.secs > 0 && Math.abs(t.secs - t.want) > 5;
+const lengthOff = t => !t.ok && offBy(t);
 function haveRow(t) {
   const s = last, ext = t.file.split('.').pop();
   const where = t.link.includes('spotify.com') ? 'Spotify' : t.link.includes('soundcloud.com') ? 'SoundCloud' : '';
-  const offUsb = !s.usb ? '' : `\n\nIt also comes off your USB "${s.usb}" ` + (s.usbPlugged ? 'right now' : 'the next time you plug it in') + ", into the USB's own Trash.";
+  const offUsb = !s.usb ? '' : ` It comes off your USB too` + (s.usbPlugged ? '.' : ' when you next plug it in.');
   const facts = ['File: ' + t.name + '.' + ext, t.came && t.came !== t.name + '.' + ext ? 'came as ' + t.came : '',
-    t.secs ? mmss(t.secs) + (t.want ? (lengthOff(t) ? ' (' : ', same as ') + where + ' ' + mmss(t.want) + (lengthOff(t) ? ')' : '') : '') : '',
-    t.kind + (t.kbps ? ' ' + t.kbps + ' kbps' : ''), t.mb + ' MB', t.src ? 'from ' + t.src : ''].filter(Boolean);
+    t.secs ? mmss(t.secs) + (t.want ? (offBy(t) ? ' (' : ', same as ') + where + ' ' + mmss(t.want) + (offBy(t) ? ')' : '') : '') : '',
+    t.kind + (t.kbps ? ' ' + t.kbps + ' kbps' : ''), t.mb + ' MB', t.src ? 'from ' + t.src : '', t.ok ? 'You marked it OK' : ''].filter(Boolean);
   // One chip: the most important thing about this file. The rest is on hover over the name.
   const chip = t.wrong ? ['low', 'Looks wrong', "Probably not the playlist's song: " + t.wrong]
     : lengthOff(t) ? ['low', gap(t), 'This file ' + mmss(t.secs) + (where ? ' · ' + where + ' ' : ' · the song ') + mmss(t.want)]
-    : t.kbps && t.kbps < 318 ? ['low', t.kbps + ' kbps', 'Below 320 kbps: buy the lossless one from a shop']
+    : !t.ok && t.kbps && t.kbps < 318 ? ['low', t.kbps + ' kbps', 'Below 320 kbps: buy the lossless one from a shop']
     : (s.justGot || []).includes(t.name) ? ['new', 'New', 'Just picked up from your Downloads folder']
     : [LOSSLESS.includes(t.kind) ? 'lossless' : '', t.kind, ''];
+  const soon = last && last.rekordboxSoon === t.file;
   return el('li', {},
     el('button', { className: 'play' + (playing === t.file ? ' on' : ''), textContent: playing === t.file ? '❚❚' : '▶',
       title: playing === t.file ? 'Stop' : 'Listen', ariaLabel: (playing === t.file ? 'Stop ' : 'Listen to ') + t.name, onclick: () => listen(t.file) }),
     el('span', { className: 'n', title: facts.join('\n') },
       t.link ? el('a', { className: 'song', href: t.link, target: '_blank', rel: 'noopener' }, t.song || t.name) : t.song || t.name),
     el('span', { className: 'tag ' + chip[0], title: chip[2] || facts.join('\n'), textContent: chip[1] }),
+    ...(soon ? [el('span', { className: 'tag', textContent: 'Opens in rekordbox soon', title: 'It opens once your decks are updated' })] : []),
     ...(playing === t.file ? [waveBox] : []),
-    el('button', { className: 'ghost', title: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
-      textContent: last && last.rekordboxSoon === t.file ? 'Opens when your decks are updated…' : 'Open in rekordbox',
-      onclick: ev => { const b = ev.currentTarget;
-        call('/api/dj/rekordbox', { file: t.file }).then(j => {  // decks being updated: it opens once they're done
-          if (j && j.rekordboxSoon === t.file) { if (last) last.rekordboxSoon = t.file; b.textContent = 'Opens when your decks are updated…'; }
-        }, e => alert(e.message)); } }),
-    el('button', { className: 'undo bad', title: 'Wrong song or a bad copy? It goes to the Trash, is never taken again, comes off your USB too, and another copy is looked for right away.',
-      textContent: 'Wrong or bad file', onclick: async () => {
-        if (!confirm(`Throw back "${t.name}"?\n\n${t.wrong ? 'It looks wrong: ' + t.wrong + '.\n\n' : ''}It goes to the Trash, this file is never taken again, and The Crate starts looking for another copy right away.` + offUsb)) return;
-        try { await call('/api/soulseek-bad', { file: t.file }); } catch (e) { alert(e.message); }
-      } }));
+    songMenu(t.file, t.song || t.name, () => [
+      { label: 'Open in rekordbox', hint: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
+        run: () => call('/api/dj/rekordbox', { file: t.file }).then(j => {  // decks being updated: it opens once they're done
+          if (j && j.rekordboxSoon === t.file && last) { last.rekordboxSoon = t.file; draw(); } }) },
+      t.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it',
+               run: () => call('/api/song', { file: t.file, do: 'unok' }) }
+           : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again',
+               run: () => call('/api/song', { file: t.file, do: 'ok' }) },
+      '-',
+      { label: 'Wrong or bad file', yes: 'Throw back',
+        ask: (t.wrong ? 'It looks wrong: ' + t.wrong + '. ' : '') + 'Throw it back? It goes to the Trash, this file is never taken again, and another copy is looked for.' + offUsb,
+        run: () => call('/api/soulseek-bad', { file: t.file }) },
+      { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again.' + offUsb,
+        run: () => call('/api/song', { file: t.file, do: 'delete' }) },
+    ]));
 }
 function draw() {
   const s = last; if (!s) return;
