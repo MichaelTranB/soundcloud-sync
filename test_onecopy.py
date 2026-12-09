@@ -92,7 +92,7 @@ class OneCopy(unittest.TestCase):
             lines = f.read().splitlines()
         self.assertEqual(lines[:3], ["#EXTM3U", "#PLAYLIST:All songs", layout.OURS])
         self.assertEqual(sorted(lines[3:]), sorted(SONGS))  # each song once, where it is stored, relative
-        self.assertIn("3 doubles taken off", said)
+        self.assertIn("3 duplicate copies removed", said)
         # run again: nothing more to take off, the list stays the same
         self.assertEqual(layout.all_songs(self.dest, self.at, self.cfg, ok=True, usb=self.usb)[1], 0)
 
