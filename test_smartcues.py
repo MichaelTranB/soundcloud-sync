@@ -140,6 +140,13 @@ class Smart(unittest.TestCase):
         self.assertEqual(serato.cues(os.path.join(folder, "b.wav")), {5: {"ms": 777, "name": "Mine", "color": "#000000"}})
         self.assertFalse(os.path.exists(os.path.join(d, "details-changed.tsv")))
 
+    def test_held_without_rekordbox(self):
+        """With rekordbox's library missing or unreadable, worked-out songs stay waiting for it."""
+        data = {"songs": {"a.mp3": {"points": [{"s": 1.0, "label": "Drop"}], "done": ["engine@X"]},
+                          "b.mp3": {"points": [{"s": 1.0, "label": "Drop"}], "done": ["mac"]}}, "held": []}
+        cues.smart_held(data, [], {}, set(), [], ["a.mp3", "b.mp3"])
+        self.assertEqual(data["held"], ["a.mp3"])
+
 
 if __name__ == "__main__":
     unittest.main()

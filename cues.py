@@ -792,12 +792,12 @@ def smart_held(data, places, writes, done, marks, rels):
     """The songs whose smart cues wait for rekordbox on this Mac (it was open, or hasn't the song yet): dj.py runs
     again without the USB for them, until a run gets them in."""
     mac = [p for p in places if p.kind == "mac"]
-    if not mac:
-        data["held"] = []
-        return
     songs = data["songs"]
     waiting = {r for r in rels if (songs.get(r) or {}).get("points")
                and not {"mac", "truth"} & set((songs.get(r) or {}).get("done") or [])}
+    if not mac:  # rekordbox isn't here or couldn't be read: its songs wait (dj.py only tries again once its library is)
+        data["held"] = sorted((set(data.get("held") or []) | waiting) & set(rels))
+        return
     if not mac[0].writable or (writes.get(mac[0].name) and mac[0].name not in done):
         waiting |= set(data.get("held") or []) | {m[0] for m in marks if m[2]}
     data["held"] = sorted(waiting & set(rels))

@@ -688,14 +688,16 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb):
 
 def smart_due(dir, songs):
     """Smart cues have songs to do without the USB: some not worked out yet, or waiting for rekordbox on this Mac
-    (it was open last time). smart-cues.json, from cues.py."""
+    (it was open last time, couldn't be read, or wasn't installed yet: only once its library is there). smart-cues.json,
+    from cues.py."""
     try:
         with open(os.path.join(dir, "smart-cues.json")) as f:
             data = json.load(f)
         done = data["songs"]
     except (OSError, ValueError, KeyError, TypeError):
         return bool(songs)
-    return bool(data.get("held")) or any(s["rel"] not in done for s in songs)
+    lib = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
+    return (bool(data.get("held")) and os.path.isfile(lib)) or any(s["rel"] not in done for s in songs)
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True):
