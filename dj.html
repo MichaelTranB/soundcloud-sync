@@ -422,7 +422,7 @@
     <button class="q" data-help="hFolders" aria-expanded="false" aria-label="How USB folders work">?</button></div>
   <div class="help" id="hFolders" hidden>
     <p><b>By genre</b> files each song under its first genre, like EDM/Dubstep or Other/Hip Hop. A song with any EDM genre counts as EDM. New songs are filed by themselves.</p>
-    <p><b>All songs:</b> with folders, turn this on for a list of every song, All songs.m3u8, beside them: each song is stored once, in its own folder, and your decks still list each song once. "Make copies" makes a folder with a second copy of every song (it needs the room; the USB keeps 5 GB free); "Free … GB" takes those copies off again after your Go ahead, each only once its twin is the same file byte for byte.</p>
+    <p><b>All songs:</b> with folders, turn this on for a list of every song, All songs.m3u8, beside them: each song is stored once, in its own folder, and your decks still list each song once. "Make duplicate copies" makes a folder with a duplicate copy of every song (it needs the room; the USB keeps 5 GB free); "Free … GB" removes those duplicate copies again after your Go ahead, each only once it matches the original in its own folder byte for byte.</p>
     <p><b>Any device:</b> names a USB can't hold (with : or ?) get a look-alike sign, and the hidden "._" files a Mac leaves are taken off, so phones and other computers open the folder cleanly.</p>
     <p><b>Where it sits:</b> at the top of the USB, or inside a folder you already keep music in, so all your songs are in one part of the USB. Changing it moves only The Crate's folder.</p>
     <p><b>Never:</b> touches anything outside The Crate's own folder or deletes a song. Playlists and cues follow.</p>
@@ -629,18 +629,18 @@ function drawFolders() {
   const typing = box.contains(document.activeElement) ? document.activeElement.id : '';
   box.textContent = '';
   const mode = lay ? lay.mode : L.mode, O = mode !== 'flat' && S.oneCopy;
-  // songs stored twice (a second copy in "All songs"): the room it frees, asked first, up top where it is seen
+  // songs stored twice (a duplicate copy in "All songs"): the room it frees, asked first, up top where it is seen
   if (O) {
     const gb = (O.bytes / 1073741824).toFixed(1), stick = S.usb ? '"' + S.usb + '"' : 'your USB', c = el('div', { className: 'call' });
     if (!oneAsk) {
       const go = el('button', { textContent: 'Free ' + gb + ' GB' }); go.onclick = () => { oneAsk = true; draw(); };
-      c.append(el('div', {}, el('b', { textContent: num(O.copies) + ' songs are on ' + stick + ' twice' }), el('small', { textContent: 'A second copy of each is in "All songs".' })), go);
+      c.append(el('div', {}, el('b', { textContent: num(O.copies) + ' duplicate copies on ' + stick }), el('small', { textContent: 'In "All songs", beside each song\'s own folder.' })), go);
     } else {
       const yes = el('button', { textContent: 'Go ahead' }), no = el('button', { className: 'ghost', textContent: 'Not now' });
-      yes.onclick = async () => { oneAsk = false; if (await post('/api/dj/onecopy', { yes: true })) say('Freeing ' + gb + ' GB on ' + stick + '. A few minutes: each copy is checked first.'); };
+      yes.onclick = async () => { oneAsk = false; if (await post('/api/dj/onecopy', { yes: true })) say('Removing duplicate copies on ' + stick + ' (' + gb + ' GB). A few minutes: each is checked first.'); };
       no.onclick = () => { oneAsk = false; draw(); };
-      c.append(el('div', {}, el('b', { textContent: 'Remove the ' + num(O.copies) + ' second copies?' }),
-        el('small', { textContent: 'Each song stays in its own folder, so playlists and cues are untouched. A copy goes only if its twin is the same file' + (O.left ? '; ' + num(O.left) + ' without one stay' : '') + '. Undo: Make copies.' })),
+      c.append(el('div', {}, el('b', { textContent: 'Remove the ' + num(O.copies) + ' duplicate copies?' }),
+        el('small', { textContent: 'Each song stays in its own folder, so playlists and cues are untouched. A duplicate goes only if it matches the original exactly' + (O.left ? '; ' + num(O.left) + ' that don\'t stay' : '') + '. Undo: Make duplicate copies.' })),
         el('div', { className: 'btns' }, yes, no));
     }
     box.append(c);
@@ -672,8 +672,8 @@ function drawFolders() {
   // Kept as one copy (layout.onecopy), "All songs" is a list, All songs.m3u8, naming each song where it is stored.
   if (mode !== 'flat') {
     const list = L.all && L.one && !S.oneCopy;
-    box.append(setRow('All songs', !L.all ? 'Off' : list ? 'A list of every song' : 'A copy of every song',
-      ...(list ? [link('Make copies', async () => { if (await post('/api/dj/onecopy', { yes: false })) say('The copies are made again in a moment, if the USB has room.'); })] : []),
+    box.append(setRow('All songs', !L.all ? 'Off' : list ? 'A list of every song' : 'Duplicate copies of every song',
+      ...(list ? [link('Make duplicate copies', async () => { if (await post('/api/dj/onecopy', { yes: false })) say('The duplicate copies are made again in a moment, if the USB has room.'); })] : []),
       link(L.all ? 'Turn off' : 'Turn on', async () => { if (await post('/api/dj/layout', { all: !L.all })) say(L.all ? 'Off. Your USB follows in a moment.' : 'On. Your USB gets it in a moment.'); })));
   }
   drawPlace(box);

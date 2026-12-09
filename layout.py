@@ -501,9 +501,9 @@ def onecopy(dest, at, cfg, ok, usb, dry=False):
             return made, off, "; ".join(x for x in (said, stop) if x)
         off, left, freed = doubles(dest, dry=dry)
         if off:
-            said.append(f'one copy of each song: {off} double{"" if off == 1 else "s"} taken off "{ALL}" ({gb(freed)} freed)')
+            said.append(f'{off} duplicate cop{"y" if off == 1 else "ies"} removed from "{ALL}" ({gb(freed)} freed)')
         if left:
-            said.append(f'{left} left in "{ALL}": no twin the same byte for byte in its own folder')
+            said.append(f'{left} left in "{ALL}": not an exact match of the original in its own folder')
     if not dry:
         said.append(write_list(dest))
     return 0, off, "; ".join(x for x in said if x)
