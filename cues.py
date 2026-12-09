@@ -769,10 +769,12 @@ def smart_serato(dir, src, usb, rels, data, marks, problems):
         details._safe(dir, src)
 
 
-def smart_mark(data, marks, done_places):
-    """Notes which places got each song's smart points, and the songs where some found no free pad."""
+def smart_mark(data, marks, done_places, places=(), writes=None):
+    """Notes which places got each song's smart points (a place that could be written and had nothing to write for
+    the song counts too), and the songs where some found no free pad."""
+    idle = {p.name for p in places if p.writable}
     for rel, name, n, left in marks:
-        if name not in done_places:
+        if name not in done_places and not (name in idle and rel not in (writes or {}).get(name, {})):
             continue
         song = data["songs"].get(rel)
         if song is None:
@@ -784,16 +786,18 @@ def smart_mark(data, marks, done_places):
 
 
 def smart_held(data, places, writes, done, marks, rels):
-    """The songs whose smart cues wait for rekordbox on this Mac (it was open): dj.py runs again without the USB for
-    them, until a run gets them in."""
+    """The songs whose smart cues wait for rekordbox on this Mac (it was open, or hasn't the song yet): dj.py runs
+    again without the USB for them, until a run gets them in."""
     mac = [p for p in places if p.kind == "mac"]
-    if mac and (not mac[0].writable or (writes.get(mac[0].name) and mac[0].name not in done)):
-        songs = data["songs"]
-        data["held"] = sorted(set(data.get("held") or []) | {m[0] for m in marks if m[2]} | {
-            r for r in rels if mac[0].cues(r) is not None and (songs.get(r) or {}).get("points")
-            and not {"mac", "truth"} & set((songs.get(r) or {}).get("done") or [])})
-    else:
+    if not mac:
         data["held"] = []
+        return
+    songs = data["songs"]
+    waiting = {r for r in rels if (songs.get(r) or {}).get("points")
+               and not {"mac", "truth"} & set((songs.get(r) or {}).get("done") or [])}
+    if not mac[0].writable or (writes.get(mac[0].name) and mac[0].name not in done):
+        waiting |= set(data.get("held") or []) | {m[0] for m in marks if m[2]}
+    data["held"] = sorted(waiting & set(rels))
 
 
 # ---- the state, the history, and the one-line summary ------------------------------------------------------------
@@ -990,7 +994,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 smart_place(rel, data["songs"].get(rel) or {}, places, {}, writes, marks, False)
             done = apply(places, usb, writes, backups, problems, is_open)
             smart_serato(dir, src, usb, rels, data, marks, problems)
-            smart_mark(data, marks, done | {"serato"})
+            smart_mark(data, marks, done | {"serato"}, places, writes)
             smart_held(data, places, writes, done, marks, rels)
             smartcues.save(dir, data)
             n = len({m[0] for m in marks if m[2] and m[1] in done | {"serato"}})
@@ -1030,7 +1034,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         done = apply(places, usb, writes, backups, problems, is_open)
         if smart:
             smart_serato(dir, src, usb, rels, data, marks, problems)
-            smart_mark(data, marks, done | {"truth", "serato"})
+            smart_mark(data, marks, done | {"truth", "serato"}, places, writes)
             smart_held(data, places, writes, done, marks, rels)
             smartcues.save(dir, data)
         # what each place holds now becomes its starting point for next time
