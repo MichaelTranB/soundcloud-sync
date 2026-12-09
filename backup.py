@@ -837,6 +837,7 @@ def _run(dir, usb, src, name, keep, fail):
     # Nothing on it changed since the last backup: that one stands. Unless a file could not be read then: it is
     # tried again every time, so a read that only failed once doesn't leave the backup short for good.
     if (last and base is last and last.get("seen") == mark and not last.get("unread")
+            and all(looked(r) for r in (last.get("bad") or {}))  # (not one marked by an older, wrong rule)
             and (not up or (owncloud.isdir(dir, os.path.join(top, last["id"])) if own
                             else os.path.isdir(os.path.join(top, last["id"]))))):
         note(dir, name, checked=int(time.time()))
@@ -902,7 +903,8 @@ def _run(dir, usb, src, name, keep, fail):
             sums.pop(rel, None)
             if rel in old and has(dir, up, spot(dir, name, base["id"], rel, old[rel], up), old[rel][0]):
                 stands(rel, old[rel])  # the last copy that could be read stays in the backup
-    if last and base is last and last.get("seen") == mark and sorted(unread) == last.get("unread") and files == before:
+    if (last and base is last and last.get("seen") == mark and sorted(unread) == last.get("unread") and files == before
+            and all(looked(r) for r in (last.get("bad") or {}))):
         for d in {part, box}:
             shutil.rmtree(d, ignore_errors=True)  # (tried again, and it still can't be read: the last backup stands)
         note(dir, name, checked=int(time.time()))
