@@ -232,8 +232,9 @@ def engine_db(usb):
     return os.path.join(usb, "Engine Library", "Database2", "m.db")
 
 
-def engine_read(usb, rels):
-    """{rel: {"id", "rate", "cues", "time"}} for the Crate songs Engine knows; "waiting" ones aren't analysed yet."""
+def engine_read(usb, rels, mp3=None):
+    """{rel: {"id", "rate", "cues", "time"}} for the Crate songs Engine knows; "waiting" ones aren't analysed yet.
+    mp3: a {} that gets the MP3/M4A songs the same way (kept apart: their cues are never synced with rekordbox's)."""
     con = sqlite3.connect(f"file:{engine_db(usb)}?mode=ro", uri=True, timeout=20)
     try:
         info = con.execute("SELECT schemaVersionMajor FROM Information").fetchone()
@@ -247,17 +248,16 @@ def engine_read(usb, rels):
                 "SELECT t.id, t.path, t.isAnalyzed, t.lastEditTime, p.trackData, p.quickCues, p.loops FROM Track t "
                 "LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE substr(t.path, 1, ?) = ?", (len(music) + 4, f"../{music}/")):
             rel = want.get(nfc(path))
-            if rel is None or os.path.splitext(rel)[1].lower() in NOT_ENGINE:
+            apart = rel is not None and os.path.splitext(rel)[1].lower() in NOT_ENGINE
+            if rel is None or (apart and mp3 is None):
                 continue
-            if not (done and td):
-                waiting.append(rel)
-                continue
-            rate = struct.unpack(">d", unz(td)[:8])[0]
+            rate = struct.unpack(">d", unz(td)[:8])[0] if done and td else 0
             if not rate:
-                waiting.append(rel)
+                if not apart:
+                    waiting.append(rel)
                 continue
-            out[rel] = {"id": tid, "rate": rate, "qc": qc, "lp": lp, "time": float(edited or 0),
-                        "cues": engine_cues(qc, lp, rate)}
+            (mp3 if apart else out)[rel] = {"id": tid, "rate": rate, "qc": qc, "lp": lp, "time": float(edited or 0),
+                                         "cues": engine_cues(qc, lp, rate)}
         return out, waiting
     finally:
         con.close()
@@ -340,11 +340,11 @@ def mac_read(db, src, rels):
     q = lambda sql, **p: db.session.execute(text(sql), p).fetchall()
     want = {nfc(os.path.join(src, r)): r for r in rels}
     out = {}
-    for cid, folder, cuuid in q("SELECT ID, FolderPath, UUID FROM djmdContent WHERE FolderPath LIKE :p "
-                                "AND rb_local_deleted = 0", p=nfc(src).rstrip("/") + "/%"):
+    for cid, folder, cuuid, anlz in q("SELECT ID, FolderPath, UUID, AnalysisDataPath FROM djmdContent WHERE "
+                                      "FolderPath LIKE :p AND rb_local_deleted = 0", p=nfc(src).rstrip("/") + "/%"):
         rel = want.get(nfc(folder))
         if rel is not None:
-            out[rel] = {"id": cid, "uuid": cuuid, "cues": {}, "rows": {}, "times": {}}
+            out[rel] = {"id": cid, "uuid": cuuid, "cues": {}, "rows": {}, "times": {}, "anlz": anlz or ""}
     by_id = {v["id"]: v for v in out.values()}
     for row in q("SELECT ID, ContentID, Kind, InMsec, OutMsec, Comment, Color, ColorTableIndex, updated_at "
                  "FROM djmdCue WHERE rb_local_deleted = 0 ORDER BY updated_at"):
@@ -637,6 +637,170 @@ def anlz_write(usb, have, full, backups):
                 pass
 
 
+# ---- smart cues (smartcues.py): Intro, Build-up, Drop, Breakdown, Outro in the hot cue slots still empty ---------
+
+SMART_PLACES = ("mac", "usbdb", "usbanlz")  # rekordbox's: they also take the points with no free pad, as memory cues
+
+
+def smart_fill(points, have, to_ms, bar_ms, memory):
+    """The smart points a place (or every place, as one) can take: ({key: cue} to add, how many found no free pad).
+    have: the cues it holds, as [(key, cue)]. A point within a bar of a hot cue already there is left out (that part
+    has its cue); the others go to the empty pads in time order. With no pad left: a memory cue where memory is
+    True and no cue is within a bar, else nothing. Nothing that's there is moved, renamed or replaced."""
+    import smartcues
+    taken = {k for k, _ in have}
+    hot = [v["ms"] for k, v in have if k.startswith("hot:")]
+    every = [v["ms"] for _, v in have]
+    free = [f"hot:{x}" for x in LETTERS if f"hot:{x}" not in taken]
+    add, left = {}, 0
+    for p in points:
+        ms = to_ms(p["s"])
+        if ms < 0 or any(abs(ms - h) < bar_ms for h in hot):
+            continue
+        cue = {"ms": ms, "name": p["label"], "color": smartcues.COLORS[p["label"].split(" ")[0]]}
+        if free:
+            add[free.pop(0)] = cue
+            hot.append(ms)
+            every.append(ms)
+            continue
+        left += 1
+        if memory and f"mem:{ms}" not in taken and not any(abs(ms - h) < bar_ms for h in every):
+            add[f"mem:{ms}"] = cue
+            every.append(ms)
+    return add, left
+
+
+def smart_clock(place, rel, lead):
+    """Seconds on rekordbox's clock to this place's milliseconds. Engine and Serato start an MP3 where ffmpeg does
+    (Engine 10 ms later); rekordbox later by the encoder's lead (beats.py)."""
+    import beats
+    if place in ("engine", "serato") and os.path.splitext(rel)[1].lower() in NOT_ENGINE and lead:
+        shift = lead - beats.ENGINE_MP3
+        return lambda s: int(round((s - shift) * 1000))
+    return lambda s: int(round(s * 1000))
+
+
+def smart_find(dir, src, rels, places, budget):
+    """Each song's parts (smart-cues.json), with rekordbox's own phrases where it analysed the song."""
+    import smartcues
+    mac = next((p for p in places if p.kind == "mac"), None)
+    pssi = {}
+    if mac is not None:
+        share = os.environ.get("REKORDBOX_SHARE") or os.path.join(os.path.dirname(mac.file), "share")
+        if not os.path.isdir(share):
+            share = os.path.expanduser("~/Library/Pioneer/rekordbox/share")
+        for rel, h in mac.have.items():
+            if h.get("anlz"):
+                dat = share + h["anlz"] if h["anlz"].startswith("/") else os.path.join(share, h["anlz"])
+                pssi[rel] = (dat[:-4] + ".EXT", dat)
+    return smartcues.find(dir, src, rels, pssi, budget)
+
+
+def smart_place(rel, song, places, truth, writes, marks, keep):
+    """Puts one song's smart points where they can go. keep (cues kept in step): into the shared cues (truth), from
+    where every place gets them, as one, judged against every place's cues; and to Engine's MP3s, which are kept
+    apart, on Engine's clock. Not kept in step: each place on its own. Each place gets them once per song (a cue you
+    take out isn't put back). marks gets (rel, place name, cues placed, points without a pad)."""
+    done = set(song.get("done") or [])
+    pts, bar = song.get("points") or [], int(song.get("bar", 0) * 1000)
+    if not pts or not bar:
+        return
+    there = [p for p in places if p.cues(rel) is not None]
+    if keep:
+        if "truth" not in done and there:
+            have = list(truth.items()) + [kv for p in there for kv in p.cues(rel).items()]
+            add, left = smart_fill(pts, have, smart_clock("mac", rel, 0), bar, True)
+            truth.update({k: clean(v) for k, v in add.items()})
+            marks.append((rel, "truth", len(add), left))
+        for p in places:
+            if p.kind == "engine" and rel in getattr(p, "mp3", {}) and p.name not in done:
+                add, left = smart_fill(pts, list(p.mp3[rel]["cues"].items()),
+                                       smart_clock("engine", rel, song.get("lead", 0)), bar, False)
+                if add:
+                    writes.setdefault(p.name, {})[rel] = add
+                marks.append((rel, p.name, len(add), left))
+        return
+    for p in places:
+        h = p.cues(rel) if p.cues(rel) is not None else (getattr(p, "mp3", {}).get(rel) or {}).get("cues")
+        if h is None or p.name in done or not p.writable:
+            continue
+        add, left = smart_fill(pts, list(h.items()), smart_clock(p.kind, rel, song.get("lead", 0)), bar,
+                               p.kind in SMART_PLACES)
+        add = {k: project(p.kind, k, v, "") for k, v in add.items()}
+        add = {k: v for k, v in add.items() if v}
+        if add:
+            writes.setdefault(p.name, {})[rel] = add
+        marks.append((rel, p.name, len(add), left))
+
+
+def smart_serato(dir, src, usb, rels, data, marks, problems):
+    """Serato keeps cues in the song file itself: on a USB Serato has used (its _Serato_/database V2), the USB's copy
+    of each song gets the smart points in its empty Serato pads, in place and only in its tag's spare room, so the
+    file keeps its size and time (usb_tidy.py never takes it for an older copy). The Mac's file isn't touched. Each
+    USB is noted on its own ("serato@<USB>"), so a cue you take out in Serato isn't put back."""
+    if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
+        return
+    import layout, place, serato
+    name = "serato@" + os.path.basename(usb.rstrip("/"))
+    folder = place.folder(usb, dir)
+    there = layout.places(folder, rels)
+    for rel in rels:
+        song = data["songs"].get(rel) or {}
+        if name in (song.get("done") or []) or not song.get("points") or not song.get("bar"):
+            continue
+        copy = os.path.join(folder, there.get(rel, rel))
+        try:
+            if not os.path.isfile(copy):  # not on this USB yet: next time
+                continue
+            have = serato.cues(copy)
+            if have is None:  # a kind of file Serato's cues can't be put in
+                continue
+            add, left = smart_fill(song["points"], [(f"hot:{LETTERS[i]}", v) for i, v in have.items() if i < 8],
+                                   smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False)
+            if add:
+                st = os.stat(copy)
+                try:
+                    serato.add_cues(copy, {LETTERS.index(k[4:]): v for k, v in add.items()}, same_size=True)
+                except serato.NoRoom:
+                    add, left = {}, len(song["points"])
+                finally:
+                    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+            marks.append((rel, name, len(add), left))
+        except Exception as e:
+            problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
+
+
+def smart_mark(data, marks, done_places, places=(), writes=None):
+    """Notes which places got each song's smart points (a place that could be written and had nothing to write for
+    the song counts too), and the songs where some found no free pad."""
+    idle = {p.name for p in places if p.writable}
+    for rel, name, n, left in marks:
+        if name not in done_places and not (name in idle and rel not in (writes or {}).get(name, {})):
+            continue
+        song = data["songs"].get(rel)
+        if song is None:
+            continue
+        song["done"] = sorted(set(song.get("done") or []) | {name})
+        song["placed"] = song.get("placed", 0) + n
+        if left:
+            song["noroom"] = True
+
+
+def smart_held(data, places, writes, done, marks, rels):
+    """The songs whose smart cues wait for rekordbox on this Mac (it was open, or hasn't the song yet): dj.py runs
+    again without the USB for them, until a run gets them in."""
+    mac = [p for p in places if p.kind == "mac"]
+    songs = data["songs"]
+    waiting = {r for r in rels if (songs.get(r) or {}).get("points")
+               and not {"mac", "truth"} & set((songs.get(r) or {}).get("done") or [])}
+    if not mac:  # rekordbox isn't here or couldn't be read: its songs wait (dj.py only tries again once its library is)
+        data["held"] = sorted((set(data.get("held") or []) | waiting) & set(rels))
+        return
+    if not mac[0].writable or (writes.get(mac[0].name) and mac[0].name not in done):
+        waiting |= set(data.get("held") or []) | {m[0] for m in marks if m[2]}
+    data["held"] = sorted(waiting & set(rels))
+
+
 # ---- the state, the history, and the one-line summary ------------------------------------------------------------
 
 def load(path, empty):
@@ -696,8 +860,10 @@ def gather(src, usb, rels, mac_db, is_open, problems):
     if usb and os.path.isdir(usb):
         if os.path.isfile(engine_db(usb)):
             try:
-                have, waiting = engine_read(usb, rels)
+                mp3 = {}
+                have, waiting = engine_read(usb, rels, mp3)
                 places.append(Place("engine@" + label, "engine", have, True))
+                places[-1].mp3 = mp3
             except Exception as e:
                 problems.append(f"Engine on the USB couldn't be read: {e}")
         if os.path.isfile(usb_db(usb)):
@@ -768,7 +934,7 @@ def apply(places, usb, writes, backups, problems, is_open):
             continue
         try:
             if p.kind == "engine":
-                for rel, key in engine_write(usb, p.have, w, backups):
+                for rel, key in engine_write(usb, {**p.have, **getattr(p, "mp3", {})}, w, backups):
                     w[rel].pop(key, None)
                     problems.append(f"{rel}: no free loop on the Prime 4 for the loop at {when(int(key[4:]))}")
             elif p.kind == "mac":
@@ -805,10 +971,12 @@ def apply(places, usb, writes, backups, problems, is_open):
     return done
 
 
-def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None):
+def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, smart=False, keep=True, budget=240.0):
     """Brings cue points in step across Engine on the USB, rekordbox on this Mac and the USB's rekordbox library.
+    smart: smart cues go in the empty pads too (smart_place); keep False: only those, nothing else is synced.
     Returns {"line": one short line ("" when nothing moved), "in": {place: n}, "out": {place: n},
-    "unmapped": [plain words], "waiting": n songs not analysed on the Prime 4 yet, "problems": [...]}."""
+    "unmapped": [plain words], "waiting": n songs not analysed on the Prime 4 yet, "problems": [...],
+    "smart": (songs with smart cues, songs where some had no free pad)}."""
     src = nfc(src).rstrip("/")
     usb = (usb or "").rstrip("/")
     backups = backups or os.path.join(dir, "dj-backups")
@@ -818,11 +986,29 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None):
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems)
     try:
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
-        old_truth = {}
+        old_truth, marks, data = {}, [], None
+        if smart:
+            import smartcues
+            data = smart_find(dir, src, rels, places, budget)
+        if smart and not keep:  # cues not kept in step: smart cues only, each place on its own
+            for rel in rels:
+                smart_place(rel, data["songs"].get(rel) or {}, places, {}, writes, marks, False)
+            done = apply(places, usb, writes, backups, problems, is_open)
+            smart_serato(dir, src, usb, rels, data, marks, problems)
+            done |= {m[1] for m in marks if m[1].startswith("serato@")}
+            smart_mark(data, marks, done, places, writes)
+            smart_held(data, places, writes, done, marks, rels)
+            smartcues.save(dir, data)
+            n = len({m[0] for m in marks if m[2] and m[1] in done})
+            return {"line": ", ".join(([f"smart cues on {n} song{'s' * (n != 1)}"] if n else []) + problems[:1]),
+                    "in": {}, "out": {}, "unmapped": [], "waiting": len(waiting), "held": 0, "problems": problems,
+                    "smart": smartcues.counts(data)}
         for rel in rels:
             t = state["tracks"].setdefault(rel, {"truth": {}})
             truth = t["truth"]
             before = json.loads(json.dumps(truth))
+            if smart:
+                smart_place(rel, data["songs"].get(rel) or {}, places, truth, writes, marks, True)
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
             w, b = merge(rel, places, truth, bases, hist, held)
             if truth != before:
@@ -848,6 +1034,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None):
             unmapped.append(f"{len(skipped_mp3)} MP3/M4A song{'s' * (len(skipped_mp3) != 1)}: cues stay between "
                             "rekordbox and the USB, not Engine (the two start MP3 time at different points)")
         done = apply(places, usb, writes, backups, problems, is_open)
+        if smart:
+            smart_serato(dir, src, usb, rels, data, marks, problems)
+            done |= {m[1] for m in marks if m[1].startswith("serato@")}
+            smart_mark(data, marks, done | {"truth"}, places, writes)
+            smart_held(data, places, writes, done, marks, rels)
+            smartcues.save(dir, data)
         # what each place holds now becomes its starting point for next time
         for rel in rels:
             t = state["tracks"][rel]
@@ -880,8 +1072,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None):
                 close()
             except Exception:
                 pass
-    return {"line": line(brought, sent, len(waiting), problems, len(held)), "in": brought, "out": sent,
-            "unmapped": unmapped, "waiting": len(waiting), "held": len(held), "problems": problems}
+    n = len({m[0] for m in marks if m[2] and m[1] in done | {"truth"}})
+    said = line(brought, sent, len(waiting), problems, len(held))
+    if n:
+        said = ", ".join([f"smart cues on {n} song{'s' * (n != 1)}"] + ([said] if said else []))
+    return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
+            "held": len(held), "problems": problems, "smart": smartcues.counts(data) if smart else None}
 
 
 def line(brought, sent, waiting, problems, held=0):
@@ -954,7 +1150,8 @@ if __name__ == "__main__":
     if job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or ""))
     else:
-        got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"))
+        got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=bool(job.get("smart")),
+                   keep=job.get("keep", True))
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:

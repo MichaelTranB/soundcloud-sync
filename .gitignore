@@ -165,3 +165,5 @@ rclone.conf.new
 .owncloud.json
 .owncloud-about.json
 .owncloud-about.json.tmp
+smart-cues.json
+smart-cues.json.tmp

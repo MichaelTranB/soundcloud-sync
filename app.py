@@ -1261,7 +1261,7 @@ def dj_state():
                     "naming": progress(".naming-progress"), "lastNames": last("names: ", "NAMES PROBLEM"),
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
-                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6]},
+                    "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts()},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()),
             "options": dj.options(DIR), "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -1277,6 +1277,16 @@ def dj_state():
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "others": friend.volumes(), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "problem": dj_problem(log[-6:])}
+
+
+def smart_counts():
+    """Smart cues (smart-cues.json, cues.py): [songs that got them, songs where some found no free pad]."""
+    try:
+        with open(os.path.join(DIR, "smart-cues.json")) as f:
+            songs = json.load(f)["songs"].values()
+        return [sum(1 for s in songs if s.get("placed")), sum(1 for s in songs if s.get("noroom"))]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return [0, 0]
 
 
 def one_copy(at, plugged):
