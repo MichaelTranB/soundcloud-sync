@@ -11,6 +11,8 @@
            CDJ-3000 looks in for the new name) and Engine DJ's library point at the MP3. Each step is written with
            copies of all three set aside first: anything that doesn't read back right puts all three back and the
            original stays as it was;
+  twins    an original with the same song beside it as a real 320 MP3 (as long, to the second) isn't made again:
+           the libraries point at that MP3, and the original is kept in iCloud like the rest;
   when     in small batches, while no deck library is open (rekordbox, Engine DJ) and the USB stays in. A run that
            stops (the USB came out, this Mac ran short of room while iCloud uploads) carries on at the next one.
 
@@ -107,6 +109,17 @@ def hidden(rel):
 def rate_of(path):
     from mutagen.mp3 import MP3
     return int(MP3(path).info.sample_rate)
+
+
+def twin(usb, rel):
+    """True when the MP3 already beside this original is the same song as a real 320: as long, and as loud over
+    time, as mp3.py checks its own copies. The libraries then point at that MP3 and the original goes to iCloud like
+    the rest: one copy on the USB."""
+    import mp3
+    try:
+        return mp3.full(usb + target(rel)) and mp3.same(usb + rel, usb + target(rel))
+    except Exception:
+        return False
 
 
 def make(usb, rel):
@@ -279,8 +292,9 @@ def swap(dir, usb, songs):
             keep_m = engine.backup(m_db, saved, name)
         try:
             for rel, s in songs.items():
-                os.replace(usb + hidden(rel), usb + s["mp3"])
-                put.append(rel)
+                if not s.get("twin"):  # (a twin's MP3 is already in its place, and stays if anything goes back)
+                    os.replace(usb + hidden(rel), usb + s["mp3"])
+                    put.append(rel)
                 s["size"] = os.path.getsize(usb + s["mp3"])
             rb = {}  # rekordbox's rows by path: [(content id, its analysis)]
             old_pdb = None
@@ -462,6 +476,8 @@ def go(dir, usb):
         log(dir, "USB MP3 PROBLEM: iCloud Drive isn't on, so the originals have nowhere safe to go. Nothing changed.")
         return 1
     rec = load(dir)
+    for k in [k for k, v in rec["skip"].items() if v == "an MP3 by that name is already there" and k.split(":", 1)[0] == os.path.basename(usb)]:
+        rec["skip"].pop(k)  # (from before twins were looked at: each is looked at once more)
     give_back(dir, usb, rec)
     for root, _, files in os.walk(usb):  # a hidden MP3 left by a run that was cut short
         for f in files:
@@ -480,24 +496,27 @@ def go(dir, usb):
     taken = set()  # each MP3 name once (song.flac and song.wav side by side: the first only; a USB ignores case)
     with ThreadPoolExecutor(WORKERS) as pool:  # (the work is in ffmpeg and lame)
         for at in range(0, total, BATCH):
-            batch = []
+            batch, twins = [], []
             for rel in todo[at:at + BATCH]:
                 name = nfc(target(rel)).casefold()
-                if os.path.exists(usb + target(rel)) or name in taken:
-                    rec["skip"][key(usb, rel)] = "an MP3 by that name is already there"
-                elif nfc(rel) in analysed:  # Engine DJ counts its cues in samples, and starts an MP3 a little later
+                if nfc(rel) in analysed:  # Engine DJ counts its cues in samples, and starts an MP3 a little later
                     rec["skip"][key(usb, rel)] = "Engine DJ has its cues: left lossless"
+                elif name not in taken and os.path.exists(usb + target(rel)) and twin(usb, rel):
+                    twins.append(rel)  # the same song is already there as an MP3: no second copy
+                    taken.add(name)
+                elif os.path.exists(usb + target(rel)) or name in taken:
+                    rec["skip"][key(usb, rel)] = "a different MP3 by that name is already there: left lossless"
                 else:
                     batch.append(rel)
                     taken.add(name)
-            need = sum(os.path.getsize(usb + r) for r in batch if os.path.isfile(usb + r))
+            need = sum(os.path.getsize(usb + r) for r in batch + twins if os.path.isfile(usb + r))  # (each is kept on this Mac on its way to iCloud)
             why = stop_why(dir, usb, need)
             if why:
                 break
             if not room(dir, usb, need, rec):
                 why = "this Mac is out of room while iCloud uploads"
                 break
-            songs = {}
+            songs = {rel: {"mp3": target(rel), "rate": rate_of(usb + target(rel)), "twin": True} for rel in twins}
             for rel, err, for_good in pool.map(make, [usb] * len(batch), batch):
                 if err:
                     if for_good:
@@ -511,7 +530,8 @@ def go(dir, usb):
                 try:
                     kept[rel] = keep(dir, usb, rel)
                 except OSError as e:
-                    os.remove(usb + hidden(rel))
+                    if os.path.exists(usb + hidden(rel)):
+                        os.remove(usb + hidden(rel))
                     songs.pop(rel)
                     log(dir, f"USB MP3 PROBLEM: {os.path.basename(rel)}: couldn't keep the original ({e})")
             if songs:
