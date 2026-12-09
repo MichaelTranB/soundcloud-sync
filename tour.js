@@ -38,7 +38,7 @@
         text: 'Open this and type your SoundCloud name to list every playlist you have. It uses the sign-in already in your browser.' },
       { target: field('#usb'), title: 'Your DJ USB', text: 'Pick it and new songs copy over after every sync and whenever you plug it in. It only adds, never deletes.' },
       { target: () => q('#sync'), title: 'Sync Now', text: 'Gets new songs right away, then updates your USB and DJ lists. The first one takes a while.' },
-      { target: () => q('#q'), title: 'Your tracks', text: 'Search both lists. On the left, what\'s on your Mac. On the right, what\'s left to find, with free links and shops.' },
+      { target: () => q('#q'), title: 'Your tracks', text: 'Search both lists. On the left, what\'s on your Mac. On the right, what\'s left to find, with free links and shops. ✨ Have Claude download them gets the free ones in one click.' },
       { target: field('#scplUsb'), open: () => q('#moreSetup'), title: 'More: USB to SoundCloud', text: 'Turns the folders on a USB into private SoundCloud playlists. It never uploads files or changes the USB.' },
       { target: field('#slskUser'), open: () => q('#moreSetup'), title: 'Soulseek', text: 'Finds what SoundCloud won\'t give you, lossless or a real 320 kbps (fakes go back). Sign in once; it only ever downloads.' },
       { target: field('#syncTime'), open: () => q('#moreSetup'), title: 'Daily sync', text: 'Pick the time. Keep your Mac on then; if it\'s asleep, it syncs when it wakes.' },

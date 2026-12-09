@@ -20,6 +20,7 @@ agent-task.md
 agent-run.command
 agent-settings.json
 claude-install.command
+claude-login.command
 to-buy.tsv.tmp
 saved.json
 saved.json.tmp

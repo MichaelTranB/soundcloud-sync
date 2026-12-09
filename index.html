@@ -204,6 +204,10 @@
   #viewNote .run { display: flex; flex-wrap: wrap; align-items: center; color: var(--text); font-weight: 600; }
   #viewNote .run .bar { flex: 1 1 100%; height: 4px; margin-top: 8px; border-radius: 999px; background: var(--line); overflow: hidden; }
   #viewNote .run .bar i { display: block; height: 100%; background: var(--hot); transition: width .6s ease; }
+  #viewNote .run button { margin-left: auto; padding: 4px 12px; font-size: 13px; }
+  #viewNote .need { color: var(--warn); }
+  #viewNote .agents .link { background: none; border: 0; color: var(--dim); text-decoration: underline; padding: 9px 8px; }
+  #viewNote details p { white-space: pre-wrap; margin: 6px 0 0; }
   .tag.new { color: var(--ok); border-color: #35502a; }
   .state { font: 700 13px var(--mono); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; display: inline-flex; align-items: center; }
   .state .dot { width: 7px; height: 7px; margin-right: 6px; }
@@ -690,10 +694,11 @@ function paintHelper(force) {
   const agents = s.agents || [], scpl = helperJob === 'scpl';
   const n = scpl ? (s.scpl || {}).left || 0 : s.buy.filter(t => !live(t) && !waiting(t) && t.free && !notFree(t)).length;
   const who = helperWho || bestAgent(s), has = agents.includes(who);
-  const key = JSON.stringify([agents, s.claudeInChrome, s.codexInChrome, s.chrome, n, who, helperDone, helperMsg, helperJob]);
+  const key = JSON.stringify([agents, s.claudeInChrome, s.codexInChrome, s.chrome, s.claudeSignedIn, s.agentGates, n, who, helperDone, helperMsg, helperJob]);
   if (key === helperKey && !force) return;
   helperKey = key;
   const b = t => el('b', { textContent: t });
+  const alone = who === 'claude' && !scpl && s.agentGates;  // runs by itself in the background: nothing to answer
   const answer = scpl ? { title: 'Check the ones it isn\'t sure of', how: ['They wait under ', b('Needs a look'), ' on its list.'] }
     : { title: 'Answer its one question', how: ['Say what it may do, like ', el('i', { textContent: 'follow and like are fine' }), '.'] };
   const chrome = { title: 'Get Google Chrome', done: s.chrome, acts: [ext('Get Chrome ↗', GET_CHROME)], how: ['Both assistants work in Chrome.'] };
@@ -703,11 +708,18 @@ function paintHelper(force) {
       how: [helperDone.installing ? 'Installing in Terminal. This ticks when it\'s done.' : 'Needs a paid Claude plan.'] },
     { title: 'Add Claude to Chrome', done: s.claudeInChrome, acts: [ext('Chrome store ↗', CLAUDE_EXT)],
       how: ['Press ', b('Add to Chrome'), ', then sign in.'] },
-    { title: 'Start Claude', done: helperDone.claude,
-      acts: [el('button', { textContent: 'Open Claude', onclick: e => helperAct(e.target, 'claude', () => { helperDone.claude = true; }) })],
-      how: ['Opens Chrome and Terminal, ready to go.'] },
-    { title: 'First time: sign in', how: ['In Terminal, press ', kbd('Return'), ' through setup. Pick ', b('Claude account'), '.'] },
-    answer
+    ...(alone ? [
+      { title: 'Sign in to Claude', done: s.claudeSignedIn, acts: [el('button', { textContent: 'Sign in',
+          onclick: e => helperAct(e.target, 'login-claude', () => {}) })], how: ['Opens its sign-in. Pick ', b('Claude account'), '.'] },
+      { title: 'Start', done: helperDone.claude,
+        acts: [el('button', { textContent: 'Start', onclick: e => helperAct(e.target, 'claude', () => { helperDone.claude = true; $('helper').close(); }) })],
+        how: ['Runs by itself in Chrome. Anything only you can do shows on this page.'] }
+    ] : [
+      { title: 'Start Claude', done: helperDone.claude,
+        acts: [el('button', { textContent: 'Open Claude', onclick: e => helperAct(e.target, 'claude', () => { helperDone.claude = true; }) })],
+        how: ['Opens Chrome and Terminal, ready to go.'] },
+      { title: 'First time: sign in', how: ['In Terminal, press ', kbd('Return'), ' through setup. Pick ', b('Claude account'), '.'] },
+      answer])
   ] : [
     { title: 'Get the Codex app', done: has, acts: [ext('Get Codex ↗', CODEX_APP)],
       how: ['The ChatGPT app for Mac includes Codex. Sign in.'] },
@@ -738,7 +750,30 @@ function paintHelper(force) {
         ...(i === next ? [el('small', {}, ...x.how)] : [])),
       ...(x.done || i !== next || !(x.acts || []).length ? [] : [el('div', { className: 'acts' }, ...x.acts)]))),
     ...(helperMsg ? [el('p', { className: 'note bad', textContent: helperMsg })] : []),
-    el('p', { className: 'foot', textContent: `Keep Chrome open. To stop, close the ${who === 'claude' ? 'Terminal window' : 'Codex chat'}. It never pays or types a password.` }));
+    el('p', { className: 'foot', textContent: alone ? 'Keep Chrome open. It follows, likes and reposts for you; never comments, pays or types a password.'
+      : `Keep Chrome open. To stop, close the ${who === 'claude' ? 'Terminal window' : 'Codex chat'}. It never pays or types a password.` }));
+}
+// One click: Claude set up and allowed to follow, like and repost (Options) starts straight away, in the background.
+const claudeAlone = s => (s.agents || []).includes('claude') && s.claudeInChrome && s.chrome && s.claudeSignedIn && s.agentGates;
+let freeMsg = '', reportOpen = false;
+function startClaude(btn) {
+  btn.disabled = true; freeMsg = '';
+  call('/api/agent', { who: 'claude', job: 'free' }).catch(e => { freeMsg = e.message; btn.disabled = false; draw(); });
+}
+// The free links line while (and just after) Claude or Codex works: progress, Stop, and what waits on you.
+function runNote(s, h, line) {
+  const who = AGENT[h.who] || 'Your assistant', going = !h.bg || h.live, end = h.end || {};
+  return [going ? el('div', { className: 'run' }, el('span', { className: 'spin' }), `${who} is getting them: ${h.done} of ${h.n} done`,
+      ...(h.bg ? [el('button', { className: 'ghost', textContent: 'Stop', onclick: e => { e.target.disabled = true;
+        call('/api/agent/stop', {}).catch(err => { freeMsg = err.message; draw(); }); } })] : []),
+      el('span', { className: 'bar' }, el('i', { style: `width:${Math.round(100 * h.done / Math.max(1, h.n))}%` })))
+    : line(end.error && !h.stopped ? 'need' : 'got', h.stopped ? `Stopped: ${h.done} of ${h.n} in.`
+      : end.error ? `${who} stopped early: ${end.text || 'no reason given'}` : `${who} is done: ${h.done} of ${h.n} in.`),
+    ...(!going && !h.stopped && !end.error && end.text ? [(d => { d.open = reportOpen; d.ontoggle = () => { reportOpen = d.open; }; return d; })(
+      el('details', {}, el('summary', { textContent: 'What it did' }), el('p', { textContent: end.text })))] : []),
+    ...(h.need || []).map(x => line('need', `Needs you: ${x.name}: ${x.note || 'see its tab in Chrome'}`)),
+    going ? line('', 'Keep Chrome open.') : el('div', { className: 'agents' }, el('button', { className: 'ghost',
+      onclick: e => claudeAlone(s) ? startClaude(e.target) : openHelper('free') }, '✨ Start again'))];
 }
 $('startShow').onclick = () => { setHidden(false); $('start').scrollIntoView({ behavior: 'smooth' }); };
 
@@ -766,7 +801,7 @@ function shopLinks(t) {
 
 // What a free link needs (found by The Crate, or by Claude or Codex while it worked): [row style, pill].
 const NEEDS = { paid: ['paid', 'Paid'], members: ['paid', 'Members only'], gone: ['gone', 'Link gone'],
-  skipped: ['skip', 'Skipped'], free: ['act', 'Free'], gate: ['act', 'Free'], patreon: ['', 'Patreon'] };
+  skipped: ['skip', 'Skipped'], free: ['act', 'Free'], gate: ['act', 'Free'], patreon: ['', 'Patreon'], you: ['act', 'Needs you'] };
 const notFree = t => ['paid', 'members', 'gone'].includes((t.needs || {}).kind);
 // Why a track isn't here yet, in plain words: what to do comes first when there's something to do.
 function why(t, s) {
@@ -898,14 +933,15 @@ function draw() {
         b.onclick = () => { missView = k; try { localStorage.setItem('crateMiss', k); } catch (e) {} draw(); };
         return b; })),
       line('', 'Not on Soulseek in top quality yet. Buy one, or drop the file in Downloads.')]
-    : s.helperRun ? [el('div', { className: 'run' }, el('span', { className: 'spin' }),
-        `${AGENT[s.helperRun.who] || 'Your assistant'} is getting them: ${s.helperRun.done} of ${s.helperRun.n} done`,
-        el('span', { className: 'bar' }, el('i', { style: `width:${Math.round(100 * s.helperRun.done / Math.max(1, s.helperRun.n))}%` }))),
-      line('', 'Keep Chrome open.')]
+    : s.helperRun ? [...runNote(s, s.helperRun, line), ...(freeMsg ? [line('need', freeMsg)] : [])]
     : [line('', 'Tap Free Download and leave the file in Downloads. It moves in by itself.'),
-      // Claude or Codex can do the clicking: the button opens a short guide, set up for what this Mac has.
-      ...(freeAll.length ? [el('div', { className: 'agents' }, el('button', { className: 'ghost',
-        onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them'))] : [])]));
+      // Claude or Codex can do the clicking. Claude set up and allowed to follow, like and repost starts with one
+      // click; otherwise the button opens a short guide, set up for what this Mac has.
+      ...(freeAll.length ? [el('div', { className: 'agents' }, ...(claudeAlone(s) ? [
+        el('button', { className: 'ghost', onclick: e => startClaude(e.target) }, '✨ Have ', agentName('claude'), ' download them'),
+        el('button', { className: 'link', textContent: 'or Codex', onclick: () => { helperWho = 'codex'; openHelper('free'); } })]
+        : [el('button', { className: 'ghost', onclick: () => openHelper('free') }, '✨ Have ', agentName('claude'), ' or ', agentName('codex'), ' download them')]))] : []),
+      ...(freeMsg ? [line('need', freeMsg)] : [])]));
   const BY = { claude: 'Claude', codex: 'Codex', you: 'you' };
   const missRow = t => { const [k, txt, chip, by] = why(t, s), say = txt || chip || BY[by] || (s.inboxFile || {})[t.link];
     const row = el('li', { className: 'shop' }, nameEl(t), ...(say ? [el('span', { className: 'why' + (k ? ' ' + k : '') }, ...(k === 'wait' || k === 'work' ? [el('span', { className: 'spin' })] : []),

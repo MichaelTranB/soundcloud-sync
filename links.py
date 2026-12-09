@@ -5,15 +5,15 @@
 Two places fill it in (link-status.json, by the song's own link):
 - The Crate itself, once a day per link: a Bandcamp page says its price, and a link that answers "not found" is gone.
   Pages that need a browser (Patreon, Laylo...) are left to the next one.
-- Claude or Codex, while getting the free downloads: on its list page it marks a song paid, members only, gone or
-  skipped, with a short note (the price, or why).
+- Claude or Codex, while getting the free downloads: on its list page it marks a song paid, members only, gone,
+  skipped or needs you (a sign-in only you can do), with a short note (the price, or why).
 A song marked paid, members only or gone drops off the assistant's list, so it isn't tried again.
 """
 import html, json, os, re, time, urllib.error, urllib.request
 
 FILE = "link-status.json"
 UA = "TheCrate (+https://github.com/MichaelTranB/soundcloud-sync)"  # who's asking, said plainly
-KINDS = {"paid", "members", "gone", "skipped", "free"}
+KINDS = {"paid", "members", "gone", "skipped", "free", "you"}  # you: needs the person (a sign-in...)
 NOT_FREE = {"paid", "members", "gone"}  # the assistant leaves these out
 DAY = 86400
 SYMBOL = {"USD": "$", "EUR": "€", "GBP": "£", "CAD": "CA$", "AUD": "A$", "JPY": "¥"}

@@ -1198,6 +1198,8 @@ function drawOpts() {
   dl.onchange = () => { dlNote.textContent = dlWhat(dl.value); setOpt({ fast: !!dl.value }, dl.value ? 'Soulseek takes 320 MP3s only.' : 'Soulseek looks for lossless first.'); };
   line('Downloads from Soulseek', dlWhat(o.fast), dl);
   const dlNote = box.lastChild.querySelector('small');
+  sw('Free downloads: follow, like and repost for me', 'Claude clicks them in your Chrome and starts with one click. Never comments, signs up or types a password. Off: it asks first.', o.gates,
+    () => setOpt({ gates: !o.gates }, o.gates ? 'Claude asks you first now.' : 'Claude follows, likes and reposts for you.'));
   const keep = (S.backup || {}).songs;
   sw('Back up USB-only songs', 'Songs on your USB that are not on this Mac are kept in its backup too. Off: only what your decks saved.', keep,
     () => setOpt({ songs: !keep }, keep ? 'Backups keep only what your decks saved.' : 'Songs only on the USB are backed up too.', '/api/dj/backup'));

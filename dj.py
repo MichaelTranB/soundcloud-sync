@@ -29,7 +29,8 @@ OPTS = "dj-settings.json"  # the page's Options: what runs by itself here, each 
 DEFAULTS = {"cues": True,        # cue points kept in step between the decks' libraries (cues.py)
             "smartCues": True,   # Intro, Build-up, Drop, Breakdown, Outro put in the empty hot cue pads (smartcues.py)
             "likedApart": True,  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
-            "fast": False}       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
+            "fast": False,       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
+            "gates": True}       # free downloads: Claude follows, likes and reposts by clicking, without asking (app.py)
 
 
 def options(dir):
