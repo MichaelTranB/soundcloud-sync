@@ -115,8 +115,8 @@ class Smart(unittest.TestCase):
         self.assertEqual(serato._entries(serato._blob(e)), e)
 
     def test_serato_usb_in_place(self):
-        """On a Serato USB the copy there gets the same pads in place, nothing is queued to be swapped, and a copy
-        whose Serato data differs from the Mac's is left alone."""
+        """On a Serato USB only the copies there get the points, in their tag's spare room (same size, same time);
+        your own pads stay; a copy with no room is skipped; the Mac's file isn't touched; a second run adds nothing."""
         import place, shutil
         d, src, usb = (os.path.join(self.tmp.name, n) for n in ("app", "lib", "usb"))
         for p in (d, src, os.path.join(usb, "_Serato_")):
@@ -124,21 +124,36 @@ class Smart(unittest.TestCase):
         open(os.path.join(usb, "_Serato_", "database V2"), "wb").close()
         folder = place.folder(usb, d)
         os.makedirs(folder, exist_ok=True)
-        for n in ("a.wav", "b.wav"):
-            song(os.path.join(src, n))
+        for n in ("a.wav", "b.wav", "c.wav"):
+            with wave.open(os.path.join(src, n), "wb") as w:  # a second of silence: only the tags matter here
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+                w.writeframes(b"\x00\x00" * RATE)
             shutil.copy2(os.path.join(src, n), os.path.join(folder, n))
-        serato.add_cues(os.path.join(folder, "b.wav"), {5: {"ms": 777, "name": "Mine", "color": "#000000"}})
+        serato.add_cues(os.path.join(folder, "a.wav"), {})  # a tag with spare room, as Serato leaves one
+        mine = {5: {"ms": 777, "name": "Mine", "color": "#000000"}}
+        serato.add_cues(os.path.join(folder, "b.wav"), mine)
+        before = {n: os.stat(os.path.join(folder, n)) for n in ("a.wav", "b.wav", "c.wav")}
+        mac = open(os.path.join(src, "a.wav"), "rb").read()
         pts = {"points": [{"s": 1.0, "label": "Intro"}, {"s": 3.0, "label": "Drop"}], "bar": 1.0, "lead": 0}
-        data = {"songs": {"a.wav": dict(pts), "b.wav": dict(pts)}}
+        data = {"songs": {n: dict(pts) for n in ("a.wav", "b.wav", "c.wav")}}
         marks, problems = [], []
-        cues.smart_serato(d, src, usb, ["a.wav", "b.wav"], data, marks, problems)
+        cues.smart_serato(d, src, usb, ["a.wav", "b.wav", "c.wav"], data, marks, problems)
         self.assertEqual(problems, [])
-        a_mac, a_usb = serato.cues(os.path.join(src, "a.wav")), serato.cues(os.path.join(folder, "a.wav"))
-        self.assertTrue(a_mac)
-        self.assertEqual(a_mac, a_usb)
-        self.assertEqual(serato.cues(os.path.join(src, "b.wav")), {})  # its USB copy has Serato data of its own
-        self.assertEqual(serato.cues(os.path.join(folder, "b.wav")), {5: {"ms": 777, "name": "Mine", "color": "#000000"}})
-        self.assertFalse(os.path.exists(os.path.join(d, "details-changed.tsv")))
+        a, b = serato.cues(os.path.join(folder, "a.wav")), serato.cues(os.path.join(folder, "b.wav"))
+        self.assertEqual(sorted(v["name"] for v in a.values()), ["Drop", "Intro"])
+        self.assertEqual(b[5], mine[5])
+        self.assertEqual(sorted(v["name"] for v in b.values()), ["Drop", "Mine"])  # Intro: within a bar of yours
+        self.assertEqual(serato.cues(os.path.join(folder, "c.wav")), {})  # no spare room: left as it was
+        for n, st in before.items():
+            now = os.stat(os.path.join(folder, n))
+            self.assertEqual((now.st_size, now.st_mtime_ns), (st.st_size, st.st_mtime_ns))
+        self.assertEqual(open(os.path.join(src, "a.wav"), "rb").read(), mac)
+        self.assertEqual(sorted((m[0], m[2], m[3]) for m in marks), [("a.wav", 2, 0), ("b.wav", 1, 0),
+                                                                     ("c.wav", 0, 2)])
+        cues.smart_mark(data, marks, {m[1] for m in marks})
+        marks = []
+        cues.smart_serato(d, src, usb, ["a.wav", "b.wav", "c.wav"], data, marks, problems)
+        self.assertEqual(marks, [])  # this USB is done: a cue taken out in Serato isn't put back
 
     def test_held_without_rekordbox(self):
         """With rekordbox's library missing or unreadable, worked-out songs stay waiting for it."""

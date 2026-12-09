@@ -584,9 +584,9 @@ def _safe(d, src):
     aiff.safe(d, src)
 
 
-def _after(d, src, rel, queue=True):
+def _after(d, src, rel):
     """A file's details changed: the notes kept about it follow. What it lacks now; its tags as the decks' lists read
-    them (tempo and key stay: the sound is the same); and (queue) that the USB's copy is now the older one."""
+    them (tempo and key stay: the sound is the same); and that the USB's copy is now the older one."""
     path = os.path.join(src, rel)
     st = os.stat(path)
     notes = _load(d, HAVE, {})
@@ -618,9 +618,8 @@ def _after(d, src, rel, queue=True):
             soulseek.dump(d, soulseek.CHECKED, seen)
     except Exception:
         pass
-    if queue:
-        with open(os.path.join(d, CHANGED), "a", encoding="utf-8") as f:
-            f.write(f"{rel}\t{int(time.time())}\n")
+    with open(os.path.join(d, CHANGED), "a", encoding="utf-8") as f:
+        f.write(f"{rel}\t{int(time.time())}\n")
 
 
 def tell(d, text):

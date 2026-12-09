@@ -119,13 +119,16 @@ def _id3(path):
         try:
             return ID3(path)
         except ID3NoHeaderError:
-            return ID3()
+            tags = ID3()
+            tags.crate_new = True  # (the file had no tag: one written in grows it)
+            return tags
     if ext in (".aif", ".aiff", ".wav"):
         from mutagen.aiff import AIFF
         from mutagen.wave import WAVE
         f = (AIFF if ext != ".wav" else WAVE)(path)
         if f.tags is None:
             f.add_tags()
+            f.tags.crate_new = True
         return f.tags
     return None
 
@@ -189,9 +192,14 @@ def saved(path):
             for f in tags.getall("GEOB") if f.desc.startswith("Serato")}
 
 
-def add_cues(path, new):
+class NoRoom(Exception):
+    """The tag has no spare room for the cues: the file would grow."""
+
+
+def add_cues(path, new, same_size=False):
     """Puts the hot cues in ({pad: {"ms", "name", "color"}}) on pads that are empty; everything else in the tag,
-    and the rest of the file's tags, stay as they are."""
+    and the rest of the file's tags, stay as they are. same_size: only in the tag's spare room, the file's size kept
+    (else NoRoom, nothing written)."""
     from mutagen.id3 import GEOB
     tags = _id3(path)
     frames = [f for f in tags.getall("GEOB") if f.desc == MARKERS]
@@ -207,4 +215,11 @@ def add_cues(path, new):
                         b"\x00\x00" + (v.get("name") or "").encode("utf-8") + b"\x00"))
     tags.delall("GEOB:" + MARKERS)
     tags.add(GEOB(encoding=0, mime="application/octet-stream", desc=MARKERS, data=_blob(entries)))
-    tags.save(path, v2_version=3 if getattr(tags, "version", (2, 4, 0))[1] == 3 else 4)  # its ID3 version kept
+    def room(info):
+        if info.padding < 0:
+            raise NoRoom(path)
+        return info.padding
+    if same_size and getattr(tags, "crate_new", False):
+        raise NoRoom(path)
+    tags.save(path, v2_version=3 if getattr(tags, "version", (2, 4, 0))[1] == 3 else 4,  # its ID3 version kept
+              **({"padding": room} if same_size else {}))

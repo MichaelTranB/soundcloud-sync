@@ -175,6 +175,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** Intro, Build-up, Drop, Breakdown,
   Outro (never Chorus/Verse) from rekordbox's PSSI phrases, else the song's energy on its downbeats; results in
   `smart-cues.json`. Only empty hot pads, skipped within a bar of his cue; full pads → rekordbox memory cues.
+  Serato: only each Serato USB's copy, in its tag's spare room (same size and time, so `usb_tidy` never swaps
+  it), noted per USB (`serato@<USB>`); the Mac's file is never changed.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
 - **Copy from another USB (`friend.py`, the card on `/dj`):** lists a second plugged-in USB's rekordbox playlists
