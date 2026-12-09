@@ -336,7 +336,7 @@ def library(dir, src):
         song["grid_anlz"] = dat if dat and os.path.isfile(dat) else ""
         # rekordbox's or a deck's analysis, else The Crate's: the beat grid tempo.py settled on
         song["genres"], song["from"] = genres.decide(song, g, table)
-        f, song["octave"] = tempo.octave(song, tapped)  # double or half, by your tap or the main genre
+        f, song["octave"] = tempo.octave(song, tapped, g.get("was"))  # double or half, by your tap or the main genre
         song["own_grid"], song["tap"] = tempo.fold(song["own_grid"], f), f
         song["bpm"], song["bpm_from"] = tempo.said(settled, song)
         if song["bpm_from"] == "grid" and song["own_grid"]:  # (a tap just now: shown at once, before tempo.py runs)

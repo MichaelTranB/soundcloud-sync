@@ -1962,7 +1962,9 @@ def dj_post(path, body):
             return "Those songs aren't on your Mac any more."
         if not genres.find(g, name) and len(g["list"]) >= 60:
             return "That's a lot of genres: take one off first."
-        genres.bulk(g, now, keys, name, how)
+        err = genres.bulk(g, now, keys, name, how)
+        if err:
+            return err
     elif path == "/api/dj/genres":  # your pick for one track: its genres, the first the main one; null = automatic again
         key, picked = str(body.get("key", "")), body.get("genres")
         if key not in {s["key"] for s in dj.library(DIR, OUT)}:
@@ -1988,8 +1990,9 @@ def dj_post(path, body):
         if err:
             return err
         cfg = layout.load(DIR)  # not EDM before, not EDM now (a merge goes by the genre it joins)
-        if was in cfg["other"] and not merge:
-            layout.save(DIR, other=[*cfg["other"], genres.find(g, new)])
+        rest = [x for x in cfg["other"] if x.casefold() != was.casefold()]
+        if len(rest) < len(cfg["other"]):
+            layout.save(DIR, other=rest if merge else [*rest, genres.find(g, new)])
     elif path == "/api/dj/list":  # your genre list: add one, or take one off (and off every track you gave it to)
         name = genre_name(body.get("add") or body.get("remove"))
         if not name:
@@ -2003,6 +2006,10 @@ def dj_post(path, body):
             g["list"].append(name)
         else:
             genres.remove(g, name)
+            cfg = layout.load(DIR)  # a later genre of the same name starts as EDM again
+            rest = [x for x in cfg["other"] if x.casefold() != name.casefold()]
+            if len(rest) < len(cfg["other"]):
+                layout.save(DIR, other=rest)
     elif path != "/api/dj/run":
         return "not found"
     if path != "/api/dj/run":

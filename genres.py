@@ -67,7 +67,8 @@ def load(dir):
     songs = {k: [str(x) for x in v] for k, v in (g.get("songs") or {}).items() if isinstance(v, list)}
     also = {str(k): [str(x) for x in v] for k, v in (g.get("also") or {}).items() if isinstance(v, list)} \
         if isinstance(g.get("also"), dict) else {}
-    return {"list": list(dict.fromkeys(names)), "songs": songs, "also": also}
+    was = {str(k): str(v) for k, v in g["was"].items()} if isinstance(g.get("was"), dict) else {}
+    return {"list": list(dict.fromkeys(names)), "songs": songs, "also": also, "was": was}
 
 
 def save(dir, g):
@@ -114,6 +115,10 @@ def rename(g, old, new):
     into = next((x for x in g["list"] if norm(x) == norm(new) and x != was), None) or new
     if into == was:
         return None
+    merge = into in g["list"]
+    first = g.setdefault("was", {}).pop(was, was)  # the starting genre it was first (its tempo range: tempo.OCTAVE)
+    if not merge and first != into:
+        g["was"][into] = first
     if was in g["list"]:
         at = g["list"].index(was)
         g["list"] = [x for x in g["list"] if x != was]
@@ -140,13 +145,19 @@ def remove(g, name):
             g["songs"].pop(k)
     for x in same:
         g["also"].pop(x, None)
+        g.get("was", {}).pop(x, None)
 
 
 def bulk(g, now, keys, name, how):
     """Several songs at once. now: {key: the genres it has now}. how "add": the genre joins each song's genres (its
     main one stays first; a song with none gets it as its main one). how "move": it becomes each song's only
-    genre. A new name joins your list. Each song becomes your pick."""
+    genre. A new name joins your list. Each song becomes your pick. Returns an error to show (nothing changed),
+    or None."""
     name = find(g, name) or name
+    full = [k for k in keys if how == "add" and len(now.get(k, [])) >= 8 and
+            not any(norm(x) == norm(name) for x in now[k])]
+    if full:
+        return f"{len(full)} of those songs already have 8 genres: take one off first."
     if norm(name) not in {norm(x) for x in g["list"]}:
         g["list"].append(name)
     for k in keys:
@@ -156,7 +167,7 @@ def bulk(g, now, keys, name, how):
         elif any(norm(x) == norm(name) for x in have):  # already has it: its order (main genre) stays
             g["songs"][k] = list(dict.fromkeys(name if norm(x) == norm(name) else x for x in have))
         else:
-            g["songs"][k] = [*have[:7], name]
+            g["songs"][k] = [*have, name]
 
 
 def match(raw, table):

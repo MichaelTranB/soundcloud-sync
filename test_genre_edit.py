@@ -8,7 +8,7 @@ only names in genres.json."""
 import os, shutil, tempfile, unittest
 from unittest import mock
 
-import app, dj, genres, layout
+import app, dj, genres, layout, tempo
 
 
 def fresh(**songs):
@@ -45,6 +45,15 @@ class Rename(unittest.TestCase):
         self.assertEqual(g["also"], {})
         self.assertEqual(genres.match("indie", genres.table_of(g)), "ROCK")  # Rock's other names still count
 
+    def test_a_renamed_genre_keeps_its_tempo_range(self):
+        g = fresh()
+        genres.rename(g, "Drum & Bass", "DnB")
+        genres.rename(g, "DnB", "Jungle")
+        song = {"genres": ["Jungle"], "own_grid": {"bpm": 87.0}}
+        self.assertEqual(tempo.octave(song, {}, g["was"]), (2, "genre"))  # 87 counted as 174, as before
+        genres.rename(g, "Jungle", "dubstep")  # merged into Dubstep: Dubstep's own (none)
+        self.assertEqual(tempo.octave({"genres": ["Dubstep"], "own_grid": {"bpm": 87.0}}, {}, g["was"]), (1, ""))
+
     def test_bad_names(self):
         g = fresh()
         self.assertTrue(genres.rename(g, "Jazz", "Swing"))
@@ -79,6 +88,12 @@ class Bulk(unittest.TestCase):
         g = fresh()
         genres.bulk(g, {"a": ["Dubstep", "Riddim"]}, ["a"], "dubstep", "add")
         self.assertEqual(g["songs"]["a"], ["Dubstep", "Riddim"])  # Dubstep stays the main genre
+
+    def test_add_never_pushes_out_a_genre(self):
+        g, eight = fresh(), [f"G{i}" for i in range(8)]
+        self.assertTrue(genres.bulk(g, {"a": eight, "b": []}, ["a", "b"], "Riddim", "add"))
+        self.assertEqual(g["songs"], {})  # nothing changed
+        self.assertIsNone(genres.bulk(g, {"a": eight}, ["a"], "G3", "add"))
 
 
 class Page(unittest.TestCase):
@@ -116,6 +131,16 @@ class Page(unittest.TestCase):
         self.assertNotIn("Rock", g["list"])
         self.assertIn("Indie Rock", layout.load(self.dir)["other"])
         self.assertFalse(layout.edm(["Indie Rock"], layout.load(self.dir)))
+
+    def test_an_old_name_used_again_starts_as_edm(self):
+        app.dj_post("/api/dj/list", {"rename": "Rock", "to": "Guitar"})
+        app.dj_post("/api/dj/list", {"rename": "Dubstep", "to": "Rock"})
+        cfg = layout.load(self.dir)
+        self.assertTrue(layout.edm(["Rock"], cfg))
+        self.assertFalse(layout.edm(["Guitar"], cfg))
+        app.dj_post("/api/dj/list", {"remove": "Pop"})
+        app.dj_post("/api/dj/list", {"add": "Pop"})
+        self.assertTrue(layout.edm(["Pop"], layout.load(self.dir)))
 
     def test_delete_into_another_genre_and_plain_delete(self):
         app.dj_post("/api/dj/genres", {"key": "c", "genres": ["Rock"]})

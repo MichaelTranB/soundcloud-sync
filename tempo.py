@@ -127,13 +127,14 @@ def fold(g, f):
     return {**g, "bpm": round(g["bpm"] / 2, 2), "first": round(g["first"] + odd * 60 / g["bpm"], 4), "bar": g["bar"] // 2}
 
 
-def octave(song, tapped):
+def octave(song, tapped, was=None):
     """(how many times The Crate's own count the song goes by, why: "you", "genre" or ""). Your tap, else the
-    range its main genre is counted in, else as counted."""
+    range its main genre is counted in, else as counted. was: {a renamed genre: the starting genre it was}."""
     t = tapped.get(song.get("key"))
     if t in (0.5, 1, 2):
         return t, "you"
-    r = OCTAVE.get((song.get("genres") or [""])[0])
+    main = (song.get("genres") or [""])[0]
+    r = OCTAVE.get((was or {}).get(main, main))
     b = float((song.get("own_grid") or {}).get("bpm") or 0)
     if r and b and not r[0] <= b < r[1]:
         for f in (2, 0.5):
