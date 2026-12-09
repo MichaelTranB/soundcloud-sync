@@ -375,5 +375,32 @@ class Aim(unittest.TestCase):
         for p in (mac, usb):
             self.assertIn("Big drop", [v["name"] for v in p.cues("a.mp3").values()], p.name)
 
+    def test_kept_in_step_new_cues_are_ours_at_once(self):
+        """Put in the shared cues this run: The Crate's straight away (Serato and the page don't take them for yours)."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        seen, old = [], cues.smart_serato
+        cues.smart_serato = lambda *a, **k: seen.append(a[7]("a.mp3", []))  # what Serato's check takes for yours
+        try:
+            self.run_sync([mac], keep=True)
+        finally:
+            cues.smart_serato = old
+        self.assertEqual(seen, [[]])
+        self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"]["put"], ["0", "1", "2"])
+
+    def test_failed_edit_write_waits(self):
+        """rekordbox opened between reading and writing: the rename is tried again."""
+        self.seed()
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([mac])
+        pid = next(p["id"] for p in smartedit.ids(smartedit.load(self.dir)["songs"]["a.mp3"]) if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "a.mp3", "id": pid, "name": "Big drop"})
+        cues.apply = lambda *a: set()
+        self.run_sync([mac])
+        self.assertIn("a.mp3", smartedit.load(self.dir)["held"])
+        cues.apply = fake_apply
+        self.run_sync([mac])
+        self.assertIn("Big drop", [v["name"] for v in mac.cues("a.mp3").values()])
+
 if __name__ == "__main__":
     unittest.main()

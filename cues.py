@@ -879,6 +879,7 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
             put = []
             add, left = smart_fill(pts, have, smart_clock("mac", rel, 0), bar, True, put)
             truth.update({k: clean(v) for k, v in add.items()})
+            song["put"] = sorted(smartedit.placed(song) | set(put))  # (in the shared cues now: The Crate's)
             marks.append((rel, "truth", len(add), left, put))
         for p in apart:
             put = []
@@ -1341,8 +1342,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
 
 def smart_undone(edits, writes, done):
     """The songs whose edits still wait: a place that couldn't be written (held), or whose write didn't go through."""
-    return set(edits) | {rel for name, w in writes.items() if name not in done
-                         for rel, keys in w.items() if any(v is None for v in keys.values())}
+    return set(edits) | {rel for name, w in writes.items() if name not in done for rel in w}
 
 
 def smart_end(dir, data, seen, both):
