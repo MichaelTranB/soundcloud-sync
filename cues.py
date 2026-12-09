@@ -735,8 +735,8 @@ def smart_place(rel, song, places, truth, writes, marks, keep):
 
 def smart_serato(dir, src, usb, rels, data, marks, problems):
     """Serato keeps cues in the song file itself: on a USB Serato has used (its _Serato_/database V2), the Mac's
-    copy of each song gets the smart points in its empty Serato pads, and the USB's copy is swapped for it on the
-    next run (details.py notes it), as for any tag change."""
+    copy of each song and the USB's copy get the smart points in their empty Serato pads, the same pads in both (a
+    copy whose Serato data differs from the Mac's is left alone)."""
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
     import details, layout, place, serato
@@ -758,15 +758,17 @@ def smart_serato(dir, src, usb, rels, data, marks, problems):
             add, left = smart_fill(song["points"], [(f"hot:{LETTERS[i]}", v) for i, v in have.items() if i < 8],
                                    smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False)
             if add:
-                with details._same_time(path):  # not a new arrival: "Newest 50" goes by the file's time
-                    serato.add_cues(path, {LETTERS.index(k[4:]): v for k, v in add.items()})
+                pads = {LETTERS.index(k[4:]): v for k, v in add.items()}
+                for f in ([copy] if os.path.isfile(copy) else []) + [path]:  # the USB's copy first, in place: no
+                    with details._same_time(f):  # swap is queued, so another USB's own Serato data is never replaced
+                        serato.add_cues(f, pads)  # (and "Newest 50" goes by the file's time: not a new arrival)
                 changed.append(rel)
             marks.append((rel, "serato", len(add), left))
         except Exception as e:
             problems.append(f"Serato's cues couldn't be put in {rel}: {e}"[:300])
     if changed:
         for rel in changed:
-            details._after(dir, src, rel)
+            details._after(dir, src, rel, queue=False)
         details._safe(dir, src)
 
 

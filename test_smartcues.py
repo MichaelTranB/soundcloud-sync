@@ -114,6 +114,32 @@ class Smart(unittest.TestCase):
         e = [("COLOR", b"\x00\xff\xff\xff"), ("CUE", b"\x00\x01\x00\x00\x04\xd2\x00\xcc\x00\x00\x00\x00Hi\x00")]
         self.assertEqual(serato._entries(serato._blob(e)), e)
 
+    def test_serato_usb_in_place(self):
+        """On a Serato USB the copy there gets the same pads in place, nothing is queued to be swapped, and a copy
+        whose Serato data differs from the Mac's is left alone."""
+        import place, shutil
+        d, src, usb = (os.path.join(self.tmp.name, n) for n in ("app", "lib", "usb"))
+        for p in (d, src, os.path.join(usb, "_Serato_")):
+            os.makedirs(p, exist_ok=True)
+        open(os.path.join(usb, "_Serato_", "database V2"), "wb").close()
+        folder = place.folder(usb, d)
+        os.makedirs(folder, exist_ok=True)
+        for n in ("a.wav", "b.wav"):
+            song(os.path.join(src, n))
+            shutil.copy2(os.path.join(src, n), os.path.join(folder, n))
+        serato.add_cues(os.path.join(folder, "b.wav"), {5: {"ms": 777, "name": "Mine", "color": "#000000"}})
+        pts = {"points": [{"s": 1.0, "label": "Intro"}, {"s": 3.0, "label": "Drop"}], "bar": 1.0, "lead": 0}
+        data = {"songs": {"a.wav": dict(pts), "b.wav": dict(pts)}}
+        marks, problems = [], []
+        cues.smart_serato(d, src, usb, ["a.wav", "b.wav"], data, marks, problems)
+        self.assertEqual(problems, [])
+        a_mac, a_usb = serato.cues(os.path.join(src, "a.wav")), serato.cues(os.path.join(folder, "a.wav"))
+        self.assertTrue(a_mac)
+        self.assertEqual(a_mac, a_usb)
+        self.assertEqual(serato.cues(os.path.join(src, "b.wav")), {})  # its USB copy has Serato data of its own
+        self.assertEqual(serato.cues(os.path.join(folder, "b.wav")), {5: {"ms": 777, "name": "Mine", "color": "#000000"}})
+        self.assertFalse(os.path.exists(os.path.join(d, "details-changed.tsv")))
+
 
 if __name__ == "__main__":
     unittest.main()
