@@ -188,7 +188,10 @@ def agent_end():
             err = bool(j.get("is_error")) or j.get("subtype", "success") != "success"
             return {"error": err, "text": (text or str(j.get("subtype", "")))[:4000]}
     tail = [l for l in lines if l.strip() and not l.startswith("{")]
-    return {"error": True, "text": tail[-1][:300]} if tail else None
+    if tail:
+        return {"error": True, "text": tail[-1][:300]}
+    # it ended (killed, Mac asleep...) before its report: an interrupted run, never "done"
+    return {"error": True, "text": "it ended before saying how it went"} if any(l.strip() for l in lines) else None
 
 
 # What Claude or Codex is asked to do: the friend's own assistant, in their own signed-in Chrome. With the Options
@@ -2185,6 +2188,10 @@ class Handler(BaseHTTPRequestHandler):
                 in_terminal("claude-login.command", f"exec {shlex.quote(agent_app('claude'))} auth login\n")
                 _auth["at"] = 0.0
                 return self.send(200, state())
+            h = helper_run()  # a background run going: nothing may take its place (its Stop would be lost)
+            if h and h.get("bg") and h.get("live"):
+                return self.send(409, {"error": "Claude is already getting them." if body.get("job") != "scpl"
+                                       else "Claude is getting the free downloads. Stop it first, or wait."})
             app = agent_app(who)
             if not app:
                 return self.send(400, {"error": "That assistant isn't on this Mac."})
@@ -2199,9 +2206,6 @@ class Handler(BaseHTTPRequestHandler):
             # own in the background, and whatever needs the person shows on the page.
             bg = who == "claude" and job == "free" and dj.options(DIR).get("gates", True)
             if bg:
-                h = helper_run()
-                if h and h.get("live"):
-                    return self.send(409, {"error": "Claude is already getting them."})
                 if not claude_signed_in(app):
                     return self.send(400, {"error": "Sign in to Claude once first: open Terminal, type claude, and "
                                                     "follow its steps. Then press the button again."})

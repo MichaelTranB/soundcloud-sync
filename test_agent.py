@@ -168,6 +168,10 @@ class Agent(unittest.TestCase):
         self.assertEqual((h["n"], h["done"]), (1, 0))
         # a second press while it runs doesn't start another
         self.assertEqual(self.post("/api/agent", {"who": "claude", "job": "free"})["code"], 409)
+        # nor does any other job, which would lose the running one's Stop (Codex)
+        for who, job in (("claude", "scpl"), ("codex", "scpl"), ("codex", "free")):
+            self.assertEqual(self.post("/api/agent", {"who": who, "job": job})["code"], 409, (who, job))
+        self.assertEqual(self.run_file()["pid"], run["pid"])
 
     def test_stop_ends_the_run(self):
         self.post("/api/agent", {"who": "claude", "job": "free"})
@@ -180,6 +184,14 @@ class Agent(unittest.TestCase):
         h = app.helper_run()
         self.assertTrue(h["stopped"])
         self.assertFalse(h["live"])
+
+    def test_a_run_cut_off_before_its_report_is_not_done(self):
+        with open(os.path.join(self.dir, "agent-run.log"), "w") as f:
+            f.write('{"type": "system"}\n{"type": "assistant"}\n')
+        self.assertTrue(app.agent_end()["error"])
+        with open(os.path.join(self.dir, "agent-run.log"), "a") as f:
+            f.write('{"type": "result", "subtype": "success", "result": "Got 1."}\n')
+        self.assertEqual(app.agent_end(), {"error": False, "text": "Got 1."})
 
     def test_switch_off_keeps_the_terminal_window(self):
         self.options(gates=False)

@@ -780,7 +780,8 @@ function commentAsk() {  // kept between redraws, so what's typed stays
 }
 // The free links line while (and just after) Claude or Codex works: progress, Stop, and what waits on you.
 function runNote(s, h, line) {
-  const who = AGENT[h.who] || 'Your assistant', going = !h.bg || h.live, end = h.end || {};
+  const who = AGENT[h.who] || 'Your assistant', going = !h.bg || h.live;
+  const end = h.end || (h.bg ? { error: true, text: 'it ended before saying how it went' } : {});
   return [going ? el('div', { className: 'run' }, el('span', { className: 'spin' }), `${who} is getting them: ${h.done} of ${h.n} done`,
       ...(h.bg ? [el('button', { className: 'ghost', textContent: 'Stop', onclick: e => { e.target.disabled = true;
         call('/api/agent/stop', {}).catch(err => { freeMsg = err.message; draw(); }); } })] : []),
