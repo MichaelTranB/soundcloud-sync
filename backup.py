@@ -511,7 +511,8 @@ def wrong(dir, rel, path):
         return "" if pdb_ok(path) else "its rekordbox library is damaged"
     if low == "pioneer/rekordbox/exportlibrary.db":
         return "" if one_ok(dir, path) else "its rekordbox library is damaged"
-    if low.startswith("pioneer/usbanlz/") and low.endswith((".dat", ".ext", ".2ex")):
+    if low.startswith("pioneer/usbanlz/") and low.endswith((".dat", ".ext", ".2ex")) \
+            and os.path.basename(low).startswith("anlz"):  # (not macOS's own "._" sidecar files, nor USBMNG.DAT)
         try:
             with open(path, "rb") as f:
                 return "" if f.read(4) == b"PMAI" else "some of its rekordbox analysis files (cues, waveforms) are damaged"

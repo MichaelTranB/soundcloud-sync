@@ -122,6 +122,23 @@ class UsbMp3(unittest.TestCase):
             self.assertEqual(um.give_back(self.dir, self.usb, rec), 0)
         self.assertTrue(os.path.isfile(self.usb + rel))
 
+    def test_twin_is_used_not_made_again(self):
+        rel = "/Contents/A/one.flac"
+        self.assertFalse(um.twin(self.usb, "/Contents/B/three.flac"))  # an empty MP3 by that name is no twin
+        subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=880:d=5:r=44100", "-ac", "2", "-c:a", "libmp3lame",
+                        "-b:a", "320k", self.usb + um.target(rel)], check=True)
+        self.assertFalse(um.twin(self.usb, rel))  # as long and 320, but another song: no twin
+        subprocess.run([FF, "-v", "error", "-y", "-i", self.usb + rel, "-c:a", "libmp3lame", "-b:a", "320k",
+                        self.usb + um.target(rel)], check=True)
+        self.assertTrue(um.twin(self.usb, rel))
+        before = os.path.getmtime(self.usb + um.target(rel))
+        um.swap(self.dir, self.usb, {rel: {"mp3": um.target(rel), "rate": 44100, "twin": True}})
+        self.assertEqual(os.path.getmtime(self.usb + um.target(rel)), before)  # left as it was: one copy
+        with mock.patch.object(um, "check", side_effect=RuntimeError("no")):
+            with self.assertRaises(RuntimeError):
+                um.swap(self.dir, self.usb, {rel: {"mp3": um.target(rel), "rate": 44100, "twin": True}})
+        self.assertTrue(os.path.isfile(self.usb + um.target(rel)))  # a twin is never taken away on a put-back
+
     def test_no_icloud_changes_nothing(self):
         with mock.patch.object(backup, "cloud", return_value=""):
             self.assertEqual(um.run(self.dir, self.usb), 1)
