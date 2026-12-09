@@ -758,7 +758,8 @@ def smart_serato(dir, src, usb, rels, data, marks, problems):
             add, left = smart_fill(song["points"], [(f"hot:{LETTERS[i]}", v) for i, v in have.items() if i < 8],
                                    smart_clock("serato", rel, song.get("lead", 0)), int(song["bar"] * 1000), False)
             if add:
-                serato.add_cues(path, {LETTERS.index(k[4:]): v for k, v in add.items()})
+                with details._same_time(path):  # not a new arrival: "Newest 50" goes by the file's time
+                    serato.add_cues(path, {LETTERS.index(k[4:]): v for k, v in add.items()})
                 changed.append(rel)
             marks.append((rel, "serato", len(add), left))
         except Exception as e:
