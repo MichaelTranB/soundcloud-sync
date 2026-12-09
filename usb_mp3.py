@@ -112,13 +112,12 @@ def rate_of(path):
 
 
 def twin(usb, rel):
-    """True when the MP3 already beside this original is the same song as a real 320: as long to the second.
-    The libraries then point at that MP3 and the original goes to iCloud like the rest: one copy on the USB."""
-    import mutagen
-    from mutagen.mp3 import MP3
+    """True when the MP3 already beside this original is the same song as a real 320: as long, and as loud over
+    time, as mp3.py checks its own copies. The libraries then point at that MP3 and the original goes to iCloud like
+    the rest: one copy on the USB."""
+    import mp3
     try:
-        a, b = mutagen.File(usb + rel), MP3(usb + target(rel))
-        return bool(a and a.info.length) and abs(a.info.length - b.info.length) <= 1.0 and b.info.bitrate >= 320000
+        return mp3.full(usb + target(rel)) and mp3.same(usb + rel, usb + target(rel))
     except Exception:
         return False
 
@@ -510,7 +509,7 @@ def go(dir, usb):
                 else:
                     batch.append(rel)
                     taken.add(name)
-            need = sum(os.path.getsize(usb + r) for r in batch if os.path.isfile(usb + r))
+            need = sum(os.path.getsize(usb + r) for r in batch + twins if os.path.isfile(usb + r))  # (each is kept on this Mac on its way to iCloud)
             why = stop_why(dir, usb, need)
             if why:
                 break

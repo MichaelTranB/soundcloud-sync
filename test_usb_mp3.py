@@ -125,6 +125,9 @@ class UsbMp3(unittest.TestCase):
     def test_twin_is_used_not_made_again(self):
         rel = "/Contents/A/one.flac"
         self.assertFalse(um.twin(self.usb, "/Contents/B/three.flac"))  # an empty MP3 by that name is no twin
+        subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=880:d=5:r=44100", "-ac", "2", "-c:a", "libmp3lame",
+                        "-b:a", "320k", self.usb + um.target(rel)], check=True)
+        self.assertFalse(um.twin(self.usb, rel))  # as long and 320, but another song: no twin
         subprocess.run([FF, "-v", "error", "-y", "-i", self.usb + rel, "-c:a", "libmp3lame", "-b:a", "320k",
                         self.usb + um.target(rel)], check=True)
         self.assertTrue(um.twin(self.usb, rel))
