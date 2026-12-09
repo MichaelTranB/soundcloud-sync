@@ -101,9 +101,33 @@ def read(path, default=None):
 
 
 def write(path, data):
-    with open(path + ".tmp", "w") as f:
-        json.dump(data, f)
+    try:
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+    except OSError:  # a half-written .tmp on a full disk only takes more room
+        try:
+            os.remove(path + ".tmp")
+        except OSError:
+            pass
+        raise
     os.replace(path + ".tmp", path)
+
+
+def full(e):
+    """This Mac (or the place the backups go) ran out of room part way."""
+    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+def stopped(dir, usb):
+    """A job stopped by a full disk says so on the page, in one line, instead of a crash in the log."""
+    left = shutil.disk_usage(dir).free // 2**20
+    line = (f'BACKUP PROBLEM: "{os.path.basename(os.path.normpath(usb)) or "USB"}" was not backed up: this Mac has '
+            f'no room left for it ({left} MB free).')
+    try:
+        log(dir, line)
+    except OSError:
+        pass
+    print(line, file=sys.stderr)
 
 
 def load(dir):
@@ -1561,18 +1585,24 @@ def status(dir, usb=""):
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]
-    if len(a) in (4, 5) and a[0] == "run":
-        # Backup "Off" in Options: no backup at plug-in; "Back up now" on the page ("now") still makes one, on this Mac
-        if os.path.isdir(a[2]) and (load(a[1])["place"] != "off" or a[4:] == ["now"]):
-            run(a[1], a[2], a[3])
-            after(a[1], a[2], a[3])
-    elif len(a) == 4 and a[0] == "songs":
-        songs(a[1], a[2], a[3])
-    elif len(a) == 6 and a[0] == "restore":
-        line = restore(a[1], a[2], a[3], a[4], a[5])
-        log(a[1], line)
-        if "PROBLEM" not in line:  # the usual copy: your library's songs and its playlists go back on
-            subprocess.call([os.path.join(a[1], "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
-        sys.exit(__doc__)
+    try:
+        a = sys.argv[1:]
+        if len(a) in (4, 5) and a[0] == "run":
+            # Backup "Off" in Options: no backup at plug-in; "Back up now" on the page ("now") still makes one, on this Mac
+            if os.path.isdir(a[2]) and (load(a[1])["place"] != "off" or a[4:] == ["now"]):
+                run(a[1], a[2], a[3])
+                after(a[1], a[2], a[3])
+        elif len(a) == 4 and a[0] == "songs":
+            songs(a[1], a[2], a[3])
+        elif len(a) == 6 and a[0] == "restore":
+            line = restore(a[1], a[2], a[3], a[4], a[5])
+            log(a[1], line)
+            if "PROBLEM" not in line:  # the usual copy: your library's songs and its playlists go back on
+                subprocess.call([os.path.join(a[1], "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            sys.exit(__doc__)
+    except OSError as e:
+        if not full(e) or len(sys.argv) < 3:
+            raise
+        stopped(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+        sys.exit(1)

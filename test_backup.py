@@ -127,5 +127,21 @@ class Wrong(unittest.TestCase):
             self.assertEqual(bool(backup.wrong(d, "PIONEER/USBANLZ/P01/0001/" + name, os.path.join(d, name))), bad, name)
 
 
+
+class DiskFull(unittest.TestCase):
+    def test_full_disk_stops_cleanly(self):
+        import errno, subprocess, sys
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "state.json")
+        with mock.patch("json.dump", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaises(OSError) as e:
+                backup.write(path, {"a": 1})
+        self.assertTrue(backup.full(e.exception))
+        self.assertFalse(os.path.exists(path + ".tmp"))
+        backup.stopped(d, "/Volumes/Lexar")
+        with open(os.path.join(d, "dj.log")) as f:
+            self.assertIn('BACKUP PROBLEM: "Lexar" was not backed up: this Mac has no room left', f.read())
+        self.assertFalse(backup.full(OSError(errno.EIO, "x")))
+
 if __name__ == "__main__":
     unittest.main()
