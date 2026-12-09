@@ -1272,7 +1272,9 @@ $('sync').onclick = () => call('/api/sync', {}).catch(e => say('urlNote', e.mess
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };
-const tick = () => call('/api/state').catch(() => {});
+const tick = () => call('/api/state').catch(() => {
+  if (!last) document.querySelectorAll('.skel').forEach(n => n.closest('li') ? n.closest('li').remove() : n.remove());  // never a placeholder that stays
+});
 tick(); setInterval(tick, 3000);
 </script>
 <script src="/review.js" defer></script>
