@@ -1169,8 +1169,10 @@ function drawOpts() {
   const dl = el('select', {}, el('option', { value: '', textContent: 'Best', selected: !o.fast }), el('option', { value: '1', textContent: 'Fast', selected: !!o.fast }));
   dl.setAttribute('aria-label', 'Downloads from Soulseek');
   dl.style.flexShrink = '0';  // (its words are longer than the select: it was squeezed to "Be")
-  dl.onchange = () => setOpt({ fast: !!dl.value }, dl.value ? 'Soulseek takes 320 MP3s only.' : 'Soulseek looks for lossless first.');
-  line('Downloads from Soulseek', 'Best: lossless first, then a real 320 MP3. Fast: 320 MP3s only. Fakes are sent back.', dl);
+  const dlWhat = fast => (fast ? 'Fast: 320 MP3s only.' : 'Best: lossless first, then a real 320 MP3. Files are about 4× bigger.') + ' Fakes are sent back.';
+  dl.onchange = () => { dlNote.textContent = dlWhat(dl.value); setOpt({ fast: !!dl.value }, dl.value ? 'Soulseek takes 320 MP3s only.' : 'Soulseek looks for lossless first.'); };
+  line('Downloads from Soulseek', dlWhat(o.fast), dl);
+  const dlNote = box.lastChild.querySelector('small');
   const keep = (S.backup || {}).songs;
   sw('Back up USB-only songs', 'Songs on your USB that are not on this Mac are kept in its backup too. Off: only what your decks saved.', keep,
     () => setOpt({ songs: !keep }, keep ? 'Backups keep only what your decks saved.' : 'Songs only on the USB are backed up too.', '/api/dj/backup'));
