@@ -137,7 +137,8 @@ def record(d, got):
         f.writelines("\t".join(g) + "\n" for g in got)
     now = time.time()  # for the page: just in, on top of On your Mac for a while (whichever step took it)
     with locked(d, ".just-got.lock"):
-        save_json(d, JUST, {**{k: t for k, t in load_json(d, JUST).items() if now - t < JUST_SECS},
+        save_json(d, JUST, {**{k: t for k, t in load_json(d, JUST).items()
+                               if isinstance(t, (int, float)) and now - t < JUST_SECS},
                             **{os.path.splitext(os.path.basename(g[2]))[0]: now for g in got}})
     done = {g[1] for g in got}
     path = os.path.join(d, "to-buy.tsv")

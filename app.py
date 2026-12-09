@@ -235,8 +235,9 @@ At the end, {end} in a short list what you got, and what you skipped and why.
 
 GATES_ON = """Gate steps: you may follow, like and repost in my name (on SoundCloud, Spotify, Instagram...).
 Don't ask me first. Try those clicks first: most gates open with them alone. {comment}
-Never sign up with an email or phone number, or connect an account. Skip a song whose gate can't be passed that way (it wants an email...): mark it
-"Skipped" on the list page as below, with the reason in a few words ("needs an email")."""
+Never sign up with an email or phone number, or connect an account. Skip a song whose gate can't be passed that
+way (it wants an email...): mark it "Skipped" on the list page as below, with the reason in a few words ("needs
+an email")."""
 COMMENT_ON = """Only when a gate still won't open without a comment, post exactly this comment and nothing else: {text}
 Never type anything else into a gate."""
 COMMENT_OFF = """Never write a comment or type anything into a gate: a gate that wants a comment is one to skip
@@ -1129,8 +1130,9 @@ def state():
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
                       if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])},
-        "justGot": [k for k, t in sorted(freedl.load_json(DIR, freedl.JUST).items(), key=lambda x: -x[1])
-                    if time.time() - t < freedl.JUST_SECS],
+        "justGot": [k for k, t in sorted(((k, t) for k, t in freedl.load_json(DIR, freedl.JUST).items()
+                                          if isinstance(t, (int, float)) and time.time() - t < freedl.JUST_SECS),
+                                         key=lambda x: -x[1])],
         # files from Downloads not kept in the last half hour (too short, too low, stopped by the safety check)
         "notKept": [{"link": k, "text": v.get("text", ""), "file": bool(v.get("file") and os.path.exists(v["file"]))}
                     for k, v in freedl.load_json(DIR, freedl.WHY).items()
