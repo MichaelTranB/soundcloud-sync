@@ -334,13 +334,13 @@
     </ol>
 
     <h3>Listening and quality</h3>
-    <p>Press <b>&#9654;</b> on a song to hear it and see its waveform: tap the waveform to jump. <b>Open in rekordbox</b> hands the song to rekordbox for a look on the deck. <b>Below gig quality</b> means an MP3 under 320 kbps (or an AAC under 256): fine at home, thin on a club system. <b>Find a better copy</b> asks Soulseek, and you keep your file until the better one lands.</p>
+    <p>Press <b>&#9654;</b> on a song to hear it and see its waveform: tap the waveform to jump. The <b>&#8943;</b> beside a song holds the rest: Open in rekordbox, Mark OK, Find a better copy, Undo, Wrong or bad file and Delete. <b>Below gig quality</b> means an MP3 under 320 kbps (or an AAC under 256): fine at home, thin on a club system.</p>
 
     <h3>AIFF for club decks</h3>
-    <p>Older club decks skip FLAC. So a new FLAC becomes an AIFF by itself: the same sound, bit for bit, with its cover, tags, playlists and cues. The FLAC goes to the Trash only once the AIFF is checked. <b>Undo</b> is on the song's row.</p>
+    <p>Older club decks skip FLAC. So a new FLAC becomes an AIFF by itself: the same sound, bit for bit, with its cover, tags, playlists and cues. The FLAC goes to the Trash only once the AIFF is checked. <b>Undo</b> is in the song's &#8943;.</p>
 
     <h3>Cover and details</h3>
-    <p>Fills only what is empty: cover, title, artist, album, genre, year. It looks at the song's own SoundCloud page, then Apple Music and MusicBrainz, and writes only when the sources agree. If they don't, you pick from two or three. <b>Undo</b> is on the song's row.</p>
+    <p>Fills only what is empty: cover, title, artist, album, genre, year. It looks at the song's own SoundCloud page, then Apple Music and MusicBrainz, and writes only when the sources agree. If they don't, you pick from two or three. <b>Undo</b> is in the song's &#8943;.</p>
 
     <h3>Cues</h3>
     <p>Hot cues, memory cues and loops you set anywhere reach everywhere: the Prime 4, rekordbox on this Mac, and your USB for club decks. So you set a cue once.</p>
@@ -446,7 +446,7 @@
     <p><b>Add cover &amp; details</b>: fills only what is empty, and only when it's sure; otherwise you choose. <span id="autoFill"></span></p>
     <p><b>Put on USB</b>: copies songs not on your USB yet into The Crate's own folder. Nothing else on it is moved or deleted.</p>
     <p><b>Fix names</b>: puts a mixed-up title and artist right, in the file and on your decks. It writes only when a music catalogue agrees; otherwise you choose.</p>
-    <p>Each one shows <b>Undo</b> on the song's row.</p>
+    <p>Each one's <b>Undo</b> is in the song's &#8943;.</p>
   </div>
   <div class="bar">
     <input id="q" type="search" placeholder="Search song, artist, genre, key or format" aria-label="Search">
@@ -478,6 +478,7 @@
   </div>
 </main>
 
+<script src="/songmenu.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 function el(tag, props = {}, ...kids) {
@@ -707,9 +708,9 @@ function drawPlace(box) {
   if (placeSaid && placeSaid.bad) form.append(el('div', { className: 'say bad', textContent: placeSaid.text }));
   box.append(form);
 }
-// "Wrong or bad file", as on the main page: to the Trash, off the decks and the USB, never taken again.
-async function throwAway(song, ask, done) {
-  if (!confirm(ask)) return;
+// "Wrong or bad file", as on the main page: to the Trash, off the decks and the USB, never taken again. (Asked first
+// in the song's ⋯ menu.)
+async function throwAway(song, done) {
   if (playing === song.file) stop();
   saving++;
   try {
@@ -727,10 +728,9 @@ function nameLine(song) {
   const n = song.name;
   const send = async (body, saying) => { checking.set(song.file, saying || 'Writing the name…'); draw(); await post('/api/dj/naming', body); checking.delete(song.file); draw(); };
   if (checking.has(song.file)) return el('div', { className: 'fix' }, el('span', { className: 'spin' }), checking.get(song.file));
-  if (n.from !== undefined) return el('div', { className: 'fix', title: 'It was "' + n.from + '"' }, 'Renamed', link('Undo', () => send({ undo: song.file }, 'Putting the old name back…')));
+  if (n.from !== undefined) return '';  // renamed: its Undo is in the ⋯ menu
   const fine = link(n.kind === 'ask' ? 'Keep as it is' : "It's fine", () => post('/api/dj/naming', { fine: song.file }));
-  if (n.kind === 'wrong') return el('div', { className: 'fix', title: 'It was got as "' + n.want + '". Listen first.' }, 'Maybe the wrong song',
-    link('Wrong file', () => throwAway(song, 'Throw "' + song.title + '" away?\n\nIt goes to the Trash and leaves your decks and your USB. Soulseek is asked for the right one.', 'In the Trash. Soulseek is being asked for the right one.')),
+  if (n.kind === 'wrong') return song.ok ? '' : el('div', { className: 'fix', title: 'It was got as "' + n.want + '". Listen first; a wrong one goes back from the ⋯ menu.' }, 'Maybe the wrong song',
     link('Right song', () => send({ set: song.file, n: 1 })), fine);
   if (n.kind === 'ask') return el('div', { className: 'fix' }, 'Name:',
     ...n.ways.map((w, i) => link(asName(w), () => send({ set: song.file, n: i + 1 }))), fine);
@@ -795,6 +795,35 @@ function picker(song) {
   return box;
 }
 
+// Everything that can be done to one song, in its ⋯ menu (songmenu.js). Throwing back and Delete ask first there.
+function menu(song) {
+  const own = song.key.startsWith('file:');  // a file with no SoundCloud note: kept until a better copy is in
+  const usb = S.usb ? ' It leaves your decks and your USB too.' : ' It leaves your decks too.';
+  const undo = (txt, tip, path, body) => ({ label: 'Undo: ' + txt, hint: tip, run: () => post(path, body) });
+  return [
+    S.rbApp && { label: 'Open in rekordbox', hint: 'rekordbox comes to the front with this song; its name is copied for rekordbox\'s search',
+      run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
+        if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
+    song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
+      : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again', run: () => post('/api/dj/song', { file: song.file, do: 'ok' }) },
+    song.better ? { label: 'Stop looking for a better copy', run: () => post('/api/dj/better', { key: song.key, off: true }) }
+      : song.low && (own ? { label: 'Find a better copy', hint: 'Soulseek is asked; you keep this file until the better one lands', run: () => post('/api/dj/better', { key: song.key }) }
+        : { label: 'Find a better copy', yes: 'Look for one', ask: 'This is SoundCloud\'s own file, so it goes to the Trash now and Soulseek is asked for a better one.' + usb,
+            run: () => throwAway(song, 'In the Trash. Soulseek is being asked for a better copy.') }),
+    song.deep && { label: 'Make a 24-bit copy', hint: 'No difference you can hear. The original goes to the Trash; Undo brings it back.',
+      run: () => post('/api/dj/aiff', { files: [song.file], deep: true }).then(ok => ok && say('Making a 24-bit copy. The original goes to the Trash; Undo is in the ⋯ menu.')) },
+    song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
+    song.mp3back && undo('Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
+    song.name && song.name.from !== undefined && undo('Renamed', 'It was "' + song.name.from + '"', '/api/dj/naming', { undo: song.file }),
+    song.filled && undo('Added ' + song.filled.join(', '), 'The file\'s details as they were', '/api/dj/details', { undo: song.file }),
+    '-',
+    { label: 'Wrong or bad file', yes: 'Throw back', ask: 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.' + usb,
+      run: () => throwAway(song, 'In the Trash. Soulseek is being asked for another copy.') },
+    { label: 'Delete', yes: 'Move to Trash', ask: 'Move to Trash? It isn\'t looked for again.' + usb,
+      run: () => { if (playing === song.file) stop(); return post('/api/dj/song', { file: song.file, do: 'delete' }).then(ok => ok && say('In the Trash.')); } },
+  ];
+}
+
 function row(song) {
   const isOpen = open.has(song.key);
   const name = el('div', { className: 'n' }, song.title, el('small', { textContent: song.artist || 'Unknown artist' }));
@@ -811,42 +840,23 @@ function row(song) {
   const box = el('input', { type: 'checkbox', checked: picks.has(song.file) });
   box.setAttribute('aria-label', 'Tick ' + song.title);
   box.onchange = () => { box.checked ? picks.add(song.file) : picks.delete(song.file); draw(); };
+  const deep = song.deep && !song.ok;
   if ((view === ' cover' || view === ' details') && song.lacks) name.lastChild.textContent += ' · missing ' + song.lacks.join(', ') + (song.none ? ' (nothing found yet)' : '');
   const top = el('div', { className: 'top' }, box, play, name, gs,
     el('span', { className: 'tag bpm', textContent: song.bpm ? String(Math.round(song.bpm * 10) / 10) : '—',
       title: song.bpm ? 'Tempo (beats a minute)' + (song.bpmFrom ? ': ' + song.bpmFrom : '') : 'No tempo yet: your decks work it out when they load the song' }),
     el('span', { className: 'tag', textContent: song.tone ? song.tone + (WHEEL[song.tone] ? ' · ' + WHEEL[song.tone] : '') : '—', title: 'Key, and its number on the mixing wheel' }),
-    el('span', { className: 'tag' + (song.low ? ' low' : ''), textContent: song.low ? song.kind + ' ' + song.kbps : song.kind,
-      title: song.low ? 'Below gig quality: ' + song.kbps + ' kbps' : '' }), edit);
+    el('span', { className: 'tag' + (song.low || deep ? ' low' : ''), textContent: song.low ? song.kind + ' ' + song.kbps : deep ? song.kind + ' 32-bit' : song.kind,
+      title: song.low ? 'Below gig quality: ' + song.kbps + ' kbps' : deep ? 'No club deck plays 32-bit: ⋯ makes a 24-bit copy' : song.ok ? 'You marked it OK' : '' }), edit, songMenu(song.file, song.title, () => menu(song)));
   const li = el('li', {}, top);
-  if (song.better) li.append(el('div', { className: 'fix', title: 'On Soulseek. You keep this one until it lands.' }, 'Looking for a better copy',
-    link('Stop looking', () => post('/api/dj/better', { key: song.key, off: true }))));
-  else if (song.low) {
-    const own = song.key.startsWith('file:');  // a file with no SoundCloud note: kept until the better copy is in
-    const fix = el('div', { className: 'fix', title: 'Below gig quality: thin on a club system' }, 'Low quality');
-    fix.append(link('Find a better copy', () => own ? post('/api/dj/better', { key: song.key })
-      : throwAway(song, 'Look for a better copy of "' + song.title + '" on Soulseek?\n\nThis is the file from SoundCloud itself, so it goes to the Trash now (off your decks and your USB too) and Soulseek is asked for a better one.',
-        'In the Trash. Soulseek is being asked for a better copy.')));
-    if (own) fix.append(link('Throw away', () => throwAway(song, 'Throw "' + song.title + '" away?\n\nIt goes to the Trash, leaves your decks and your USB, and is never copied in again.', 'In the Trash. It leaves your decks and your USB too.')));
-    li.append(fix);
-  }
+  if (song.better) li.append(el('div', { className: 'fix', title: 'On Soulseek. You keep this one until it lands.' }, 'Looking for a better copy'));
   if (song.check) {
     const by = (f, saying) => () => post('/api/dj/tempo', { key: song.key, by: f }).then(ok => ok && say(saying));
     li.append(el('div', { className: 'fix', title: song.bpm + ' here, ' + song.check + ' by a second count' }, 'Tempo ' + song.bpm + ' or ' + song.check + '?',
       link('×2', by(2, 'Doubled. Every deck gets the new grid.')), link('÷2', by(0.5, 'Halved. Every deck gets the new grid.')),
       link('Keep ' + song.bpm, by(1, 'Kept at ' + song.bpm + '.'))));
   }
-  // What was done to this song, each with its Undo: one quiet line, the details on hover.
-  const done = [];
-  const did = (txt, tip, go) => done.push(el('span', { title: tip }, txt + ' ', link('Undo', go)));
-  if (song.back) did('Now AIFF', 'The original is in the Trash', () => post('/api/dj/aiff', { undo: [song.file] }));
-  if (song.mp3back) did('Now 320 MP3', 'The lossless original is in iCloud', () => post('/api/dj/mp3', { undo: [song.file] }));
-  if (song.deep) li.append(el('div', { className: 'fix' }, '32-bit: no club deck plays it.',
-    link('Make a 24-bit copy', () => post('/api/dj/aiff', { files: [song.file], deep: true }).then(ok => ok &&
-      say('Making a 24-bit copy: no difference you can hear. The original goes to the Trash; Undo brings it back.')))));
-  else if (song.left) li.append(el('div', { className: 'fix' }, 'Not converted: ' + song.left));
-  if (song.filled) did('Added ' + song.filled.join(', '), '', () => post('/api/dj/details', { undo: song.file }));
-  if (done.length) li.append(el('div', { className: 'fix done' }, ...done));
+  if (song.left && !song.deep) li.append(el('div', { className: 'fix' }, 'Not converted: ' + song.left));
   if (song.name) li.append(nameLine(song));
   if (song.ask) {
     const on = look.has(song.file);

@@ -167,3 +167,6 @@ rclone.conf.new
 .owncloud-about.json.tmp
 smart-cues.json
 smart-cues.json.tmp
+marked-ok.json
+marked-ok.json.*.tmp
+marked-ok.lock
