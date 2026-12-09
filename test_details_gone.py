@@ -28,7 +28,7 @@ class Gone(unittest.TestCase):
                     mock.patch.object(details, "decide", lambda *a: ({}, [], [])), \
                     mock.patch.object(dj, "pair", lambda *a: {}), mock.patch.object(dj, "listing", lambda *a: []), \
                     mock.patch.object(genres, "load", lambda d: {"list": []}), \
-                    mock.patch.object(genres, "lookup", lambda l: {}):
+                    mock.patch.object(genres, "lookup", lambda *a: {}):
                 n = details.fill(d, src, ["a.wav", "b.mp3"], say=lambda t: None)
             self.assertEqual(looked, ["a.wav", "b.mp3"])  # the run went on to the next song
             self.assertIsNotNone(n)
@@ -43,7 +43,7 @@ class Gone(unittest.TestCase):
             with mock.patch.object(details, "missing", bad), mock.patch.object(dj, "pair", lambda *a: {}), \
                     mock.patch.object(dj, "listing", lambda *a: []), \
                     mock.patch.object(genres, "load", lambda d: {"list": []}), \
-                    mock.patch.object(genres, "lookup", lambda l: {}):
+                    mock.patch.object(genres, "lookup", lambda *a: {}):
                 with self.assertRaises(ValueError):
                     details.fill(d, src, ["a.mp3"], say=lambda t: None)
 

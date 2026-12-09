@@ -134,6 +134,13 @@
   .addrow[hidden] { display: none; }
   .addrow input { flex: 1; }
   .addrow button { padding: 10px 20px; }
+  #editRow { max-width: 640px; flex-wrap: wrap; }
+  #editRow input { min-width: 180px; }
+  .addrow select { max-width: 220px; }
+  .pills button.editing { outline: 2px solid var(--hot); outline-offset: 2px; }
+  .doit .bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .doit .bulk[hidden] { display: none; }
+  .doit .bulk select { padding: 8px 10px; font-size: 14.5px; max-width: 190px; }
 
   ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
   li { padding: 14px 0; border-bottom: 1px solid var(--line); }
@@ -442,12 +449,19 @@
     <p><b>EDM (all)</b> and <b>Other (all)</b> are playlists too: every EDM song in one, the rest in the other.</p>
     <p>The amber ones are to-do lists: songs with no genre, no cover, still a FLAC, and so on.</p>
     <p id="hLiked" hidden></p>
-    <p>Removing a genre only takes it off the list. No song is deleted, and a change reaches your decks in a few seconds.</p>
+    <p><b>Edit genres</b>, then tap one to rename or delete it. Deleting a genre never deletes a song, and a change reaches your decks in a few seconds.</p>
+    <p>Tick songs below to add them to a genre, or move them into one.</p>
   </div>
   <div class="pills" id="pills" aria-hidden="true"><i class="skel"></i><i class="skel"></i><i class="skel"></i><i class="skel"></i></div>
   <div class="addrow" id="addRow" hidden>
     <input id="addName" maxlength="40" placeholder="A new genre, like Melodic Bass" aria-label="New genre name">
     <button id="addGo">Add</button>
+  </div>
+  <div class="addrow" id="editRow" hidden>
+    <input id="editName" maxlength="40" aria-label="Genre name">
+    <button id="editGo">Rename</button>
+    <select id="editTo" aria-label="Where its songs go when it is deleted"></select>
+    <button class="ghost" id="editDel">Delete</button>
   </div>
   <div class="note" id="note" role="status"></div>
 
@@ -470,6 +484,11 @@
   </div>
   <div class="doit">
     <label><input type="checkbox" id="all"><span id="allSay">Select all</span></label>
+    <span class="bulk" id="bulk" hidden>
+      <select id="bulkTo" aria-label="Genre for the ticked songs"></select>
+      <button class="ghost" id="bulkAdd" title="Keeps their other genres">Add to genre</button>
+      <button class="ghost go" id="bulkMove" title="Becomes their only genre">Move to genre</button>
+    </span>
     <button class="ghost" id="doAiff" disabled>Convert to AIFF</button>
     <button class="ghost" id="doFill" disabled>Add cover &amp; details</button>
     <button class="ghost" id="doUsb" disabled>Put on USB</button>
@@ -509,7 +528,8 @@ let S = null, raw = '';       // what the app last said, and its text (to skip d
 let view = 'all';             // 'all', 'none', or a genre name
 let open = new Set();         // songs whose genre picker is open
 let kept = new Set();         // songs you just fixed stay in view until you change the filter (so a second genre is one more tap)
-let tidy = false;             // the genre pills show their remove buttons
+let tidy = false;             // "Edit genres": tapping a genre pill opens its rename / delete row
+let editing = '';             // the genre whose rename / delete row is open
 let shown = 80;               // how many rows are drawn (more on "Show more")
 let saving = 0;
 let usbs = null, usbKey = null;  // what each other plugged-in USB offers to copy (asked only when what's plugged in changes)
@@ -750,6 +770,13 @@ function nameLine(song) {
     n.sure ? 'Name: ' + asName(n.ways[0]) + '?' : 'Name mixed up?', fix, fine);
 }
 
+// A select's options, rebuilt only when they change (so one that is open stays open while the page refreshes)
+function fillSelect(sel, opts, keep) {
+  const sig = JSON.stringify(opts);
+  if (sel.dataset.sig !== sig) { sel.textContent = ''; opts.forEach(([value, textContent]) => sel.append(el('option', { value, textContent }))); sel.dataset.sig = sig; }
+  sel.value = opts.some(o => o[0] === keep) ? keep : '';
+}
+
 function setGenres(song, list) {
   kept.add(song.key);
   song.genres = list; song.from = 'your pick';  // shown at once; the app's answer follows
@@ -768,7 +795,7 @@ function picker(song) {
     b.onclick = () => setGenres(song, on ? song.genres.filter(x => x !== name) : [...song.genres, name]);
     pick.append(b);
   });
-  const other = el('button', { textContent: '+ Another genre', className: 'more' });
+  const other = el('button', { textContent: '+ New genre', className: 'more' });
   other.onclick = () => {
     const name = (prompt('A new genre for this song (it joins your list):') || '').trim();
     if (name) setGenres(song, [...song.genres, name.slice(0, 40)]);
@@ -1108,19 +1135,22 @@ function draw() {
   [...S.list, ...extra].forEach(g => {
     const n = songs.filter(s => s.genres.includes(g)).length;
     if (!tidy) return p.append(pill(g, n, g));
-    const x = el('button', { className: 'x', textContent: '×', title: 'Take ' + g + ' off your list' });
-    x.setAttribute('aria-label', 'Take ' + g + ' off your list');
-    x.onclick = () => {
-      if (!confirm('Take "' + g + '" off your list?' + (n ? ' Its ' + n + ' song' + (n > 1 ? 's' : '') + ' go back to their other genres, or to "' + NONE + '".' : ''))) return;
-      if (view === g) view = 'all';
-      post('/api/dj/list', { remove: g });
-    };
-    p.append(el('span', { className: 'chip' }, pill(g, n, g), x));
+    const b = el('button', { className: editing === g ? 'editing' : '' }, g, el('em', { textContent: n }));
+    b.setAttribute('aria-label', 'Rename or delete ' + g);
+    b.onclick = () => { editing = editing === g ? '' : g; $('editName').value = g; draw(); if (editing) $('editName').focus(); };
+    p.append(b);
   });
+  if (editing && ![...S.list, ...extra].includes(editing)) editing = '';
+  const er = $('editRow'); er.hidden = !tidy || !editing;
+  if (editing) {
+    const to = $('editTo'), n = songs.filter(s => s.genres.includes(editing)).length;
+    fillSelect(to, [['', n ? 'Its songs: no genre' : 'No songs in it'], ...[...S.list, ...extra].filter(g => g !== editing).map(g => [g, 'Its songs to ' + g])], to.value);
+    to.disabled = !n;
+  }
   const add = el('button', { className: 'more', textContent: '+ Add genre' });
   add.onclick = () => { $('addRow').hidden = !$('addRow').hidden; if (!$('addRow').hidden) $('addName').focus(); };
-  const tid = el('button', { className: 'more', textContent: tidy ? 'Done' : 'Remove genres' });
-  tid.onclick = () => { tidy = !tidy; draw(); };
+  const tid = el('button', { className: 'more', textContent: tidy ? 'Done' : 'Edit genres' });
+  tid.onclick = () => { tidy = !tidy; editing = ''; draw(); };
   p.append(add, tid);
 
   // the songs
@@ -1151,6 +1181,22 @@ function drawDoit(rows, songs) {
   const f = S.fix || {}, on = rows.filter(s => picks.has(s.file));
   const all = $('all'); all.checked = !!rows.length && on.length === rows.length; all.indeterminate = !!on.length && on.length < rows.length;
   $('allSay').textContent = on.length ? num(on.length) + ' ticked' : 'Select all ' + num(rows.length);
+  // ticked songs into a genre: Add keeps their other genres, Move makes it their only one
+  const bt = $('bulkTo'), keep = bt.value, names = [...new Set([...S.list, ...songs.flatMap(s => s.genres)])];
+  $('bulk').hidden = !on.length;
+  fillSelect(bt, [['', 'Pick a genre'], ...names.map(g => [g, g]), [' new', '+ New genre…']], keep);
+  const bulk = how => async () => {
+    let name = bt.value;
+    if (name === ' new') name = (prompt('A new genre (it joins your list):') || '').trim().slice(0, 40);
+    if (!name) { bt.focus(); return say('Pick a genre first.', true); }
+    const keys = on.map(s => s.key), n = keys.length;
+    if (await post('/api/dj/genres', { keys, [how]: name })) {
+      picks.clear(); bt.value = ''; draw();
+      say((how === 'add' ? 'Added ' : 'Moved ') + num(n) + (n === 1 ? ' song' : ' songs') + (how === 'add' ? ' to ' : ' into ') + name + '.');
+    }
+  };
+  $('bulkAdd').onclick = bulk('add');
+  $('bulkMove').onclick = bulk('move');
   const toAiff = on.filter(s => (s.kind === 'FLAC' || s.kind === 'WAV') && !s.deep), toFill = on.filter(s => s.lacks), off = songs.filter(s => s.usb === false).length;
   const set = (id, label, n, ok, why) => { const b = $(id); b.textContent = label + (n ? ' (' + num(n) + ')' : ''); b.disabled = !ok; b.title = ok ? '' : why; };
   set('doAiff', 'Convert to AIFF', toAiff.length, toAiff.length && !f.aiff && S.analyser, f.aiff ? 'Still converting the last ones.' : 'Tick FLAC or WAV songs first.');
@@ -1270,7 +1316,7 @@ function drawOpts() {
     line('My own cloud', what, acts);
   }
   go('USB folders', 'Where The Crate\'s folder sits on the USB, how songs are filed in it, and which genres count as EDM.', 'folders');
-  go('Genres', 'Add or remove the genres your songs are sorted into.', 'pills');
+  go('Genres', 'Add, rename or delete the genres your songs are sorted into.', 'pills');
   const home = el('a', { className: 'ghost mini', href: '/', textContent: 'Open' });
   line('Liked Songs folder', '"' + S.likedName + '". Its name is set on The Crate\'s main page.', home);
 }
@@ -1322,6 +1368,29 @@ function addGenre() {
   post('/api/dj/list', { add: name });
 }
 $('addGo').onclick = addGenre;
+async function renameGenre() {
+  const g = editing, name = $('editName').value.trim();
+  if (!g || !name || name === g) return;
+  const into = S.list.find(x => x !== g && x.toLowerCase() === name.toLowerCase());
+  if (into && !confirm('"' + into + '" is already a genre. Put every "' + g + '" song in "' + into + '" and delete "' + g + '"?')) return;
+  if (await post('/api/dj/list', { rename: g, to: name })) {
+    if (view === g) view = into || name;
+    editing = into || name; $('editName').value = editing; draw();
+    say(into ? '"' + g + '" is now part of "' + into + '".' : 'Renamed to "' + name + '". Your decks follow in a few seconds.');
+  }
+}
+async function deleteGenre() {
+  const g = editing, to = $('editTo').value, n = S.songs.filter(s => s.genres.includes(g)).length;
+  if (!g) return;
+  const what = !n ? '' : to ? ' Its ' + num(n) + (n === 1 ? ' song goes' : ' songs go') + ' to "' + to + '".'
+    : ' Its ' + num(n) + (n === 1 ? ' song keeps its' : ' songs keep their') + ' other genres; one with none is sorted again, or waits in "' + NONE + '".';
+  if (!confirm('Delete "' + g + '"?' + what + ' No song is deleted.')) return;
+  const ok = await post('/api/dj/list', to ? { rename: g, to } : { remove: g });
+  if (ok) { if (view === g) view = to || 'all'; editing = ''; draw(); say('Deleted "' + g + '".' + (to ? ' Its songs are in "' + to + '".' : '')); }
+}
+$('editGo').onclick = renameGenre;
+$('editDel').onclick = deleteGenre;
+$('editName').onkeydown = e => { if (e.key === 'Enter') renameGenre(); };
 function saveKey() {
   const key = $('recKey').value.trim(); if (!key) { $('recKey').focus(); return; }
   $('recKey').value = '';

@@ -293,7 +293,7 @@ def library(dir, src):
     pairs = pair(dir, src, [r for r in rels if r not in fav], rows)  # (a Liked Song is no playlist's track)
     known = recognise.load(dir)  # what each track sounds like, when recognise.py has asked
     g = genres.load(dir)
-    table = genres.lookup(g["list"])
+    table = genres.table_of(g)
     named = naming.was(dir)  # the names a song went by before its name was fixed (naming.py)
     settled = tempo.load(dir)  # the tempo each song is shown and written with (tempo.py)
     tapped = tempo.taps(dir)  # your x2, /2 and Keep on the "check tempo" list
@@ -795,7 +795,7 @@ def adopt(dir, songs, there):
         was = json.load(open(os.path.join(dir, WRITTEN)))
     except (OSError, ValueError):
         return 0
-    table = genres.lookup(genres.load(dir)["list"])
+    table = genres.table_of(genres.load(dir))
     picks, said = {}, []
     for where, name in (("rekordbox", "rekordbox"), ("engine", "Engine DJ")):
         old, now = (was.get(where) or {}) if isinstance(was, dict) else {}, there.get(where) or {}
