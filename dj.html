@@ -207,6 +207,18 @@
   .folders .place { display: grid; gap: 10px; }
   .folders .place label { display: grid; gap: 6px; color: var(--dim); font-size: 13.5px; }
   .folders .place input { max-width: 320px; padding: 9px 12px; }
+  .folders .set { display: grid; grid-template-columns: 96px 1fr auto; gap: 2px 12px; align-items: baseline; font-size: 14.5px; }
+  .folders .set > span:first-child { color: var(--dim); }
+  .folders .set > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+  .folders .set .do { display: flex; gap: 14px; }
+  .folders .pick + .set, .folders .btns + .set, .folders .tree + .set { border-top: 1px solid var(--line); padding-top: 12px; }
+  .folders .set button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 14.5px; }
+  @media (max-width: 520px) { .folders .set { grid-template-columns: 1fr auto; } .folders .set > span:first-child { grid-column: 1 / -1; } }
+  .call { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; border: 1px solid var(--hot); border-radius: 12px; padding: 12px 16px; font-size: 15px; }
+  .call > div:first-child { flex: 1 1 240px; min-width: 0; }
+  .call small { display: block; color: var(--dim); font-size: 14px; margin-top: 2px; }
+  .call button { padding: 9px 18px; font-size: 14.5px; }
+  .call .btns { display: flex; gap: 10px; }
   .folders .rest button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 14.5px; }
   /* A section's name with one plain line, and a "?" that opens its note. */
   .hd { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; margin: 0 0 10px; }
@@ -410,7 +422,7 @@
     <button class="q" data-help="hFolders" aria-expanded="false" aria-label="How USB folders work">?</button></div>
   <div class="help" id="hFolders" hidden>
     <p><b>By genre</b> files each song under its first genre, like EDM/Dubstep or Other/Hip Hop. A song with any EDM genre counts as EDM. New songs are filed by themselves.</p>
-    <p><b>All songs:</b> with folders, turn this on for a list of every song, All songs.m3u8, beside them: each song is stored once, in its own folder, and your decks still list each song once. "Make copies instead" makes a folder with a second copy of every song (it needs the room; the USB keeps 5 GB free); "Keep one copy of each song" takes those copies off again after your Go ahead, each only once its twin is the same file byte for byte.</p>
+    <p><b>All songs:</b> with folders, turn this on for a list of every song, All songs.m3u8, beside them: each song is stored once, in its own folder, and your decks still list each song once. "Make copies" makes a folder with a second copy of every song (it needs the room; the USB keeps 5 GB free); "Free … GB" takes those copies off again after your Go ahead, each only once its twin is the same file byte for byte.</p>
     <p><b>Any device:</b> names a USB can't hold (with : or ?) get a look-alike sign, and the hidden "._" files a Mac leaves are taken off, so phones and other computers open the folder cleanly.</p>
     <p><b>Where it sits:</b> at the top of the USB, or inside a folder you already keep music in, so all your songs are in one part of the USB. Changing it moves only The Crate's folder.</p>
     <p><b>Never:</b> touches anything outside The Crate's own folder or deletes a song. Playlists and cues follow.</p>
@@ -506,7 +518,8 @@ let copying = false;          // a copy was running at the last look
 let playing = '';             // the file in the player
 let wave = null;              // its waveform (/wave), once it is in
 let lay = null;               // the USB layout being looked at before it is picked: { mode, plan }
-let oneAsk = false;           // "Keep one copy of each song" tapped: its Go ahead question is open
+let oneAsk = false;           // "Free … GB" tapped: its Go ahead question is open
+let opened = false;           // the USB section was opened by itself once, for something to do in it
 let restOpen = false;         // the "which genres aren't EDM" picker is open
 let placeAt = null;
 let placeSaid = null;         // what the last save of it said, shown right there: { text, bad }
@@ -558,6 +571,8 @@ const ask = (id, label) => { const b = el('button', { className: 'q', textConten
   b.onclick = () => { openHelp.has(id) ? openHelp.delete(id) : openHelp.add(id); draw(); }; return b; };
 const notes2 = (id, lines) => { const h = el('div', { className: 'help' }, ...lines.map(t => el('p', { textContent: t }))); h.hidden = !openHelp.has(id); return h; };
 const link = (text, go) => { const b = el('button', { textContent: text }); b.onclick = go; return b; };
+// one setting: what it is, how it stands, and what can be done (USB folders)
+const setRow = (label, value, ...acts) => el('div', { className: 'set' }, el('span', { textContent: label }), el('span', { textContent: value }), el('span', { className: 'do' }, ...acts));
 
 // The player: one song at a time, in a bar at the foot of the page.
 function stop() {
@@ -613,6 +628,23 @@ function drawFolders() {
   const box = $('folders'), L = S.layout, songs = n => num(n) + (n === 1 ? ' song' : ' songs');
   const typing = box.contains(document.activeElement) ? document.activeElement.id : '';
   box.textContent = '';
+  const mode = lay ? lay.mode : L.mode, O = mode !== 'flat' && S.oneCopy;
+  // songs stored twice (a second copy in "All songs"): the room it frees, asked first, up top where it is seen
+  if (O) {
+    const gb = (O.bytes / 1073741824).toFixed(1), stick = S.usb ? '"' + S.usb + '"' : 'your USB', c = el('div', { className: 'call' });
+    if (!oneAsk) {
+      const go = el('button', { textContent: 'Free ' + gb + ' GB' }); go.onclick = () => { oneAsk = true; draw(); };
+      c.append(el('div', {}, el('b', { textContent: num(O.copies) + ' songs are on ' + stick + ' twice' }), el('small', { textContent: 'A second copy of each is in "All songs".' })), go);
+    } else {
+      const yes = el('button', { textContent: 'Go ahead' }), no = el('button', { className: 'ghost', textContent: 'Not now' });
+      yes.onclick = async () => { oneAsk = false; if (await post('/api/dj/onecopy', { yes: true })) say('Freeing ' + gb + ' GB on ' + stick + '. A few minutes: each copy is checked first.'); };
+      no.onclick = () => { oneAsk = false; draw(); };
+      c.append(el('div', {}, el('b', { textContent: 'Remove the ' + num(O.copies) + ' second copies?' }),
+        el('small', { textContent: 'Each song stays in its own folder, so playlists and cues are untouched. A copy goes only if its twin is the same file' + (O.left ? '; ' + num(O.left) + ' without one stay' : '') + '. Undo: Make copies.' })),
+        el('div', { className: 'btns' }, yes, no));
+    }
+    box.append(c);
+  }
   const pick = el('div', { className: 'pick' });
   LAYOUTS.forEach(([mode, label]) => {
     const b = el('button', { textContent: label }); b.setAttribute('aria-pressed', (lay ? lay.mode : L.mode) === mode);
@@ -620,8 +652,6 @@ function drawFolders() {
   });
   box.append(pick);
   const cn = crateName();
-  const now = { flat: 'Every song in the one folder, ' + cn + '.', group: 'In EDM, Other and No genre yet, inside ' + cn + '.',
-    genre: 'A folder for each genre, inside EDM and Other, inside ' + cn + '.' };
   if (lay && lay.plan) {
     const p = lay.plan, n = p.folders.length, stick = S.usb ? '"' + S.usb + '"' : 'your USB';
     const what = lay.mode === 'flat' ? 'Every song goes back into the one folder.' : songs(p.songs) + ' into ' + n + (n === 1 ? ' folder' : ' folders') + ' inside ' + cn + '.';
@@ -637,37 +667,18 @@ function drawFolders() {
     yes.onclick = async () => { const mode = lay.mode; lay = null; if (await post('/api/dj/layout', { mode })) say('Saved. Your USB follows in a moment.'); };
     no.onclick = () => { lay = null; draw(); };
     box.append(el('div', { className: 'btns' }, yes, no));
-  } else box.append(el('div', { className: 'say', textContent: lay ? 'Counting…' : now[L.mode] }));
+  } else if (lay) box.append(el('div', { className: 'say', textContent: 'Counting…' }));
   // With folders, an "All songs" folder of copies can sit beside them: everything in one place too (layout.py).
   // Kept as one copy (layout.onecopy), "All songs" is a list, All songs.m3u8, naming each song where it is stored.
-  if ((lay ? lay.mode : L.mode) !== 'flat') {
-    const O = S.oneCopy, list = L.all && L.one && !O;
-    box.append(el('div', { className: 'rest' },
-      !L.all ? 'Also "All songs", a list of every song? Off.' : list ? 'Also "All songs": a list of every song (All songs.m3u8), each song stored once.'
-        : 'Also "All songs": a copy of every song in one folder.',
-      link(L.all ? 'Turn off' : 'Turn on', async () => { if (await post('/api/dj/layout', { all: !L.all })) say(L.all ? 'Off. Your USB follows in a moment.' : 'On. Your USB gets it in a moment.'); }),
-      ...(list ? [' ', link('Make copies instead', async () => { if (await post('/api/dj/onecopy', { yes: false })) say('The copies are made again in a moment, if the USB has room.'); })] : [])));
-    if (O) {
-      const gb = (O.bytes / 1073741824).toFixed(1), stick = S.usb ? '"' + S.usb + '"' : 'your USB';
-      if (!oneAsk) box.append(el('div', { className: 'rest' }, link('Keep one copy of each song (frees about ' + gb + ' GB)', () => { oneAsk = true; draw(); })));
-      else {
-        const yes = el('button', { textContent: 'Go ahead' }), no = el('button', { className: 'ghost', textContent: 'Not now' });
-        yes.onclick = async () => { oneAsk = false; if (await post('/api/dj/onecopy', { yes: true })) say('Keeping one copy of each song on ' + stick + '. It takes a few minutes: each copy is checked first.'); };
-        no.onclick = () => { oneAsk = false; draw(); };
-        box.append(el('div', { className: 'say' }, el('span', { className: 'badge', textContent: 'Your OK needed' }),
-          el('ul', {},
-            el('li', {}, el('b', { textContent: 'Changes: ' }), num(O.copies) + ' second copies in "All songs" on ' + stick + ' come off (about ' + gb + ' GB). Each song stays in its own folder; "All songs" becomes a list of every song, All songs.m3u8.'),
-            el('li', {}, el('b', { textContent: 'Checked first: ' }), 'a copy comes off only when its twin in its own folder is the same file, byte for byte' + (O.left ? '; ' + num(O.left) + ' without one stay' : '') + '.'),
-            el('li', {}, el('b', { textContent: 'Never: ' }), 'your decks\' playlists, cues or analysis (they already point at the song in its own folder), or anything outside The Crate\'s folder.'),
-            el('li', {}, el('b', { textContent: 'Undo: ' }), '"Make copies instead" puts the copies back.')),
-          el('div', { className: 'btns' }, yes, no)));
-      }
-    }
+  if (mode !== 'flat') {
+    const list = L.all && L.one && !S.oneCopy;
+    box.append(setRow('All songs', !L.all ? 'Off' : list ? 'A list of every song' : 'A copy of every song',
+      ...(list ? [link('Make copies', async () => { if (await post('/api/dj/onecopy', { yes: false })) say('The copies are made again in a moment, if the USB has room.'); })] : []),
+      link(L.all ? 'Turn off' : 'Turn on', async () => { if (await post('/api/dj/layout', { all: !L.all })) say(L.all ? 'Off. Your USB follows in a moment.' : 'On. Your USB gets it in a moment.'); })));
   }
   drawPlace(box);
   if (typing && $(typing)) { const i = $(typing); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
-  const rest = el('div', { className: 'rest' }, 'Not EDM: ' + (L.other.join(', ') || 'nothing') + '.', link(restOpen ? 'Done' : 'Change', () => { restOpen = !restOpen; draw(); }));
-  box.append(rest);
+  box.append(setRow('Not EDM', L.other.join(', ') || 'Nothing', link(restOpen ? 'Done' : 'Change', () => { restOpen = !restOpen; draw(); })));
   if (restOpen) {
     const names = [...new Set([...S.list, ...L.other, ...S.songs.flatMap(s => s.genres)])], set = el('div', { className: 'pick' });
     names.forEach(name => {
@@ -681,7 +692,7 @@ function drawFolders() {
 // Where The Crate's folder sits on the USB (place.py): at the top, or inside a folder you already keep music in.
 function drawPlace(box) {
   const P = S.place || { in: '', name: 'SoundCloud Sync' }, d = placeAt, stick = S.usb ? '"' + S.usb + '"' : 'your USB';
-  box.append(el('div', { className: 'rest' }, 'The Crate\'s folder: "' + P.name + '", ' + (P.in ? 'inside "' + P.in + '".' : 'at the top of the USB.'),
+  box.append(setRow('Folder', '"' + P.name + '"' + (P.in ? ' in "' + P.in + '"' : ', top of the USB'),
     link(d ? 'Cancel' : 'Change', () => { placeAt = d ? null : { in: P.in, name: P.name, type: false }; placeSaid = null; draw(); })));
   if (P.clash) box.append(el('div', { className: 'say' }, stick + ' already has a "' + P.clash + '" of yours with things in it, so there The Crate keeps its folder where it is. Pick another name.'));
   else if (P.move && !d) box.append(el('div', { className: 'say', textContent: 'Moving on ' + stick + ' now. Your decks\' lists follow.' }));
@@ -956,10 +967,12 @@ function draw() {
   } else deck('Song recognition', 'by sound', '', S.analyser ? 'Not set up yet' : 'Comes with tempo and key', S.analyser ? ' warn' : '');
   // the club check (club.py): green is fine, amber would go wrong in a club, grey is worth knowing
   const cl = $('club'), checks = S.club || [], fix = checks.filter(r => r.ok === false).length;
+  if (!opened && (fix || (S.oneCopy && S.layout.mode !== 'flat'))) { $('moreUsb').open = true; opened = true; }
   cl.hidden = !checks.length; cl.textContent = '';
   cl.append(el('h2', {}, 'Club check', el('small', { textContent: fix ? fix + (fix === 1 ? ' thing' : ' things') + ' to sort out' : '' }), ask('club', 'How the club check works')),
     notes2('club', ['Checks your USB against what club decks need: how it is formatted, the kinds of files, the right lists.',
-      'Green is fine. Amber would go wrong in a club. Grey is worth knowing.', 'It only reads: this check changes nothing on your USB.']));
+      'Green is fine. Amber would go wrong in a club. Grey is worth knowing.', 'It only reads: this check changes nothing on your USB.',
+      'Sticks fail: carry a second one. To fill it, choose it on The Crate\'s main page, let it copy, then choose this one again.']));
   checks.forEach(r => cl.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (r.ok === true ? ' ok' : r.ok === false ? ' warn' : '') }),
     el('div', {}, r.say, r.do ? el('small', { textContent: r.do }) : ''))));
 
@@ -970,7 +983,7 @@ function draw() {
   const placeIs = { icloud: 'in your iCloud Drive', own: 'in your ' + ownName, off: 'nowhere: backup is off in Options' }[B.place] || 'on this Mac';
   const at = t => { const d = new Date(t * 1000), n = new Date(), y = new Date(n - 864e5);
     return (d.toDateString() === n.toDateString() ? 'today' : d.toDateString() === y.toDateString() ? 'yesterday' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }))
-      + ', ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+      + ', ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
   // a backup with no deck library in it (a new, blank USB's first) has nothing to put back: never offered for a repair.
   // mine: this USB's own, kept under the name it has now or an old one (renamed, or it took over from another USB)
   const good = B.sticks.flatMap(s => s.snaps.filter(x => x.ok && ((x.libs || []).length || x.songs)).map(x => ({ name: s.name, mine: s.name === ours, day: x.id, when: x.when, libs: x.libs || [], songs: x.songs || 0 })))
@@ -993,12 +1006,12 @@ function draw() {
     bkRow(el('span', { className: 'dot warn' }), stickName + ' looks damaged: ' + (hurt.why || 'its library could not be read') + '.', sm);
   }
   const mb = b => b ? size(Math.max(1, Math.round(b / 1e6))) : 'nothing';
-  const icl = m => !(m.up || {}).asked ? 'checking what is in iCloud' : mb(m.cloud || 0) + ' in iCloud' + (m.up.unsent ? ', ' + mb(m.up.unsent) + ' still waiting to upload' : '');
+  const icl = m => !(m.up || {}).asked ? 'checking what is in iCloud' : mb(m.cloud || 0) + ' in iCloud' + (m.up.unsent ? ' · ' + mb(m.up.unsent) + ' uploading' : '');
   const oc = m => !(m.up || {}).asked ? 'checking what is in ' + ownName : mb(m.cloud || 0) + ' in ' + ownName + (m.up.unsent ? ', ' + mb(m.up.unsent) + ' still to go up' : '')
     + (B.free != null ? ', ' + size(Math.max(0, Math.round(B.free / 1e6))) + ' left there' : '');
   const fine = mine && mine.snaps.find(x => x.ok);
   if (fine) bkRow(el('span', { className: 'dot ok' }), 'Backed up ' + at(fine.when), el('small', { textContent: [(fine.libs || []).join(', ') || 'No deck library on it yet',
-    fine.songs ? num(fine.songs) + (fine.songs === 1 ? ' song that is' : ' songs that are') + ' only on the USB' : '', fine.place === 'icloud' ? icl(mine) : fine.place === 'own' ? oc(mine) : size(Math.max(1, Math.round((mine.size || fine.bytes) / 1e6))) + ' on this Mac',
+    fine.songs ? num(fine.songs) + (fine.songs === 1 ? ' song' : ' songs') + ' only on the USB' : '', fine.place === 'icloud' ? icl(mine) : fine.place === 'own' ? oc(mine) : size(Math.max(1, Math.round((mine.size || fine.bytes) / 1e6))) + ' on this Mac',
     fine.skipped || '', !hurt && mine.checked > fine.when + 90 ? 'nothing new since, checked ' + at(mine.checked) : '', S.usbIn ? '' : 'plug it in to back it up or repair it'].filter(Boolean).join(' · ') }));
   else if (!doing) bkRow(el('span', { className: 'dot' }), 'No backup yet', el('small', { textContent: S.usbIn ? 'It is made by itself each time your USB is plugged in. Or now.' : 'Plug in your USB: its backup is made by itself.' }));
   // iCloud Drive: the songs that are only on the USB go up after its libraries, as this Mac has room. What is in
@@ -1013,9 +1026,9 @@ function draw() {
   else if (up && new1.place === 'own' && (up.left || up.unsent) && !doing) bkRow(el('span', { className: mine.going ? 'spin' : 'dot' }), 'Going up to ' + ownName, el('small', { textContent: [
     up.left ? num(up.left) + (up.left === 1 ? ' song' : ' songs') + ' still only on the USB' : '', B.free != null ? size(Math.max(0, Math.round(B.free / 1e6))) + ' left there' : '',
     up.left && !S.usbIn ? 'plug the USB in and they carry on' : up.why === 'unread' ? 'some could not be read: tried again at the next backup' : up.left && !mine.going ? 'they carry on at the next backup' : ''].filter(Boolean).join(' · ') }));
-  if (up && new1.place === 'icloud' && (up.left || up.here || up.unsent) && !doing) bkRow(el('span', { className: mine.going ? 'spin' : 'dot' }), 'Going up to iCloud Drive', el('small', { textContent: [
+  if (up && new1.place === 'icloud' && (up.left || up.out || up.why === 'full' || (up.here && !up.unsent) || (up.unsent && !fine)) && !doing) bkRow(el('span', { className: mine.going ? 'spin' : 'dot' }), 'Going up to iCloud Drive', el('small', { textContent: [
     up.left ? num(up.left) + (up.left === 1 ? ' song' : ' songs') + ' still only on the USB' : '', up.unsent ? mb(up.unsent) + ' on this Mac, waiting to upload' : '',
-    up.out ? mb(up.out) + ' that macOS kept out of iCloud: being put right' : '', B.free != null ? 'iCloud has ' + size(Math.round(B.free / 1e6)) + ' free' : '',
+    up.out ? mb(up.out) + ' that macOS kept out of iCloud: being put right' : '', B.free != null && (up.why === 'full' || B.free < 10e9) ? 'iCloud has ' + size(Math.round(B.free / 1e6)) + ' free' : '',
     up.why === 'full' ? 'your iCloud is full: make room there and they carry on' : up.left && !S.usbIn ? 'plug the USB in and they carry on'
       : up.why === 'room' ? 'more go once these are up, so this Mac keeps its room' : up.why === 'unread' ? 'some could not be read: tried again at the next backup' : up.left && !mine.going ? 'they carry on at the next backup' : ''].filter(Boolean).join(' · ') }));
   const now = el('button', { className: 'ghost mini', textContent: 'Back up now', disabled: !S.usbIn || !!doing }), fixB = el('button', { className: 'ghost mini', textContent: 'Repair this USB', disabled: !S.usbIn || !!doing });
@@ -1045,8 +1058,8 @@ function draw() {
   copying = !!S.copy;
   const ot = $('other'), offered = ((usbs || {}).usbs || []).filter(u => (S.others || []).includes(u.usb));
   ot.hidden = !offered.length && !S.copy && !S.lastFriend; ot.textContent = '';
-  if (offered.length) ot.append(el('div', { className: 'hd' }, el('b', { textContent: 'Copy from another USB' }), el('small', { textContent: 'Tick playlists or folders; they land in your library.' }), ask('other', 'How copying from another USB works')),
-    notes2('other', ['Copied songs get everything your own songs get: safety check, tempo, key, genres, every deck.',
+  if (offered.length) ot.append(el('div', { className: 'hd' }, el('b', { textContent: 'Copy from another USB' }), ask('other', 'How copying from another USB works')),
+    notes2('other', ['Tick playlists or folders: they land in your library.', 'Copied songs get everything your own songs get: safety check, tempo, key, genres, every deck.',
       'A song you already have isn\'t copied twice. Hot cues set in rekordbox come along.', 'The other USB is only read, never changed.']));
   if (S.copy) {
     ot.append(el('div', { className: 'head' }, el('b', {}, el('span', { className: 'spin' }), 'Copying songs from "' + S.copy.usb + '"',
@@ -1058,11 +1071,11 @@ function draw() {
   offered.forEach(u => {
     const isOpen = openUsb === u.usb && !S.copy, every = u.lists.find(l => l.kind === 'all');
     const lists = u.lists.filter(l => l.kind !== 'all'), songsOn = every ? every.count : lists.reduce((n, l) => n + l.count, 0);
-    const go = el('button', { className: 'ghost', textContent: isOpen ? 'Close' : 'Copy songs from it', disabled: !!S.copy });
+    const go = el('button', { className: 'ghost', textContent: isOpen ? 'Close' : 'Copy songs', disabled: !!S.copy });
     go.setAttribute('aria-expanded', isOpen);
     go.onclick = () => { openUsb = isOpen ? '' : u.usb; ticked.clear(); allLists = false; draw(); };
-    ot.append(el('div', { className: 'head' }, el('b', {}, u.own ? 'Your USB "' + u.usb + '" holds songs that aren\'t in your library' : 'Another USB is plugged in: "' + u.usb + '"',
-      el('small', { textContent: (lists.length ? num(lists.length) + (u.rekordbox ? ' playlist' : ' folder') + (lists.length === 1 ? '' : 's') + ', ' : '') + num(songsOn) + ' songs'
+    ot.append(el('div', { className: 'head' }, el('b', {}, u.own ? num(songsOn) + ' songs on "' + u.usb + '" aren\'t in your library' : '"' + u.usb + '": ' + num(songsOn) + ' songs',
+      el('small', { textContent: (lists.length ? num(lists.length) + (u.rekordbox ? ' playlist' : ' folder') + (lists.length === 1 ? '' : 's') : '')
         + (u.older ? '. It has only the older rekordbox list, which can\'t be read here: its folders are shown instead.' : '') })), go));
     if (!isOpen) return;
     const tick = l => {

@@ -123,13 +123,12 @@ def check(rels, usb="", plugged=False, name="", in_library=None, src=""):
     if not name:
         out.append({"ok": None, "say": "No USB chosen yet.", "do": "Pick one on The Crate's main page."})
     elif not plugged:
-        out.append({"ok": None, "say": f"USB {stick} is not plugged in, so its format and its rekordbox export can't "
-                    "be checked.", "do": "Plug it in and this fills in by itself."})
+        out.append({"ok": None, "say": f"Plug in {stick} to check it.", "do": ""})
     else:
         kind = fs(usb)
         label = FORMATS.get(kind, kind.upper())
         if kind in ("msdos", "hfs"):
-            out.append({"ok": True, "say": f"{stick} is {label}: every club deck reads it.", "do": ""})
+            out.append({"ok": True, "say": f"{label}: every club deck reads it.", "do": ""})
         elif kind == "exfat":
             out.append({"ok": False, "say": f"{stick} is exFAT: only the newest club decks read it ({NEW_DECKS}). "
                         "On the ones before, like the CDJ-2000NXS2 (still common in booths), it shows up empty.",
@@ -152,9 +151,8 @@ def check(rels, usb="", plugged=False, name="", in_library=None, src=""):
             out.append({"ok": None, "say": f"The Crate hasn't put your songs in {stick}'s own rekordbox library yet.",
                         "do": "It does by itself at the next run, with rekordbox closed."})
         elif k >= n:
-            out.append({"ok": True, "say": f"{'Your song is' if n == 1 else f'All {n} songs are'} in {stick}'s own "
-                        "rekordbox library, kept up by The Crate: rekordbox shows them under the USB, and the newest "
-                        f"club decks ({ONE_DECKS}) list them with playlists, tempo and key.", "do": ""})
+            out.append({"ok": True, "say": f"{'Your song is' if n == 1 else f'All {n:,} songs are'} ready for the newest "
+                        f"decks, with playlists, tempo and key.", "do": ONE_DECKS})
         else:
             out.append({"ok": None, "say": f"{k} of your {n} song{s(n)} {'is' if k == 1 else 'are'} in {stick}'s own "
                         "rekordbox library so far.", "do": "The rest go in by itself at the next run, with rekordbox "
@@ -172,9 +170,8 @@ def check(rels, usb="", plugged=False, name="", in_library=None, src=""):
                 out.append({"ok": None, "say": f"{stick} has an older rekordbox library (last written {made}); no "
                             "songs here yet to look for in it.", "do": ""})
             elif got[0] >= n:
-                out.append({"ok": True, "say": f"{'Your song is' if n == 1 else f'All {n} songs are'} in the "
-                            f"older rekordbox library on {stick} too, the one {older} read, kept up by The "
-                            "Crate.", "do": ""})
+                out.append({"ok": True, "say": f"{'Your song is' if n == 1 else f'All {n:,} songs are'} ready for "
+                            "older decks too.", "do": "CDJ-3000, CDJ-2000NXS2 and before"})
             else:
                 out.append({"ok": None, "say": f"{got[0]} of your {n} song{s(n)} {'is' if got[0] == 1 else 'are'} "
                             f"in the older rekordbox library on {stick} so far (last written {made}), the one "
@@ -182,9 +179,8 @@ def check(rels, usb="", plugged=False, name="", in_library=None, src=""):
                             "do": "The rest go in by itself at the next run, with rekordbox closed."})
     flac = sum(r.lower().endswith(".flac") for r in rels)
     if flac:
-        out.append({"ok": None, "say": f"{flac} of your {n} song{s(n)} {'is' if flac == 1 else 'are'} FLAC: fine on "
-                    f"the CDJ-2000NXS2 and CDJ-3000, skipped by older decks ({OLD_DECKS}).",
-                    "do": "Ask the venue which decks it has before a gig."})
+        out.append({"ok": None, "say": f"{flac} FLAC song{s(flac)}: decks before the CDJ-2000NXS2 skip "
+                    f"{'it' if flac == 1 else 'them'}.", "do": OLD_DECKS})
     odd = sorted({os.path.splitext(r)[1][1:].upper() for r in rels} - EVERY - {"FLAC"})
     if odd:
         k = sum(os.path.splitext(r)[1][1:].upper() in odd for r in rels)
@@ -206,14 +202,10 @@ def check(rels, usb="", plugged=False, name="", in_library=None, src=""):
                     "do": " ".join(do)})
     if high:
         k = len(high)
-        out.append({"ok": None, "say": f"{k} song{s(k)} {'is' if k == 1 else 'are'} above 48 kHz: fine on the "
-                    f"CDJ-2000NXS2 and CDJ-3000, skipped by older decks ({OLD_DECKS}).",
-                    "do": f"Ask the venue which decks it has: {some(high)}."})
+        out.append({"ok": None, "say": f"{k} song{s(k)} above 48 kHz: decks before the CDJ-2000NXS2 skip "
+                    f"{'it' if k == 1 else 'them'}.", "do": some(high)})
     if n and not flac and not odd and not none and not high:
         out.append({"ok": True, "say": "Every song is in a format any club deck plays.", "do": ""})
-    out.append({"ok": None, "say": "Sticks fail: DJs carry a second one with the same music.",
-                "do": "To fill a second stick: choose it on The Crate's main page, let it copy, then choose this one "
-                "again."})
     return out
 
 
