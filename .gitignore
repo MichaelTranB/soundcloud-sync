@@ -20,6 +20,7 @@ agent-task.md
 agent-run.command
 agent-settings.json
 claude-install.command
+claude-login.command
 to-buy.tsv.tmp
 saved.json
 saved.json.tmp
@@ -54,6 +55,7 @@ usb-keep.txt
 usb-eject.txt
 .free-*
 .inbox-*
+.just-got.*
 inbox-seen.txt
 .sockseek-*
 soulseek-missed.tsv

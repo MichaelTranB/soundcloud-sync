@@ -4,7 +4,7 @@
 Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so another website open
 in the browser cannot press the buttons.
 """
-import glob, json, os, plistlib, re, shlex, shutil, subprocess, sys, threading, time, unicodedata, urllib.parse
+import glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, urllib.parse
 import audio, freedl, links, playlists, safety, soulseek, tour
 import aiff, club, details, dj, friend, genres, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +29,7 @@ YTDLP = next((p for p in (shutil.which("yt-dlp"), os.path.expanduser("~/.local/b
                           "/usr/local/bin/yt-dlp") if p and os.access(p, os.X_OK)), "yt-dlp")
 _slsk = {"at": 0.0, "ok": False, "user": ""}
 _lists = threading.Lock()  # one change to saved.json / playlist.txt at a time (the server is threaded)
+_agent_start = threading.Lock()  # one assistant start at a time (/api/agent)
 
 
 def agent_app(who):
@@ -96,47 +97,170 @@ def in_terminal(name, script):
     subprocess.Popen(["open", "-a", "Terminal", run])
 
 
-# What Claude or Codex is asked to do: the friend's own assistant, in their own signed-in Chrome, with them watching.
-# It asks them once what it may do in their name, never pays or types a password, and only fetches audio.
+
+# Claude on its own, with no window: the free links list run in the background. Only its Chrome tools, no shell or
+# files (--tools ""), no questions (dontAsk), none of this Mac's other settings or servers; its log is agent-run.log.
+CLAUDE_BG = ["-p", "--chrome", "--strict-mcp-config", "--setting-sources", "local", "--tools", "",
+             "--permission-mode", "dontAsk", "--allowedTools", "mcp__claude-in-chrome", "--permission-prompts", "none",
+             "--no-session-persistence", "--output-format", "stream-json", "--verbose",
+             "--name", "The Crate: free downloads"]
+_OPTIONAL = {"--permission-prompts": 2, "--no-session-persistence": 1, "--name": 2}  # left out if this claude lacks one
+
+
+def claude_bg_args(app, settings, task):
+    """The command line for a background run, for the claude on this Mac."""
+    try:
+        have = subprocess.run([app, "--help"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        have = ""
+    out, i = [], 0
+    while i < len(CLAUDE_BG):
+        a = CLAUDE_BG[i]
+        n = _OPTIONAL.get(a, 0)
+        if n and a not in have:
+            i += n
+            continue
+        out.append(a)
+        i += 1
+    return [app] + out + ["--settings", settings, task]
+
+
+def claude_signed_in(app, strict=False):
+    """Whether this Mac's claude is signed in (it says so as JSON). Unreadable counts as yes unless strict, so a
+    start isn't refused over an older claude that answers differently: the run's own log then says why."""
+    try:
+        r = subprocess.run([app, "auth", "status"], capture_output=True, text=True, timeout=20)
+        return json.loads(r.stdout or "{}").get("loggedIn", not strict) is True
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return not strict
+
+
+_auth = {"at": 0.0, "ok": False}
+
+
+def claude_ready():
+    """claude_signed_in for the page, asked at most once a minute."""
+    if time.time() - _auth["at"] > 60:
+        app = agent_app("claude")
+        _auth.update(at=time.time(), ok=bool(app) and claude_signed_in(app, strict=True))
+    return _auth["ok"]
+
+
+def in_background(args, wait=0):
+    """Starts the run in its own session (an app update never stops it), from Downloads, its output to
+    agent-run.log. Returns its pid."""
+    log = open(os.path.join(DIR, "agent-run.log"), "w")
+    try:
+        p = subprocess.Popen(["/bin/sh", "-c", f'sleep {int(wait)}; exec "$0" "$@"'] + args,
+                             cwd=os.path.expanduser("~/Downloads"), stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    finally:
+        log.close()
+    return p.pid
+
+
+def agent_ours(pid):
+    """Whether pid is still the background run The Crate started (not a recycled number)."""
+    try:
+        pid = int(pid)
+        os.kill(pid, 0)
+    except (TypeError, ValueError, OSError):
+        return False
+    r = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True)
+    return "agent-settings.json" in r.stdout
+
+
+def agent_end():
+    """How the last background run ended, from its log: {'error': bool, 'text': its report}, or None."""
+    try:
+        with open(os.path.join(DIR, "agent-run.log"), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 200000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for l in reversed(lines):
+        try:
+            j = json.loads(l)
+        except ValueError:
+            continue
+        if isinstance(j, dict) and j.get("type") == "result":
+            text = str(j.get("result") or "")
+            err = bool(j.get("is_error")) or j.get("subtype", "success") != "success"
+            return {"error": err, "text": (text or str(j.get("subtype", "")))[:4000]}
+    tail = [l for l in lines if l.strip() and not l.startswith("{")]
+    if tail:
+        return {"error": True, "text": tail[-1][:300]}
+    # it ended (killed, Mac asleep...) before its report: an interrupted run, never "done"
+    return {"error": True, "text": "it ended before saying how it went"} if any(l.strip() for l in lines) else None
+
+
+# What Claude or Codex is asked to do: the friend's own assistant, in their own signed-in Chrome. With the Options
+# switch "gates" on (dj.py, the default) it follows, likes and reposts by clicking only and never asks; off, it asks
+# them once what it may do in their name. It never pays or types a password, and only fetches audio.
 AGENT_BRIEF = """{lead}Please get the free downloads waiting in my music app, The Crate, using my Chrome (I'm signed in there).
 
 Open this page in Chrome (The Crate has just opened it there): {page}
 It lists {n} songs whose artists give them away free, usually behind a gate (Hypeddit, ToneDen, Laylo...) that asks
 for a follow, like, repost, comment or email first. The Crate picks up each file that lands in my Downloads folder.
 
-Before you start, ask me ONCE which gate steps you may do in my name, so you don't have to ask again for each:
-following or liking on SoundCloud (or Spotify, Instagram...), reposting, a comment (and what text), signing up with
-my email (which one), connecting an account. Skip any song that needs something I didn't allow.
+{gates}
 
 Then for each song on that page, top to bottom:
 1. Click its Free Download link ON THAT PAGE: the click tells The Crate which song is coming, so no renaming is
    needed. (Don't type the link's address yourself.)
-2. Do the gate steps I allowed and download the best quality offered: WAV, FLAC or AIFF over MP3; MP3 only at
-   320 kbps.
+2. Do the gate steps {allowed} and download the best quality offered: WAV, FLAC or AIFF over MP3; MP3 only at
+   320 kbps. When a gate step opens a new tab (SoundCloud, Spotify...), do that one click there, close that tab at
+   once, go back to the gate page and carry on with its next step or its Download button.
 3. Once the file has started downloading, close every tab that song opened (the gate page, SoundCloud, the
    download page): keep only the list page open, so a long list doesn't fill Chrome and slow the Mac. Then go back
    to the list page and wait a few seconds before the next song, so none of my accounts looks like a bot.
 If a song isn't free after all (it costs money, it's for paying Patreon members only, or the link is dead), or you
 skip it, don't buy anything: under that song on the list page open "Can't get it free?", pick what it is, write
-the price or the reason in a few words (like "$1.50 or more on Bandcamp" or "$5/month Patreon tier"), and press
-Save. The Crate shows that beside the song (paid, members-only and dead links leave the list).
+the price or the reason in a few words (like "$1.50 or more on Bandcamp", "$5/month Patreon tier" or "needs a
+comment"), and press Save. The Crate shows that beside the song (paid, members-only and dead links leave the list).
 Reload the list page whenever you like: songs that have arrived drop off it. If a song you downloaded stays on the
 list with a "Use this file" button, The Crate turned the file away (usually its length differs from SoundCloud's):
 if it's the song you downloaded for that row, click the button. At the end, close every tab you opened.
 
-Keep going until every song is done or skipped: don't stop in the middle to wait for me. If a song needs me (a
+{needs}
+
+Never: pay or enter card details, type a password or a sign-in code (that's mine to do, as above), solve a "prove
+you're human" check, download or open an app or installer (.dmg, .pkg, .exe, .app), or join a paid membership (skip
+a Patreon post that's members only). Don't touch anything else in The Crate. If you can't reach my Chrome yet, it
+may still be starting: wait 15 seconds and try again, up to 4 times, before you {cant}. Use my own Google Chrome,
+not a built-in browser.
+
+At the end, {end} in a short list what you got, and what you skipped and why.
+"""
+
+GATES_ON = """Gate steps: you may follow, like and repost in my name (on SoundCloud, Spotify, Instagram...).
+Don't ask me first. Try those clicks first: most gates open with them alone. {comment}
+Never sign up with an email or phone number, or connect an account. Skip a song whose gate can't be passed that
+way (it wants an email...): mark it "Skipped" on the list page as below, with the reason in a few words ("needs
+an email")."""
+COMMENT_ON = """Only when a gate still won't open without a comment, post exactly this comment and nothing else: {text}
+Never type anything else into a gate."""
+COMMENT_OFF = """Never write a comment or type anything into a gate: a gate that wants a comment is one to skip
+("needs a comment")."""
+
+GATES_ASK = """Before you start, ask me ONCE which gate steps you may do in my name, so you don't have to ask again for each:
+following or liking on SoundCloud (or Spotify, Instagram...), reposting, a comment (and what text), signing up with
+my email (which one), connecting an account. Skip any song that needs something I didn't allow."""
+
+NEEDS_PAGE = """Nobody is watching this chat, so never stop to ask me anything: keep going until every song is done,
+skipped or waiting on me. If a song needs me (a sign-in, a code sent to my phone, a "prove you're human" check, or
+a screen asking to connect or authorize an account that isn't connected yet), don't do that part: leave its tab
+open, and under that song on the list page open "Can't get it free?", pick "Needs me", write what to do and where
+in a few words (like "Sign in to Hypeddit in Chrome"), and press Save: The Crate shows me that line. Carry on with
+the next song. Every few songs, look at those tabs again: once I've done my part, finish that song. When only those
+are left, keep checking them now and then for up to 30 minutes, then end."""
+
+NEEDS_TELL = """Keep going until every song is done or skipped: don't stop in the middle to wait for me. If a song needs me (a
 sign-in, a code sent to my phone, a "prove you're human" check), leave its tab open, tell me in one line which tab
 and what to do there, and carry on with the next song. Every few songs, look at those tabs again: once I've done my
 part, finish that song. When only those are left, keep checking them now and then for up to 30 minutes before you
-give me your final list.
-
-Never: pay or enter card details, type a password or a sign-in code (that's mine to do, as above), download
-or open an app or installer (.dmg, .pkg, .exe, .app), or join a paid membership (skip a Patreon post that's members
-only). Don't touch anything else in The Crate. If you can't reach my Chrome yet, it may still be starting: wait 15 seconds
-and try again, up to 4 times, before you tell me and stop. Use my own Google Chrome, not a built-in browser.
-
-At the end, tell me in a short list what you got, and what you skipped and why.
-"""
+give me your final list."""
 
 
 def free_rows(every=False):
@@ -172,29 +296,59 @@ def helper_name():
 
 def helper_run():
     """While Claude or Codex works through the free links: who, how many it started with, how many are done, and the
-    song it's on (its last click on its list page, in the last 10 minutes). None when it isn't working."""
+    song it's on (its last click on its list page, in the last 10 minutes). A background run also says whether it's
+    still going (live), the songs waiting on the person (need) and, once over, how it ended (end, for 30 minutes).
+    None when it isn't working."""
     try:
         run = json.loads(read(".agent-run.json") or "null") or {}
         cur = json.loads(read(".agent-current.json") or "null") or {}
     except ValueError:
         return None
     now = time.time()
-    if not run or now - run.get("at", 0) > 3 * 3600 or run.get("job") == "scpl":
+    if not run or run.get("job") == "scpl":
         return None
-    live = run.get("who") == "claude" and subprocess.run(["pgrep", "-fq", "agent-settings.json"]).returncode == 0
-    recent = now - max(run.get("at", 0), cur.get("at", 0)) < 15 * 60
-    if not (live or recent):
+    bg = bool(run.get("bg"))
+    if not bg and now - run.get("at", 0) > 3 * 3600:  # a background run counts while its process lives, however long
         return None
+    if bg:
+        live = not run.get("stopped") and agent_ours(run.get("pid"))
+        try:
+            ended = max(os.path.getmtime(os.path.join(DIR, "agent-run.log")), run.get("stopped", 0))
+        except OSError:
+            ended = run.get("stopped", 0)
+        if not live and now - ended > 30 * 60:
+            return None
+    else:
+        live = run.get("who") == "claude" and subprocess.run(["pgrep", "-fq", "agent-settings.json"]).returncode == 0
+        if not (live or now - max(run.get("at", 0), cur.get("at", 0)) < 15 * 60):
+            return None
     left = {p[1] for p in (l.split("\t") for l in read("to-buy.tsv").splitlines()) if len(p) > 1}
     left -= soulseek.got_links(DIR, SLSK)
-    return {"who": run.get("who", ""), "n": run.get("n", 0), "done": sum(t not in left for t in run.get("links", [])),
-            "on": cur.get("link", "") if now - cur.get("at", 0) < 10 * 60 else ""}
+    out = {"who": run.get("who", ""), "n": run.get("n", 0), "done": sum(t not in left for t in run.get("links", [])),
+           "on": cur.get("link", "") if live and now - cur.get("at", 0) < 10 * 60 else ""}
+    if bg:
+        ls, mine = links.load(DIR), set(run.get("links", []))
+        out.update(bg=True, live=live, stopped=bool(run.get("stopped")), end=None if live else agent_end(),
+                   need=[{"name": name, "note": st["note"]} for name, t, f in free_rows()
+                         if t in mine and (st := links.status(ls, t, f))["kind"] == "you"])
+    return out
 
 
-def agent_task(who="claude"):
+def agent_task(who="claude", gates=None, alone=False):
+    """The brief and how many songs it lists. gates: follow, like and repost by clicking without asking (the Options
+    switch when None). alone: Claude running in the background with no one to answer it (only with gates on), so
+    whatever needs the person goes on the list page instead of into the chat."""
     n = len(free_rows())
-    lead = "@Chrome " if who == "codex" else ""
-    return AGENT_BRIEF.format(lead=lead, page=f"http://localhost:{PORT}/free", n=n), n
+    o = dj.options(DIR)
+    gates = o["gates"] if gates is None else gates
+    alone = alone and gates
+    said = " ".join(o["commentText"].split())[:140]  # the Options line: one line, the page's own limit
+    return AGENT_BRIEF.format(
+        lead="@Chrome " if who == "codex" else "", page=f"http://localhost:{PORT}/free", n=n,
+        gates=GATES_ON.format(comment=COMMENT_ON.format(text=json.dumps(said, ensure_ascii=False)) if o["comment"]
+                              else COMMENT_OFF) if gates else GATES_ASK, allowed="(follow, like, repost)" if gates else "I allowed",
+        needs=NEEDS_PAGE if alone else NEEDS_TELL, cant="stop" if alone else "tell me and stop",
+        end="write" if alone else "tell me"), n
 
 
 def free_page():
@@ -206,7 +360,8 @@ def free_page():
            if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])}
     form = lambda t: (f'<details><summary>Can\'t get it free?</summary><form data-needs="{escape(t)}">'
                       '<select name="kind"><option value="paid">Paid</option><option value="members">Paying members only'
-                      '</option><option value="gone">Link gone</option><option value="skipped">Skipped</option></select>'
+                      '</option><option value="gone">Link gone</option><option value="skipped">Skipped</option>'
+                      '<option value="you">Needs me</option></select>'
                       '<input name="note" maxlength="140" placeholder="The price, or why (e.g. $5/month Patreon tier)">'
                       '<button>Save</button></form></details>')
     items = "".join(f'<li><span>{escape(n)}</span> <a href="{escape(f)}" target="_blank" rel="noopener" '
@@ -973,11 +1128,19 @@ def state():
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
         "have": have, "buy": buy, "watching": watching(), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
-        "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"), "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
+        "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
+        "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"],
+        "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
                       if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])},
-        "justGot": [k for k, t in _just_got.items() if time.time() - t < 600],
+        "justGot": [k for k, t in sorted(((k, t) for k, t in freedl.load_json(DIR, freedl.JUST).items()
+                                          if isinstance(t, (int, float)) and time.time() - t < freedl.JUST_SECS),
+                                         key=lambda x: -x[1])],
+        # files from Downloads not kept in the last half hour (too short, too low, stopped by the safety check)
+        "notKept": [{"link": k, "text": v.get("text", ""), "file": bool(v.get("file") and os.path.exists(v["file"]))}
+                    for k, v in freedl.load_json(DIR, freedl.WHY).items()
+                    if isinstance(v, dict) and time.time() - v.get("at", 0) < freedl.JUST_SECS],
         "soulseekReady": soulseek_ready(), "soulseekUser": _slsk["user"],
         # the last run's sign-in was turned down (soulseek.sh logs "Soulseek PROBLEM" with the reason)
         "soulseekBad": bool(slsklog) and bool(re.search(r"PROBLEM.*(login|pass)", slsklog[-1], re.I)),
@@ -1733,7 +1896,7 @@ def dj_post(path, body):
         return None
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err:
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked"}:  # those are the free run's
             dj_run(0)
         return err
     if path == "/api/dj/rekordbox":  # the song handed to rekordbox, which comes to the front. Not while the decks'
@@ -2059,50 +2222,94 @@ class Handler(BaseHTTPRequestHandler):
                 in_terminal("claude-install.command", "curl -fsSL https://claude.ai/install.sh | bash && echo && "
                             "echo 'Claude is installed. Go back to The Crate and press Next.'\n")
                 return self.send(200, state())
-            app = agent_app(who)
-            if not app:
-                return self.send(400, {"error": "That assistant isn't on this Mac."})
-            if not chrome_app():
-                return self.send(400, {"error": "Get Google Chrome first: both assistants work in it."})
-            job = "scpl" if body.get("job") == "scpl" else "free"
-            if job == "scpl":  # USB songs into private SoundCloud playlists
-                task, n = scplaylists.brief(DIR, who, f"http://localhost:{PORT}/to-soundcloud")
-                if not n:
-                    return self.send(400, {"error": "No songs left to add: pick a USB's folders first."})
-            else:
-                task, n = agent_task(who)
-                if not n:
-                    return self.send(400, {"error": "No free links to get right now."})
-            with open(os.path.join(DIR, ".agent-run.json"), "w") as f:  # the page shows its progress
-                json.dump({"who": who, "job": job, "at": time.time(), "n": n,
-                           "links": [t for _, t, _ in free_rows()] if job == "free" else []}, f)
-            page = "/to-soundcloud" if job == "scpl" else "/free"
-            if who == "claude":
-                # A Terminal window the friend watches and answers in: Claude with its Chrome connection, started
-                # in Downloads (where it renames the files), with the list as its first message.
-                brief = os.path.join(DIR, "agent-task.md")
-                with open(brief, "w") as f:
-                    f.write(task)
-                wait = "echo 'Waiting a moment for Chrome to start...'; sleep 12\n" if open_chrome(page) else ""
-                # A check that runs each time Claude goes to stop: while free links are left, it's sent back to
-                # the list once (agent_stop.py), so a sign-in or a question mid-list doesn't end the run.
-                hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
-                with open(os.path.join(DIR, "agent-settings.json"), "w") as f:
-                    json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
-                in_terminal("agent-run.command", f"cd {shlex.quote(os.path.expanduser('~/Downloads'))} || exit 1\n"
-                            f"{wait}exec {shlex.quote(app)} --chrome --settings "
-                            f"{shlex.quote(os.path.join(DIR, 'agent-settings.json'))} \"$(cat {shlex.quote(brief)})\"\n")
-                msg = (f"Claude is opening in Terminal with your {n} songs for SoundCloud. It works in Chrome and "
-                       "marks each one on the list as it goes." if job == "scpl" else
-                       f"Claude is opening in Terminal with your {n} free links. It asks you once what it may do "
-                       "(follow, repost...), then works in Chrome. Files come in here by themselves.")
-            else:
-                subprocess.run(["pbcopy"], input=task.encode(), check=False)
-                open_chrome(page)
-                subprocess.Popen(["open", app])
-                msg = (f"Codex is opening, and the request for your {n} " + ("songs for SoundCloud" if job == "scpl"
-                       else "free links") + " is copied: in a new Codex chat type @Chrome, pick it, then paste (⌘V).")
-            return self.send(200, dict(state(), agentMsg=msg))
+            if who == "login-claude" and agent_app("claude"):  # its own sign-in page, from a window they watch
+                in_terminal("claude-login.command", f"exec {shlex.quote(agent_app('claude'))} auth login\n")
+                _auth["at"] = 0.0
+                return self.send(200, state())
+            with _agent_start:  # one start at a time: two at once would both pass the check below
+                h = helper_run()  # a background run going: nothing may take its place (its Stop would be lost)
+                if h and h.get("bg") and h.get("live"):
+                    return self.send(409, {"error": "Claude is already getting them." if body.get("job") != "scpl"
+                                           else "Claude is getting the free downloads. Stop it first, or wait."})
+                app = agent_app(who)
+                if not app:
+                    return self.send(400, {"error": "That assistant isn't on this Mac."})
+                if not chrome_app():
+                    return self.send(400, {"error": "Get Google Chrome first: both assistants work in it."})
+                job = "scpl" if body.get("job") == "scpl" else "free"
+                if job == "scpl":  # USB songs into private SoundCloud playlists
+                    task, n = scplaylists.brief(DIR, who, f"http://localhost:{PORT}/to-soundcloud")
+                    if not n:
+                        return self.send(400, {"error": "No songs left to add: pick a USB's folders first."})
+                # With the "follow, like and repost for me" switch on, Claude needs nobody to answer it: it runs on its
+                # own in the background, and whatever needs the person shows on the page.
+                bg = who == "claude" and job == "free" and dj.options(DIR).get("gates", True)
+                if bg:
+                    if not claude_signed_in(app):
+                        return self.send(400, {"error": "Sign in to Claude once first: open Terminal, type claude, and "
+                                                        "follow its steps. Then press the button again."})
+                if job == "free":
+                    task, n = agent_task(who, alone=bg)
+                    if not n:
+                        return self.send(400, {"error": "No free links to get right now."})
+                run = {"who": who, "job": job, "at": time.time(), "n": n,
+                       "links": [t for _, t, _ in free_rows()] if job == "free" else []}
+                with open(os.path.join(DIR, ".agent-run.json"), "w") as f:  # the page shows its progress
+                    json.dump(run, f)
+                page = "/to-soundcloud" if job == "scpl" else "/free"
+                if bg:
+                    # A check that runs each time Claude goes to stop: while free links are left, it's sent back to the
+                    # list once (agent_stop.py), so nothing it meets mid-list ends the run early.
+                    hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
+                    settings = os.path.join(DIR, "agent-settings.json")
+                    with open(settings, "w") as f:
+                        json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
+                    run.update(bg=True, pid=in_background(claude_bg_args(app, settings, task), 12 if open_chrome(page) else 2))
+                    with open(os.path.join(DIR, ".agent-run.json"), "w") as f:
+                        json.dump(run, f)
+                    msg = (f"Claude is getting your {n} free links in Chrome. It follows, likes and reposts for you, "
+                           "closes each tab when it's done, and lists here anything only you can do.")
+                elif who == "claude":
+                    # A Terminal window the friend watches and answers in: Claude with its Chrome connection, started
+                    # in Downloads (where it renames the files), with the list as its first message.
+                    brief = os.path.join(DIR, "agent-task.md")
+                    with open(brief, "w") as f:
+                        f.write(task)
+                    wait = "echo 'Waiting a moment for Chrome to start...'; sleep 12\n" if open_chrome(page) else ""
+                    # A check that runs each time Claude goes to stop: while free links are left, it's sent back to
+                    # the list once (agent_stop.py), so a sign-in or a question mid-list doesn't end the run.
+                    hook = f"{shlex.quote(sys.executable)} {shlex.quote(os.path.join(DIR, 'agent_stop.py'))}"
+                    with open(os.path.join(DIR, "agent-settings.json"), "w") as f:
+                        json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}}, f)
+                    in_terminal("agent-run.command", f"cd {shlex.quote(os.path.expanduser('~/Downloads'))} || exit 1\n"
+                                f"{wait}exec {shlex.quote(app)} --chrome --settings "
+                                f"{shlex.quote(os.path.join(DIR, 'agent-settings.json'))} \"$(cat {shlex.quote(brief)})\"\n")
+                    msg = (f"Claude is opening in Terminal with your {n} songs for SoundCloud. It works in Chrome and "
+                           "marks each one on the list as it goes." if job == "scpl" else
+                           f"Claude is opening in Terminal with your {n} free links. It asks you once what it may do "
+                           "(follow, repost...), then works in Chrome. Files come in here by themselves.")
+                else:
+                    subprocess.run(["pbcopy"], input=task.encode(), check=False)
+                    open_chrome(page)
+                    subprocess.Popen(["open", app])
+                    msg = (f"Codex is opening, and the request for your {n} " + ("songs for SoundCloud" if job == "scpl"
+                           else "free links") + " is copied: in a new Codex chat type @Chrome, pick it, then paste (⌘V).")
+                return self.send(200, dict(state(), agentMsg=msg))
+        elif self.path == "/api/agent/stop":  # Stop on the page: ends the background run (its whole session)
+            try:
+                run = json.loads(read(".agent-run.json") or "null") or {}
+            except ValueError:
+                run = {}
+            if run.get("bg") and agent_ours(run.get("pid")):
+                try:
+                    os.killpg(int(run["pid"]), signal.SIGTERM)
+                except OSError:
+                    pass
+            if run:
+                run["stopped"] = time.time()
+                with open(os.path.join(DIR, ".agent-run.json"), "w") as f:
+                    json.dump(run, f)
+            return self.send(200, state())
         elif self.path == "/api/synctime":
             t = str(body.get("time", ""))
             if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
@@ -2200,7 +2407,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 _watch = threading.Event()  # set by a Free Download click or the page coming back into view: look now
-_just_got = {}  # name: when, for tracks just picked up from Downloads (the page's "Got it")
 
 
 def watching():
@@ -2279,11 +2485,8 @@ def watch_downloads():
 
 
 def picked_up(got):
-    """Songs just taken from Downloads: marked new on the page, logged, and copied to the USB if it's plugged in."""
-    now = time.time()
-    for k in [k for k, t in _just_got.items() if now - t > 600]:
-        del _just_got[k]
-    _just_got.update({os.path.splitext(os.path.basename(g[2]))[0]: now for g in got})
+    """Songs just taken from Downloads (marked new on the page by freedl.record): logged, and copied to the USB if
+    it's plugged in."""
     with open(os.path.join(DIR, "free.log"), "a") as f:
         f.writelines(f"{time.strftime('%F %R')}  from Downloads: {os.path.basename(g[2])}\n" for g in got)
     subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,  # a page restart never stops it

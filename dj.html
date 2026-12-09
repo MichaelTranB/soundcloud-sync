@@ -1221,6 +1221,16 @@ function drawOpts() {
   dl.onchange = () => { dlNote.textContent = dlWhat(dl.value); setOpt({ fast: !!dl.value }, dl.value ? 'Soulseek takes 320 MP3s only.' : 'Soulseek looks for lossless first.'); };
   line('Downloads from Soulseek', dlWhat(o.fast), dl);
   const dlNote = box.lastChild.querySelector('small');
+  sw('Free downloads: follow, like and repost for me', 'Claude clicks them in your Chrome and starts with one click. Never signs up or types a password. Off: it asks first.', o.gates,
+    () => setOpt({ gates: !o.gates }, o.gates ? 'Claude asks you first now.' : 'Claude follows, likes and reposts for you.'));
+  // When a gate won't open by clicks alone: post this one line, or skip the song (app.py COMMENT_ON / COMMENT_OFF).
+  const cm = el('select', {}, el('option', { value: '1', textContent: 'Post', selected: o.comment !== false }), el('option', { value: '', textContent: 'Skip', selected: o.comment === false }));
+  const ct = el('input', { value: o.commentText || '🔥', maxLength: 140, hidden: o.comment === false });
+  cm.setAttribute('aria-label', 'When a gate needs a comment'); ct.setAttribute('aria-label', 'The comment');
+  ct.style.width = '7em';
+  cm.onchange = () => { ct.hidden = !cm.value; setOpt({ comment: !!cm.value, commentAsked: true }, cm.value ? `Claude posts "${ct.value}" only when a gate needs a comment.` : 'Claude skips songs whose gate needs a comment.'); };
+  ct.onchange = () => ct.value.trim() && setOpt({ commentText: ct.value.trim(), commentAsked: true }, `Claude posts "${ct.value.trim()}" only when a gate needs a comment.`);
+  line('When a gate needs a comment', 'Clicks come first; most gates open with them. Only if one still wants a comment.', el('span', { style: 'display:flex;gap:6px;flex-shrink:0' }, cm, ct));
   const keep = (S.backup || {}).songs;
   sw('Back up USB-only songs', 'Songs on your USB that are not on this Mac are kept in its backup too. Off: only what your decks saved.', keep,
     () => setOpt({ songs: !keep }, keep ? 'Backups keep only what your decks saved.' : 'Songs only on the USB are backed up too.', '/api/dj/backup'));
