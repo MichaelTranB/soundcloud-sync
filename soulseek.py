@@ -875,14 +875,15 @@ def record(d, slsk):
         got = load_got(d)
         have = {g[0] for g in got}
         src, secs, wrong, came = sources(d), lengths(d), load_wrong(d), load_from(d)
+        fine = okmark.paths(d)  # marked OK on the page while this sync was still on it: kept as it is
         for link, name, artist, title, _ in to_get(d):
             p = done.get((artist.lower(), title.lower()))
             if p and link not in have and os.path.exists(p):
                 at = src.get(link, ("", ""))
                 mine = [w for w in wrong if w[0] == link]
                 fakes = sum(w[5] == "check" and w[6].startswith(FAKE) for w in mine)
-                why = judge(p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine},
-                            sound=fakes < FAKE_TRIES)
+                why = "" if os.path.realpath(p) in fine else judge(
+                    p, name, length_of(secs, link, name), at[1], {int(w[2]) for w in mine}, sound=fakes < FAKE_TRIES)
                 if why and throw_back(d, p, link, "check", why, at):
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue

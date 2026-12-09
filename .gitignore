@@ -168,4 +168,5 @@ rclone.conf.new
 smart-cues.json
 smart-cues.json.tmp
 marked-ok.json
-marked-ok.json.tmp
+marked-ok.json.*.tmp
+marked-ok.lock

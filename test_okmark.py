@@ -100,6 +100,18 @@ class MarkOK(unittest.TestCase):
             self.assertEqual(f.read(), f"{self.song}\t{size}\n")  # its USB copy goes too
         self.assertFalse(os.path.exists(os.path.join(self.dir, soulseek.WRONG)))  # nobody banned, nothing re-looked for
 
+    def test_marks_made_at_once_all_stay(self):
+        import threading
+        names = [f"Song {i}.mp3" for i in range(12)]
+        for n in names:
+            self.put(n)
+        ts = [threading.Thread(target=okmark.mark, args=(self.dir, self.music, n)) for n in names]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(okmark.rels(self.dir), set(names))
+
     def test_delete_of_a_missing_file(self):
         self.assertTrue(app.song_do({"file": "Gone.mp3", "do": "delete"}))
         self.assertFalse(os.path.exists(os.path.join(self.dir, soulseek.USB_THROWN)))

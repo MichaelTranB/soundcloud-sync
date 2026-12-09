@@ -197,7 +197,8 @@ def follow(dir, src):
     rename(CACHE)
     rename(tempo.NOTE)
     rename(recognise.FILE)
-    rename(okmark.FILE)  # a song you marked OK stays OK where it moved (its "path" follows too)
+    with okmark.held(dir):
+        rename(okmark.FILE)  # a song you marked OK stays OK where it moved (its "path" follows too)
     rename(WRITTEN, inner=True)
     # a name that was fixed stays fixed, with its undo (naming.py)
     naming.moved(dir, {new: old for new, old in was.items() if not os.path.lexists(os.path.join(src, old))})

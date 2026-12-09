@@ -4,9 +4,18 @@ back by itself. Kept in marked-ok.json beside the app: {file inside the music fo
 "at": when}}. dj.follow() renames an entry when its song moves or becomes an AIFF, and keeps "path" with it.
 A song that goes to the Trash (soulseek.trash) loses its mark, so a new file under the same name starts unmarked.
 Standard library only."""
-import json, os, time
+import contextlib, fcntl, json, os, tempfile, time
 
 FILE = "marked-ok.json"
+LOCK = "marked-ok.lock"
+
+
+@contextlib.contextmanager
+def held(d):
+    """One writer at a time (the app's two pages, dj.follow and the Trash): a read, change and save as one step."""
+    with open(os.path.join(d, LOCK), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def load(d):
@@ -19,8 +28,8 @@ def load(d):
 
 
 def _save(d, got):
-    tmp = os.path.join(d, FILE + ".tmp")
-    with open(tmp, "w") as f:
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=FILE + ".", suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
         json.dump(got, f, ensure_ascii=False, indent=0, sort_keys=True)
     os.replace(tmp, os.path.join(d, FILE))
 
@@ -41,25 +50,26 @@ def mark(d, music, rel):
     p = os.path.realpath(os.path.join(root, rel))
     if not p.startswith(root + os.sep) or not os.path.isfile(p):
         return False
-    got = load(d)
-    got[rel] = {"path": p, "at": int(time.time())}
-    _save(d, got)
+    with held(d):
+        got = load(d)
+        got[rel] = {"path": p, "at": int(time.time())}
+        _save(d, got)
     return True
 
 
 def unmark(d, rel):
     """Undo: the song is checked and shown as before."""
-    got = load(d)
-    if got.pop(rel, None) is not None:
-        _save(d, got)
+    with held(d):
+        got = load(d)
+        if got.pop(rel, None) is not None:
+            _save(d, got)
 
 
 def forget(d, path):
     """The file at path left the music folder (to the Trash): its mark goes with it."""
-    got = load(d)
-    if not got:
-        return
     p = os.path.realpath(path)
-    keep = {k: v for k, v in got.items() if os.path.realpath(str(v.get("path", ""))) != p}
-    if keep != got:
-        _save(d, keep)
+    with held(d):
+        got = load(d)
+        keep = {k: v for k, v in got.items() if os.path.realpath(str(v.get("path", ""))) != p}
+        if keep != got:
+            _save(d, keep)
