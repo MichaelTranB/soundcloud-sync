@@ -14,6 +14,7 @@ class Fake:
         self.songs, self.blobs, self.edits, self.reviews = {}, {}, [], {}
         self.calls, self.token, self.approved, self.polls = [], "tok-" + "x" * 40, False, 0
         self.email, self.full, self.big, self.max, self.redirect = "dj@example.test", False, False, 0, False
+        self.features = None
 
     def handler(fake):
         class H(BaseHTTPRequestHandler):
@@ -51,7 +52,8 @@ class Fake:
                     return self.reply(200, {"email": fake.email, "plan": "free", "planName": "Free", "maxSongs": fake.max,
                                             "bytes": sum(map(len, fake.blobs.values())), "quota": 2e9,
                                             "songs": {f: s["hash"] for f, s in fake.songs.items()},
-                                            "blobs": list(fake.blobs)})
+                                            "blobs": list(fake.blobs), "fixes": 2,
+                                            **({} if fake.features is None else {"features": fake.features})})
                 if u.path == "/api/mac/blob":
                     if q["kind"][0] == "aac" and (fake.full or fake.big):
                         return self.reply(413, {"error": "too large" if fake.big else "Your cloud space is full."})
@@ -282,6 +284,16 @@ class Cloud(unittest.TestCase):
         self.run_once()
         self.assertFalse(phone.reviewed(self.dir).get("two.aiff"))
         self.assertIn("times", self.fake.songs["song.aiff"])
+
+    def test_a_plan_without_the_cloud_sends_nothing_up(self):
+        self.connect()
+        self.fake.features = ["smartcues"]
+        self.run_once()
+        self.assertEqual(self.fake.songs, {})
+        self.assertEqual(self.fake.blobs, {})
+        st = cloud.status(self.dir)
+        self.assertIn("none on this plan", st["error"])
+        self.assertEqual((st["features"], st["fixes"]), (["smartcues"], 2))
 
     def test_the_token_never_follows_a_redirect(self):
         self.connect()

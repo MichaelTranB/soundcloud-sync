@@ -73,8 +73,15 @@ export const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': 
 
 /** A body read with a size cap (null when larger or not JSON). */
 export async function body(req, max = 1 << 20) {
+  const text = await raw(req, max);
+  return text === null ? null : parseBody(req, text);
+}
+
+/** The body as text, never held past `max` bytes (null when larger). */
+export async function raw(req, max = 1 << 20) {
   const n = Number(req.headers.get('Content-Length') || 0);
-  if (n > max || !req.body) return n > max ? null : parseBody(req, '');
+  if (n > max) return null;
+  if (!req.body) return '';
   // (read with a running count: a body sent without its length is never held whole past the limit)
   const reader = req.body.getReader(), parts = [];
   let got = 0;
@@ -88,7 +95,7 @@ export async function body(req, max = 1 << 20) {
   const buf = new Uint8Array(got);
   let at = 0;
   for (const p of parts) { buf.set(p, at); at += p.byteLength; }
-  return parseBody(req, new TextDecoder().decode(buf));
+  return new TextDecoder().decode(buf);
 }
 
 function parseBody(req, text) {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {start, signIn, connectMac, sha} from './harness.mjs';
 
 let env;
-before(async () => { env = await start({PLANS: JSON.stringify({free: {bytes: 50_000, songs: 3}})}); });
+before(async () => { env = await start({PLANS: JSON.stringify({free: {bytes: 50_000, songs: 3, features: ['cloud', 'phone', 'offline']}})}); });
 after(() => env.stop());
 
 const pad = (ms, name = '') => ({ms, name, color: '#28e214'});

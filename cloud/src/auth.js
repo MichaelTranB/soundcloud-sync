@@ -1,6 +1,7 @@
 // Signing in: an email link, Google, Apple; a cookie session on the phone, a token for the Mac. No passwords.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
+import {recompute} from './billing.js';  // (circular, used only inside functions)
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10;
 const enc = new TextEncoder();
@@ -43,12 +44,15 @@ async function signedIn(req, env, user, next) {
 export async function signOut(req, env) {
   const s = await who(req, env);
   if (s) await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(s.hash).run();
-  return json({ok: true}, 200, s && s.kind === 'web' ? {'Set-Cookie': cookie('crate', '', 0)} : {});
+  const gone = s && s.kind === 'web' ? {'Set-Cookie': cookie('crate', '', 0)} : {};
+  if ((req.headers.get('Content-Type') || '').startsWith('application/x-www-form-urlencoded'))  // the account page's button
+    return new Response(null, {status: 303, headers: {Location: '/', 'Cache-Control': 'no-store', ...gone}});
+  return json({ok: true}, 200, gone);
 }
 
-/** Where to go after signing in: only the phone page or a Mac's /link, never another site. */
+/** Where to go after signing in: only the phone page, the account page or a Mac's /link, never another site. */
 export function safeNext(n) {
-  return typeof n === 'string' && (n === '/m/' || n === '/link' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
+  return typeof n === 'string' && (n === '/m/' || n === '/link' || n === '/account') ? n : '/m/';
 }
 
 /** The account a provider's verified identity belongs to: the same sign-in, else the same verified email, else new. */
@@ -61,6 +65,7 @@ async function account(env, provider, subject, email) {
   if (!user) {
     user = newId();
     await env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t).run();
+    await recompute(env, user, false);  // (a seat on someone's Crew plan, waiting for this email)
   }
   await env.DB.prepare('INSERT OR IGNORE INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)')
     .bind(provider, subject, user, t).run();
@@ -343,7 +348,7 @@ export function signinPage(req, env) {
     <p class="small">No password. Your music stays in your own private space.</p>`);
 }
 
-export function page(title, inner, status = 200, headers = {}) {
+export function page(title, inner, status = 200, headers = {}, css = '') {
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · The Crate</title>
 <link rel="icon" href="/icon.svg"><style>
@@ -356,7 +361,7 @@ background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decor
 button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
-.small{color:var(--mut);font-size:13px}a{color:var(--acc)}</style></head>
+.small{color:var(--mut);font-size:13px}a{color:var(--acc)}${css}</style></head>
 <body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});
 }

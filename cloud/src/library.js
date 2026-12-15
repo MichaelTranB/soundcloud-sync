@@ -2,7 +2,7 @@
 // Every query names the signed-in user's id; a song, edit or blob of another user is never read or written.
 import {now, random, json, fail, body} from './util.js';
 import {tidy, keyed, unkeyed, view, merge, changed, clean} from './cues.js';
-import {plan} from './plans.js';
+import {plan, allows} from './plans.js';
 import {signedUrl} from './media.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
@@ -179,7 +179,9 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ?').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
+  const fx = await env.DB.prepare('SELECT fixes FROM users WHERE id = ?').bind(user.id).first();
   return json({email: user.email, plan: user.plan, planName: p.name, bytes: user.bytes_used, quota: p.bytes, maxSongs: p.songs,
+    features: p.features || [], fixes: (fx && fx.fixes) || 0,
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }
 
@@ -191,6 +193,7 @@ export async function blob(req, env, user) {
   if (!n || n > max) return fail(413, 'too large');  // (the Mac tells this from a full space by the words)
   if (await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ? AND sha = ?').bind(user.id, sha).first()) return json({ok: true, had: true});
   const quota = plan(env, user.plan).bytes;
+  if (!allows(env, user.plan, 'cloud') || !quota) return fail(402, 'The cloud comes with Pro. Upgrade on your account page.');
   const room = await env.DB.prepare('UPDATE users SET bytes_used = bytes_used + ? WHERE id = ? AND bytes_used + ? <= ?')
     .bind(n, user.id, n, quota).run();
   if (room.meta.changes !== 1) return fail(413, 'Your cloud space is full.');
@@ -305,6 +308,12 @@ export async function gc(env, user) {
 }
 
 /** Everything of this user's gone: songs, edits, files, sessions, the account. */
+/** POST /api/mac/fix: the Mac starts a bought whole-library smart-cue run, using one up (never below none). */
+export async function useFix(env, user) {
+  const r = await env.DB.prepare('UPDATE users SET fixes = fixes - 1 WHERE id = ? AND fixes > 0').bind(user.id).run();
+  return r.meta.changes === 1 ? json({ok: true}) : fail(402, 'No whole-library run left. Buy one on your account page.');
+}
+
 export async function deleteAccount(env, user) {
   let cursor;
   do {

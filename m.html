@@ -152,6 +152,7 @@ const editsFor = async f => (await all('edits')).filter(e => e.f === f);
 async function api(path, body) {
   const r = await fetch(API + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
   if (r.status === 401) location.href = API + '/signin?next=/m/';  // the cloud: signed out (the Mac never says 401)
+  if (r.status === 402) location.href = API + '/account';  // the cloud: not on this plan (nor 402)
   if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status); e.status = r.status; throw e; }
   return r.json();
 }
@@ -229,7 +230,7 @@ $('#take').onclick = async () => {
     if (!taking) break;
     $('#store').textContent = `Taking ${++n} of ${list.length}…`;
     try {
-      const p = await api('/m/api/pack?f=' + enc(s.f));
+      const p = await api('/m/api/pack?take=1&f=' + enc(s.f));
       const r = await fetch(aacUrl(s.f)); if (!r.ok) throw new Error('no copy');
       const b = await r.blob();
       await c.put(aacUrl(s.f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));

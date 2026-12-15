@@ -21,7 +21,7 @@ import urllib.request
 
 import phone
 
-CONF = "cloud.json"   # {"on", "url", "email", "plan", "bytes", "quota", "seq", "sent": {rel: hash}, "media": {rel: {...}}}
+CONF = "cloud.json"   # {"on", "url", "email", "plan", "features", "fixes", "bytes", "quota", "seq", "sent": {rel: hash}, "media": {rel: {...}}}
 TOKEN = "cloud-token"
 URL = os.environ.get("CRATE_CLOUD", "http://localhost:8787")  # (the cloud's own address once it is live)
 BATCH = 20
@@ -206,7 +206,7 @@ def status(dir):
     return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": c.get("url") or URL,
             "email": c.get("email", ""), "plan": c.get("planName", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
-            "last": c.get("last", 0), "busy": _lock.locked(),
+            "last": c.get("last", 0), "busy": _lock.locked(), "features": c.get("features") or [], "fixes": c.get("fixes", 0),
             "code": p.get("code") if p and time.time() < p.get("until", 0) else ""}
 
 
@@ -290,7 +290,8 @@ def _run(dir, songs, current, keyed, extra):
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
             return False
         c.update(email=st.get("email", ""), plan=st.get("plan", ""), planName=st.get("planName", ""),
-                 bytes=st.get("bytes", 0), quota=st.get("quota", 0))
+                 bytes=st.get("bytes", 0), quota=st.get("quota", 0),
+                 features=list(st.get("features") or []), fixes=int(st.get("fixes") or 0))
         if st.get("email"):
             c["account"] = st["email"]
 
@@ -328,7 +329,11 @@ def _run(dir, songs, current, keyed, extra):
         if len(edits) < 500:
             break
 
-    # 2. what changed here goes up, a few songs at a time
+    # 2. what changed here goes up, a few songs at a time (only on a plan with the cloud)
+    if "features" in st and "cloud" not in (st.get("features") or []):
+        with change(dir) as c:
+            c["error"] = "Your cloud space: none on this plan, so songs stay on this Mac. Pro adds it."
+        return changed
     have, server = set(st.get("blobs") or []), st.get("songs") or {}
     listing = songs()
     rows = listing.get("songs") or []

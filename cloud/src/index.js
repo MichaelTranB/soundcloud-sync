@@ -2,10 +2,12 @@
 import * as auth from './auth.js';
 import * as lib from './library.js';
 import {serve} from './media.js';
+import * as billing from './billing.js';
+import {allows} from './plans.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
-  "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+  "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://checkout.stripe.com https://billing.stripe.com; object-src 'none'";
 
 function secure(res) {
   const r = new Response(res.body, res);
@@ -37,6 +39,8 @@ async function route(req, env) {
   if (path === '/auth/device/token' && m === 'POST') return auth.deviceToken(req, env);
   if (path.startsWith('/api/mac/')) return mac(req, env, path, m);
   if (path.startsWith('/media/') && m === 'GET') return serve(req, env);
+  if (path === '/stripe/webhook' && m === 'POST') return billing.webhook(req, env);  // Stripe's signature, no cookie
+  if (path === '/' && m === 'GET') return billing.landing(env);
   if ((m === 'POST' || m === 'DELETE' || m === 'PUT') && foreign(req)) return fail(403, 'wrong origin');
   if (path === '/auth/email' && m === 'POST') return auth.emailStart(req, env);
   if (path === '/auth/link' && m === 'GET') return auth.emailLinkPage(req, env);
@@ -46,18 +50,28 @@ async function route(req, env) {
   if (path === '/auth/signout' && m === 'POST') return auth.signOut(req, env);
 
   // the phone (and any browser) signed in with its cookie
-  const web = ['/link', '/m/aac', '/play', '/art', '/m/art'].includes(path) || path.startsWith('/m/api/') || path.startsWith('/api/');
+  const web = ['/link', '/account', '/billing/checkout', '/billing/portal', '/crew/add', '/crew/remove', '/m/aac', '/play', '/art', '/m/art'].includes(path) || path.startsWith('/m/api/') || path.startsWith('/api/');
   if (!web) return env.ASSETS ? env.ASSETS.fetch(req) : fail(404, 'not found');
-  if (m === 'GET' && path !== '/link' && foreign(req)) return fail(403, 'wrong origin');
+  // (/link and /account are pages people arrive at from elsewhere: back from Stripe, from a sign-in; both only show)
+  if (m === 'GET' && path !== '/link' && path !== '/account' && foreign(req)) return fail(403, 'wrong origin');
   const user = await auth.who(req, env);
   if (path === '/link') return m === 'POST' ? auth.linkAllow(req, env, user) : auth.linkPage(req, env, user);
+  if (path === '/account' && m === 'GET') return user && user.kind === 'web' ? billing.account(req, env, user) :
+    new Response(null, {status: 303, headers: {Location: '/signin?next=/account'}});
   if (!user || user.kind !== 'web') return fail(401, 'Sign in again.');
+  if ((path.startsWith('/m/api/') || ['/m/aac', '/play', '/art', '/m/art'].includes(path)) && !allows(env, user.plan, 'phone'))
+    return fail(402, 'The Crate on your phone is part of Pro. Upgrade on your account page.');
   if (m === 'GET') {
     if (path === '/m/api/songs') return lib.songs(env, user);
-    if (path === '/m/api/pack') return lib.pack(env, user, f);
+    if (path === '/m/api/pack') {
+      if (url.searchParams.get('take') === '1' && !allows(env, user.plan, 'offline'))
+        return fail(402, 'Taking songs along is part of Pro. Upgrade on your account page.');
+      return lib.pack(env, user, f);
+    }
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
-    if (path === '/api/me') return json({email: user.email, plan: user.plan, bytes: user.bytes_used});
+    if (path === '/api/me') return json({email: user.email, plan: user.plan, bytes: user.bytes_used,
+      offline: allows(env, user.plan, 'offline')});
     if (path === '/api/devices') return auth.devices(env, user);
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
@@ -65,7 +79,14 @@ async function route(req, env) {
     if (path === '/m/api/swap') return lib.undoOrSwap(req, env, user, true);
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
+    if (path === '/billing/checkout') return billing.checkout(req, env, user);
+    if (path === '/billing/portal') return billing.portal(req, env, user);
+    if (path === '/crew/add' || path === '/crew/remove') return billing.crew(req, env, user, path === '/crew/add');
     if (path === '/api/account/delete') {
+      try { await billing.cancelAll(env, user); } catch (err) {
+        console.error('PROBLEM billing: could not end the plan before deleting', err);
+        return fail(502, 'Couldn\'t end your plan with the payment service, so nothing was deleted. Try again.');
+      }
       await lib.deleteAccount(env, user);
       return json({ok: true}, 200, {'Set-Cookie': cookie('crate', '', 0)});
     }
@@ -82,6 +103,7 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/songs') return lib.putSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/remove') return lib.removeSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
+  if (m === 'POST' && path === '/api/mac/fix') return lib.useFix(env, user);
   if (m === 'POST' && path === '/api/mac/signout') return auth.signOut(req, env);
   return fail(404, 'not found');
 }
