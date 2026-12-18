@@ -13,7 +13,8 @@
 # The private key, one of:
 #   CRATE_SPARKLE_KEY="…"         the key itself (GitHub Actions: a repo secret), handed to Sparkle on stdin
 #   CRATE_SPARKLE_KEY_FILE=…      a file holding it (a throwaway key for a local try)
-#   neither                       the key generate_keys saved in this Mac's login Keychain
+#   neither                       the key generate_keys --account thecrate saved in this Mac's login Keychain
+#                                 (CRATE_SPARKLE_ACCOUNT names another account)
 #
 # Also: CRATE_BUILD (the build number; default the commit count), CRATE_FEED_URL and CRATE_DOWNLOAD_URL (default
 # GitHub's; a local try points both at http://127.0.0.1), CRATE_PUBLIC_KEY / CRATE_BUNDLE_ID / CRATE_ARCHS (as
@@ -60,8 +61,8 @@ if [ -n "${CRATE_SPARKLE_KEY:-}" ]; then
   print -r -- "$CRATE_SPARKLE_KEY" | $GA --ed-key-file - "$DIR/update"
 elif [ -n "${CRATE_SPARKLE_KEY_FILE:-}" ]; then
   $GA --ed-key-file "$CRATE_SPARKLE_KEY_FILE" "$DIR/update"
-else
-  $GA "$DIR/update"
+else  # (the key generate_keys --account thecrate saved in this Mac's login Keychain)
+  $GA --account "${CRATE_SPARKLE_ACCOUNT:-thecrate}" "$DIR/update"
 fi
 SIG="$(grep -o 'sparkle:edSignature="[^"]*"' "$DIR/appcast.xml" | head -1 | cut -d'"' -f2 || true)"
 # (Sparkle leaves it unsigned when the key doesn't match the app's.)
