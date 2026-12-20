@@ -129,6 +129,7 @@ async function call(body, btn, errId, working) {
     const r = await fetch('/api/signin-first', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) err(errId, j.error || 'Something went wrong. Try again.');
+    else if (body.op === 'pwlater') { clearInterval(timer); location.reload(); }
     else { if (body.op === 'setpw') saved = true; show(j); }
   } catch (_) {
     err(errId, 'The Crate isn\'t answering. Open it again.');
