@@ -118,6 +118,31 @@ class OnDeck(test_redo_auto.Songs):
         self.sync([mac, usb])
         self.assertEqual(self.decks([mac, usb]), before)  # (undone sticks)
 
+    def test_undo_puts_back_the_songs_a_raised_version_redid_too(self):
+        """Dec 20: a Redo of some songs; the next runs (VERSION raised at 00:48) worked other songs out again too.
+        Undo of the Redo puts back every song's cues as they were before it, not just the ticked ones'."""
+        mac, usb = self.placed()
+        self.age()
+        before = self.decks([mac, usb])
+        smartedit.REDO_ON_DECK = True  # (the old rules, as last night)
+        picked = sorted(self.rels)[:1]
+        self.assertIsNone(app.redo_do({"scope": "files", "files": picked}))
+        self.sync([mac, usb])
+        data = smartcues.load(self.dir)
+        for rel, song in data["songs"].items():
+            if rel not in picked:
+                song["re"] = smartedit.VERSION - 1  # (worked out before the raise)
+        smartcues.save(self.dir, data)
+        self.sync([mac, usb])
+        self.assertNotEqual({r: d for r, d in self.decks([mac, usb]).items()}, before)
+        smartedit.REDO_ON_DECK = False
+        self.undo = test_redo_auto.Scopes.undo.__get__(self)
+        self.assertIsNone(self.undo())
+        self.assertGreater(set(self.ran[0]["files"]), set(picked))
+        self.assertEqual(self.decks([mac, usb]), before)
+        self.sync([mac, usb])
+        self.assertEqual(self.decks([mac, usb]), before)  # (undone sticks)
+
     def test_a_new_version_or_fix_reworks_no_song_on_a_deck(self):
         mac, usb = self.placed()
         before = self.decks([mac, usb])

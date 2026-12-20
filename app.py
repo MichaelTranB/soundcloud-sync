@@ -2885,17 +2885,23 @@ def redo_undo():
         return "Nothing to undo."
     since = rec.get("t") or 0
     sm = smartedit.view(DIR)["songs"]
-    files = [r for r in rec["files"] if isinstance(r, str) and (sm.get(r) or {}).get("again") not in ("mine", "gone")]
+    skip = {r for r in rec["files"] if isinstance(r, str) and (sm.get(r) or {}).get("again") in ("mine", "gone")}
+    files = [r for r in rec["files"] if isinstance(r, str) and r not in skip]
+
+    def runs():
+        try:
+            with open(os.path.join(DIR, "cues-history.json")) as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            got = []
+        return [run for run in got if isinstance(run, dict) and not run.get("undone") and cues.run_since(run, since)]
+    # (Dec 20: and every other song a run since the Redo worked out again, a raised VERSION's too: the Undo puts back
+    # all the auto cues that went on since, never only the ticked songs, or his cues on the rest stayed replaced)
+    files += sorted({r for run in runs() for r in run.get("redone") or {}} - set(files) - skip)
     smartedit.queue(DIR, {"op": "unredo", "files": files})
 
     def history():
-        try:
-            with open(os.path.join(DIR, "cues-history.json")) as f:
-                runs = json.load(f)
-        except (OSError, ValueError):
-            runs = []
-        return [run for run in runs if isinstance(run, dict) and not run.get("undone") and
-                set(run.get("redone") or {}) & set(files) and cues.run_since(run, since)]
+        return [run for run in runs() if set(run.get("redone") or {}) & set(files)]
     said = None
     # (a song still waiting may be in a run going now: cues_back waits for it, then puts back what it redid)
     if history() or any((sm.get(r) or {}).get("again") is True for r in files):
@@ -2906,8 +2912,8 @@ def redo_undo():
         except subprocess.TimeoutExpired:
             return "That took too long. Try again in a moment."
         said = (r.stderr.strip().splitlines() or [""])[-1][:200] or None
-        if said is None and history():
-            said = "Plug in your USB and close rekordbox, then press Undo again."  # (not every deck could take it)
+        if said is None and history():  # (not every deck could take it: the one line says which wait)
+            said = "Some cues couldn't go back yet. Plug in your USB and close rekordbox, then press Undo again."
     if said is None:
         rec["undone"] = time.time()
         with open(os.path.join(DIR, REDO + ".tmp"), "w") as f:

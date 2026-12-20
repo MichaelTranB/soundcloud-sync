@@ -5,7 +5,7 @@ private Python:
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cue_redo
 
 Libraries are in memory (test_smartcues.Fake): nothing of yours is read or written."""
-import json, os, tempfile, unittest
+import json, os, tempfile, time, unittest
 
 import cues, smartcues, smartedit
 from test_smartcues import Fake, fake_apply
@@ -522,6 +522,27 @@ class Redo(unittest.TestCase):
         self.assertEqual(back(), before)
         data = smartcues.load(self.dir)
         self.assertFalse(any(smartedit.due(s) for s in data["songs"].values()))
+        for _ in range(2):
+            self.sync([mac, usb])
+            self.assertEqual(back(), before)
+
+    def test_undo_after_two_redos_puts_back_what_was_there_before_the_first(self):
+        """Dec 20: a Redo, then a later run that works the same songs out again (a raised VERSION): Undo of the Redo
+        puts back what was there before the first, not just what the newest wrote over."""
+        mac, usb = self.placed()
+        before = {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in self.rels} for p in (mac, usb)}
+        since = int(time.time()) - 1
+        self.due()
+        self.sync([mac, usb])
+        self.new = [{"s": at(1), "label": "Intro"}, {"s": at(5), "label": "Build-up"}, {"s": at(17), "label": "Drop"},
+                    {"s": at(33), "label": "Breakdown"}]
+        self.due()
+        self.sync([mac, usb])
+        self.assertIn("Build-up (5.1)", self.by_name(usb, "pure.mp3"))
+        cues.undo(self.dir, self.src, "", is_open=lambda: False, only=list(self.rels), since=since)
+        back = lambda: {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in self.rels}  # noqa: E731
+                        for p in (mac, usb)}
+        self.assertEqual(back(), before)
         for _ in range(2):
             self.sync([mac, usb])
             self.assertEqual(back(), before)

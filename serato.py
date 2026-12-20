@@ -602,8 +602,8 @@ def add_cues(path, new, same_size=False, replace=False):
         entries = [(n, d) for n, d in entries if not (n == "CUE" and len(d) >= 2 and d[1] in new)]
     used = {d[1] for n, d in entries if n == "CUE" and len(d) >= 2}
     for pad, v in sorted(new.items()):
-        if v is None or pad in used or not 0 <= pad < 8:
-            continue
+        if v is None or pad in used or not 0 <= pad < 8 or not 0 <= int(v["ms"]) <= 0xFFFFFFFF:  # (a time before
+            continue  # the song's start can't be packed: left out, never the whole file's write, Dec 20)
         rgb = bytes.fromhex(v.get("color", "#cc0000")[1:7])
         entries.append(("CUE", b"\x00" + bytes([pad]) + struct.pack(">I", int(v["ms"])) + b"\x00" + rgb +
                         b"\x00\x00" + (v.get("name") or "").encode("utf-8") + b"\x00"))
