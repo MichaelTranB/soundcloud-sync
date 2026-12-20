@@ -5,8 +5,8 @@
     "The to-do chips now show only songs that need you.",
     "Clearer Send to decks button at the top of the Library Manager, with one short status beside it.",
     "Cloud accounts have a name: change it, see your devices and sign one out from Your account on your phone.",
-    "Sign in to keep your phone and Mac in step.",
-    "Phone not signed in? On your Mac, Options > Cloud > Sign in your phone shows a code to type."
+    "Sign in with your email and password on your Mac and phone, or create an account right there.",
+    "Had an account before passwords? Options > Cloud > Set a password."
   ],
   "2026-12-20": [
     "Cue Editor: right-click a pad and pick Move here to put it at the playhead. Its name and colour stay, the bar updates.",
