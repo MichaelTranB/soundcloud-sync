@@ -116,9 +116,20 @@ def git(d, *a):
 
 
 class UpdateButton(unittest.TestCase):
-    """A copy that can't step forward by itself (its own commits) still shows Update, which then says why."""
-    def test_a_copy_with_its_own_commits_still_counts_behind(self):
+    """Update shows only when The Crate's GitHub has something this copy lacks: a copy's own commits don't count."""
+    def behind(self, copy, hub):
         import app
+        upd = {"at": 0.0, "behind": -1, "busy": False}
+        with mock.patch.object(app, "DIR", copy), mock.patch.object(app, "_upd", upd), \
+             mock.patch.dict(app.EDITION, {"app": False}), mock.patch.dict(os.environ, {"CRATE_UPSTREAM": hub}):
+            app.update_check()
+            for _ in range(200):
+                if not upd["busy"]:
+                    break
+                time.sleep(0.05)
+        return upd["behind"]
+
+    def test_a_copy_with_its_own_commits_counts_only_whats_new(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
@@ -127,23 +138,15 @@ class UpdateButton(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", hub], check=True)
             subprocess.run(["git", "clone", "-q", hub, work], check=True, capture_output=True)
-            for d, name in ((work, "a"),):
-                open(os.path.join(d, name), "w").close()
-                git(d, "add", "-A"), git(d, "commit", "-qm", name), git(d, "push", "-q", "origin", "main")
+            open(os.path.join(work, "a"), "w").close()
+            git(work, "add", "-A"), git(work, "commit", "-qm", "a"), git(work, "push", "-q", "origin", "main")
             subprocess.run(["git", "clone", "-q", hub, copy], check=True, capture_output=True)
             open(os.path.join(copy, "mine"), "w").close()  # the copy's own commit
             git(copy, "add", "-A"), git(copy, "commit", "-qm", "mine")
-            open(os.path.join(work, "b"), "w").close()  # and a new version on GitHub
+            self.assertEqual(self.behind(copy, hub), 0)  # nothing new: no Update
+            open(os.path.join(work, "b"), "w").close()  # a new version on GitHub
             git(work, "add", "-A"), git(work, "commit", "-qm", "b"), git(work, "push", "-q", "origin", "main")
-            upd = {"at": 0.0, "behind": 0, "busy": False}
-            with mock.patch.object(app, "DIR", copy), mock.patch.object(app, "_upd", upd), \
-                 mock.patch.dict(app.EDITION, {"app": False}):
-                app.update_check()
-                for _ in range(200):
-                    if not upd["busy"]:
-                        break
-                    time.sleep(0.05)
-            self.assertEqual(upd["behind"], 1)
+            self.assertEqual(self.behind(copy, hub), 1)
 
 
 NODE = r"""

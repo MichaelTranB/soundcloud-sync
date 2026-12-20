@@ -736,10 +736,14 @@ VERSION = version()
 cloud.VERSION = VERSION  # (carried by a shared cue style)
 
 
+# Where the newest version comes from: The Crate's own GitHub, whatever this copy was cloned from (the tests: their own)
+UPSTREAM = lambda: os.environ.get("CRATE_UPSTREAM") or "https://github.com/MichaelTranB/soundcloud-sync.git"
+
+
 def update_check():
-    """How many steps The Crate is behind GitHub's main, looked up at most once an hour while the page is open (in
-    the background: the page never waits on it). 0 when this copy isn't on main. A copy that can't step forward by
-    itself (changed by hand, a fork's own commits) still counts, so its Update button shows and says why it can't."""
+    """How many of the newest version's steps (MichaelTranB's main, even for a copy cloned from a fork) this copy
+    lacks, looked up at most once an hour while the page is open (in the background: the page never waits on it).
+    A copy's own commits don't count: Update shows only when there's something new to take. 0 when not on main."""
     if EDITION["app"] or _upd["busy"] or time.time() - _upd["at"] < 3600:  # (the app: Sparkle looks)
         return
     _upd.update(busy=True, at=time.time())
@@ -748,8 +752,8 @@ def update_check():
         g = lambda *a: subprocess.run(["git", "-C", DIR, *a], capture_output=True, text=True, timeout=60)
         try:
             if g("symbolic-ref", "-q", "--short", "HEAD").stdout.strip() == "main" and \
-                    g("fetch", "-q", "origin", "main").returncode == 0:
-                _upd["behind"] = int(g("rev-list", "--count", "HEAD..origin/main").stdout.strip() or 0)
+                    g("fetch", "-q", UPSTREAM(), "+main:refs/crate/upstream").returncode == 0:  # (as update.sh)
+                _upd["behind"] = int(g("rev-list", "--count", "HEAD..refs/crate/upstream").stdout.strip() or 0)
             else:
                 _upd["behind"] = 0
         except (OSError, ValueError, subprocess.TimeoutExpired):
