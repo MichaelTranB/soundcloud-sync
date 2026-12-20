@@ -269,6 +269,28 @@ console.log(JSON.stringify({ first, all: rows.every(im => im._src), n: asked.len
         self.assertEqual(out["n"], 5)
 
 
+class Choose(unittest.TestCase):
+    """A click on a row while the deck plays only picks it (rekordbox's browser); a double-click loads it, as on a stopped deck."""
+
+    def test_a_click_never_replaces_a_playing_song(self):
+        js = text("cueplaylist.js")
+        part = js[js.index("  let soon = 0;"):js.index("  function step(d) {")]
+        code = """
+const loads = [], playing = [true, false]; let at = -1;
+const C = { active: 0, song: () => null, load: (n, s) => loads.push([n, s.file]), playing: n => playing[n] };
+const view = [{ s: { file: 'a' } }, { s: { file: 'b' } }], mark = () => {}, into = () => {};
+const setTimeout = f => f(), clearTimeout = () => {};
+""" + part + """
+choose(0, true); const picked = at;
+choose(1, true, true);
+C.active = 1; choose(0, true);
+console.log(JSON.stringify([loads, picked]));
+"""
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [[[0, "b"], [1, "a"]], 0])
+
+
 class Page(unittest.TestCase):
     def test_wired_in(self):
         html = text("dj.html")

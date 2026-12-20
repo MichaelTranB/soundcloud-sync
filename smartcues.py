@@ -761,7 +761,7 @@ def rerun(have, got, lock=(), step=None, his=()):
     """A cued song worked out again once after VERSION was raised (smartedit.redo_due): as remap(), but only the
     cues The Crate put that are still as it put them follow; lock: the ids of the ones a deck shows you renamed,
     moved or took off (cues.smart_lock), and the ones the page did (smartedit.his()) stay exactly as they are, each
-    noted as yours ("you"), and no new point goes within a bar and a half of one, nor of one you took off on the
+    noted as yours ("you"; "deck" too for a deck's word), and no new point goes within a bar and a half of one, nor of one you took off on the
     page ("cut"). A fresh look that hears fewer drops
     than the cues there now keeps them (ruled()). Returns the song's new points as remap() does, with "fill": the
     new points' ids for the empty pads (only a song with none of yours: cues.smart_place), or None when nothing of
@@ -770,14 +770,16 @@ def rerun(have, got, lock=(), step=None, his=()):
     import cuelearn, smartedit
     mine = smartedit.placed(have)
     pts = smartedit.ids(have)
-    locked = {p["id"] for p in pts if p["id"] in mine and (p["id"] in set(lock) or smartedit.his(have, p))}
+    deck = {p["id"] for p in pts if p["id"] in mine and p["id"] in set(lock) and not smartedit.his(have, p)}
+    locked = deck | {p["id"] for p in pts if p["id"] in mine and smartedit.his(have, p)}
     free = mine - locked
     if not free:
         return None
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = lambda ps: sum(1 for p in ps if head(p) == "Drop" and not p["label"].endswith("Hit"))  # noqa: E731
     part = {**have, "put": sorted(free)}  # (remap and ruled() take only these; the locked ones keep their ids)
-    keep = [dict(p, you=True) for p in pts if p["id"] in locked]
+    keep = [dict(p, you=True, **({"deck": True} if p["id"] in deck else {})) for p in pts if p["id"] in locked]
+    # (a deck's word, "deck": smartedit.his() takes it as yours from then on; the page's are known by their edit)
     cut = [c[0] for c in have.get("cut") or []]  # (ones you took off on the page: yours too, never put back)
     near = 1.5 * float(have.get("bar") or got.get("bar") or 2.0)
     size = float(have.get("bar") or got.get("bar") or 2.0)

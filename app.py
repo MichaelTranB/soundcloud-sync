@@ -3995,10 +3995,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, searchname.status(DIR))
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
+        if self.page() == "/keys":  # the Shortcuts page: rekordbox's keys, and which work in the Cue Editor (keys.js)
+            with open(os.path.join(DIR, "keys.html"), "rb") as fh:
+                return self.send(200, no_dl(fh.read()), "text/html; charset=utf-8")
         if self.path in ("/tour.js", "/faq") or self.path.startswith("/faq?"):  # the tour, and the searchable FAQ page
             f = "tour.js" if self.path == "/tour.js" else "faq.html"
             with open(os.path.join(DIR, f), "rb") as fh:

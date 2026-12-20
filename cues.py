@@ -22,7 +22,7 @@ sample rate and would redo cues on an unanalysed song); the rest wait for the Pr
 
 Runs on the private Python (pyrekordbox, for rekordbox's locked libraries). From dj.py: a JSON job on stdin
 ({"dir", "src", "usb", "rels"?, "undo"?}), one line out."""
-import calendar, json, os, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
+import calendar, json, os, re, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
 
 import layout, place
 
@@ -1183,11 +1183,12 @@ def smart_recolored(song, p, place, key, rel, v, want=None):
     if want is None or not v.get("color") or not want.get("color") or code(v) == code(want):
         return False
 
-    def gave(lk):
-        c = dict(want, color=smartedit.color(p, lk))
-        c = c if place == "serato" else project(place, key, c, "")
-        return code(c) if c else None
-    return code(v) not in {gave(lk) for lk in [song.get("look")] + list(song.get("looks") or []) + [None]}
+    def gave(lk, label):
+        raw = dict(want, color=smartedit.color(dict(p, label=label), lk))
+        c = raw if place == "serato" else project(place, key, raw, "")
+        return {code(raw)} | ({code(c)} if c else set())  # (the shared cues keep a memory cue's colour as given)
+    return code(v) not in set().union(*(gave(lk, label) for lk in [song.get("look")] + list(song.get("looks") or []) + [None]
+                                        for label in smartedit.labels(song, p)))  # (and a part's it marked before)
 
 
 def smart_edit(rel, song, places, truth, bases, writes, keep, held):
@@ -1250,7 +1251,10 @@ def smart_lock(rel, song, places, truth, more=()):
     it is yours, so moving them all (a bar on, on the deck or in rekordbox), or dragging one and taking the rest off,
     makes the song all yours. A library with none of them, by name at any time or at their times under another name
     (the USB's nameless DAT cues: on their pads), never got them (a cue of yours there on bar 1 is no change to The
-    Crate's); one not taken off anywhere but gone from them all is yours too."""
+    Crate's); one not taken off anywhere but gone from them all is yours too. Not yours: one a library can't hold
+    (a memory cue in Engine or Serato: hot cues only there), nor The Crate's start cue where the library has your
+    "1.1Bars" on the first downbeat ("1.1 Bars", rekordbox's own: kept in step, it took the pad), as it wasn't
+    changed, only never kept."""
     import smartedit
     mine = smartedit.placed(song)
     pts = {p["id"]: p for p in smartedit.ids(song)}
@@ -1264,6 +1268,27 @@ def smart_lock(rel, song, places, truth, more=()):
     found = [(name, kind, cues, smart_ours(song, kind, rel, cues, named if kind == "usbanlz" else None))
              for name, kind, cues in every if cues or (cues is not None and name in put)]
     pads = {k for *_, ours in found for k, pid in ours.items() if pid is not None and not k.startswith("mem:")}
+    keys = {}  # (the pads each point is on where it is seen: a memory cue isn't looked for where none can go)
+    for *_, ours in found:
+        for k, pid in ours.items():
+            keys.setdefault(pid, set()).add(k)
+    lead, first = song.get("lead", 0), smartedit.down(song)
+
+    def holds(kind, pid):
+        ks = keys.get(pid)
+        if not ks or pid not in pts:
+            return True
+        if kind == "serato":
+            return any(k.startswith("hot:") for k in ks)
+        return kind != "engine" or any(smart_want(song, pts[pid], kind, k, rel, lead) is not None for k in ks)
+
+    def start(kind, cues, pid):  # (your start cue on The Crate's, on the first downbeat: it was never changed)
+        p = pts.get(pid)
+        if p is None or p["label"] not in ("Intro", "Start") or abs(p["s"] - first) > smartedit.START_S:
+            return False
+        at = smart_clock(kind, rel, lead)(p["s"])
+        return any(v and re.search(r"1\.1\s*bars", (v.get("name") or "").lower()) and
+                   abs(v["ms"] - at) <= smartedit.START_S * 1000 for v in cues.values())
     given = smart_names(song)
     seen, lock = set(), set()
     for name, kind, cues, ours in found:
@@ -1272,8 +1297,9 @@ def smart_lock(rel, song, places, truth, more=()):
         if not got and name not in put and not any(v and (v.get("name") in given or any(abs(v["ms"] - ms) <= smartedit.NEAR_MS for ms in at)
                                       if v.get("name") else kind == "usbanlz" and k in pads) for k, v in cues.items()):
             continue  # (none of the song's smart cues here, by name or at their times: it never got them)
+        got |= {pid for pid in mine - got if start(kind, cues, pid)}
         seen |= got
-        lock |= mine - got
+        lock |= {pid for pid in mine - got if holds(kind, pid)}
         lock |= {pid for k, pid in ours.items() if pid in mine and pid in pts and
                  smart_recolored(song, pts[pid], kind, k, rel, cues[k])}
     return lock | (mine - seen)
@@ -2123,6 +2149,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     import smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
+    if not data.get("settled"):  # (once: the points an earlier redo kept as yours that were The Crate's own moves)
+        smartedit.settle(data, load(os.path.join(dir, "cues-history.json"), []))
     smartedit.take(dir, data, lambda d: smartcues.save(dir, d))
     if data.get("bars", False) != bool(bars):  # "Show the bar" switched: The Crate's smart cues are renamed everywhere
         data["bars"] = bool(bars)

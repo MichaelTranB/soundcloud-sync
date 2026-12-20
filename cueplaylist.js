@@ -1,8 +1,9 @@
 /* The Cue Editor's playlist box (dj.html, under the decks), as rekordbox's browser: pick one of The Crate's
  * playlists (/api/dj/playlists, the decks' own, in their order) and its songs scroll past in short rows: cover
- * (/art), title, artist, BPM, key, genre and a small waveform (/wave). A row clicked, or ↑ ↓ (and the ▲ ▼ buttons),
- * puts that song on the deck picked here (the one last touched), its waveform and cues with it; nothing plays by
- * itself. A column's name sorts by it (again: the other way); # is the playlist's own order. Only the rows on screen
+ * (/art), title, artist, BPM, key, genre and a small waveform (/wave). A row clicked (or the ▲ ▼ buttons) puts that
+ * song on the deck picked here (the one last touched), its waveform and cues with it; nothing plays by itself. As in
+ * rekordbox, ↑ ↓ move through the list and ⇧← ⇧→ load the song there onto deck 1 or 2 (cueeditor.js), and a row
+ * can be dragged onto a deck. A column's name sorts by it (again: the other way); # is the playlist's own order. Only the rows on screen
  * are made, and their covers and waveforms are asked for once the list stops moving. The box's height (the grip
  * under it), the playlist and the sort are kept in this browser (localStorage).
  */
@@ -23,7 +24,8 @@
   let lists = null, got = 0, asking = null, failed = false, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
   let view = null, shownKey = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
   const save = () => { if (list.offsetHeight) kept.h = list.offsetHeight;  // (hidden on the Library tab: the height kept stays)
-    try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h })); } catch (e) { /* private window */ } };
+    try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h, bold: [...bold] })); } catch (e) { /* private window */ } };
+  const bold = new Set(Array.isArray(kept.bold) ? kept.bold : []);  // songs shown in bold (rekordbox's ⌘B: marked to come back to)
 
   // ---- what's in the list ----------------------------------------------------------------------------------------
   const songs = () => (typeof S !== 'undefined' && S && S.songs) || null;
@@ -62,8 +64,8 @@
   const pick = mk('select', { className: 'cePlPick' }); pick.setAttribute('aria-label', 'Playlist');
   const count = mk('span', { className: 'cePlCount' });
   const spin = mk('span', { className: 'spin', hidden: true }); spin.setAttribute('aria-label', 'Loading the playlists');
-  const up = mk('button', { className: 'ceMini', textContent: '▲', title: 'Previous song (↑)' }); up.setAttribute('aria-label', 'Previous song');
-  const down = mk('button', { className: 'ceMini', textContent: '▼', title: 'Next song (↓)' }); down.setAttribute('aria-label', 'Next song');
+  const up = mk('button', { className: 'ceMini', textContent: '▲', title: 'Previous song' }); up.setAttribute('aria-label', 'Previous song');
+  const down = mk('button', { className: 'ceMini', textContent: '▼', title: 'Next song' }); down.setAttribute('aria-label', 'Next song');
   up.onclick = () => step(-1); down.onclick = () => step(1);
   const to = [0, 1].map(n => { const b = mk('button', { className: 'ceMini', textContent: n + 1 });
     b.setAttribute('aria-label', 'Load to deck ' + (n + 1)); b.onclick = () => { C.active = n; mark(); }; return b; });
@@ -72,7 +74,7 @@
   const q = mk('button', { className: 'q', textContent: '?' });
   q.setAttribute('aria-label', 'How the playlist box works'); q.setAttribute('aria-expanded', 'false');
   const help = mk('div', { className: 'help', hidden: true },
-    mk('p', { textContent: "Your decks' playlists, in their order. ↑ and ↓ load the next song onto the deck picked here; click a heading to sort." }),
+    mk('p', { textContent: "Your decks' playlists, in their order. ↑ ↓ pick a song, ⇧← ⇧→ load it onto deck 1 or 2 (or drag it there); click a heading to sort." }),
     mk('p', { textContent: 'It only reads: no playlist, song or file is changed here. Sorting is just this view; # puts the playlist order back.' }),
     mk('p', { textContent: '' }));
   q.onclick = () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', !help.hidden); };
@@ -185,7 +187,11 @@
       mk('span', { className: 'pG', textContent: g[0] || '', title: g.join(', ') }), w);
     el.style.transform = `translateY(${i * row()}px)`;
     el.dataset.i = i; el.setAttribute('role', 'option');
-    el.onclick = () => choose(i, true);
+    el.onclick = () => choose(i, true); el.ondblclick = () => choose(i, true, true);
+    el.draggable = true;  // onto a deck: loaded there (cueeditor.js)
+    el.ondragstart = e => { e.dataTransfer.setData('application/x-crate-song', s.file); e.dataTransfer.setData('text/plain', s.title || '');
+      e.dataTransfer.effectAllowed = 'copy'; window.crateDragSong = s; };
+    el.ondragend = () => { window.crateDragSong = null; };
     const wv = waves.get(s.file);
     if (wv && wv !== 'none' && wv !== 'wait') paint(w, wv); else if (wv !== 'none') w.classList.add('skel');
     return el;
@@ -210,7 +216,7 @@
     const d0 = C.song(0), d1 = C.song(1);
     to.forEach((b, n) => b.setAttribute('aria-pressed', C.active === n));
     shown.forEach((el, i) => { const s = view[i].s, on = i === at;
-      el.classList.toggle('on', on); el.setAttribute('aria-selected', on);
+      el.classList.toggle('on', on); el.setAttribute('aria-selected', on); el.classList.toggle('bold', bold.has(s.file));
       const deck = [d0, d1].map((d, n) => d && d.file === s.file ? n + 1 : 0).filter(Boolean);
       const nb = el.firstChild; nb.textContent = deck.length ? '▶' + deck.join('') : view[i].n + 1; nb.classList.toggle('deck', !!deck.length); });
   }
@@ -259,11 +265,12 @@
 
   // ---- one song at a time ----------------------------------------------------------------------------------------
   let soon = 0;
-  function choose(i, now) {  // row i onto the deck: at once for a click, a moment after the last ↑ ↓ (held down: not each)
+  function choose(i, now, force) {  // row i onto the deck: at once for a click, a moment after the last ↑ ↓ (held down: not each)
     if (!view || !view[i]) return;
     at = i; mark(); into(i);
     const s = view[i].s, n = C.active;
     clearTimeout(soon);
+    if (!force && C.playing && C.playing(n)) return;  // (the deck is playing: picked only, as rekordbox's browser; a double-click, ⇧← ⇧→ or a drag puts it on)
     soon = setTimeout(() => { const d = C.song(n); if (!d || d.file !== s.file) C.load(n, s); }, now ? 0 : 160);
   }
   function step(d) {
@@ -277,11 +284,23 @@
     // a name being typed, a menu, the bar box or the grip keep their arrows (as the Cue Editor's own keys)
     if (e.target.closest && e.target.closest('input, select, textarea, dialog, [role=dialog], [role=menu], .songmenu, [contenteditable], .cePlGrip')) return;
     if ([...document.querySelectorAll('dialog[open], [aria-modal="true"], [role=menu]')].some(m => m.offsetParent || m.getClientRects().length)) return;  // (the tour, a menu)
-    e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1);
+    e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1);
   });
+  function move(d) {  // ↑ ↓: the list's cursor only, as rekordbox's browser (⇧← ⇧→ load the song there)
+    const from = at >= 0 ? at : where(C.song(C.active));
+    at = from < 0 ? (d > 0 ? 0 : view.length - 1) : Math.max(0, Math.min(view.length - 1, from + d)); mark(); into(at);
+  }
   document.addEventListener('crate:deckload', e => { if (!view) return;
-    if (e.detail.n === C.active) at = view.findIndex(v => v.s.file === e.detail.file); mark(); });
-  root.addEventListener('pointerdown', () => setTimeout(() => { if (view) { const i = where(C.song(C.active)); if (i >= 0) at = i; mark(); } }), true);
+    const i = view.findIndex(v => v.s.file === e.detail.file); if (e.detail.n === C.active && i >= 0) at = i; mark(); });
+  root.addEventListener('pointerdown', () => setTimeout(() => { if (view) mark(); }), true);
+  const cursor = () => view && view[at] ? view[at].s : null;
+  function near(file, d) {  // the song before or after this one (none on the list: the cursor's), the cursor moved there
+    if (!view || !view.length) return null;
+    const i = file ? view.findIndex(v => v.s.file === file) : -1, from = i >= 0 ? i : at;
+    const j = from < 0 ? 0 : from + d; if (j < 0 || j >= view.length) return null;
+    at = j; mark(); into(j); return view[j].s;
+  }
+  function locate(file) { const i = view ? view.findIndex(v => v.s.file === file) : -1; if (i >= 0) { at = i; mark(); into(i); } return i >= 0; }
 
   // ---- the grip: the box taller or shorter -----------------------------------------------------------------------
   const tall = h => { list.style.height = Math.round(Math.max(row() * 3, Math.min(innerHeight * 0.8, h))) + 'px'; draw(); };
@@ -301,5 +320,7 @@
       if (k !== known) { if (known !== null && lists) ask(true); known = k; } fill(false); } return r; }; }
   let known = null;
   fill(false);
-  window.cratePlaylist = { fill, step, view: () => view, ask, order };  // (tests; the iPhone page)
+  // ⌘B: the song under the cursor in bold, or back to plain
+  function toBold() { const s = cursor(); if (!s) return null; const on = !bold.has(s.file); on ? bold.add(s.file) : bold.delete(s.file); save(); mark(); return on; }
+  window.cratePlaylist = { fill, step, view: () => view, ask, order, cursor, near, locate, bold: toBold };  // (tests; the iPhone page)
 })();

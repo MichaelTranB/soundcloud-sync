@@ -312,7 +312,9 @@ class Ctx { constructor() { this.currentTime = 0; this.state = 'running'; this.o
     linearRampToValueAtTime(v, t) { g.ramps.push(['ramp', v, t]); } }, connect() {}, disconnect() {} }; return g; }
   createBufferSource() { const s = { connect(g) { s.g = g; }, disconnect() {}, start(t, at) { log.push(['start', t, at]); s.started = at; },
     stop(t) { log.push(['stop', t]); s.stopAt = t; } }; sources.push(s); return s; }
-  decodeAudioData() { return Promise.resolve({ duration: 300 }); } resume() { return Promise.resolve(); } }
+  createBuffer(ch, n, sr) { const d = new Float32Array(n); return { length: n, sampleRate: sr, getChannelData: () => d }; }
+  decodeAudioData() { const d = Float32Array.from({ length: 30000 }, (x, i) => i);
+    return Promise.resolve({ duration: 300, sampleRate: 100, numberOfChannels: 1, getChannelData: () => d }); } resume() { return Promise.resolve(); } }
 const sources = [];
 const window = { AudioContext: Ctx };
 let els = [];
@@ -325,6 +327,29 @@ const tick = () => new Promise(r => setImmediate(r));
         r = subprocess.run([NODE, "-e", stubs + part + "\n(async () => {\n" + code + "\n})();"], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr[-600:]
         return json.loads(r.stdout)
+
+    def test_reverse_plays_backwards_and_master_tempo_keeps_the_key(self):
+        got = self.run_js("""const a = deckAudio('/play?f=x'), el = els[0];
+const early = a.setReverse(true);
+el.onloadedmetadata(); await tick(); await tick();
+a.play(); a.currentTime = 60; AC.currentTime = 1;
+const rev = a.setReverse(true), chunk = sources[sources.length - 1].buffer;
+AC.currentTime = 3; const at58 = a.currentTime;
+a.setReverse(false); a.setLock(true); a.playbackRate = 1.06; const ke = els[1];
+ke._t = 70; const at70 = a.currentTime;
+a.playbackRate = 1; const back = sources.length, heard = !ke.paused;
+console.log(JSON.stringify({ early, rev, n: chunk.length, first: chunk.getChannelData(0)[0], at58, kePitch: ke.preservesPitch,
+  keRate: ke.playbackRate, at70, heard, bufAgain: back > 3 }));""")
+        self.assertFalse(got["early"])            # not decoded yet: says so (the deck says "still loading")
+        self.assertTrue(got["rev"])
+        self.assertEqual(got["n"], 2000)          # 20 s back from 61 s (a second heard), reversed
+        self.assertEqual(got["first"], 6099)      # (the sample just before 61 s first)
+        self.assertAlmostEqual(got["at58"], 59)   # 2 s later: 2 s earlier in the song
+        self.assertTrue(got["kePitch"])           # tempo moved with Master tempo on: the key stays
+        self.assertAlmostEqual(got["keRate"], 1.06)
+        self.assertEqual(got["at70"], 70)         # (its time read from the one playing)
+        self.assertFalse(got["heard"])            # back at ±0: the decoded song again, seamless
+        self.assertTrue(got["bufAgain"])
 
     def test_a_jump_while_playing_crossfades_at_once(self):
         got = self.run_js("""const a = deckAudio('/play?f=x'), el = els[0], ev = [];
