@@ -293,5 +293,134 @@ class DropLines(unittest.TestCase):
         self.assertEqual([m["label"] for m in got], ["Build-up 1"])
 
 
+class Review(unittest.TestCase):
+    """PR 233's review: the song's own lines (ruled()'s), Drops 4 bars off keep a Hit, his edits never written over,
+    an Undo whatever got written, and a dry run that writes nothing."""
+
+    def test_lines_from_the_fresh_look(self):  # (phrases starting on bar 3.1: Drops on 27.1 and 43.1 are on lines)
+        song = levity()
+        for p, x in zip(song["points"], [18, 26, 34, 42, 46, 52, 60, 72, 79, 88]):
+            p["s"] = s(x)
+        fresh = {"points": [{"s": s(26), "label": "Drop 1"}, {"s": s(42), "label": "Drop 2"}], "till": s(96)}
+        self.assertEqual(smartcues.phase_of([26, 42], fresh, DOWN, BAR)[0], 2)
+        got = {m["label"]: m["to"] for m in fix_buildups.plan(song, [DOWN], sound=fresh)}
+        self.assertNotIn("Drop 1", got)
+        self.assertNotIn("Drop 2", got)
+        self.assertNotIn("Build-up 1", got)  # (19.1: 8 bars before 27.1)
+        self.assertEqual(got["Drop 3"], s(50))  # (53.1 -> 51.1, its line from 3.1)
+        self.assertEqual(fix_buildups.plan(song, [DOWN], sound=False), [m for m in fix_buildups.plan(
+            song, [DOWN], sound=False) if m["kind"] != "Drop"])  # (waveform unread: its Drops stay)
+
+    def test_four_bars_off_keeps_its_hit(self):  # (Drop 3 on 53.1, the fresh look hears 57.1)
+        fresh = {"points": [{"s": s(24), "label": "Drop 1"}, {"s": s(56), "label": "Drop 3"}], "till": s(96)}
+        moves = fix_buildups.plan(levity(), [DOWN], sound=fresh, room=3)
+        d3 = next(m for m in moves if m["label"] == "Drop 3")
+        self.assertEqual(d3["to"], s(56))
+        self.assertIn(("Drop 3 Hit", s(52)), [(m["label"], m["to"]) for m in moves if m["kind"] == "Hit"])
+
+    def tmp(self):
+        import tempfile
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        return t.name
+
+    def run_main(self, *args, pending=(), during=None, undo=("done", True), clocked=None):
+        import contextlib, json, tempfile
+        from unittest import mock
+        import cues, decklock
+        d, usb = self.tmp(), self.tmp()
+        os.makedirs(os.path.join(d, "dj-backups"))
+        with open(os.path.join(d, "smart-cues.json"), "w") as f:
+            json.dump({"songs": {REL: levity()}}, f)
+        for name, v in (("cues-seen.json", {REL: [[DOWN]]}), ("cues-state.json", {"tracks": {}}),
+                        ("cues-history.json", [])):
+            with open(os.path.join(d, name), "w") as f:
+                json.dump(v, f)
+        locks, gathered = [], []
+
+        @contextlib.contextmanager
+        def held(path, exclusive=False, **kw):
+            locks.append((path, exclusive))
+            yield
+
+        def sound(*a, **k):
+            if during:
+                during(d)
+            return {"points": []}
+
+        def gather(src, usb_, *a, **k):
+            gathered.append(usb_)
+            return [], [], []
+        before = {n: os.path.getmtime(os.path.join(d, n)) for n in os.listdir(d) if n.endswith(".json")}
+        with mock.patch.object(sys, "argv", ["fix", "--dir", d, "--src", d, "--usb", usb] + list(args)), \
+                mock.patch.object(decklock, "held", held), mock.patch.object(cues, "running", lambda: False), \
+                mock.patch.object(cues, "LABEL", cues.LABEL), \
+                mock.patch.object(smartedit, "pending", lambda dir: list(pending)), \
+                mock.patch.object(cues, "gather", gather), mock.patch.object(smartcues, "points", sound), \
+                mock.patch.object(smartcues, "learnt", lambda *a: {}), \
+                mock.patch.object(cuelearn, "pssi_of", lambda *a: {}), \
+                mock.patch.object(cues, "clock", clocked or cues.clock), \
+                mock.patch.object(cues, "undo_run", mock.Mock(return_value=undo)) as ran:
+            try:
+                fix_buildups.main()
+                code = None
+            except SystemExit as e:
+                code = e.code
+        load = lambda n: cues.load(os.path.join(d, n), None)  # noqa: E731
+        return {"code": code, "locks": locks, "gathered": gathered, "ran": ran, "load": load, "dir": d,
+                "before": before, "usb": usb}
+
+    def test_waiting_page_edits_refuse(self):
+        r = self.run_main(pending=[{"op": "rename", "f": REL}])
+        self.assertIn("edits from the page", str(r["code"]))
+        self.assertTrue(r["locks"] and r["locks"][0][1])  # (taken before planning)
+        self.assertFalse(r["ran"].called)
+        self.assertEqual(r["load"]("smart-cues.json")["songs"][REL], levity())
+
+    def test_song_changed_meanwhile_is_left(self):
+        import cues
+
+        def change(d):
+            song = levity()
+            song["points"][0]["name"] = "mine"
+            cues.save(os.path.join(d, "smart-cues.json"), {"songs": {REL: song}})
+        r = self.run_main(during=change)
+        self.assertEqual(r["load"]("smart-cues.json")["songs"][REL]["points"][0]["name"], "mine")
+        self.assertFalse(r["ran"].called)
+        self.assertEqual(r["load"]("cues-history.json"), [])
+
+    def test_undo_kept_when_not_all_written(self):
+        r = self.run_main(undo=("2 of 3", False))
+        self.assertTrue(r["ran"].called)
+        hist = r["load"]("cues-history.json")
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["fix"], "buildups")
+        self.assertIn(REL, hist[0]["redone"])  # (the page's Undo puts the song back)
+        p = next(p for p in r["load"]("smart-cues.json")["songs"][REL]["points"] if p["id"] == "1")
+        self.assertEqual(p["s"], s(16))
+
+    def test_nothing_written_when_a_place_cant_be(self):
+        import cues
+        d = self.tmp()
+        changes = [{"place": "mac"}]
+        self.assertIn("mac", fix_buildups.blocked(d, "", [cues.Place("mac", "mac", {}, False, "rekordbox open")],
+                                                  changes))
+        self.assertIn("dj-backups", fix_buildups.blocked(d, "", [cues.Place("mac", "mac", {}, True)], changes))
+        os.makedirs(os.path.join(d, "dj-backups"))
+        self.assertEqual(fix_buildups.blocked(d, "", [cues.Place("mac", "mac", {}, True)], changes), "")
+        self.assertIn("engine", fix_buildups.blocked(d, "", [], [{"place": "engine@Lexar"}]))
+
+    def test_dry_run_writes_nothing(self):
+        def never(*a, **k):
+            raise AssertionError("timed an MP3 in a dry run")
+        r = self.run_main("--dry-run", clocked=never)
+        self.assertEqual(r["gathered"], [""])  # (the USB isn't read: no MP3 timings written)
+        self.assertEqual(r["locks"], [])
+        self.assertFalse(r["ran"].called)
+        after = {n: os.path.getmtime(os.path.join(r["dir"], n)) for n in os.listdir(r["dir"]) if n.endswith(".json")}
+        self.assertEqual(after, r["before"])
+        self.assertEqual(os.listdir(os.path.join(r["dir"], "dj-backups")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

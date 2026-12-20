@@ -567,6 +567,26 @@ def drop_line(b, off=0, bass=None, heard=(), end=None):
     return on
 
 
+HIT = (0.9, 4.1)  # (bars between a Drop's line and where the bass really hit that keep a Drop Hit there: 1 to 4,
+# either side; 4 is a tie the fresh look or the bass settles, drop_line())
+
+
+def phase_of(drops, got, first, size):
+    """(off, heard, end) for drop_line(), as ruled() counts a song's lines (Dec 19: from its real drops): off, the
+    fresh look's line (got: points(), which reads the waveform) when its drops all sit on one, else 4 when most of
+    these drops (bars from 1.1) sit 4 bars on, else 0 (1.1's); heard, the fresh look's drops; end, the song's end;
+    all in bars from 1.1."""
+    got = got or {}
+    heard = [(p["s"] - first) / size for p in got.get("points") or [] if p["label"].split(" ")[0] == "Drop" and
+             not p["label"].endswith("Hit")]
+    end = (float(got["till"]) - first) / size if got.get("till") else None
+    fresh = [round(h) % 8 for h in heard if abs(h - round(h)) < 0.1]
+    res = [round(b) % 8 for b in drops if abs(b - round(b)) < 0.1]
+    off = fresh[0] if fresh and len(set(fresh)) == 1 else \
+        4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
+    return off, heard, end
+
+
 def curve(got, first, size):
     """The bass of each bar from points()'s "bass" (on rekordbox's clock from "bass0"), as bar (from 1.1) -> dB or
     None; None without it."""
@@ -1000,18 +1020,12 @@ def ruled(have, got, step=None):
     x = lambda p: (p["s"] - first) / size  # noqa: E731 (0 = 1.1)
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = sorted((p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")), key=x)
-    heard0 = [(p["s"] - first) / size for p in got.get("points") or [] if head(p) == "Drop" and
-              not p["label"].endswith("Hit")]
     # Dec 17, the hard rule: every cue on the 8-bar lines; since Dec 19 counted from the song's real drops (phase():
     # the fresh look's, which reads the waveform, when its drops all sit on one line; else as before: 1.1's, or 4 bars
     # on when most of these drops sit there); a drop off them goes to its line (drop_line(): the nearest, or the one
-    # the bass steps up on; Dec 20), and where it really hit stays as its Drop hit when it came 1 to 3 bars either
+    # the bass steps up on; Dec 20), and where it really hit stays as its Drop hit when it came 1 to 4 bars either
     # side of that line and a pad is free
-    end = (float(got["till"]) - first) / size if got.get("till") else None  # (the song's end, in bars from 1.1)
-    fresh = [round(h) % 8 for h in heard0 if abs(h - round(h)) < 0.1]  # (the fresh look's lines, phase())
-    res = [round(x(d)) % 8 for d in drops if abs(x(d) - round(x(d))) < 0.1]
-    off = fresh[0] if fresh and len(set(fresh)) == 1 else \
-        4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
+    off, heard0, end = phase_of([x(d) for d in drops], got, first, size)  # (the song's lines, its end)
     bass = curve(got, first, size)  # (the waveform's bass: which line a Drop off them belongs on, drop_line())
     hits = []
     for p in pts:
@@ -1022,8 +1036,8 @@ def ruled(have, got, step=None):
         if abs(b - on) < 0.05:
             continue
         hit = p["label"] + " Hit" if " " in p["label"] else "Drop 1 Hit"  # (as phrased() names it)
-        if head(p) == "Drop" and 0.9 < abs(b - on) < 3.1 and not any(q["label"] == hit for q in pts):
-            hits.append({"s": p["s"], "label": hit})  # (where the bass really hits, 1 to 3 bars either side of
+        if head(p) == "Drop" and HIT[0] < abs(b - on) < HIT[1] and not any(q["label"] == hit for q in pts):
+            hits.append({"s": p["s"], "label": hit})  # (where the bass really hits, 1 to 4 bars either side of
             # its line: a Drop Hit, on a pad left free only, lines())
         p["s"] = round(first + on * size, 3)
     near = lambda b, but=None: any(abs(x(q) - b) < 1 and q is not but for q in pts)  # noqa: E731

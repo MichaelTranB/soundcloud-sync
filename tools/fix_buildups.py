@@ -18,7 +18,7 @@ not here now (the USB out) takes the move at its next run, as a move on the page
 The real run backs up cues-history.json, cues-state.json and smart-cues.json to dj-backups first (each library is
 backed up by cues.apply, as on every run), waits for any run in flight (.dj.lock), never runs while rekordbox is
 open, and adds itself to cues-history.json so the page's Undo takes it back."""
-import argparse, copy, json, os, shutil, sys, time
+import argparse, contextlib, copy, json, os, shutil, sys, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -45,9 +45,10 @@ def touched(song, own=(), lock=()):
 def plan(song, own=(), lock=(), force=(), sound=None, room=0):
     """The moves for one song, in song order: [{"id", "label", "kind": "Drop" | "Build-up" | "Hit", "s" (now; None
     for a new Hit), "to" (seconds), "bars" (a Build-up's gap now, a Drop's bars off its line), "gap" (8 or 16, a
-    Build-up's)}]. First each Drop off the 8-bar lines goes on its line (smartcues.drop_line: the nearer, or the one
-    the bass steps up on; sound: points()'s {"bass", "bass0"}), and where it was stays as its Drop Hit when that's
-    1 to 3 bars from the line and a pad is free (room: the free hot pads; it goes on one at the next sync, a
+    Build-up's)}]. First each Drop off the song's 8-bar lines (counted as ruled() counts them, smartcues.phase_of:
+    from the fresh look's drops; sound: the fresh look, points(), with its "bass") goes on its line
+    (smartcues.drop_line: the nearer, or the one the bass steps up on, or on a tie the one the fresh look hears),
+    and where it was stays as its Drop Hit when that's 1 to 4 bars from the line and a pad is free (room: the free hot pads; it goes on one at the next sync, a
     refill); then each Build-up goes 8 (or 16) bars before its Drop's line. Only the cues The Crate put
     (smartedit.placed) and still as it put them, in an untouched song (touched()), plus the ones named in force
     (labels). own: his own cues on the decks (seconds); lock: point ids a deck shows he changed (cues.smart_lock)."""
@@ -68,8 +69,7 @@ def plan(song, own=(), lock=(), force=(), sound=None, room=0):
     ours = lambda p: p["id"] in mine and not smartedit.his(song, p) and p["id"] not in set(lock) and (  # noqa: E731
         not his or p["label"] in force)
     drops = sorted((p for p in pts if head(p["label"]) == "Drop" and not p["label"].endswith("Hit")), key=lambda p: p["s"])
-    res = [round(x(d["s"])) % 8 for d in drops if abs(x(d["s"]) - round(x(d["s"]))) < 0.1]
-    off = 4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
+    off, heard, end = smartcues.phase_of([x(d["s"]) for d in drops], sound or None, first, size)
     at = {p["id"]: x(p["s"]) for p in pts}  # (each point's bar once moved)
     taken = lambda k, but: any(abs(k - v) < LINE for i, v in at.items() if i != but) or \
         any(abs(k - x(float(t))) < LINE for t in own)  # noqa: E731
@@ -78,14 +78,15 @@ def plan(song, own=(), lock=(), force=(), sound=None, room=0):
     lines = {}  # (each Drop's line, in bars, for its Build-up)
     for d in drops:
         b = x(d["s"])
-        on = smartcues.drop_line(b, off, bass)
+        on = smartcues.drop_line(b, off, bass, heard, end)
         r = (b - off) % 8
         late = b - r if 0.9 < r < 3.1 else b  # (not moved: the line before a late hit, as before)
         if abs(b - on) < 0.05:
             lines[d["id"]] = round(b)
             continue
-        if not (ours(d) or d["id"] not in mine and not smartedit.his(song, d) and d["id"] not in set(lock) and not his) \
-                or taken(on, d["id"]):  # (one on no deck, "noroom", moves too: only smart-cues.json has it)
+        if sound is False or not (ours(d) or d["id"] not in mine and not smartedit.his(song, d) and d["id"] not in set(lock) and not his) \
+                or taken(on, d["id"]):  # (one on no deck, "noroom", moves too: only smart-cues.json has it; sound
+            # False: the waveform couldn't be read, so the song's lines aren't known: its Drops stay)
             lines[d["id"]] = late
             continue
         at[d["id"]] = on
@@ -93,7 +94,7 @@ def plan(song, own=(), lock=(), force=(), sound=None, room=0):
         out.append({"id": d["id"], "label": d["label"], "kind": "Drop", "s": d["s"], "to": round(first + on * size, 3),
                     "bars": round(b - on, 2)})
         name = d["label"] if " " in d["label"] else "Drop 1"
-        if 0.9 < abs(b - on) < 3.1 and name not in hits and d["label"] not in hits:
+        if smartcues.HIT[0] < abs(b - on) < smartcues.HIT[1] and name not in hits and d["label"] not in hits:
             if room > 0:  # (where the bass really hits: a Drop Hit, on a free pad only; none free, only the Drop)
                 n = 0
                 while str(n) in used:
@@ -178,6 +179,38 @@ def fixes(rel, song, new, moves, kind, cues_, named=None):
     return out
 
 
+def edited(ops, rels):
+    """The songs among rels that edits from the page still waiting (smart-edits.json) touch."""
+    out = set()
+    for op in ops or []:
+        if isinstance(op, dict):
+            out |= {f for f in (op.get("files") or []) + [op.get("f")] if f in rels}
+    return out
+
+
+def blocked(dir, usb, places, changes):
+    """Why the real run can't write all of it, or "": every library with a change there and writable, every file
+    this writes writable, checked under the lock before anything is written (a run cut short has no Undo)."""
+    by = {p.name: p for p in places}
+    for name in sorted({c["place"] for c in changes}):
+        p = by.get(name)
+        if p is None or not p.writable:
+            return f"{name} can't be written now" + (f" ({p.why})" if p is not None and p.why else "")
+        f = getattr(p, "file", None)
+        if f and os.path.exists(f) and not os.access(f, os.W_OK):
+            return f"{f} can't be written"
+        if p.kind != "mac" and usb and not os.access(usb, os.W_OK):
+            return f"{usb} can't be written"
+    for name in ("cues-history.json", "cues-state.json", "smart-cues.json"):
+        f = os.path.join(dir, name)
+        if os.path.exists(f) and not os.access(f, os.W_OK) or not os.access(dir, os.W_OK):
+            return f"{f} can't be written"
+    b = os.path.join(dir, "dj-backups")
+    if not os.path.isdir(b) or not os.access(b, os.W_OK):
+        return f"{b} can't be written"
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dir", default=os.path.expanduser("~/soundcloud-sync"))
@@ -186,7 +219,21 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--show", type=int, default=5, help="examples to print")
     a = ap.parse_args()
-    data = smartedit.load(a.dir)
+    with contextlib.ExitStack() as stack:
+        if not a.dry_run:  # (the whole real run under the lock: no sync moves a cue between the plan and the write)
+            import decklock
+            stack.enter_context(decklock.held(os.path.join(a.dir, ".dj.lock"), exclusive=True,
+                                              what="Moving the Drops and Build-ups"))
+            if cues.running():
+                sys.exit("rekordbox is open: close it, then run this again")
+            if smartedit.pending(a.dir):
+                sys.exit("edits from the page are waiting for the next sync: let it run, then run this again")
+        run_it(a)
+
+
+def run_it(a):
+    data = smartedit.view(a.dir) if a.dry_run else smartedit.load(a.dir)  # (a dry run: as the page shows it, edits
+    # still waiting in; the real run refused those)
     songs = data.get("songs") or {}
     seen = cues.load(os.path.join(a.dir, "cues-seen.json"), {})
     own0 = lambda rel: [float(c[0]) for c in seen.get(rel) or [] if isinstance(c, list) and c and  # noqa: E731
@@ -197,41 +244,40 @@ def main():
                len(seen.get(rel) or []) == 1 and smartedit.none_own(own0(rel), s.get("points") or [], s.get("down"),
                                                                     s.get("bar")))
     kinds = lambda ms, k: sum(1 for m in ms if m.get("kind") == k)  # noqa: E731
-    print(f"songs with an auto Drop off its 8-bar line or Build-up not 8 or 16 bars before its Drop: {len(first)}; "
-          f"Drops to move: {sum(kinds(m, 'Drop') for m in first.values())}, Build-ups to move: "
-          f"{sum(kinds(m, 'Build-up') for m in first.values())} (from smart-cues.json and the cues last seen, the "
-          f"nearer line; {held} songs on a deck whose only cue of yours is on 1.1 count as untouched)")
+    print(f"songs with an auto Drop off the 8-bar lines or Build-up not 8 or 16 bars before its Drop: {len(first)} "
+          f"(from smart-cues.json and the cues last seen, lines from 1.1; {held} songs on a deck whose only cue of "
+          f"yours is on 1.1 count as untouched)")
     cues.LABEL = os.path.basename(a.usb.rstrip("/"))
-    usb = a.usb if os.path.isdir(a.usb) else ""
-    if not usb:
+    usb = a.usb if os.path.isdir(a.usb) and not a.dry_run else ""  # (a dry run writes nothing: not even the MP3
+    # timings the USB's Engine library needs, cues.clock)
+    if a.dry_run and os.path.isdir(a.usb):
+        print(f"dry run: {a.usb}'s libraries aren't read (that would time its MP3s, a write)")
+    elif not usb:
         print(f"{a.usb} isn't in: the Prime 4's and the USB's libraries are left out")
     if not first:
         return
-    if not a.dry_run and cues.running():
-        sys.exit("rekordbox is open: close it, then run this again")
     rels = sorted(first)
     import cuelearn, smartcues
-    pssi = cuelearn.pssi_of(a.src, [r for r in rels if kinds(first[r], "Drop")])
+    pssi = cuelearn.pssi_of(a.src, rels)
     grid = smartcues.grids(a.dir)
 
-    def sound(rel):  # (the waveform's bass, for the line each Drop off them belongs on: smartcues.drop_line)
-        if not kinds(first[rel], "Drop"):
-            return None
+    def sound(rel):  # (the fresh look, which reads the waveform: the song's lines and each Drop's, ruled())
         path = os.path.join(a.src, rel)
         try:
-            got = smartcues.analyse(path, pssi.get(rel), **smartcues.on(grid.get(rel), path))
+            try:
+                step = smartcues.learnt(a.dir, rel)
+            except Exception:
+                step = {}
+            return smartcues.points(path, pssi.get(rel), step, **smartcues.on(grid.get(rel), path))
         except Exception:
             return None
-        if not len(got["F"]) or not len(got["at"]):
-            return None
-        return {"bass": [float(v) for v in got["F"][:, 1]], "bass0": float(got["at"][0])}
     problems = []
     places, closers, _ = cues.gather(a.src, usb, rels, None, cues.running, problems, dir=a.dir, budget=0)
     state = cues.load(os.path.join(a.dir, "cues-state.json"), {"tracks": {}})
     run = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": cues.LABEL if usb else "", "changes": [], "truth": {},
            "redone": {}, "fix": "buildups"}
     undo = {"changes": [], "truth": {}, "redone": {}}  # (what cues.undo_run writes now: each "old" where "new" is)
-    final, by_place = {}, {}
+    final, by_place, planned = {}, {}, {}
     try:
         for rel in rels:
             song = songs[rel]
@@ -239,11 +285,12 @@ def main():
             own = cues.smart_own(rel, song, places, truth)
             lock = cues.smart_lock(rel, song, places, truth) or set()
             room = sum(1 for k in (f"hot:{c}" for c in cues.LETTERS) if not truth.get(k))
-            moves = plan(song, own, lock, FORCE.get(rel, set()), sound(rel), room)
+            moves = plan(song, own, lock, FORCE.get(rel, set()), sound(rel) or False, room)
             if not moves:
                 continue
             new = moved_song(song, moves)
             final[rel] = (moves, new)
+            planned[rel] = copy.deepcopy(song)
             named = cues.smart_named(rel, places, truth)
             if truth:
                 got = fixes(rel, song, new, moves, "mac", truth)
@@ -276,12 +323,11 @@ def main():
                 close()
             except Exception:
                 pass
-    n = sum(len(m) for m, _ in final.values())
     dn, un, hn = (sum(kinds(m, k) for m, _ in final.values()) for k in ("Drop", "Build-up", "Hit"))
     nh = sum(1 for m, _ in final.values() for x in m if x.get("nohit"))
-    print(f"after reading the libraries (and the waveforms): {len(final)} songs, {dn} Drops onto their line, {un} "
-          f"Build-ups, {hn} Drop Hits for a free pad at the next sync ({nh} with no free pad: only the Drop); library cues to change: "
-          + (", ".join(f"{k} {v}" for k, v in sorted(by_place.items())) or "none") +
+    print(f"after reading the libraries and the waveforms: {len(final)} songs, {dn} Drops onto their line, {un} "
+          f"Build-ups, {hn} Drop Hits for a free pad at the next sync ({nh} with no free pad: only the Drop); "
+          f"library cues to change: " + (", ".join(f"{k} {v}" for k, v in sorted(by_place.items())) or "none") +
           f"; shared cues of {len(undo['truth'])} songs" + (f"; {problems[0]}" if problems else ""))
     for rel in sorted(final)[:a.show]:
         moves, new = final[rel]
@@ -293,22 +339,36 @@ def main():
                 print(f"    + {smartedit.shown(new, pts[m['id']])}  (where the bass hits, on a free pad)")
                 continue
             was = smartedit.shown(song, next(p for p in smartedit.ids(song) if p["id"] == m["id"]))
-            why = f"{m['bars']:g} bars off its line" if m["kind"] == "Drop" else \
+            why = f"{abs(m['bars']):g} bars {'late' if m['bars'] > 0 else 'early'}" if m["kind"] == "Drop" else \
                 f"{m['bars']:g} bars before its Drop -> {m['gap']}"
             print(f"    {was} -> {smartedit.shown(new, pts[m['id']])}  ({why})")
     if a.dry_run:
         return
-    import decklock
+    # (under the lock since the start: a song changed meanwhile anyway, or with an edit from the page waiting, is
+    # left as it is)
+    now = smartedit.load(a.dir)
+    gone = {rel for rel in final if now["songs"].get(rel) != planned[rel]} | edited(smartedit.pending(a.dir), final)
+    for rel in gone:
+        final.pop(rel)
+        run["truth"].pop(rel, None)
+        undo["truth"].pop(rel, None)
+        run["redone"].pop(rel, None)
+    run["changes"] = [c for c in run["changes"] if c["rel"] not in gone]
+    undo["changes"] = [c for c in undo["changes"] if c["rel"] not in gone]
+    if gone:
+        print(f"{len(gone)} songs changed while this ran: left as they are")
+    if not final:
+        return
+    why = blocked(a.dir, usb, places, undo["changes"])
+    if why or cues.running():
+        sys.exit(f"nothing written: {why or 'rekordbox is open'}; run this again once it can be")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for name in ("cues-history.json", "cues-state.json", "smart-cues.json"):
         shutil.copy2(os.path.join(a.dir, name), os.path.join(a.dir, "dj-backups", f"before-buildups-{stamp}-{name}"))
-    with decklock.held(os.path.join(a.dir, ".dj.lock"), exclusive=True, what="Moving the Build-ups"):
-        if cues.running():
-            sys.exit("rekordbox is open: close it, then run this again")
+    try:
         out, ok = cues.undo_run(a.dir, a.src, usb, undo, None, cues.running)
-        print(out + ("" if ok else " (not all of it: run it again with every library there)"))
-        if not ok:
-            return
+    finally:  # (whatever got written, smart-cues.json and the page's Undo know it: a library not reached takes the
+        # move at its next run, "was", and Undo puts back only cues still as this left them)
         data = smartedit.load(a.dir)
         for rel, (moves, new) in final.items():
             if rel in data["songs"]:
@@ -316,8 +376,9 @@ def main():
         cues.save(os.path.join(a.dir, "smart-cues.json"), data)
         path = os.path.join(a.dir, "cues-history.json")
         hist = cues.load(path, [])
-        hist.append(run)  # (the page's Undo takes it back: each cue as it was, the song's auto cues too)
+        hist.append(run)
         cues.save(path, hist)
+    print(out + ("" if ok else " (not all of it: the rest goes at the next run with every library there)"))
     print(f"moved {dn} Drops and {un} Build-ups in {len(final)} songs; {hn} Drop Hits go on at the next sync")
 
 
