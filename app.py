@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import searchname
+import download_status, file_convert
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1609,6 +1610,7 @@ def _state():
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
+        "downloadTracks": download_status.rows(DIR, read("playlist.txt").strip(), have, buy, phase, read, by_link),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
                       if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])},
@@ -2237,7 +2239,7 @@ def dj_state():
                                       new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done")),  # (as usbBehind)
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
-                    "mp3": mp3.load(DIR)["on"], "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
+                    "mp3": mp3.load(DIR)["on"], "to": lossless_to(rec), "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
                     "mp3Tools": mp3tools.busy(),  # the first time: ffmpeg and LAME being fetched
                     "lastMp3": next((l for l in reversed(log[-40:]) if ("MP3: " in l or "MP3 PROBLEM" in l) and "USB MP3" not in l), ""),
                     "usbMp3": progress(".usb-mp3-progress"), "lastUsbMp3": last("USB MP3: ", "USB MP3 PROBLEM"),
@@ -3325,11 +3327,21 @@ def fix_post(path, body):
         rec["auto"] = bool(body["auto"])
         aiff.save(DIR, rec)
         return None
-    if kind == "mp3" and "on" in body:  # your songs as 320 MP3s, the lossless originals in iCloud (mp3.py)
+    if kind == "mp3" and ("on" in body or "to" in body):  # your songs as 320 MP3s, the lossless originals in iCloud (mp3.py)
         rec = mp3.load(DIR)
-        rec["on"] = bool(body["on"])
+        if "to" in body:  # Options, "Lossless songs become": MP3 320, AAC 256 (M4A), AIFF (aiff.py) or left as they are
+            if body["to"] not in (*mp3.TO, "aiff", "keep"):
+                return "Pick one of the formats shown."
+            was, rec["on"] = (rec["on"], rec["to"]), body["to"] in mp3.TO
+            rec["to"] = body["to"] if rec["on"] else rec["to"]
+            a = aiff.load(DIR)
+            a["auto"] = body["to"] == "aiff"
+            aiff.save(DIR, a)
+            go = rec["on"] and was != (True, rec["to"])
+        else:
+            rec["on"] = go = bool(body["on"])
         mp3.save(DIR, rec)
-        if rec["on"]:
+        if go:
             fix_start("mp3", "pick", json.dumps(mp3.waiting(DIR, OUT)))  # the ones already here, now
         return None
     if kind == "details" and "auto" in body:
@@ -3385,6 +3397,13 @@ def fix_post(path, body):
     if not fix_start(kind, how, json.dumps(rels) if kind in ("aiff", "mp3") else "\n".join(rels)):
         return "Still working on the last ones. Try again when it's done."
     return None
+
+
+def lossless_to(rec):
+    """What your lossless songs become (Options, "Lossless songs become"): "mp3" or "m4a" (mp3.py), "aiff" (new FLACs,
+    aiff.py) or "keep". rec: aiff.load()."""
+    m = mp3.load(DIR)
+    return m["to"] if m["on"] else "aiff" if rec["auto"] else "keep"
 
 
 def paste_goes_to(url, text):
@@ -3964,6 +3983,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.page() == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
+        if self.path in ("/file-convert", "/file-convert.js"):
+            html = self.path == "/file-convert"
+            with open(os.path.join(DIR, "file-convert.html" if html else "file-convert.js"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8" if html else "text/javascript; charset=utf-8")
+        if self.path == "/api/file-convert/formats":
+            return self.send(200, {"formats": file_convert.formats()})
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
             svg = self.path == "/icon.svg"
             with open(os.path.join(DIR, "icon.svg" if svg else "icon.png"), "rb") as f:
@@ -4201,6 +4226,23 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if not self.host_ok() or (urllib.parse.urlparse(origin).netloc not in HOSTS and not phone.origin_ok(DIR, origin)):
             return self.send(403, {"error": "wrong origin"})
+        if self.path == "/api/file-convert":
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                filename = urllib.parse.unquote(self.headers.get("X-Crate-Filename", ""))
+                format_key = self.headers.get("X-Crate-Format", "")
+                batch = self.headers.get("X-Crate-Folder", "")
+                self.connection.settimeout(60)
+                return self.send(200, file_convert.convert(self.rfile, length, filename, format_key, batch))
+            except ValueError as e:
+                message = str(e) if isinstance(e, file_convert.Problem) else "Invalid file upload."
+                return self.send(400, {"error": message})
+            except TimeoutError:
+                return self.send(408, {"error": "The upload timed out. Try this file again."})
+            except OSError:
+                return self.send(500, {"error": "The Crate could not write to Downloads. Check free space and macOS file access."})
         try:
             # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB; a
             # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
@@ -4211,6 +4253,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
             return self.send(400, {"error": "bad request"})
+        if self.path == "/api/file-convert/show":
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            try:
+                if not isinstance(body, dict):
+                    raise file_convert.Problem("Invalid output location.")
+                file_convert.reveal(str(body.get("folder", "")), str(body.get("file", "")))
+            except (file_convert.Problem, OSError) as e:
+                return self.send(400, {"error": str(e) if isinstance(e, file_convert.Problem) else "Could not open Finder."})
+            return self.send(200, {})
         if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
             return self.phone_post(body)
         if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
@@ -4231,6 +4283,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             bad = review_post(body)
             return self.send(400, {"error": bad}) if bad else self.send(200, review_list())
+        if self.path == "/api/dj/show":
+            bad = dj_post(self.path, body if isinstance(body, dict) else {})
+            return self.send(400, {"error": bad}) if bad else self.send(200, {})
         if self.path == "/api/cloud/call":
             return self.send(*cloud_call(body))
         if self.path == "/api/dj/redo-count":  # Redo auto cues' confirm: how many songs, how many left as they are

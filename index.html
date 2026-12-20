@@ -336,6 +336,11 @@
   .setup > *, .cols > * { min-width: 0; }  /* a long row wraps instead of pushing the card off the screen */
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } .setup, .setup.more, .cols { grid-template-columns: 1fr; } .setup.more > :first-child { grid-row: auto; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; }
     .row { flex-wrap: wrap; } .row input, .row .pre { min-width: 150px; } }
+  #dlFold { margin-top: 1.5rem; }
+  #dlFold progress { width: 6rem; height: .5rem; vertical-align: middle; }
+  #downloadTracks li { padding: .5rem 0; gap: .25rem .75rem; }
+  #downloadTracks .n { flex: 1 1 12rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #downloadTracks small { display: block; color: var(--dim); font-size: .8rem; white-space: normal; }
 /* A paid edition (later) (app.py no_dl) shows only what works there: no playlists, downloads or sign-ins. */
 .no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }
 .no-dl .cols, .no-dl .setup { grid-template-columns: 1fr; }
@@ -359,6 +364,7 @@
     </div>
     <div class="acts">
       <button class="lib" id="djOpen" title="Your songs, ready for the decks: genres, AIFF, covers, cues and the club check."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M8 8v12M12 6v14M16 6l4 14"/></svg>Library Manager</button>
+      <a class="ghost" href="/file-convert">File Convert</a>
       <button class="big dl-only" id="sync" title="Gets new songs now, then updates your USB and DJ lists. Deletes nothing.">Sync Now</button>
     </div>
   </header>
@@ -562,6 +568,10 @@
       <ul id="buy"></ul>
     </div>
   </section>
+  <details class="fold dl-only" id="dlFold" hidden>
+    <summary><b>Playlist</b><span id="downloadSummary"></span></summary>
+    <ul id="downloadTracks"></ul>
+  </details>
   <footer id="foot"></footer>
 </main>
 <script src="/songmenu.js"></script>
@@ -639,6 +649,26 @@ function paintAsk(u) {
     el('p', { textContent: 'This USB already has things on it, so nothing is touched until you say so.' }), ul, el('div', { className: 'btns' }, yes, no));
 }
 
+// The playlist's songs in its own order (download_status.py): one line, how many are here and the one downloading
+// now; the whole list behind it
+let downloadSnapshot = '';
+const DL_SAY = { complete: 'On your Mac', checking: 'Waiting', reading: 'Checking', alternate: 'Not on SoundCloud',
+  downloading: 'Downloading', searching: 'Searching Soulseek', queued: 'Queued', missing: 'Not here yet' };
+function paintDownloads(s) {
+  const tracks = s.downloadTracks || [], fold = $('dlFold');
+  fold.hidden = !tracks.length;
+  const snapshot = JSON.stringify(tracks);
+  if (!tracks.length || snapshot === downloadSnapshot) return;
+  downloadSnapshot = snapshot;
+  const here = tracks.filter(t => t.state === 'complete').length, now = tracks.find(t => t.state === 'downloading');
+  $('downloadSummary').replaceChildren(here.toLocaleString() + ' of ' + tracks.length.toLocaleString() + ' on your Mac',
+    ...(now ? [' · ' + now.name + (now.percent === undefined ? '' : ' ' + now.percent + '%'), ' ',
+      el('progress', { max: 100, ...(now.percent === undefined ? {} : { value: now.percent }) })] : []));
+  $('downloadTracks').replaceChildren(...tracks.map(t => el('li', {},
+    el('span', { className: 'n', title: t.name }, t.name, ...(t.why ? [el('small', { textContent: t.why })] : [])),
+    el('span', { className: 'tag', textContent: (DL_SAY[t.state] || t.state) + (t.percent === undefined ? '' : ' ' + t.percent + '%') }))));
+}
+
 // The banner and the sign-in chip, both from the same answer (s.problem and s.scLogin come from one status on the
 // server). A problem gets its fix right there: the SoundCloud sign-in link, the Full Disk Access setting, or a
 // damaged USB's Repair. A sign-in just confirmed says so for a moment, then the banner goes.
@@ -699,6 +729,7 @@ function render(s) {
         : 'Apple Music playlists: up to 300 songs each.')
       : '', false, true);
   for (const [k, v] of Object.entries(s.custom || {})) searchMemo.set(k, { ...searchMemo.get(k), ...v });
+  paintDownloads(s);
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
   adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
@@ -1133,6 +1164,7 @@ function haveRow(t) {
     ...(soon ? [el('span', { className: 'tag', textContent: 'Opens in rekordbox soon', title: 'It opens once your decks are updated' })] : []),
     ...(playing === t.file ? [waveBox] : []),
     songMenu(t.file, t.song || t.name, () => [
+      { label: 'Show in Finder', hint: 'Opens its folder on your Mac with the song picked', run: () => call('/api/dj/show', { file: t.file }) },
       { label: 'Open in rekordbox', hint: 'Opens this file in rekordbox on your Mac, to see its waveform and try it on your deck',
         run: () => call('/api/dj/rekordbox', { file: t.file }).then(j => {  // decks being updated: it opens once they're done
           if (j && j.rekordboxSoon === t.file && last) { last.rekordboxSoon = t.file; draw(); } }) },

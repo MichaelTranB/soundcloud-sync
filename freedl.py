@@ -14,6 +14,7 @@ opened and only its audio is taken. A link that gave a non-audio or low-quality 
 import json, os, re, shutil, stat, sys, tempfile, time, urllib.parse, urllib.request, zipfile
 import hypeddit
 import safety
+from file_convert import BATCH_NAME, is_single
 import soulseek
 from soulseek import CUT, locked, split, version_words
 from audio import info, top_quality
@@ -456,9 +457,13 @@ def inbox_(d, out, folder, days):
     now, files = time.time(), []
     try:
         for root, dirs, names in os.walk(folder):
-            # Downloads and one level in; never inside Safari's "Song.wav.download" folder (a download not done yet)
-            dirs[:] = [x for x in dirs if not x.startswith(".") and not x.lower().endswith(".download") and root == folder]
+            # Downloads and one level in; never inside Safari's "Song.wav.download" folder (a download not done yet),
+            # nor File Convert's own output (file_convert.py: its batch folders and "Song (converted).mp3")
+            dirs[:] = [x for x in dirs if not x.startswith(".") and not x.lower().endswith(".download")
+                       and not BATCH_NAME.fullmatch(x) and root == folder]
             for n in names:
+                if root == folder and is_single(n):
+                    continue
                 p = os.path.join(root, n)
                 try:
                     st = os.lstat(p)

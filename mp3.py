@@ -14,7 +14,10 @@ iCloud Drive: a quarter of the room, and a file every deck plays.
   follows  as with an AIFF (aiff.py): every note kept per file goes along, and dj.py points rekordbox, the USB's
            rekordbox lists and Engine DJ at the MP3, so playlists, cues, loops and grids stay with the song. On the
            USB the old file goes to the USB's own Trash and the MP3 takes its place (usb_tidy.py);
-  when     switched on (mp3.json, "Keep MP3 copies" on the Library Manager page): every lossless song of yours at
+  as       an MP3 (the default), or an AAC 256 kbps M4A when picked (mp3.json "to": "m4a"; Options on the Library
+           Manager page, "Lossless songs become"): both play on every rekordbox, Engine DJ and Serato deck. A song
+           already made stays as it is when the pick changes;
+  when     switched on (mp3.json, "Lossless songs become" on the Library Manager page): every lossless song of yours at
            each deck update, and each new one as it arrives, so the USB only ever gets the MP3. A song you brought
            back stays lossless. Songs from a friend's USB are left as they came;
   undo     the original comes back from iCloud (downloaded first when only iCloud has it) and the MP3 goes to the
@@ -26,12 +29,14 @@ iCloud Drive: a quarter of the room, and a file every deck plays.
 
 Needs ffmpeg and LAME, which The Crate brings itself when switched on (mp3tools.py; Homebrew's are used when there),
 and mutagen (the DJ tools' own Python, dj-setup.sh)."""
-import array, fcntl, json, math, os, shutil, subprocess, sys, time
+import array, fcntl, json, math, os, re, shutil, subprocess, sys, time
 
 import aiff, backup, friend, mp3tools, soulseek, usb_tidy
 
 REC, TMP, PROGRESS, LOCK = "mp3.json", ".mp3-tmp", ".mp3-progress", ".mp3.lock"
 KINDS = (".flac", ".wav", ".aiff", ".aif")
+TO = {"mp3": ".mp3", "m4a": ".m4a"}  # what a lossless song of yours becomes (mp3.json "to"): MP3 320, or AAC 256 in an M4A
+SAY = {"mp3": "320 MP3", "m4a": "AAC 256 (M4A)"}
 HOME = "Lossless originals"
 RATE = 8000  # the rate the two are heard at to compare them: plenty for loudness over time
 AFTER = 0.15  # seconds the two may differ in length
@@ -45,8 +50,8 @@ def load(dir):
     except (OSError, ValueError):
         rec = {}
     rec = rec if isinstance(rec, dict) else {}
-    return {"on": rec.get("on") is True, "skip": rec.get("skip") or {}, "kept": rec.get("kept") or [],
-            "up": rec.get("up") or []}
+    return {"on": rec.get("on") is True, "to": rec.get("to") if rec.get("to") in TO else "mp3",
+            "skip": rec.get("skip") or {}, "kept": rec.get("kept") or [], "up": rec.get("up") or []}
 
 
 def save(dir, rec):
@@ -65,9 +70,9 @@ def home(dir):
 
 
 def undoable(dir):
-    """MP3s whose original is still kept: {the MP3: where its original is}."""
+    """MP3s (and M4As) whose original is still kept: {the new file: where its original is}."""
     return {new: to for new, (old, to) in aiff.history(dir).items()
-            if new.lower().endswith(".mp3") and old.lower().endswith(KINDS) and to and os.path.lexists(to)}
+            if new.lower().endswith(tuple(TO.values())) and old.lower().endswith(KINDS) and to and os.path.lexists(to)}
 
 
 # ---- one song
@@ -106,33 +111,92 @@ def same(path, out):
 
 
 def full(out):
-    """Is the MP3 at out a 320 one (not an older, smaller copy of the song)?"""
-    from mutagen.mp3 import MP3
+    """Is the MP3 at out a 320 one, or the M4A a 256 one (not an older, smaller copy of the song)?"""
     try:
+        if out.lower().endswith(".m4a"):
+            from mutagen.mp4 import MP4
+            return MP4(out).info.bitrate >= 200_000  # AAC at 256 kbps comes out a little either side of it
+        from mutagen.mp3 import MP3
         return round(MP3(out).info.bitrate / 1000) >= 320
     except Exception:
         return False
 
 
+# ID3 frames as an M4A's own tags (iTunes' names, which rekordbox, Engine DJ and Serato read)
+MP4_TEXT = {"TIT2": "\xa9nam", "TPE1": "\xa9ART", "TALB": "\xa9alb", "TPE2": "aART", "TCON": "\xa9gen", "TDRC": "\xa9day",
+            "TYER": "\xa9day", "TCOM": "\xa9wrt", "TIT1": "\xa9grp", "USLT": "\xa9lyr", "COMM": "\xa9cmt"}
+
+
+def mp4_tags(m, t):
+    """The ID3 tags t (as aiff.fill makes them) written into the M4A m's own."""
+    from mutagen.mp4 import MP4Cover, MP4FreeForm
+    for frame in t.values():
+        id_ = frame.FrameID
+        text = [frame.text] if id_ == "USLT" else [str(x) for x in getattr(frame, "text", [])]
+        if id_ in MP4_TEXT and text and MP4_TEXT[id_] not in m:
+            m[MP4_TEXT[id_]] = text
+        elif id_ in ("TRCK", "TPOS") and text:
+            n, _, of = text[0].partition("/")
+            try:
+                m["trkn" if id_ == "TRCK" else "disk"] = [(int(n), int(of or 0))]
+            except ValueError:
+                pass
+        elif id_ == "TBPM" and text:
+            try:
+                m["tmpo"] = [round(float(text[0]))]
+            except ValueError:
+                pass
+        elif id_ in ("TKEY", "TXXX") and text:
+            name = "initialkey" if id_ == "TKEY" else frame.desc
+            if name:
+                m["----:com.apple.iTunes:" + name] = [MP4FreeForm(x.encode("utf-8")) for x in text]
+        elif id_ == "APIC" and frame.data:
+            m.setdefault("covr", []).append(MP4Cover(frame.data, MP4Cover.FORMAT_PNG if "png" in (frame.mime or "")
+                                                     else MP4Cover.FORMAT_JPEG))
+
+
 def details(src, out):
-    from mutagen.mp3 import MP3
-    m = MP3(out)
-    if m.tags is None:
-        m.add_tags()
     info = {}
     if src.lower().endswith(".wav"):
         try:
             info = aiff.wav_info(src, True)
         except (aiff.Problem, OSError, ValueError):
             pass
+    if out.lower().endswith(".m4a"):
+        from mutagen import id3
+        from mutagen.mp4 import MP4
+        t, m = id3.ID3(), MP4(out)
+        aiff.fill(t, src, info)
+        if m.tags is None:
+            m.add_tags()
+        mp4_tags(m.tags, t)
+        m.save()
+        return
+    from mutagen.mp3 import MP3
+    m = MP3(out)
+    if m.tags is None:
+        m.add_tags()
     aiff.fill(m.tags, src, info)
     m.save(v2_version=3)
 
 
+_aac = {}
+
+
+def aac(ff):
+    """The best AAC encoder this ffmpeg has: Apple's own (AudioToolbox, in Homebrew's), else ffmpeg's."""
+    if ff not in _aac:
+        r = subprocess.run([ff, "-hide_banner", "-encoders"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        _aac[ff] = "aac_at" if re.search(r"^\s*A\S*\s+aac_at\b", r.stdout, re.M) else "aac"
+    return _aac[ff]
+
+
 def convert(path, out):
-    """Writes path's MP3 at out. Raises Problem, leaving nothing behind, unless it plays as the original does."""
-    ff, probe, lame = tool("ffmpeg"), tool("ffprobe"), tool("lame")
-    if not ff or not probe or not (lame or not mp3tools.lame_here()):
+    """Writes path's MP3 (or, when out ends .m4a, its AAC 256 M4A) at out. Raises Problem, leaving nothing behind,
+    unless it plays as the original does."""
+    m4a = out.lower().endswith(".m4a")
+    ff, probe, lame = tool("ffmpeg"), tool("ffprobe"), None if m4a else tool("lame")
+    if not ff or not probe or not (m4a or lame or not mp3tools.lame_here()):
         raise aiff.Problem("the tools that make MP3s aren't on this Mac yet (The Crate gets them by itself: mp3tools.py)")
     r = subprocess.run([probe, "-v", "error", "-select_streams", "a:0",
                         "-show_entries", "stream=sample_rate,channels", "-of", "json", path], capture_output=True, text=True)
@@ -142,7 +206,7 @@ def convert(path, out):
     except (ValueError, KeyError, IndexError, TypeError):
         raise aiff.Problem("ffmpeg couldn't read it", True)
     if channels > 2:
-        raise aiff.Problem(f"{channels} channels: an MP3 holds two", True)
+        raise aiff.Problem(f"{channels} channels: a club deck plays two", True)
     to = [] if rate in (32000, 44100, 48000) else ["-ar", "44100" if rate % 44100 == 0 else "48000"]
     try:
         dec = subprocess.Popen([ff, "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-map_metadata", "-1", *to,
@@ -150,15 +214,17 @@ def convert(path, out):
                                stderr=subprocess.DEVNULL)
         # LAME itself; where The Crate can't bring it (an Intel Mac, an older macOS), the same LAME library inside
         # ffmpeg at the same 320 kbps CBR and best quality (only the encoder's name in the MP3's header differs)
-        enc = subprocess.run([lame, "--silent", "-b", "320", "--cbr", "-q", "0", "-", out] if lame else
+        enc = subprocess.run([ff, "-v", "error", "-nostdin", "-f", "wav", "-i", "-", "-c:a", aac(ff), "-b:a", "256k",
+                              "-f", "ipod", "-y", out] if m4a else
+                             [lame, "--silent", "-b", "320", "--cbr", "-q", "0", "-", out] if lame else
                              [ff, "-v", "error", "-nostdin", "-f", "wav", "-i", "-", "-c:a", "libmp3lame", "-b:a", "320k",
                               "-compression_level", "0", "-f", "mp3", "-y", out], stdin=dec.stdout, capture_output=True)
         dec.stdout.close()
         if dec.wait() or enc.returncode or not os.path.isfile(out):
-            raise aiff.Problem("the MP3 couldn't be made: the original stays")
+            raise aiff.Problem(f"the {'M4A' if m4a else 'MP3'} couldn't be made: the original stays")
         details(path, out)
         if not same(path, out):
-            raise aiff.Problem("the MP3 didn't play like the original: the original stays", True)
+            raise aiff.Problem(f"the {'M4A' if m4a else 'MP3'} didn't play like the original: the original stays", True)
         st = os.stat(path)
         os.utime(out, (st.st_atime, st.st_mtime))  # as old as the original: it keeps its place by date
     except BaseException:
@@ -222,6 +288,7 @@ def run(dir, src, rels, back=False, show=False):
         except OSError:
             return None
         there, was = (undoable(dir), aiff.history(dir)) if back else ({}, {})
+        ext = TO[load(dir)["to"]]
         for n, rel in enumerate(rels):
             if show:
                 note(dir, n, rels)
@@ -239,19 +306,19 @@ def run(dir, src, rels, back=False, show=False):
                     shutil.move(there[rel], os.path.join(src, old))
                     ready.append((rel, old))
                     continue
-                new = os.path.splitext(rel)[0] + ".mp3"
+                new = os.path.splitext(rel)[0] + ext
                 out = os.path.join(src, new)
                 if not rel.lower().endswith(KINDS) or not os.path.isfile(path):
                     continue
                 if os.path.lexists(out):  # made on an earlier run that was cut short, or another song by that name
                     if not full(out) or not same(path, out):
-                        raise aiff.Problem("another file by that name is already an MP3", True)
+                        raise aiff.Problem(f"another file by that name is already {'an M4A' if ext == '.m4a' else 'an MP3'}", True)
                 else:
                     room = shutil.disk_usage(src).free
                     if room < os.path.getsize(path) + (2 << 30):
                         why[rel] = f"not enough room on this Mac ({room / 1e9:.0f} GB free)"
                         break
-                    made = os.path.join(tmp, f"{os.getpid()}-{n}.mp3")
+                    made = os.path.join(tmp, f"{os.getpid()}-{n}{ext}")
                     convert(path, made)
                     shutil.move(made, out)
                 ready.append((rel, new))
@@ -317,13 +384,15 @@ def waiting(dir, src):
     return [r for r in usb_tidy.checked(dir, src) if r.lower().endswith(KINDS) and r not in kept]
 
 
-def say(done, why, back=False):
-    """One line for dj.log; "" when nothing happened."""
+def say(done, why, back=False, names=()):
+    """One line for dj.log; "" when nothing happened. names: on an undo, the MP3s (or M4As) asked about."""
+    what = SAY["m4a" if done and done[0].lower().endswith(".m4a") else "mp3"]
+    kind = "the M4A" if names and all(n.lower().endswith(".m4a") for n in names) else "the MP3"
     bits, s = [], lambda n: "s" if n != 1 else ""
     if done:
         n = len(done)
-        bits.append(f"{n} song{s(n)} back as {'it was' if n == 1 else 'they were'} (the MP3 is in the Trash)" if back
-                    else f"{n} song{s(n)} now 320 MP3, the lossless original{s(n)} kept in iCloud")
+        bits.append(f"{n} song{s(n)} back as {'it was' if n == 1 else 'they were'} ({kind} is in the Trash)" if back
+                    else f"{n} song{s(n)} now {what}, the lossless original{s(n)} kept in iCloud")
     if why:
         first = next(iter(why))
         bits.append(f"{len(why)} left as {'it is' if len(why) == 1 else 'they are'} ({os.path.splitext(first)[0][:60]}: {why[first]})")
@@ -349,6 +418,6 @@ if __name__ == "__main__":
         names = [r for r in json.load(sys.stdin) if isinstance(r, str) and not os.path.isabs(r) and ".." not in r.split(os.sep)]
         got = run(dir, src, names, back=how == "undo", show=True)
         if got:
-            aiff.log(dir, say(*got, back=how == "undo"))
+            aiff.log(dir, say(*got, back=how == "undo", names=names))
         if got and got[0]:
             aiff.decks(dir, src)
