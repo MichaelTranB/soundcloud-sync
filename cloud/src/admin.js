@@ -8,6 +8,7 @@ import {isAdmin, openAsks, usd as money} from './spend.js';
 import {deleteAccount} from './library.js';
 import {note} from './inbox.js';
 import {counts} from './style.js';
+import {adminName, LABEL} from './profile.js';
 
 const NO = () => json({error: 'Only the administrator can do that.'}, 403);
 const ID = /^[0-9a-f]{32}$/;
@@ -24,8 +25,8 @@ export function status(r, cap, usd) {
 async function table(env, at = new Date()) {
   const month = at.toISOString().slice(0, 7), L = limits(env);
   const [rows, tot] = await env.DB.batch([
-    env.DB.prepare(`SELECT u.id, u.email, u.bytes_used AS bytes, u.cap_usd, u.paused, u.created, s.peak, s.a, s.b,
-          (SELECT label FROM invites WHERE user_id = u.id AND label IS NOT NULL AND label <> '' LIMIT 1) AS label,
+    env.DB.prepare(`SELECT u.id, u.email, u.name, u.bytes_used AS bytes, u.cap_usd, u.paused, u.created, s.peak, s.a, s.b,
+          ${LABEL('u.id')} AS label,
           (SELECT max(seen) FROM sessions WHERE user_id = u.id) AS seen,
           (SELECT count(*) FROM songs WHERE user_id = u.id) AS songs
         FROM users u LEFT JOIN spend s ON s.period = ?1 AND s.who = u.id ORDER BY seen IS NULL, seen DESC LIMIT 500`).bind(month),
@@ -41,7 +42,7 @@ async function table(env, at = new Date()) {
     styles: await counts(env),  // cue styles shared (Options' switch), by genre group: on file, used by nothing
     users: rows.results.map(r => {
       const usd = cost({peak: Math.max(r.peak || 0, r.bytes), a: r.a || 0, b: r.b || 0}, at), cap = r.cap_usd ?? L.perUser;
-      return {id: r.id, name: r.label || r.email || r.id, email: r.email || '', last: r.seen || r.created, songs: r.songs,
+      return {id: r.id, name: adminName(r), email: r.email || '', last: r.seen || r.created, songs: r.songs,
         bytes: r.bytes, usd: Math.round(usd * 100) / 100, cap, status: status(r, cap, usd)};
     }),
   };

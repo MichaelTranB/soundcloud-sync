@@ -6,6 +6,7 @@ import {ask, isAdmin, meter, openAsks, Refused, watch} from './spend.js';
 import * as admin from './admin.js';
 import * as inbox from './inbox.js';
 import * as style from './style.js';
+import * as profile from './profile.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -66,7 +67,7 @@ async function route(req, env, ctx) {
     if (path === '/api/dj/playlists') return lib.lists(env, user);
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
-    if (path === '/api/me') return json({email: user.email, bytes: user.bytes_used, cost: await meter(env, user.id),
+    if (path === '/api/me') return json({name: await profile.nameOf(env, user.id), email: user.email, bytes: user.bytes_used, cost: await meter(env, user.id),
       unread: await inbox.unread(env, user.id), ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {})});
     if (path === '/api/inbox') return inbox.messages(env, user);
     if (path === '/api/style') return style.get(env, user);
@@ -81,6 +82,7 @@ async function route(req, env, ctx) {
     if (path === '/m/api/swap') return lib.undoOrSwap(req, env, user, true);
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
+    if (path === '/api/account/name') return profile.setName(req, env, user);
     if (path === '/api/ask') return ask(env, user);
     if (path === '/api/inbox/read') return inbox.read(req, env, user);
     if (path === '/api/admin/give') return admin.act(req, env, user, 'give');

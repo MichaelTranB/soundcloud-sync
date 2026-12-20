@@ -10,6 +10,7 @@
 // (stops it on a mismatch), and ./deploy.sh stop stops it by hand.
 import {json} from './util.js';
 import {noteAdmin} from './inbox.js';
+import {adminName, LABEL} from './profile.js';
 import {bill, budget, cost, costSql, GB, limits, PRICE, WARN, WATCH} from './limits.js';
 
 /** A paused account (the administrator's panel, admin.js): its words, everywhere it's refused. */
@@ -81,17 +82,17 @@ export const ASKED = 'Sent. Michael will get back to you.';
  */
 export async function ask(env, user, at = new Date()) {
   const m = await meter(env, user.id, at);
-  const r = await env.DB.prepare(`SELECT bytes_used, (SELECT count(*) FROM songs WHERE user_id = ?1) AS n,
-      (SELECT label FROM invites WHERE user_id = ?1 AND label IS NOT NULL AND label <> '' LIMIT 1) AS label FROM users WHERE id = ?1`)
+  const r = await env.DB.prepare(`SELECT id, email, name, bytes_used, (SELECT count(*) FROM songs WHERE user_id = ?1) AS n,
+      ${LABEL('?1')} AS label FROM users WHERE id = ?1`)
     .bind(user.id).first();
   if (!r) return json({error: 'Sign in again.'}, 401);
   const ins = await env.DB.prepare(`INSERT INTO asks (user_id, day, at, who, usd, cap, bytes, songs, limited)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, day) DO NOTHING`)
-    .bind(user.id, at.toISOString().slice(0, 10), Math.floor(at / 1000), r.label || user.email || user.id, m.usd, m.cap,
+    .bind(user.id, at.toISOString().slice(0, 10), Math.floor(at / 1000), adminName(r), m.usd, m.cap,
       r.bytes_used, r.n, m.limited ? 1 : 0).run();
   if (ins.meta.changes === 1 && admin(env)) {  // (his bell: the request, with Give $5 more)
     const day = at.toISOString().slice(0, 10);
-    await noteAdmin(env, admin(env), 'ask', askLine({who: r.label || user.email || user.id, usd: m.usd, cap: m.cap,
+    await noteAdmin(env, admin(env), 'ask', askLine({who: adminName(r), usd: m.usd, cap: m.cap,
       bytes: r.bytes_used, songs: r.n, limited: m.limited}), `${user.id}:${day}`).run();
   }
   return json({ok: true, sent: ins.meta.changes === 1, text: ASKED});

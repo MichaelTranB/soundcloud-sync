@@ -15,7 +15,7 @@ import fcntl, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, usbroles
+import autodecks, bartag, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -40,6 +40,7 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "share": True,       # Soulseek: your music folder shared while The Crate is open (slskshare.py)
             "shareSeen": False}  # ...and its "Keep The Crate open" notice was shown once (index.html)
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
+BAR_STYLES = (*bartag.STYLES, "custom")  # "Bar number in cue names": (25.1), / 25.1, - 25.1, 25.1, your own
 CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
 
 
@@ -53,6 +54,8 @@ def options(dir):
             "smartCues": smartedit.mode(got.get("smartCues")),
             **({"smartAsked": True} if "smartCues" in got and "smartAsked" not in got else {}),  # chose before it asked
             "smartLook": smartedit.look(got.get("smartLook")) or {},
+            "barStyle": got.get("barStyle") if got.get("barStyle") in BAR_STYLES else "paren",  # (bartag.py)
+            "barCustom": bartag.custom(got.get("barCustom")) or "",
             **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
             **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()}}
 
@@ -77,6 +80,13 @@ def set_options(dir, body):
             v = smartedit.look(v)
             if v is None:
                 return "That isn't one of the options."
+        elif k == "barStyle":  # (only bars named from now on take it: cues already named stay, bartag.py)
+            if v not in BAR_STYLES or (v == "custom" and not bartag.custom(body.get("barCustom", new["barCustom"]))):
+                return "That isn't one of the options."
+        elif k == "barCustom":
+            v = bartag.custom(v)
+            if v is None:
+                return "Put {bar} where the bar goes, like [{bar}]."
         elif k not in DEFAULTS or not isinstance(v, bool):
             return "That isn't one of the options."
         new[k] = v

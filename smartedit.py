@@ -9,6 +9,7 @@ rekordbox's auto cue) counts as none. "Add smart cues" on a song puts them in it
 A smart cue is The Crate's while its name and time are what it put there (or what you set here): one you rename or
 move on a deck is yours from then on, and nothing here touches it again."""
 import fcntl, json, os, time
+import bartag
 
 FILE = "smart-cues.json"
 EDITS = "smart-edits.json"
@@ -109,17 +110,13 @@ def shown(song, p, bars=None):
     there), the bar it starts on after it ("Drop (17.1)"). One you renamed keeps your name as you wrote it."""
     at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") and p.get("label") != "Start" else ""
     nm = name(p, song.get("look"))
-    return f"{nm} ({at})" if at else nm
+    return bartag.tag(nm, at, song.get("barfmt")) if at else nm
 
 
 def forms(song, s, nm):
     """The names a cue The Crate put at s may have on a deck: with and without the bar (the switch may have been
     flipped since)."""
-    at = bar(song, s)
-    out = {nm}
-    if at:
-        out.add(nm[:-len(f" ({at})")] if nm.endswith(f" ({at})") else f"{nm} ({at})")
-    return out
+    return bartag.forms(nm, bar(song, s), song.get("barfmt"))  # (its own style, kept from its first run, and (17.1))
 
 
 def ids(song):
@@ -493,11 +490,10 @@ def labels(song, p):
     """Every part a point has marked (its "label" now, and the ones its earlier names in "was" say, under any of
     your phrase names, the bar left off): a work-out may have made a Drop Hit a Build-up, its cue keeping the colour
     The Crate gave it then."""
-    import re
     looks = [song.get("look")] + list(song.get("looks") or []) + [None]
     out = {p["label"]}
     for w in p.get("was") or []:
-        nm = re.sub(r" \(\d+\.\d+\)$", "", str(w[1]) if isinstance(w, (list, tuple)) and len(w) > 1 else "")
+        nm = bartag.unbar(str(w[1]) if isinstance(w, (list, tuple)) and len(w) > 1 else "", song.get("barfmt"))
         if nm == START:
             out.add("Start")
             continue

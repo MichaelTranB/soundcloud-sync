@@ -221,6 +221,7 @@ class TypingNeverTouchesPlayback(unittest.TestCase):
 
     def test_a_space_in_the_name_box_never_clicks_the_pad(self):
         i = JS.index("  function drawPads(D) {"); body = JS[i:JS.index("  // a cue's name in two lines", i)]
+        body = JS[JS.index("  const BAR_STYLES ="):JS.index("  const withBar =")] + body  # (a name's bar, in its style)
         out = run("""
 const calls = [];
 const El = (tag, p = {}) => Object.assign({ tag, kids: [], dataset: {}, style: { setProperty() {} },
