@@ -1471,6 +1471,30 @@ class RealDrop(unittest.TestCase):
     song = Lines.song
     bars = Lines.bars
 
+    def test_a_two_bar_gap_before_a_drop_is_its_build(self):
+        """Dec 20 ("Champagne Drip - Me and You" on 33): 1 or 2 quiet bars right before the drop end its build; only a
+        3-bar dip is a fake drop, its line where the dip starts."""
+        import numpy as np
+        s = self.song(96, [(32, 64), (72, 96)])
+        s["F"][16:30, 1] = -5.0  # (the bass near full, then out for 2 bars, then the drop on 33)
+        self.assertEqual(smartcues._lined(s["F"], 32), 32)
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Drop 1"], b["Build-up 1"]), (33.0, 25.0))
+        self.assertNotIn("Drop 1 Hit", b)
+        F = np.array(s["F"])
+        F[16:29, 1], F[29, 1] = -5.0, -30.0  # (out for 3 bars: a fake drop, its line on 30)
+        self.assertEqual(smartcues._lined(F, 32), 29)
+
+    def test_a_half_bar_grid_drop_both_hear_wins_a_tie(self):
+        """Dec 20 ("John Summit - LIGHTS GO OUT (DENNETT REMIX)" on 29): rekordbox's grid half a bar off, its Drop on
+        27 with the bass only coming in halfway through that bar: the line a bar on, as the waveform hears it; that
+        first drop, both agreeing, wins a tie with a later one on another line."""
+        s = self.song(96, [(28, 43), (71, 87)])
+        s["F"][27, 1] = -8.0  # (half in)
+        parts = [(-0.5, "Intro"), (23.0, "Build-up"), (27.0, "Drop"), (43.0, "Breakdown"), (67.0, "Build-up"),
+                 (71.0, "Drop"), (87.0, "Outro")]
+        self.assertEqual(smartcues.phase(s["F"], parts, -0.5), 4)
+
     def tipsy(self, dips=()):
         """As "Capochino - Tipsy" is heard: the bass comes in on 19.1 and 43.1, rekordbox's Drops there too."""
         s = self.song(64, [(18, 34), (42, 58)], dips)
@@ -1588,6 +1612,15 @@ class BuildUps(unittest.TestCase):
         rank = lambda l: cues.importance({"label": l})  # noqa: E731 (on a deck's free pads, a new one on a Fill)
         self.assertEqual(rank("Build-up"), rank("Build-up 1"))
         self.assertTrue(rank("Build-up 1") < min(rank(l) for l in ("Breakdown 1", "Drop 2 Hit", "Build-up 3")))
+
+    def test_a_drop_9_bars_in_or_more_gets_its_build_up(self):
+        """Dec 20 (Rumble, Victory Lap, Beautiful Life): Drop 1 on 13.1 still gets Build-up 1 8 bars before it, on 5.1,
+        a few bars after 1.1; a Drop 1 on 9.1 has 1.1 for its build-up."""
+        b = self.bars(smartcues.phrased(self.song(64, [(12, 28), (36, 52)]), {"number": True}))
+        self.assertEqual((b["Build-up 1"], b["Drop 1"]), (5.0, 13.0))
+        b = self.bars(smartcues.phrased(self.song(64, [(8, 24), (32, 48)]), {"number": True}))
+        self.assertEqual(b["Drop 1"], 9.0)
+        self.assertNotIn("Build-up 1", b)
 
     def test_a_16_bar_riser_picks_16(self):
         import numpy as np

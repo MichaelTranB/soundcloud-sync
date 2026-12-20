@@ -153,16 +153,17 @@ def rises(F, full=3.0):
 
 
 def _lined(F, i):
-    """The bar a drop the waveform hears on bar i (rises()) has its line on: i, or where its sub-bass dips 1 to 3 bars
-    before it, 2 bars or more (a fake drop: the line holds and the hit gets its own cue, blocks(); "Peso"'s 19 on 17;
-    one quiet bar is only the gap before the drop, "Maroon 5 - What Lovers Do"'s 21)."""
+    """The bar a drop the waveform hears on bar i (rises()) has its line on: i, or where its sub-bass dips 3 bars
+    before it (a fake drop: the line holds and the hit gets its own cue, blocks()); a gap of 1 or 2 quiet bars is only
+    the end of the build before the drop (Dec 20: "Champagne Drip - Me and You"'s 33, "Maroon 5 - What Lovers Do"'s
+    21)."""
     bass, loud = F[:, 1], F[:, 0]
     alive = bass[loud > loud.max() - 30]
     top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
     k = 0
     while k < 3 and i - k - 1 >= 0 and bass[i - k - 1] < top - 12:
         k += 1
-    return i - k if k >= 2 and (i - k - 1 < 0 or bass[i - k - 1] >= top - 8) else i  # (out of bass near full: not
+    return i - k if k >= 3 and (i - k - 1 < 0 or bass[i - k - 1] >= top - 8) else i  # (out of bass near full: not
     # an intro under it all along, "CHANEL FLIP"'s 19 after 16 bars on -11)
 
 
@@ -203,7 +204,11 @@ def phase(F, parts, a0=0.0, full=3.0):
             if abs(d - round(d)) <= 0.15:
                 on.append((x, int(round(d)) % 8))
             elif abs(x - round(x)) <= 0.15:  # (on rekordbox's own grid, half a bar after the line a0 starts: the
-                on.append((x, int(round(x)) % 8))  # block that line starts is bar x's, as blocks() counts it, ceil)
+                b = int(round(x))
+                on.append((x, (b + (1 if a0 < -0.3 and bass[b - 1] < top - 10 and _half(F, b) else 0)) % 8))
+                # block that line starts is bar x's, as blocks() counts it, ceil; the next when its bass only comes in
+                # halfway through it out of none, as the waveform's vote below: "John Summit - LIGHTS GO OUT (DENNETT
+                # REMIX)"'s 29, not "Zeds Dead - Back Bus"'s 15 a bass already in)
         prev = name
     wave = []
     for i in rises(F, max(full, 3.0)):  # (bar i's line: a fake drop's is where its sub-bass dips, _lined(); with a0
@@ -225,6 +230,9 @@ def phase(F, parts, a0=0.0, full=3.0):
                 # line: its own line, the song's phrases shifting later, "Subtronics - Cyclops Rocks"'s 25 and 59)
             return tied[0]
         if len(tied) > 1:  # (a tie: 1.1's lines when among them, a fake drop against one on the line, else the
+            f = sorted(on + wave)[0]  # (the first drop rekordbox and the waveform both hear on one line, the bass
+            if f in on and f in wave and f[1] in tied and _step(F, f[0], top, full):  # stepping to full: its line,
+                return f[1]  # "John Summit - LIGHTS GO OUT (DENNETT REMIX)"'s 29, Dec 20)
             if 0 in tied and (on or not wave or sorted(wave)[0][1] not in tied or sorted(wave)[0][1] in (1, 2, 3)):
                 return 0  # (only the waveform's drops, tied: its first drop's, half a line off, "ILLENIUM - Worst
                 # Day"'s 29; 1 to 3 bars after 1.1's line, a fake-out's hit: the line holds)
@@ -403,7 +411,7 @@ def phrased(song, step=None):
     """The cues on the 8-bar lines counted from the song's real drops (phase(), Dec 19), as Michael cues his songs:
     1.1 Bars on the song's start; each Drop where the bass
     comes in on a line, a late hit kept exactly as "Drop 1 Hit"; every Drop's Build-up the 8 bars before it (up;
-    none before the first drop when the intro is only 8 bars: 1.1 Bars is there; Michael, Dec 19: "it makes no
+    none before a first drop on 9.1 or sooner: 1.1 Bars is there; Michael, Dec 19: "it makes no
     sense to have just a drop queue without a build-up queue before"); between drops a Breakdown first when it's 16
     bars or more; the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number
     yours; the eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
@@ -458,8 +466,8 @@ def phrased(song, step=None):
             if drops:
                 pts.append((run[0]["L"], "Outro"))
         elif not drops:
-            if len(run) >= 2 or run[0]["L"] - a0 >= 8:
-                pts.append((up(run), "Build-up"))
+            if len(run) >= 2 or up(run) - max(a0, 0.0) >= 0.75:  # (the drop 9 bars in or more: its Build-up, a few bars
+                pts.append((up(run), "Build-up"))  # after 1.1, Dec 20; on 9.1 or sooner, 1.1 Bars is its build-up)
             if st["nine"] and k == 0 and len(run) >= 3 and up(run) != run[1]["L"]:  # (the intro's next phrase, 9.1,
                 # when the Build-up is later)
                 pts.append((run[1]["L"], "Intro"))
