@@ -2404,7 +2404,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             # changes in Serato's tags too, for Undo, Codex; and a late one, made after the redo stopped waiting)
             smart_serato(dir, src, usb, rels, data, marks, problems,
                          lambda rel, more: smart_own(rel, songs.get(rel) or {}, places, {}, more), want, refill, sseen,
-                         sfailed, set(redone))
+                         sfailed, set(redone) - set(pads))  # (Cue Editor pads: yours, as on the decks)
             done |= {m[1] for m in marks if m[1].startswith("serato@")}
             sfail = set()
             pad_serato(dir, usb, list(force), {r: {} for r in force},
@@ -2559,7 +2559,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         smart_serato(dir, src, usb, rels, data, marks, problems,
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
                                                  state["tracks"].get(rel, {}).get("truth", {}), more), want, refill,
-                     order=set(redone))
+                     order=set(redone) - set(pads))
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
         try:  # every place here now holds the same cues: any that doesn't is said (and put right next run)
             waits = {}

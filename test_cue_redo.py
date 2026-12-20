@@ -133,6 +133,31 @@ class Redo(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
 
+    def test_serato_keeps_the_pads_of_a_song_you_set_in_the_cue_editor(self):
+        """A redo in the same run as pads you set in the Cue Editor: Serato's copy isn't put in song order for that
+        song either, as rekordbox's and the USB's aren't (your pads go on as you set them)."""
+        import cueedit
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                self.serato_order(keep, cueedit)
+                self.tearDown()
+                self.setUp()
+
+    def serato_order(self, keep, cueedit):
+        mac, usb = self.placed(keep)
+        self.due()
+        cueedit._write(self.dir, {"pure.mp3": {"t": 1.0, "base": {}, "cues": {"hot:H": {"ms": 150000, "name": "mine"}}}})
+        seen, was = [], cues.smart_serato
+        cues.smart_serato = lambda *a, **k: seen.append(set(k.get("order", a[12] if len(a) > 12 else ())))
+        try:
+            self.sync([mac, usb], keep)
+        finally:
+            cues.smart_serato = was
+        self.assertTrue(seen)
+        for order in seen:
+            self.assertNotIn("pure.mp3", order)
+            self.assertIn("mix.mp3", order)
+
     def pads(self, place, rel):
         return [(k[4:], round(v["ms"] / 1000, 3)) for k, v in sorted(place.cues(rel).items())
                 if v and k.startswith("hot:")]
