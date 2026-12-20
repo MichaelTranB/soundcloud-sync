@@ -41,9 +41,9 @@ class Redo(unittest.TestCase):
         return cues.sync(self.dir, self.src, "", rels=self.rels, smart=smart, keep=keep, is_open=lambda: False,
                          bars=True)
 
-    def placed(self, keep=True):
+    def placed(self, keep=True, old=OLD):
         """Every song cued by an earlier version (before the redo): The Crate's cues on rekordbox and the USB."""
-        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in old], "bar": round(BAR, 4), "lead": 0,
                                                 "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
                                             for r in self.rels}, "since": 0})
         mac = Fake("mac", "mac", {r: {} for r in self.rels})
@@ -111,6 +111,31 @@ class Redo(unittest.TestCase):
         self.new = [{"s": at(5), "label": "Drop"}]  # (worked out differently later: done once, not again)
         self.sync([mac, usb])
         self.assertEqual({p.name: {r: dict(p.cues(r)) for r in self.rels} for p in (mac, usb)}, before)
+
+    def test_a_redo_puts_the_crates_pads_in_song_order(self):
+        """FIXION's "6 Foot 7 Foot" (Dec 19): the redo's new Build-up 1 went on the pad after the last one, Drop 1
+        staying on B. After a redo The Crate's pads read in song order, on every library, kept or not kept in step;
+        a cue of yours keeps its pad."""
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                old = [{"s": at(1), "label": "Intro"}, {"s": at(17), "label": "Drop"}, {"s": at(49), "label": "Breakdown"}]
+                mac, usb = self.placed(keep, old)
+                for p in (mac, usb):
+                    self.assertEqual(self.pads(p, "pure.mp3"), [("A", at(1)), ("B", at(17)), ("C", at(49))])
+                    p.have["his.mp3"]["cues"]["hot:H"] = {"ms": int(at(25) * 1000), "name": "vocal"}  # (yours)
+                self.due()
+                self.sync([mac, usb], keep)
+                for p in (mac, usb):
+                    self.assertEqual(self.pads(p, "pure.mp3"), [("A", at(1)), ("B", at(9)), ("C", at(17)),
+                                                                ("D", at(41))], p.name)
+                    self.assertEqual(self.pads(p, "his.mp3")[-1], ("H", at(25)))
+                    self.assertEqual(self.pads(p, "his.mp3")[:3], [("A", at(1)), ("B", at(17)), ("C", at(41))])
+                self.tearDown()
+                self.setUp()
+
+    def pads(self, place, rel):
+        return [(k[4:], round(v["ms"] / 1000, 3)) for k, v in sorted(place.cues(rel).items())
+                if v and k.startswith("hot:")]
 
     def test_a_song_all_yours_is_left_byte_for_byte(self):
         mac, usb = self.placed()
@@ -1348,11 +1373,13 @@ class RealDrop(unittest.TestCase):
         self.assertEqual(b["Build-up 2"][0], 35.0)  # (8 bars before Drop 2: its Build-up, Dec 19)
         self.assertEqual(out["fill"], [b["Build-up 2"][1]])
         self.assertTrue([p for p in out["points"] if p["id"] == "0"][0]["you"])
-        have["points"][2]["you"] = True  # (your Drop 1 mid-song: it stays, and no new parts for the pads)
+        have["points"][2].update(you=True, name="Drop 1")  # (your Drop 1 mid-song, renamed by you: it stays, and no
+        # new parts for the pads)
         out = smartcues.rerun(have, got)
         self.assertEqual(out["fill"], [])
         self.assertEqual([p["s"] for p in out["points"] if p["id"] == "2"], [32.0])
-        self.assertFalse(smartedit.redo_due({**have, "points": [dict(p, you=True) for p in have["points"]]}))
+        self.assertFalse(smartedit.redo_due({**have, "points": [dict(p, you=True, name=p["label"])
+                                                                  for p in have["points"]]}))
 
 
 class BuildUps(unittest.TestCase):
