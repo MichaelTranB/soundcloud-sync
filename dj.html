@@ -2428,7 +2428,7 @@ function drawOpts() {
     a.onclick = () => setOpt({ op: 'ask' }, 'Sent. Michael will get back to you.', '/api/dj/cloud');
     cl.prepend(a);
   }
-  const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + ' of ' + usd(K.cap) + ' this month.';
+  const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + (K.cap == null ? '' : ' of ' + usd(K.cap)) + ' this month.';
   line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
     (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? (C.name || C.email ? 'Connected as ' + (C.name || C.email) + '. ' : '') + gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
@@ -2631,7 +2631,7 @@ function drawAdmin(P) {
     rows.append(el('tr', {},
       el('td', { className: 'who' }, el('span', { textContent: u.name }), u.email && u.email !== u.name ? el('small', { textContent: u.email }) : ''),
       el('td', { textContent: ago(u.last) }), el('td', { textContent: num(u.songs) }), el('td', { textContent: gb(u.bytes) }),
-      el('td', { textContent: money(u.usd) }), el('td', { textContent: money(u.cap) }),
+      el('td', { textContent: money(u.usd) }), el('td', { textContent: u.cap == null ? 'None' : money(u.cap) }),
       el('td', { className: 'st-' + u.status, textContent: u.status }),
       el('td', { className: 'acts' },
         btn('Give $5', b => act({ op: 'give' }, b)),

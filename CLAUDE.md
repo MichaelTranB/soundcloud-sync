@@ -354,7 +354,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   Cloudflare: `cloud/deploy.sh` signs in from `~/.config/crate-wrangler` and refuses @almari.store. Each Mac connects
   with a device code (Options > Connect) and `cloud.run` sends what changed (cues, `phone.lite` waves, 128k AAC,
   covers, the decks' playlists) and takes the phone's edits back through `phone.sync` (newest wins, Undo kept).
-  Invite-only (`deploy.sh invite`, or the front page's Ask to join, approved by the administrator: `signup.js`), every query scoped to the signed-in account, per-account and whole-cloud caps
+  Invite-only (`deploy.sh invite`, or the front page's Ask to join, approved by the administrator: `signup.js`), every query scoped to the signed-in account, per-account (none for the administrator's own: `spend.js isAdmin`) and whole-cloud caps
   in `wrangler.toml`. Tests: `cd cloud && npm test` (Miniflare), `test_cloud.py`.
 - **Help on the pages:** every card has one plain line and a "?" (closed) with two to four lines: how it works,
   what it never touches, how to undo. Keep new features to that shape; no blocks of text.
