@@ -31,6 +31,12 @@ test('a name: one line, no invisible or right-to-left characters, at most 40, ne
   assert.equal(cleanName('😀'.repeat(50)), '😀'.repeat(40));
   assert.equal(cleanName(' \u202E '), '');
   assert.equal(cleanName(42), '');
+  // blank-looking fillers, half a surrogate pair, marks with nothing under them: nothing visible, so no name
+  assert.equal(cleanName('\u3164 \u115F'), '');
+  assert.equal(cleanName('\u0301\u0301'), '');
+  assert.equal(cleanName('Sam\uD800'), 'Sam');
+  assert.equal(cleanName('x'.repeat(39) + '😀'), 'x'.repeat(39) + '😀');  // (cut by characters, never mid-emoji)
+  assert.equal(cleanName('❤️ Sam'), '❤️ Sam');  // (an emoji's own selector stays)
   assert.equal(deviceName('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15'), 'Mac · Safari');
   assert.equal(deviceName(''), null);
 });
@@ -105,4 +111,32 @@ test('the administrator\'s list: each account\'s own name first, else its invite
   assert.ok((await boss('/api/admin/users')).data.users.some(u => u.name === 'Riya S'));
   const bm = await connectMac(env, boss);
   assert.ok((await bm('/api/mac/admin/users')).data.users.some(u => u.name === 'Riya S'));
+});
+
+test('devices: a Mac\'s own label is cleaned too; a Mac\'s token can neither list nor sign out devices', async () => {
+  const web = await join('Lee'), mac = await connectMac(env, web);
+  const id = (await env.db.prepare("SELECT id FROM users WHERE name = 'Lee'").first()).id;
+  await env.db.prepare("UPDATE sessions SET label = ? WHERE user_id = ? AND kind = 'mac'").bind('Lee\u202E caM', id).run();
+  const list = (await web('/api/devices')).data.devices, m = list.find(d => d.kind === 'mac');
+  assert.equal(m.label, 'Lee caM');
+  assert.doesNotMatch((await web('/link')).data, /\u202E/);
+  assert.equal((await mac('/api/devices')).status, 401);
+  const w = list.find(d => d.here);
+  assert.equal((await mac('/api/devices/revoke', {method: 'POST', json: {id: w.id}})).status, 401);
+  assert.equal((await web('/api/me')).status, 200);
+});
+
+test('Sign out ends this session in the cloud, not only the cookie; the others stay', async () => {
+  const a = await join('Max'), id = (await env.db.prepare("SELECT id FROM users WHERE name = 'Max'").first()).id;
+  const mac = await connectMac(env, a);
+  const cookie = a.jar['__Host-crate'];
+  assert.equal((await a('/auth/signout', {method: 'POST', json: {}})).status, 200);
+  assert.equal((await a('/api/me')).status, 401);
+  // the old cookie sent again (kept by another copy of the browser): refused too
+  const again = env.client(); again.jar['__Host-crate'] = cookie;
+  assert.equal((await again('/api/me')).status, 401);
+  assert.equal((await mac('/api/mac/state')).status, 200);
+  assert.equal((await env.db.prepare("SELECT count(*) n FROM sessions WHERE user_id = ? AND kind = 'web'").bind(id).first()).n, 0);
+  // the page's Sign out only leaves once the cloud said so
+  assert.match((await (await join('Nia'))('/link')).data, /\(await post\('\/auth\/signout'\)\)\.ok\) location\.href/);
 });

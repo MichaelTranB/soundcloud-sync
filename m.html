@@ -366,13 +366,20 @@ $('#acctDevs').onclick = async e => {
   const b = e.target.closest('[data-rev]'); if (!b) return;
   b.disabled = true;
   try { await api('/api/devices/revoke', {id: b.dataset.rev}); b.closest('.dev').remove(); }
-  catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+  catch (x) { if (x.status === 404) return b.closest('.dev').remove();  // (signed out already: gone from the list too)
+    b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
-$('#acctOut').onclick = async () => {
-  $('#acctOut').disabled = true;
-  try { await fetch(API + '/auth/signout', {method: 'POST'}); } catch (e) {}
+// Sign out: only once the cloud has ended this phone's session (no signal: it says so and stays signed in, never a
+// sign-in page that only looks signed out). Then the kept song list and playlists go, so nothing of the account shows
+// here signed out; its saved sounds and any edits still waiting stay, each its own account's, for when it signs in again.
+async function signOut() {
+  const b = $('#acctOut'); b.disabled = true;
+  try { await api('/auth/signout', {}); }
+  catch (x) { b.disabled = false; return toast(x.status ? x.message : 'Signing out needs the cloud: try again online.'); }
+  await Promise.all(['songs', 'lists'].map(k => del('kv', k).catch(() => {})));
   location.href = API + '/signin?next=/m/';
-};
+}
+$('#acctOut').onclick = signOut;
 async function openInbox() {
   const box = $('#msgs'); if (!$('#inbox').open) $('#inbox').showModal();
   let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }

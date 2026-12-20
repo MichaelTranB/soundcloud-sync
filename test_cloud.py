@@ -57,7 +57,7 @@ class Fake:
                     self.end_headers()
                     return
                 if u.path == "/api/mac/state":
-                    return self.reply(200, {"email": fake.email, "name": fake.name, "maxSongs": fake.max, "lists": fake.lists_hash,
+                    return self.reply(200, {"email": fake.email, **({"name": fake.name} if fake.name is not None else {}), "maxSongs": fake.max, "lists": fake.lists_hash,
                                             "audio": fake.audio, "cost": {"usd": 5, "cap": 5, "warn": True, "limited": True,
                                                 "asked": bool(fake.asked), "text": LIMIT} if fake.limited else
                                             {"usd": 0.12, "cap": 5, "warn": False, "limited": False},
@@ -259,6 +259,11 @@ class Cloud(unittest.TestCase):
         self.fake.name = "x" * 90  # (the cloud caps it at 40; a longer one is never kept whole)
         self.run_once()
         self.assertEqual(cloud.status(self.dir)["name"], "x" * 40)
+        self.fake.name = None  # (an older cloud, with no name field: still connected and sending, the name just empty)
+        self.run_once()
+        s = cloud.status(self.dir)
+        self.assertEqual((s["name"], s["error"], s["email"]), ("", "", "dj@example.test"))
+        self.assertTrue(s["connected"] and s["on"])
         cloud.disconnect(self.dir)
         self.assertEqual(cloud.status(self.dir)["name"], "")
 

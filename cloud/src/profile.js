@@ -3,12 +3,17 @@ import {json, fail, body} from './util.js';
 
 export const NAME_MAX = 40;
 
-/** A name as kept: one line, no control or invisible characters (no right-to-left tricks), spaces closed up, at
- * most NAME_MAX characters. '' when nothing is left. */
+/** A name as kept: one line, no control or invisible characters (no right-to-left tricks, no half of a surrogate
+ * pair, no blank-looking fillers), spaces closed up, at most NAME_MAX characters (code points, as the Mac counts
+ * them). '' when nothing visible is left. */
 export function cleanName(v) {
   if (typeof v !== 'string') return '';
-  const s = v.slice(0, 400).normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return [...s].slice(0, NAME_MAX).join('').trim();
+  const s = v.slice(0, 400).replace(/[\p{Cs}]/gu, '').normalize('NFC')
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, c => /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u.test(c) ? c : ' ')  // (emoji's own selectors stay)
+    .replace(/\s+/g, ' ').trim();
+  const out = [...s].slice(0, NAME_MAX).join('').trim();
+  return /[^\p{White_Space}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(out) ? out : '';
 }
 
 /** The name an account sees for itself: its own, else its email's first part. */
@@ -44,4 +49,4 @@ export function deviceName(ua) {
 }
 
 /** What a device is called in the list: its own label, else Mac or Browser. */
-export const deviceLabel = r => r.label || (r.kind === 'mac' ? 'Mac' : 'Browser');
+export const deviceLabel = r => cleanName(r.label) || (r.kind === 'mac' ? 'Mac' : 'Browser');  // (a Mac's own label: cleaned the same)

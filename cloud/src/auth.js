@@ -455,7 +455,10 @@ export async function linkPage(req, env, user) {
       b.disabled = true;
       if ((await post('/api/devices/revoke', {id: b.dataset.rev})).ok) b.parentNode.remove(); else b.disabled = false;
     };
-    $('out').onclick = async () => { $('out').disabled = true; await post('/auth/signout'); location.href = '/signin'; };
+    $('out').onclick = async () => {  // (only once the cloud has ended this session: no signal, it stays and says so)
+      const b = $('out'); b.disabled = true;
+      if ((await post('/auth/signout')).ok) location.href = '/signin'; else { b.disabled = false; b.textContent = 'Try again'; }
+    };
     </script>`);
 }
 
