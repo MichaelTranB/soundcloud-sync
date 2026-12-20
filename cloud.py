@@ -701,6 +701,29 @@ def order(rows, decks=None):
     return out
 
 
+def chosen(choice, rows, decks):
+    """The songs whose sound goes up, as the phone chose ("Which songs on this phone?"): (None, True) for all of them,
+    else (a set, sure). Before a choice: none, and not sure. Sure only when every playlist chosen was found (the decks'
+    lists read, or the synced playlist by name) and holds a song: only then is a sound taken out of the cloud."""
+    if choice is not None and not isinstance(choice, dict):
+        return set(), False
+    if choice is None:
+        return set(), False
+    if choice.get("all"):
+        return None, True
+    names = {n for n in choice.get("lists") or [] if isinstance(n, str)}
+    want, found = set(), set()
+    for l in decks or []:
+        if l.get("name") in names:
+            found.add(l["name"])
+            want.update(l.get("files") or [])
+    for r in rows:
+        if r.get("pl") in names:
+            found.add(r["pl"])
+            want.add(r["f"])
+    return want, bool(names) and decks is not None and found == names and bool(want)
+
+
 def progress(dir, sent, here, sending):
     """How far this Mac is: n of its N songs in the cloud, kept here (the app's cloud line) and told to the cloud (the
     phone's line: "Your Mac is sending your songs", or, when it hasn't heard from this Mac for a while, to open it)."""
@@ -852,6 +875,18 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             server.pop(rel, None)
     room = int(st["maxSongs"]) - len(server) if st.get("maxSongs") else None
     audio = st.get("audio") is not False  # (songs off: the sound and covers stay on the Mac, never sent)
+    # the sound only for the songs the phone chose (an older cloud says nothing: all); before a choice, details only. A
+    # song no longer chosen has its sound taken out of the cloud (never the Mac's file), unless that can't be sure (a
+    # playlist not found) or too many would go at once with the choice unchanged (a list half read): logged, kept
+    choice = st.get("choice") if "choice" in st else {"all": True}
+    want, sure = chosen(choice, rows, decks)
+    aud = lambda rel: audio and (want is None or rel in want)
+    drop = {rel for rel, m in media.items() if m.get("aac") and rel in server and rel in here and not aud(rel)} if audio else set()
+    had = sum(1 for rel, m in media.items() if m.get("aac") and rel in server)
+    if drop and (not sure or (choice == c.get("choice_was") and (len(drop) > GONE_MAX or len(drop) > 2 and len(drop) > GONE_SHARE * had))):
+        _log(dir, f"CLOUD PROBLEM: {len(drop)} songs' sound would leave the cloud ({'a chosen playlist not found' if not sure else 'too many at once'}); "
+                  "kept until the playlists say so again")
+        drop = set()
     full, rest, waits, probe = False, "", 0, None
     cant = set()  # (songs that can't go now: unreadable, refused this version, waiting for room; not in how far)
 
@@ -875,8 +910,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                 _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")
                 cant.add(rel)
                 continue
-            if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") and not m.get("wave_due") \
-                    and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig or not audio):
+            if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") and not m.get("wave_due") and rel not in drop \
+                    and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig or not aud(rel)):
                 continue
             k = skip.get(rel) or []
             if len(k) == 2 and k[0] == h and time.time() < k[1]:
@@ -909,6 +944,11 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         for rel, x, body, sig, h in items:
             try:
                 m, prev = dict(media.get(rel) or {}), media.get(rel) or {}
+                a = aud(rel)
+                if rel in drop:  # (no longer chosen: its sound leaves the cloud, its details stay)
+                    for k in ("aac", "z", "stale"):
+                        m.pop(k, None)
+                    media[rel], prev = m, {k: v for k, v in prev.items() if k not in ("aac", "z", "stale")}
                 if m.get("wave_due") and m.get("sig") == sig and not m.get("stale") and not rest:
                     try:  # (its waveform refused for now last time: tried again on its own, the rest as it was)
                         w = x["wave"]() if callable(x.get("wave")) else None
@@ -925,7 +965,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                         else:
                             full = True
                     media[rel] = m
-                if m.get("sig") != sig or m.get("stale") or (audio and m.get("aac") not in have and m.get("big") != sig):
+                if m.get("sig") != sig or m.get("stale") or (a and m.get("aac") not in have and m.get("big") != sig):
                     m, wave_due = {"sig": sig}, callable(x.get("wave"))
                     try:
                         w = x["wave"]() if wave_due and not rest else None
@@ -935,7 +975,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                         pic = _cover(x["path"]) if audio and not full and not rest else None
                         if pic and len(pic) < 4 << 20:
                             m["cover"] = _upload(dir, have, pic, "cover")
-                        if audio and not full and not rest and not (prev.get("big") == sig):
+                        if a and not full and not rest and not (prev.get("big") == sig):
                             got = phone.aac(x["path"])
                             if got:
                                 tmp, out = got
@@ -958,7 +998,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                             full = True  # (the songs' details still go up: only their audio waits for room)
                     if wave_due and "wave" not in m:
                         m["wave_due"] = True  # (refused for now: tried again next run, even with no sound to send)
-                    if audio and "aac" not in m and prev.get("aac") in have and not m.get("big"):
+                    if a and "aac" not in m and prev.get("aac") in have and not m.get("big"):
                         m.update(aac=prev["aac"], z=prev.get("z"), stale=True)  # (the sound already up stays until there's room for the new)
                     media[rel] = m
                 item = {**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")}
@@ -987,7 +1027,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             if s["f"] in bad:
                 skip[s["f"]] = [s["hash"], time.time() + SKIP_DAYS * 86400]
                 _log(dir, f"cloud: {s['f']!r} refused ({bad[s['f']]})")
-            elif not m.get("stale") and (s.get("aac") or not full or m.get("big") or not audio) and not rest:
+            elif not m.get("stale") and (s.get("aac") or not full or m.get("big") or not aud(s["f"])) and not rest:
                 sent[s["f"]] = s["hash"]
                 skip.pop(s["f"], None)
                 wait.pop(s["f"], None)
@@ -1046,6 +1086,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             return changed
         if probe:
             c["probe"] = probe[0]
+        c["choice_was"] = choice  # (the choice this run went by: a later run taking many sounds out needs a new one)
         c.update(sent=sent, media=media, wait={k: v for k, v in wait.items() if k in here}, full=full and not rest,
                  bytes=st.get("bytes", 0), quota=st.get("quota", 0), audio=audio, cost=st.get("cost"), asks=st.get("asks") or [],
                  error=rest or ("Your cloud space is full: songs without room go up without their sound." if full else ""))

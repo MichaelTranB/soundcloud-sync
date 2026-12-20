@@ -24,7 +24,8 @@ class Fake:
         self.on_its_way = b""  # (a blob whose body has this in it: 409, still on its way from an earlier try)
         self.style, self.style_at, self.style_posts, self.pool, self.inbox = None, 0, [], {}, []
         self.agents = []  # (each call's User-Agent)
-        self.progress, self.posts, self.break_after = [], 0, None  # (break_after: /api/mac/songs fails after so many)
+        self.progress, self.posts, self.break_after = [], 0, None
+        self.choice = "old"  # ("Which songs on this phone?": "old" is a cloud that never asks, so all songs)  # (break_after: /api/mac/songs fails after so many)
 
     def handler(fake):
         class H(BaseHTTPRequestHandler):
@@ -60,7 +61,7 @@ class Fake:
                     self.end_headers()
                     return
                 if u.path == "/api/mac/state":
-                    return self.reply(200, {"email": fake.email, **({"name": fake.name} if fake.name is not None else {}), "maxSongs": fake.max, "lists": fake.lists_hash,
+                    return self.reply(200, {"email": fake.email, **({"name": fake.name} if fake.name is not None else {}), "maxSongs": fake.max, "lists": fake.lists_hash, **({} if fake.choice == "old" else {"choice": fake.choice}),
                                             "audio": fake.audio, "cost": {"usd": 5, "cap": 5, "warn": True, "limited": True,
                                                 "asked": bool(fake.asked), "text": LIMIT} if fake.limited else
                                             {"usd": 0.12, "cap": 5, "warn": False, "limited": False},
@@ -506,6 +507,65 @@ class Cloud(unittest.TestCase):
         self.run_once()
         self.assertEqual(self.fake.songs["two.aiff"]["aac"], old)
         self.assertIn("full", cloud.status(self.dir)["error"])
+
+    def test_before_the_phone_chooses_only_details_go_then_only_the_chosen_songs_sound(self):
+        self.connect()
+        self.fake.choice = None
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        made = []
+        with mock.patch.object(phone, "aac", lambda p: made.append(os.path.basename(p)) or self.fake_aac(p)):
+            run()
+            self.assertEqual(made, [])
+            self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+            self.assertTrue(all(s["wave"] and not s["aac"] for s in self.fake.songs.values()))
+            self.fake.choice = {"lists": ["JL"]}
+            run()
+            self.assertEqual(made, ["two.aiff"])
+            self.assertTrue(self.fake.songs["two.aiff"]["aac"])
+            self.assertFalse(self.fake.songs["song.aiff"]["aac"])
+            self.fake.choice = {"all": True}
+            run()
+            self.assertEqual(sorted(made), ["song.aiff", "two.aiff"])
+            self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+
+    def test_a_playlist_no_longer_chosen_takes_its_sound_out_of_the_cloud_only(self):
+        self.connect()
+        self.fake.choice = {"all": True}
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+        self.fake.choice = {"lists": ["JL"]}
+        run()
+        self.assertFalse(self.fake.songs["song.aiff"]["aac"])  # (its details stay; the Mac's file is untouched)
+        self.assertTrue(self.fake.songs["song.aiff"]["wave"])
+        self.assertTrue(self.fake.songs["two.aiff"]["aac"])
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "song.aiff")))
+        self.assertNotIn("aac", cloud.load(self.dir)["media"]["song.aiff"])
+
+    def test_a_chosen_playlist_not_found_or_too_many_at_once_takes_no_sound_out(self):
+        self.connect()
+        self.fake.choice = {"all": True}
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        self.fake.choice = {"lists": ["JL", "Gone"]}  # (a playlist the Mac can't find: nothing leaves)
+        run()
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+        self.fake.choice = {"lists": ["JL"]}
+        decks = [{"name": "JL", "files": ["two.aiff"]}]
+        with mock.patch.object(cloud, "GONE_MAX", 0):  # (the same choice, but a list half read: held)
+            cloud.save(self.dir, {**cloud.load(self.dir), "choice_was": {"lists": ["JL"]}})
+            run()
+        self.assertTrue(self.fake.songs["song.aiff"]["aac"])
+        self.assertIn("too many at once", open(os.path.join(self.dir, "cloud.log")).read())
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        self.fake.choice = {"lists": ["House"]}  # (a new choice the phone made: it goes)
+        with mock.patch.object(cloud, "GONE_MAX", 0):
+            run()
+        self.assertFalse(self.fake.songs["two.aiff"]["aac"])
+        self.assertTrue(self.fake.songs["song.aiff"]["aac"])
 
     def test_songs_off_sends_no_sound_or_cover_and_never_retries(self):
         self.connect()
