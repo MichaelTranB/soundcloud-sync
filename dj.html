@@ -2431,7 +2431,7 @@ function drawOpts() {
   if (!NODL) sw('Keep Liked Songs apart', 'Spotify Liked Songs stay on their own list until you give one a genre. Off: sorted like every song.', o.likedApart,
     () => setOpt({ likedApart: !o.likedApart }, o.likedApart ? 'Liked Songs are sorted into genres now.' : 'Liked Songs stay on their own list.'));
   // The Crate cloud (cloud.py): the phone works with this Mac off. Connect shows a code to type on the cloud's page.
-  const C = S.cloud || {}, gbs = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB';
+  const C = S.cloud || {}, P = C.progress, gbs = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB';  // (P: how far a send is)
   const cl = el('span', { style: 'display:flex;gap:6px;flex-shrink:0' });
   const cb = (t, body, done) => { const b = el('button', { className: 'ghost mini', textContent: t }); b.onclick = () => setOpt(body, done, '/api/dj/cloud'); cl.append(b); return b; };
   if (!C.connected) {
@@ -2461,7 +2461,8 @@ function drawOpts() {
   }
   const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + (K.cap == null ? '' : ' of ' + usd(K.cap)) + ' this month.';
   line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
-    (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? (C.name || C.email ? 'Connected as ' + (C.name || C.email) + '. ' : '') + gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
+    (C.on && C.busy && P && P.sending && P.n < P.N ? 'Sending to your phone: ' + P.n.toLocaleString('en-US') + ' of ' + P.N.toLocaleString('en-US') :
+    C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? (C.name || C.email ? 'Connected as ' + (C.name || C.email) + '. ' : '') + gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
   if (C.connected) sw('Help improve auto cues: share my cue style (no songs or names)', '', !!C.share,
     () => setOpt({ op: 'share', on: !C.share }, C.share ? 'Not shared. What was shared is deleted.' : 'Your cue style is shared at the next send.', '/api/dj/cloud'));

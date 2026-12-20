@@ -202,9 +202,43 @@ export async function macState(env, user) {
     hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
     unread: await unread(env, user.id),  // (the bell's count)
     password: !!u?.has_pw,  // (no password yet: the Mac offers Set a password)
+    choice: await choiceOf(env, user),  // (whose sound goes up: {all}, {lists}, or null: details only until chosen)
     styleAt: u?.style_at || 0,  // (when the account's cue style was learnt: the Mac fetches it only when newer)
     ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
+}
+
+/** How far the Mac is in sending its songs (cloud.py's progress): kept for the phone's one line (/api/me). */
+export async function macProgress(req, env, user) {
+  const b = await body(req, 1000), int = v => Number.isInteger(v) && v >= 0 && v <= 1e7;
+  if (!b || !int(b.n) || !int(b.N) || typeof b.sending !== 'boolean') return fail(400, 'bad request');
+  await env.DB.prepare('UPDATE users SET mac_progress = ?, mac_at = ? WHERE id = ?')
+    .bind(JSON.stringify({n: Math.min(b.n, b.N), N: b.N, sending: b.sending}), now(), user.id).run();
+  return json({ok: true});
+}
+
+/** The phone's view of it: {n, N, sending, ago} (seconds since the Mac said so), or null before it ever did. */
+export async function macSeen(env, user) {
+  const u = await env.DB.prepare('SELECT mac_progress, mac_at FROM users WHERE id = ?').bind(user.id).first();
+  const p = parse(u?.mac_progress, null);
+  return p && typeof p === 'object' ? {n: p.n | 0, N: p.N | 0, sending: !!p.sending, ago: Math.max(0, now() - (u.mac_at || 0))} : null;
+}
+
+/** Which songs the phone keeps (and the Mac sends the sound of): {all: true}, {lists: [names]}, or null before it's chosen. */
+export async function choiceOf(env, user) {
+  const u = await env.DB.prepare('SELECT phone_songs FROM users WHERE id = ?').bind(user.id).first();
+  const c = parse(u?.phone_songs, null);
+  return c && c.all === true ? {all: true} : c && Array.isArray(c.lists) && c.lists.length ? {lists: c.lists} : null;
+}
+
+/** The phone's answer to "Which songs on this phone?": All songs, or only these playlists (1 to 200 of them, by name). */
+export async function setChoice(req, env, user) {
+  const b = await body(req, 100_000), name = n => typeof n === 'string' && n.length > 0 && n.length <= 300;
+  const c = b && b.all === true ? {all: true}
+    : b && Array.isArray(b.lists) && b.lists.length > 0 && b.lists.length <= 200 && b.lists.every(name) ? {lists: [...new Set(b.lists)]} : null;
+  if (!c) return fail(400, 'bad request');
+  await env.DB.prepare('UPDATE users SET phone_songs = ? WHERE id = ?').bind(JSON.stringify(c), user.id).run();
+  return json({choice: c});
 }
 
 /** No room for `n` more bytes: the account's month at its limit (its words, with the button), else its space or the cloud's. */
@@ -342,10 +376,11 @@ export async function putSongs(req, env, user) {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (user_id, f) DO UPDATE SET hash = excluded.hash, meta = excluded.meta, mac = excluded.mac,
             cues = excluded.cues, times = excluded.times, shift = excluded.shift, grid = excluded.grid, smart = excluded.smart,
-            aac = excluded.aac, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated,
+            aac = CASE WHEN ? THEN songs.aac ELSE excluded.aac END, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated,
             ok = CASE WHEN excluded.ok > abs(songs.ok) THEN excluded.ok ELSE songs.ok END`)
         .bind(user.id, x.f, x.hash, meta, JSON.stringify(mac), JSON.stringify(cues), JSON.stringify(times), shift, grid, smart,
-          x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 && Number(x.ok) <= t ? Math.floor(Number(x.ok)) : 0, t).run();  // (a review: the newer one wins)
+          x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 && Number(x.ok) <= t ? Math.floor(Number(x.ok)) : 0, t,
+          'aac' in x ? 0 : 1).run();  // (no aac said: the sound already up stays; only null takes it out)  // (a review: the newer one wins)
       if (!old) added++;
     } catch (err) {
       if (!(err instanceof TypeError || err instanceof RangeError)) throw err;
