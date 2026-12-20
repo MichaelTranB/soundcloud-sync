@@ -153,6 +153,48 @@ console.log(JSON.stringify([cur.pads.map(c => c.name), cur.pads[2].color, cur.pa
         change = PHONE[PHONE.index("async function change(fn)"):]
         self.assertIn("fn(); partsFix(was);", change[:600])  # (before it's queued: one edit, one Undo)
 
+    def test_a_plain_drops_hit_stays_plain(self):  # (review: it was renamed "Drop 1 Hit")
+        got = run("""
+%s
+const partSplit = n => { const m = /^(.*?)\\s*(\\(\\d+\\.\\d+\\))$/.exec(n); return m ? [m[1], m[2]] : [n, '']; };
+const a = { s: 48, name: 'Drop (25.1)' }, h = { s: 52, name: 'Drop Hit (27.1)' }, b = { s: 80, name: 'Breakdown (41.1)' };
+const names = partNames([a, h, b], ['Drop'], partSplit, {});
+console.log(JSON.stringify([names.get(a) || a.name, names.get(h) || h.name]));
+""" % block(PHONE))
+        self.assertEqual(got, ["Drop (25.1)", "Drop Hit (27.1)"])
+
+    def phone(self, code, look=None):
+        part = PHONE[PHONE.index(START):PHONE.index("// ---- pads and memory cues")]
+        return run("""
+%s
+const barBeat = s => (Math.floor(s / 2) + 1) + '.1';
+let cur = { grid: %s, pack: { look: %s }, pads: [], mem: [] };
+%s
+""" % (part, json.dumps(G), json.dumps(look), code))
+
+    def test_the_phone_uses_your_own_part_names(self):
+        look = {"Build-up": {"name": "Hype", "color": "#ff127b"}}
+        got = self.phone("""
+cur.pads = [{ s: 16, name: 'Hype 1 (9.1)' }, { s: 32, name: 'Vocal (17.1)', code: 3 }];
+const was = { pads: cur.pads.map(c => ({ ...c })), mem: [] };
+retype(cur.pads[1], 'Build-up'); partsFix(was);
+console.log(JSON.stringify([cur.pads.map(c => c.name), cur.pads[1].color, partNow(cur.pads[0])]));
+""", look)
+        self.assertEqual(got, [["Hype 1 (9.1)", "Hype 2 (17.1)"], "#ff127b", "Build-up"])
+        self.assertIn("b.textContent = word; b.style.setProperty('--c', color);", PHONE)  # (the chips say it too)
+
+    def test_the_phone_keeps_the_bar_without_a_grid(self):
+        got = self.phone("""
+cur.grid = null; cur.pads = [{ s: 32, name: 'Vocal (17.1)', code: 3 }];
+retype(cur.pads[0], 'Drop'); console.log(JSON.stringify(cur.pads[0].name));
+""")
+        self.assertEqual(got, "Drop (17.1)")
+
+    def test_the_mac_sends_your_part_names_with_the_song(self):
+        app = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+        self.assertIn('"look": dj.options(DIR)["smartLook"]', app)
+        self.assertIn("if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}", PHONE)
+
     def test_each_menu_offers_the_other_three(self):
         self.assertIn("Object.keys(PARTS).filter(k => k !== partNow(c))", JS)
         self.assertIn("b.hidden = b.dataset.k === partNow(c)", PHONE)

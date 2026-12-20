@@ -796,6 +796,7 @@ async function openSong(i) {
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
          grid: pack.cues.grid, W: bandWave(pack.wave)};
   if (last) cur.mem = clone(last.mem);
+  if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}
   const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
   const blob = hit && await hit.blob();
   if (cur !== opened) return;  // (closed meanwhile, as another account signed in, or another song opened: left as it is)
@@ -883,7 +884,7 @@ function partsTouched(before, after, split, alias) {
   look(before, after); look(after, before);
   return [...kinds];
 }
-// Map(cue => its new name) for each cue of those kinds whose name changes (a Drop's Hit takes its Drop's number; a
+// Map(cue => its new name) for each cue of those kinds whose name changes (a Drop's Hit follows its Drop's name; a
 // memory cue at a pad's time is that pad's part, the same number)
 function partNames(cues, kinds, split, alias) {
   const all = cues.filter(Boolean).map(c => ({ c, p: partOf(c.name, split, alias) })).filter(x => x.p).sort((a, b) => a.c.s - b.c.s);
@@ -895,7 +896,7 @@ function partNames(cues, kinds, split, alias) {
     of.forEach(x => { const b = many || (others && kind !== 'Outro') ? x.p.word + ' ' + k.get(x) : x.p.word;
       base.set(x, b); put(x, b); });
     if (kind === 'Drop') all.filter(x => x.p.hit).forEach(x => { const d = of.filter(y => y.c.s <= x.c.s + 0.01).pop();
-      if (d) put(x, (/\d$/.test(base.get(d)) ? base.get(d) : d.p.word + ' 1') + ' Hit'); });
+      if (d) put(x, base.get(d) + ' Hit'); });
   }
   return out;
 }
@@ -903,16 +904,26 @@ function partNames(cues, kinds, split, alias) {
 
 // (the phone reads a bar in the styles The Crate writes: (17.1), / 17.1, - 17.1)
 const partSplit = name => { const m = /^(.*?)\s*(\(\s*\d+\.\d+\s*\)|\/\s*\d+\.\d+|-\s*\d+\.\d+)$/s.exec(name); return m ? [m[1], m[2]] : [name, '']; };
-const partNow = c => { const p = c && partOf(c.name, partSplit); return p && !p.hit ? p.kind : null; };
+// your own part names and colours (Options), as the Mac sent them with the song (the last ones it sent, when this pack
+// came from the cloud or the phone)
+const lookKey = () => 'crate-look:' + acct;
+function partLooks() {
+  const sent = cur && cur.pack && cur.pack.look; if (sent) return sent;
+  try { return JSON.parse(localStorage.getItem(lookKey()) || '{}') || {}; } catch { return {}; }
+}
+const partAlias = (l = partLooks()) => Object.fromEntries(Object.keys(PARTS).filter(k => (l[k] || {}).name).map(k => [l[k].name.toLowerCase(), k]));
+const partLook = (k, l = partLooks()) => ({ word: (l[k] || {}).name || k, color: (l[k] || {}).color || PARTS[k] });
+const partNow = c => { const p = c && partOf(c.name, partSplit, partAlias()); return p && !p.hit ? p.kind : null; };
 function partsFix(was) {  // (in the same change as the edit, so one Undo on the Mac puts it all back)
-  const kinds = partsTouched([...was.pads, ...was.mem], [...cur.pads, ...cur.mem], partSplit);
-  const names = kinds.length ? partNames([...cur.pads, ...cur.mem], kinds, partSplit) : new Map();
+  const alias = partAlias(), kinds = partsTouched([...was.pads, ...was.mem], [...cur.pads, ...cur.mem], partSplit, alias);
+  const names = kinds.length ? partNames([...cur.pads, ...cur.mem], kinds, partSplit, alias) : new Map();
   for (const [c, n] of names) { c.name = n; delete c.smart; }
 }
 function retype(c, kind) {  // Change to: that part's name (its bar kept, else in the song's other cues' style) and colour
   const at = cur.grid ? barBeat(c.s, cur.grid) : '', own = partSplit(c.name || '')[1];
   const like = own || ([...cur.pads, ...cur.mem].map(x => x && partSplit(x.name || '')[1]).find(Boolean) || '');
-  c.name = kind + (at && like ? ' ' + like.replace(/\d+\.\d+/, at) : ''); c.code = null; c.color = PARTS[kind]; delete c.smart;
+  const tail = at ? like && like.replace(/\d+\.\d+/, at) : own, { word, color } = partLook(kind);
+  c.name = word + (tail ? ' ' + tail : ''); c.code = null; c.color = color; delete c.smart;
 }
 
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
@@ -964,7 +975,8 @@ let menuAt = null;  // {pad: its place} or {mem: the memory cue itself (the list
 const picked = () => !menuAt || !cur ? null : 'pad' in menuAt ? cur.pads[menuAt.pad] : cur.mem.includes(menuAt.mem) ? menuAt.mem : null;
 function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
   $('#menuTitle').textContent = `${'pad' in menuAt ? 'Pad ' + LETTERS[menuAt.pad] : 'Memory cue'} · ${cueName(c)}`;
-  for (const b of $('#menuParts').querySelectorAll('button')) b.hidden = b.dataset.k === partNow(c); }
+  for (const b of $('#menuParts').querySelectorAll('button')) { const { word, color } = partLook(b.dataset.k);
+    b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); } }
 function menu(at) { menuAt = at; menuTitle(); if (picked()) $('#menu').showModal(); }
 $('#menu').onclick = e => {
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;

@@ -248,7 +248,7 @@
     look(before, after); look(after, before);
     return [...kinds];
   }
-  // Map(cue => its new name) for each cue of those kinds whose name changes (a Drop's Hit takes its Drop's number; a
+  // Map(cue => its new name) for each cue of those kinds whose name changes (a Drop's Hit follows its Drop's name; a
   // memory cue at a pad's time is that pad's part, the same number)
   function partNames(cues, kinds, split, alias) {
     const all = cues.filter(Boolean).map(c => ({ c, p: partOf(c.name, split, alias) })).filter(x => x.p).sort((a, b) => a.c.s - b.c.s);
@@ -260,7 +260,7 @@
       of.forEach(x => { const b = many || (others && kind !== 'Outro') ? x.p.word + ' ' + k.get(x) : x.p.word;
         base.set(x, b); put(x, b); });
       if (kind === 'Drop') all.filter(x => x.p.hit).forEach(x => { const d = of.filter(y => y.c.s <= x.c.s + 0.01).pop();
-        if (d) put(x, (/\d$/.test(base.get(d)) ? base.get(d) : d.p.word + ' 1') + ' Hit'); });
+        if (d) put(x, base.get(d) + ' Hit'); });
     }
     return out;
   }
