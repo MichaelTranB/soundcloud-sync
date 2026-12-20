@@ -1486,8 +1486,48 @@ def smart_refill(rel, song, places, truth, writes, marks, keep, more=lambda: ())
         marks.append((rel, p.name, len(add), left, put))
 
 
+def smart_order(song, kind, rel, cues, named=None):
+    """After a redo: The Crate's own hot cues in the song, as it put them (not yours: smartedit.his()), back in song
+    order over the pads they hold, so A to H read as the song plays (FIXION's "6 Foot 7 Foot", Dec 19: its new
+    Build-up 1 had gone on H, after Drop 1 on B). Your own cues, and The Crate's you changed, keep their pads; memory
+    cues stay as they are. cues: {key: cue}. Returns {key: cue} for the pads that change."""
+    import smartedit
+    pts = {p["id"]: p for p in smartedit.ids(song)}
+    put = {**song, "put": sorted(smartedit.placed(song) | set(song.get("fill") or []))}  # (and the ones this run's
+    # refill put on a place's free pads, noted as put once the run is done: smart_mark)
+    ours = [k for k, pid in smart_ours(put, kind, rel, cues, named).items() if k.startswith("hot:") and cues.get(k)
+            and pid in pts and not smartedit.his(song, pts[pid])]
+    keys = sorted(ours, key=letter)
+    got = dict(zip(keys, sorted((cues[k] for k in keys), key=lambda v: v["ms"])))
+    return {k: v for k, v in got.items() if cues[k] != v}
+
+
+def smart_reorder(rel, song, places, truth, writes, keep):
+    """smart_order() for a song this run takes a redo to the decks: the shared cues (keep), from where merge() takes
+    them everywhere, and Engine's MP3s kept apart; not kept in step, each place it can write now on its own (the
+    USB's nameless pads go by its library's names)."""
+    def after(p, cues):  # (what a place holds once this run's writes are in)
+        out = {**cues, **((writes.get(p.name) or {}).get(rel) or {})}
+        return {k: v for k, v in out.items() if v}
+    if keep:
+        truth.update({k: clean(v) for k, v in smart_order(song, "mac", rel, truth).items()})
+    views = {}
+    for p in places:
+        apart = p.kind == "engine" and rel in getattr(p, "mp3", {})
+        if keep and not apart:
+            continue
+        cues = p.mp3[rel]["cues"] if apart else p.cues(rel)
+        if cues is not None and p.writable:
+            views[p.name] = (p, after(p, cues))
+    named = next((v for p, v in views.values() if p.kind == "usbdb" and v), None)
+    for p, view in views.values():
+        got = smart_order(song, p.kind, rel, view, named if p.kind == "usbanlz" else None)
+        if got:
+            writes.setdefault(p.name, {}).setdefault(rel, {}).update(got)
+
+
 def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, more: [], want=None, refill=True,
-                 seen=None, failed=None):
+                 seen=None, failed=None, order=()):
     """Serato keeps cues in the song file itself: on a USB Serato has used (its _Serato_/database V2), the USB's copy
     of each song gets the smart points in its empty Serato pads, only in its tag's spare room, written on a copy
     swapped in (seratoswap.py): the file keeps its size (usb_tidy.py never takes it for an older copy) and its time
@@ -1497,7 +1537,7 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
     copies that have them. want: the songs that get smart cues (all with points when None). refill False (smart
     cues off): a redo's new points ("fill") don't go in. seen ({rel: []}): what changed in those songs' pads, for
     Undo ({"rel", "key", "place", "old", "new"}). failed (a set): gets the songs whose write failed (tried again
-    next run)."""
+    next run). order: the songs this run takes a redo to (smart_order: The Crate's pads in song order)."""
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
     import layout, place, serato, seratoswap, smartedit
@@ -1533,6 +1573,10 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
                                            False, put, lambda p: smartedit.shown(song, p),
                                            lambda p: smartedit.color(p, song.get("look")))
                     fix.update({LETTERS.index(k[4:]): v for k, v in add.items()})
+                if rel in order:
+                    now = {**pads, **{f"hot:{LETTERS[i]}": v for i, v in fix.items()}}
+                    fix.update({LETTERS.index(k[4:]): v for k, v in
+                                smart_order(song, "serato", rel, {k: v for k, v in now.items() if v}).items()})
                 try:
                     if fix:
                         seratoswap.write(copy, lambda f: serato.add_cues(f, fix, same_size=True, replace=True),
@@ -2340,6 +2384,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     force[rel] = set(cueedit.changed(pads[rel]))
                 if rel in want and rel not in pads:  # (a song you're cueing in the Cue Editor is yours)
                     smart_place(rel, song, places, {}, writes, marks, False, lambda: serato_of(rel))
+                if rel in redone and rel not in pads:
+                    smart_reorder(rel, song, places, {}, writes, False)
                 seen[rel] = smart_seen(rel, song, places, {})
                 if smart_both(data, rel, song, places, {}):
                     both.append(rel)
@@ -2358,7 +2404,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             # changes in Serato's tags too, for Undo, Codex; and a late one, made after the redo stopped waiting)
             smart_serato(dir, src, usb, rels, data, marks, problems,
                          lambda rel, more: smart_own(rel, songs.get(rel) or {}, places, {}, more), want, refill, sseen,
-                         sfailed)
+                         sfailed, set(redone) - set(pads))  # (Cue Editor pads: yours, as on the decks)
             done |= {m[1] for m in marks if m[1].startswith("serato@")}
             sfail = set()
             pad_serato(dir, usb, list(force), {r: {} for r in force},
@@ -2438,6 +2484,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 smart_refill(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel))
             if rel in want and rel not in pads:
                 smart_place(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel))
+            if rel in redone and rel not in pads:  # (the redo's pads in song order: yours keep theirs)
+                smart_reorder(rel, song, places, truth, writes, True)
             redid = {k for k in set(before) | set(truth) if before.get(k) != truth.get(k)} | redkeys.get(rel, set()) \
                 if rel in redone else set()
             n0 = len(hist)
@@ -2510,7 +2558,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         done = apply(places, usb, writes, backups, problems, is_open)
         smart_serato(dir, src, usb, rels, data, marks, problems,
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
-                                                 state["tracks"].get(rel, {}).get("truth", {}), more), want, refill)
+                                                 state["tracks"].get(rel, {}).get("truth", {}), more), want, refill,
+                     order=set(redone) - set(pads))
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
         try:  # every place here now holds the same cues: any that doesn't is said (and put right next run)
             waits = {}

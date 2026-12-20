@@ -394,7 +394,7 @@ def upgrade(song):
             and not song.get("off") and (song.get("v") or 0) < FIX and not edited(song))
 
 
-VERSION = 5  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: once, every song's
+VERSION = 6  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: once, every song's
 # smart cues still as The Crate put them are worked out again with the settings learnt (redo_due()); yours never move
 
 

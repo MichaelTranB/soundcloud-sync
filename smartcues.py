@@ -32,14 +32,16 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 # sound's too); intro "entry": the Intro where the beat comes in after a beatless start; outro: bars before the end of
 # the full sound (0: where the last 8 bars fade); snap: bars within which a phrase goes onto the 4-bar grid;
 # number: "Drop 1", "Drop 2" (else "Drop", "Drop 2"). grid: "phrase" puts every cue on the 8-bar lines counted
-# from 1.1 (phrased(), as Michael cues: 1.1 Bars, Build-up 8 bars before its Drop, a late hit kept as "Drop 1 Hit",
+# from the song's real drops (phase(), Dec 19; 1.1's only with no clear drop) (phrased(), as Michael cues: 1.1 Bars,
+# Build-up 8 bars before its Drop, a late hit kept as "Drop 1 Hit",
 # the eight that matter most when there are more), "free" where each part starts (the setter before Dec 15); full:
 # dB under the song's full bass an 8-bar block still counts as a drop; nine: an Intro cue on 9.1 when the intro runs on
 # past it (Michael, Dec 15: "the intro would start at 9.1, so we can mark it at 9.1"; Learn's style keeps it, never
-# turns it off). cuelearn.py learns them from songs you cued.
+# turns it off); up: bars from each Drop back to its Build-up (8, or 16 when your cues put it there: Learn's style,
+# cuelearn.shape()'s "build_to_drop"). cuelearn.py learns them from songs you cued.
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
         "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
-        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0, "nine": True}
+        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0, "nine": True, "up": 8}
 # which cues get the 8 hot cue pads when a song has more (the rest are left off): Michael's order; a cue with no
 # number counts as the first ("Drop" as "Drop 1"). 1.1 Bars is always there (his ask, Dec 14), whatever the Learn
 # style "start" says: that style is for the free grid
@@ -121,36 +123,192 @@ def _change(F, x):
     return abs(float(np.median(b[:, 1]) - np.median(a[:, 1]))) + abs(float(np.median(b[:, 0]) - np.median(a[:, 0])))
 
 
-def phase(F, parts, a0=0.0):
-    """Bars after 1.1 that the 8-bar lines start at, 0 or 4 (Dec 17: "every cue on 1+8k", a 4-bar offset for the whole
-    song only when its drops all sit 4 bars off): 1.1's own (1, 9, 17, 25...), as Michael counts, unless most of the
-    drops land 4 bars off them: where rekordbox calls parts drops (each one after a part that isn't), 1.1's on a tie
-    (a 4-bar pickup with its drops on 21, 61 puts the lines on 5, 13, 21). Its other phrases
-    never move the lines: on "23 (Whethan Remix)" they start on 4, 12, 20 with the drops on 25 and 65, and the lines
-    from 4 put Build-up 1 on 20.1 (Dec 15: "build up would probably be at 17.1"). No drops named: the lines where the
-    sound changes most (bar 1's unless another is clearly more)."""
+def rises(F, full=3.0):
+    """The bars where the song's own waveform drops (Michael, Dec 19: "the real drop woudl be likely at the first very
+    tall peak"): the first bar whose bass is back within full dB of the song's full level (blocks()'s), after bars
+    clearly under it (6 dB, by the median of the 4 before, or 4 dB with the loudness up 2.5 dB too: a drop out of a verse), and that stays there, bass and loudness both (the 8 bars
+    from it, by their median: one loud fill bar is no drop, nor a bass line under a quiet intro, as on ALLEYCVT's
+    "Take It Off"); one per 8 bars at most, none in the first 2 bars or the last 2."""
+    n = len(F)
+    if n < 6:
+        return []
+    bass, loud = F[:, 1], F[:, 0]
+    if not np.isfinite(loud.max()) or loud.max() < -60:
+        return []
+    alive = bass[loud > loud.max() - 30]
+    top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
+    ltop = float(np.percentile(loud[loud > loud.max() - 30], 85))
+    out = []
+    for i in range(2, n - 2):
+        if bass[i] < top - full or bass[i - 1] >= top - full:
+            continue
+        before, lb = float(np.median(bass[max(0, i - 4):i])), float(np.median(loud[max(0, i - 4):i]))
+        if before >= top - 6 and not (np.median(bass[i:i + 8]) - before >= 4 and np.median(loud[i:i + 8]) - lb >= 2.5):
+            continue  # (a drop out of a verse that already has some bass: both step up clearly, "Talking Body"'s 37)
+        if np.median(bass[i:i + 8]) < top - full or np.median(loud[i:i + 8]) < ltop - max(full, 3.0) or \
+                (out and i - out[-1] < 8):
+            continue
+        out.append(i)
+    return out
+
+
+def _lined(F, i):
+    """The bar a drop the waveform hears on bar i (rises()) has its line on: i, or where its sub-bass dips 3 bars
+    before it (a fake drop: the line holds and the hit gets its own cue, blocks()); a gap of 1 or 2 quiet bars is only
+    the end of the build before the drop (Dec 20: "Champagne Drip - Me and You"'s 33, "Maroon 5 - What Lovers Do"'s
+    21)."""
+    bass, loud = F[:, 1], F[:, 0]
+    alive = bass[loud > loud.max() - 30]
+    top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
+    k = 0
+    while k < 3 and i - k - 1 >= 0 and bass[i - k - 1] < top - 12:
+        k += 1
+    return i - k if k >= 3 and (i - k - 1 < 0 or bass[i - k - 1] >= top - 8) else i  # (out of bass near full: not
+    # an intro under it all along, "CHANEL FLIP"'s 19 after 16 bars on -11)
+
+
+def _half(F, i):
+    """Bar i, where the waveform hears a drop (rises()), only half in it: its bass 1.5 dB or more under the 3 bars
+    after (the drop starts halfway through it, as on a song whose 1.1 is half a bar before rekordbox's grid, anchor():
+    "MIND G4ME - STUPID BOI"'s on 7 + a half, its Drop 1 on 8.5)."""
+    bass = F[:, 1]
+    return i + 1 < len(F) and float(bass[i]) < float(np.median(bass[i + 1:i + 4])) - 1.5
+
+
+def phase(F, parts, a0=0.0, full=3.0):
+    """Bars after 1.1 that the 8-bar lines start at, 0 to 7: counted from where the song's drops really hit, as
+    Michael cues (Dec 19: "it hsodu lread the wave forms and be abel to actually tell where teh drop is ... the real
+    drop woudl be likely at the first very tall peak form. as well as take in the 8 bar froms"; Dec 17: "each queue
+    has to be like a factor of 8 apart"). Each drop is a vote for the line it lands on: where rekordbox calls parts
+    drops (each one after a part that isn't) and where the waveform's bass jumps to full (rises(); a fake drop, its
+    sub-bass holding back 1 to 3 bars, votes for the line where it dips: the line holds and the hit gets its own cue,
+    _lined()); the line more than half the votes land on wins; else the most, when the waveform's first drop is on it
+    too; on a tie, 1.1's own lines when among the tied, else the first drop's; else 1.1's own (Dec 20: a song the drops don't agree on keeps the
+    old spot, rekordbox's count; "Dabin - Worlds Away (Nikademis Remix)"'s on 6, 2, 6, 4 and the waveform's on 1,
+    2, 4, 4 stays on 9.1). "Capochino - Tipsy" drops on 19.1 and 43.1 by both: its lines go on 3, 11, 19, 27..., not 1.1's 17 and 41
+    (2 bars before the music, as the Dec 17 rule had them). A phrase on rekordbox's own grid half a bar after a0
+    votes for the line whose block it starts. rekordbox's other phrases never move the lines: on "23
+    (Whethan Remix)" they start on 4, 12, 20 with the drops on 25 and 65 (lines on 1, 9, 17...: Build-up 1 on
+    17.1, Dec 15). No drop at all: 1.1's lines, or 4 bars on where the sound changes clearly more there."""
     on, prev = [], None
+    bass, loud = F[:, 1], F[:, 0]
+    alive = bass[loud > loud.max() - 30] if len(F) and np.isfinite(loud.max()) else bass
+    top = float(np.percentile(alive, 85)) if len(alive) else 0.0
     for x, name in parts:
         d = x - a0
-        if name in ("Drop", "Chorus") and prev not in ("Drop", "Chorus") and d >= 2 and abs(d - round(d)) <= 0.15:
-            on.append(int(round(d)) % 8)
+        b = int(np.ceil(x - 1e-6))
+        if 0 <= b < len(F) and float(np.median(bass[b:b + 4])) < top - 10:  # (rekordbox's Drop over no bass yet:
+            prev = name  # no drop, "SLANDER - Getting Late"'s 11)
+            continue
+        if name in ("Drop", "Chorus") and prev not in ("Drop", "Chorus") and d >= 2:
+            if abs(d - round(d)) <= 0.15:
+                on.append((x, int(round(d)) % 8))
+            elif abs(x - round(x)) <= 0.15:  # (on rekordbox's own grid, half a bar after the line a0 starts: the
+                b = int(round(x))
+                on.append((x, (b + (1 if a0 < -0.3 and bass[b - 1] < top - 10 and _half(F, b) else 0)) % 8))
+                # block that line starts is bar x's, as blocks() counts it, ceil; the next when its bass only comes in
+                # halfway through it out of none, as the waveform's vote below: "John Summit - LIGHTS GO OUT (DENNETT
+                # REMIX)"'s 29, not "Zeds Dead - Back Bus"'s 15 a bass already in)
         prev = name
-    if on:  # (Michael's hard rule, Dec 17: 1.1's lines, or 4 bars on for the whole song when the drops all sit there)
-        return 4 if on.count(4) > on.count(0) and on.count(4) * 2 > len(on) else 0
+    wave = []
+    for i in rises(F, max(full, 3.0)):  # (bar i's line: a fake drop's is where its sub-bass dips, _lined(); with a0
+        # half a bar early, anchor(), the lines are halfway through rekordbox's bars: a drop heard on bar i starts
+        # on the line half a bar before it, or half a bar after when bar i is only half in it, _half())
+        j = _lined(F, i)
+        wave.append((i, (j + (1 if a0 < -0.3 and j == i and _half(F, i) else 0)) % 8))
+    votes = [v for _, v in on + wave]
+    if votes:
+        most = max(votes.count(r) for r in set(votes))
+        tied = [r for r in set(votes) if votes.count(r) == most]
+        if len(tied) == 1 and 2 * most > len(votes):
+            rbx = [x for x, name in parts if name in ("Drop", "Chorus")]
+            heard = [e for e in wave if _lined(F, e[0]) == e[0] and not any(0 < e[0] - x <= 3 for x in rbx)]
+            # (not a hit 1 to 3 bars after rekordbox's Drop: a fake drop, its line rekordbox's)
+            first = next((e for e in sorted(on + heard) if _step(F, e[0], top, full)), None)
+            if first and first[1] != tied[0] and first[0] < min(x for x, v in on + wave if v == tied[0]):
+                return first[1]  # (the first drop, the bass stepping up to full there, before any on the most's
+                # line: its own line, the song's phrases shifting later, "Subtronics - Cyclops Rocks"'s 25 and 59)
+            return tied[0]
+        if len(tied) > 1:  # (a tie: 1.1's lines when among them, a fake drop against one on the line, else the
+            f = sorted(on + wave)[0]  # (the first drop rekordbox and the waveform both hear on one line, the bass
+            if f in on and f in wave and f[1] in tied and _step(F, f[0], top, full):  # stepping to full: its line,
+                return f[1]  # "John Summit - LIGHTS GO OUT (DENNETT REMIX)"'s 29, Dec 20)
+            if 0 in tied and (on or not wave or sorted(wave)[0][1] not in tied or sorted(wave)[0][1] in (1, 2, 3)):
+                return 0  # (only the waveform's drops, tied: its first drop's, half a line off, "ILLENIUM - Worst
+                # Day"'s 29; 1 to 3 bars after 1.1's line, a fake-out's hit: the line holds)
+            ev = sorted(on + wave)
+            return ev[0][1] if ev[0][1] in tied or wave and ev[0] == sorted(wave)[0] else next(v for _, v in ev if v in tied)
+            # (else the first drop's line, the waveform's when it hears the first one: "SLANDER - Getting Late"'s 19)
+        if tied[0] == (sorted(wave) or sorted(on))[0][1]:  # (the most, the first drop the waveform hears on it too)
+            return tied[0]
+        f = sorted(on + wave)[0]  # (or the first drop rekordbox and the waveform both hear on one bar, the bass
+        if f in on and f in wave and _step(F, f[0], top, full):  # stepping to full there: its line, "Zedd -
+            return f[1]  # Beautiful Now"'s 31)
+        return 0  # (no line most drops agree on: 1.1's, as rekordbox counts and the old cues sat)
     sc = [sum(_change(F, a0 + r + 8 * k) for k in range(len(F) // 8 + 1)) for r in (0, 4)]
     return 4 if sc[1] > 1.25 * sc[0] else 0
 
 
-def blocks(F, a0, r, full=3.0):
+def _step(F, x, top, full):
+    """The bass steps up to full on bar x: its 4 bars within full dB of the song's (3 or more), 4 dB or more over the
+    4 before (a drop, not the beat going on from the intro: "Space Laces - Dominate"'s rekordbox Drop on 3)."""
+    b, bass = int(np.ceil(x - 1e-6)), F[:, 1]
+    if b < 4 or b + 2 > len(F):
+        return False
+    now = float(np.median(bass[b:b + 4]))
+    return now >= top - max(full, 3.0) and (now - float(np.median(bass[b - 4:b])) >= 4 or bass[b - 1] < top - 12)
+    # (or out of a gap bar: "Levity - Chill"'s 22)
+
+
+def _rise(F, x):
+    """How much the sound builds at bar x: the loudness and highs (dB), the 8 bars after against the 8 before (their
+    medians; 2 bars or more each side), each only where it goes up (a riser coming in; a drop ending is no build-up),
+    0 at the song's ends."""
+    n, i = len(F), int(round(x))
+    a, b = F[max(0, i - 8):i], F[i:min(n, i + 8)]
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    return float(sum(max(0.0, np.median(b[:, j]) - np.median(a[:, j])) for j in (0, 2)))
+
+
+def lead(F, parts, d, lo, base=8):
+    """Bars from a Drop on bar d back to where its build-up really starts: 8 or 16 (Michael, Dec 19: "it hsoudl be
+    either 8 or 16 bars really jsut depedns on what actauly makes sens for the sogn given teh wave form"). 16 when it
+    fits (on lo or after: the run before the drop) and the sound builds there clearly more than 8 bars before the
+    drop (a 16-bar riser out of a quiet intro: _rise()), or rekordbox starts a Build-up phrase there (after another
+    part), none 8 bars before, and the sound builds there some too (rekordbox's alone: 8, "Whethan"'s 57.1); otherwise base (8, or 16 when your cues put yours there and the
+    waveform doesn't say 8)."""
+    if d - 16 < lo - 0.01:  # (no room; lo: the run's first bar, 8 bars or more after 1.1 before the first drop)
+        return 8
+    c16, c8 = _rise(F, d - 16), _rise(F, d - 8)
+    names = sorted(((float(x), name) for x, name in parts), key=lambda q: q[0])
+
+    def rb(x):  # (a rekordbox Build-up phrase starts on bar x, after a part that isn't one)
+        i = next((i for i, (y, name) in enumerate(names) if abs(y - x) < 0.5 and name == "Build-up"), None)
+        return i is not None and (i == 0 or names[i - 1][1] != "Build-up")
+    if c16 >= 3 and c16 > c8 + 1.5:
+        return 16
+    if c8 >= 3 and c8 > c16 + 1.5:
+        return 8
+    if rb(d - 16) and not rb(d - 8) and c16 >= 1.5 and c16 >= c8:  # (rekordbox's, with the waveform building there)
+        return 16
+    return 16 if base == 16 else 8
+
+
+def blocks(F, a0, r, full=3.0, ends=(), drops=()):
     """The song in 8-bar blocks from the line a0 + r: [{"L": bar it starts (0 = 1.1), "full": the bass is in (within
-    full dB of the song's own), "hit": the bar a late drop really hits (the first bars of the block hold back), "dead":
-    the fade at the end, or the last few bars (under 8) once the full sound is over}]. A late hit (a fake drop: the
-    sub-bass dips, then jumps back 1 to 3 bars in) never moves the lines."""
+    full dB of the song's own, or a little under it on a clear jump: _jump(), the 8 bars after a jump at that level,
+    or rekordbox's Drop on a 4 dB step up to near full), "hit": the bar a late drop really hits (the first bars of the
+    block hold back), "dead":
+    the fade at the end, or the last few bars (under 8) once the full sound is over, unless rekordbox's Outro starts
+    right there (ends: its Outro phrases' bars; "Tipsy"'s on 59.1, 6 bars before the end)}]. A late hit (a fake drop:
+    the sub-bass dips, then jumps back 1 to 3 bars in) never moves the lines."""
     n, bass, loud = len(F), F[:, 1], F[:, 0]
     if not np.isfinite(loud.max()) or loud.max() < -60:  # (silent: nothing to call a drop)
         return [{"L": a0 + r + 8 * k, "full": False, "hit": None, "dead": False} for k in range(max(0, int((n - 2 - a0 - r) // 8) + 1))]
     alive = bass[loud > loud.max() - 30]
     top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
+    ltop = float(np.percentile(loud[loud > loud.max() - 30], 85))
     out, L = [], a0 + r
     while L < n - 2:
         i = int(np.ceil(L - 1e-6))
@@ -162,10 +320,50 @@ def blocks(F, a0, r, full=3.0):
                     break
         j = i + (hit or 0)
         lv = float(np.median(bass[j:min(j + 8, n)]))
-        tail = n - L < 8 and lv < top - full  # (the last few bars after the full sound: no room to mix out there)
-        out.append({"L": L, "full": lv >= top - full, "hit": L + hit if hit else None, "dead": lv < top - 35 or tail})
+        tail = n - L < 8 and lv < top - full and not any(abs(e - L) < 0.5 for e in ends)  # (the last few bars after
+        # the full sound: no room to mix out there, unless rekordbox's Outro starts on that line)
+        w, up = max(full, 3.0), _jump(F, j, top, ltop, full)
+        head = float(np.median(bass[j:min(j + 4, n)]))
+        two = bass[j:min(j + 8, n)]  # (by its 2-bar peaks too: a bass that pumps every other bar, "Surfaces - Good Day"'s 25)
+        ev, od = two[0::2][:len(two[1::2])], two[1::2]
+        two = np.maximum(ev, od) if len(od) and np.median(np.abs(ev - od)) >= 2.5 else two  # (only a real pump: a verse
+        # a little under full stays one, "Grabbitz - Better Off Before"'s 6)
+        head, lv2 = max(head, float(np.median(two[:2]))), max(lv, float(np.median(two)))
+        rb = any(abs(x - i) < 0.5 for x in drops) and head >= top - w and head - float(np.median(bass[max(0, j - 4):j] if j else head)) >= 4
+        # (rekordbox's Drop phrase starts on this line, the bass steps up 4 dB to near full there: "Throttle - Cities"'s 9)
+        on = lv >= top - full or up or lv >= top - w and bool(out) and out[-1].get("up", False) or lv2 >= top - w and rb
+        out.append({"L": L, "full": on, "hit": L + hit if hit else None, "dead": lv < top - 35 or tail, "up": bool(up)})
         L += 8  # (the lines never move off 8 bars: a late hit is a Drop hit cue, not a new line)
     return out
+
+
+def _jump(F, j, top, ltop, full):
+    """A drop the bass and loudness jump into on bar j, though a little under the song's very fullest (a first drop
+    the last one tops: "ARMNHMR - Falling Apart"'s 25, "Seven Lions - First Time"'s 11, 2 to 3 dB under when the
+    learnt full is 2): its 8 bars within 3 dB of full (or full's own dB, when more), 4 dB or more over the 8 before,
+    the loudness near the song's too."""
+    n, bass, loud = len(F), F[:, 1], F[:, 0]
+    if j < 4 or j + 2 > n:
+        return False
+    w = max(full, 3.0)
+    lv = float(np.median(bass[j:min(j + 8, n)]))
+    return lv >= top - w and lv - float(np.median(bass[max(0, j - 8):j])) >= 4 and \
+        float(np.median(loud[j:min(j + 8, n)])) >= ltop - w
+
+
+def _quiet(F, a0, L):
+    """The 2 bars or more from 1.1 (a0) to the first block's line L have no bass yet (12 dB or more under the
+    song's full, by their median), or end on a gap out of an intro 3 dB or more under the block ("Chris Lorenzo - In
+    This Bih'"'s 7): a short intro, so a full block on L is a drop, not the beat from the start."""
+    bass, loud = F[:, 1], F[:, 0]
+    i, j = max(0, int(np.ceil(a0 - 1e-6))), int(np.ceil(L - 1e-6))
+    if j - i < 2 or not np.isfinite(loud.max()):
+        return False
+    alive = bass[loud > loud.max() - 30]
+    top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
+    if float(np.median(bass[i:j])) < top - 12:
+        return True
+    return j < len(F) and bass[j - 1] < top - 20 and float(np.median(bass[i:j - 1])) <= float(np.median(bass[j:j + 8])) - 3
 
 
 def _named(bl, a0):
@@ -210,18 +408,22 @@ def relit(F, bl, parts, a0, full=3.0):
 
 
 def phrased(song, step=None):
-    """The cues on the 8-bar lines counted from 1.1, as Michael cues his songs: 1.1 Bars; each Drop where the bass
-    comes in on a line, a late hit kept exactly as "Drop 1 Hit"; the Build-up the 8 bars before it (none before the
-    first drop when the intro is only 8 bars); between drops a Breakdown, and its Build-up when it's 16 bars or more;
-    the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number yours; the
-    eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
+    """The cues on the 8-bar lines counted from the song's real drops (phase(), Dec 19), as Michael cues his songs:
+    1.1 Bars on the song's start; each Drop where the bass
+    comes in on a line, a late hit kept exactly as "Drop 1 Hit"; every Drop's Build-up the 8 bars before it (up;
+    none before a first drop on 9.1 or sooner: 1.1 Bars is there; Michael, Dec 19: "it makes no
+    sense to have just a drop queue without a build-up queue before"); between drops a Breakdown first when it's 16
+    bars or more; the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number
+    yours; the eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
     st = {**STEP, **(step or {})}
     F, at, parts = song["F"], [float(a) for a in song["at"]], song.get("parts") or []
     n = len(F)
     if n < 2 or len(at) < 2:
         return []
     a0 = anchor(parts)
-    bl = [b for b in blocks(F, a0, phase(F, parts, a0), st["full"])]
+    rbd = [x for k, (x, name) in enumerate(parts) if name in ("Drop", "Chorus") and (k == 0 or parts[k - 1][1] not in ("Drop", "Chorus"))]
+    bl = [b for b in blocks(F, a0, phase(F, parts, a0, st["full"]), st["full"],
+                            [x for x, name in parts if name == "Outro"], rbd)]
     while bl and bl[-1]["dead"]:
         bl.pop()
     if flat(bl, a0):  # (the bass tells no parts apart: rekordbox's phrases or the highs may)
@@ -233,6 +435,9 @@ def phrased(song, step=None):
         else:
             runs.append((b["full"], [b]))
     count = {}
+    up = lambda run: run[-1]["L"] + 8 - lead(F, parts, run[-1]["L"] + 8, max(run[0]["L"], a0 + 8), st["up"])  # noqa
+    # (its Drop comes 8 bars after the run's last block: its Build-up 8 or 16 bars before that, where the waveform
+    # says, inside the run and 8 bars or more after 1.1: 1.1 Bars is there)
 
     def nm(kind):
         count[kind] = count.get(kind, 0) + 1
@@ -243,7 +448,10 @@ def phrased(song, step=None):
     for k, (full, run) in enumerate(runs):
         last = k == len(runs) - 1
         if full:
-            if run[0]["L"] - a0 < 8 and k == 0:  # (the beat from the start: an intro, not a drop)
+            if run[0]["L"] - a0 < 8 and k == 0 and not _quiet(F, a0, run[0]["L"]) and not (
+                    run[0]["L"] - a0 >= 2 and any(abs(x - run[0]["L"]) < 0.5 for x in rbd)):  # (the beat from the
+                # start: an intro, not a drop; a drop after a short quiet intro is Drop 1, "LEVEL UP - Drop That"'s
+                # 8, or where rekordbox starts its Drop, "SETH DAVID - KEYGLOCK26"'s 5)
                 if last and len(run) >= 2:  # (full all the way: the last 8 bars for the mix out)
                     pts.append((run[-1]["L"], "Outro"))
                 continue
@@ -258,15 +466,16 @@ def phrased(song, step=None):
             if drops:
                 pts.append((run[0]["L"], "Outro"))
         elif not drops:
-            if len(run) >= 2 or run[0]["L"] - a0 >= 8:
-                pts.append((run[-1]["L"], "Build-up"))
-            if st["nine"] and k == 0 and len(run) >= 3:  # (the intro's next phrase, 9.1, when the Build-up is later)
+            if len(run) >= 2 or up(run) - max(a0, 0.0) >= 0.75:  # (the drop 9 bars in or more: its Build-up, a few bars
+                pts.append((up(run), "Build-up"))  # after 1.1, Dec 20; on 9.1 or sooner, 1.1 Bars is its build-up)
+            if st["nine"] and k == 0 and len(run) >= 3 and up(run) != run[1]["L"]:  # (the intro's next phrase, 9.1,
+                # when the Build-up is later)
                 pts.append((run[1]["L"], "Intro"))
-        elif len(run) >= 2:
+        elif len(run) >= 2 and up(run) > run[0]["L"]:
             pts.append((run[0]["L"], nm("Breakdown")))
-            pts.append((run[-1]["L"], "Build-up"))
-        else:
-            pts.append((run[0]["L"], nm("Breakdown")))
+            pts.append((up(run), "Build-up"))
+        else:  # (8 bars between two drops: the next one's Build-up, Dec 19)
+            pts.append((run[0]["L"], "Build-up"))
     pts.sort(key=lambda p: p[0])
     out, ups = [], 0
     for x, label in pts:  # (each Build-up takes the number of the Drop after it)
@@ -287,7 +496,8 @@ LINE = 0.25  # (bars: two cues nearer than this are on one line, lines())
 
 
 def lines(pts, end=None, step=8, cut=True):
-    """Michael's hard rule (Dec 17) on [(bar, label)], bars from 1.1 on the song's 8-bar lines: never two cues on one
+    """Michael's hard rule (Dec 17) on [(bar, label)], bars from 1.1 on the song's 8-bar lines (counted from its real
+    drops since Dec 19, phase()): never two cues on one
     line (the one that matters more, FIRST, keeps it; the other goes to the next free line, a Build-up the one before,
     the rest the one after, while it stays inside the song, else it goes); then the eight that matter most, in time order, and a Drop hit only on a pad left free (it never pushes
     out a cue on a line)."""
@@ -312,13 +522,14 @@ def lines(pts, end=None, step=8, cut=True):
 
 def off_lines(points, first, size, exempt=("Start",)):
     """The cues of a song's points (seconds) not on its 8-bar lines counted from first (bar 1.1, seconds; size: a bar)
-    or 4 bars on from them for the whole song: [label]. A Drop hit, and what's in exempt, may be anywhere."""
+    or 1 to 7 bars on from them for the whole song (phase()): [label]. A Drop hit, and what's in exempt, may be
+    anywhere."""
     if not size:
         return []
     xs = [((p["s"] - first) / size, p["label"]) for p in points
           if not p["label"].endswith("Hit") and p["label"].split(" ")[0] not in exempt]
     best = []
-    for r in (0, 4):
+    for r in range(8):
         bad = [lab for x, lab in xs if abs(((x - r + 4) % 8) - 4) > 0.1]
         best = bad if r == 0 or len(bad) < len(best) else best
     return best
@@ -595,6 +806,8 @@ def learnt(dir, rel=None):
         st["start"] = True
     if style.get("nine"):  # an Intro on 9.1 (on by default too: STEP)
         st["nine"] = True
+    if style.get("up") == 16:  # (your Build-ups 16 bars before their Drops; 8, STEP's, adds nothing to the tag)
+        st["up"] = 16
     return st
 
 
@@ -667,9 +880,10 @@ def remap(have, got):
 def ruled(have, got, step=None):
     """Michael's rule (Dec 15) on a song's smart cues as they are, for a song a fresh look would hear worse (it
     would lose a drop): each Drop (and its Hit) stays where it is; the Build-up before it moves to the 8 bars
-    before it; the Intro goes on 9.1 when the first drop is 24 bars in or more (1.1 then the Start); a Breakdown
+    before it (8 or 16 bars: where the fresh look hears it start, Dec 19), and one goes there when it has none, all
+    numbered in song order (renumber()); the Intro goes on 9.1 when the first drop is 24 bars in or more (1.1 then the Start); a Breakdown
     from got (the fresh look) is added between two drops only where got hears both drops there too (within 2 bars).
-    Only the cues The Crate put; no cue is taken off and names stay; points an older look left waiting for a Fill
+    Only the cues The Crate put; no cue is taken off; points an older look left waiting for a Fill
     (never on a deck) go, as in a redo. Returns points for remap(), as points() would
     (new ones wait for a Fill), or None."""
     import smartedit
@@ -677,6 +891,8 @@ def ruled(have, got, step=None):
     size = float(have.get("bar") or 0)
     mine = smartedit.placed(have)
     pts = [{k: v for k, v in p.items() if k in ("s", "label", "name")} for p in smartedit.ids(have) if p["id"] in mine]
+    others = [p for p in smartedit.ids(have) if p["id"] not in mine]  # (yours: no Build-up added on one, nor where
+    # one of yours leads to that drop)
     if size <= 0 or not pts:
         return None
     first = smartedit.down(have)
@@ -687,12 +903,16 @@ def ruled(have, got, step=None):
     drops = sorted((p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")), key=x)
     heard0 = [(p["s"] - first) / size for p in got.get("points") or [] if head(p) == "Drop" and
               not p["label"].endswith("Hit")]
-    # Dec 17, the hard rule: every cue on the 8-bar lines (or 4 bars on, for the whole song, when the drops sit
-    # there); a drop off them goes to the nearest (on a tie, the one the fresh look hears a drop nearer, else the
-    # later), and where it really hit stays as its Drop hit when it came 1 to 3 bars after that line
+    # Dec 17, the hard rule: every cue on the 8-bar lines; since Dec 19 counted from the song's real drops (phase():
+    # the fresh look's, which reads the waveform, when its drops all sit on one line; else as before: 1.1's, or 4 bars
+    # on when most of these drops sit there); a drop off them goes to the nearest (on a tie, the one the fresh look
+    # hears a drop nearer, else the later), and where it really hit stays as its Drop hit when it came 1 to 3 bars
+    # after that line
     end = (float(got["till"]) - first) / size if got.get("till") else None  # (the song's end, in bars from 1.1)
+    fresh = [round(h) % 8 for h in heard0 if abs(h - round(h)) < 0.1]  # (the fresh look's lines, phase())
     res = [round(x(d)) % 8 for d in drops if abs(x(d) - round(x(d))) < 0.1]
-    off = 4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
+    off = fresh[0] if fresh and len(set(fresh)) == 1 else \
+        4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
     hits = []
     for p in pts:
         if p["label"].endswith("Hit") or head(p) == "Start":
@@ -714,13 +934,32 @@ def ruled(have, got, step=None):
             hits.append({"s": p["s"], "label": hit})
         p["s"] = round(first + on * size, 3)
     near = lambda b, but=None: any(abs(x(q) - b) < 1 and q is not but for q in pts)  # noqa: E731
-    for i, d in enumerate(drops):
+    told = {}  # (how far the fresh look, which reads the waveform, puts each drop's Build-up: 8 or 16 bars)
+    for p in got.get("points") or []:
+        if head(p) == "Drop" and not p["label"].endswith("Hit"):
+            bu = [q["s"] for q in got["points"] if head(q) == "Build-up" and 0 < p["s"] - q["s"] < 16.5 * size]
+            if bu and round((p["s"] - max(bu)) / size) in (8, 16):
+                told[round((p["s"] - first) / size)] = round((p["s"] - max(bu)) / size)
+    for i, d in enumerate(drops):  # (Dec 19: every Drop has its Build-up, 8 or 16 bars before it, where there's room)
         lo = x(drops[i - 1]) if i else -1.0
+        gap = next((g for b, g in told.items() if abs(b - x(d)) <= 1), st["up"])
+        if x(d) - gap <= lo + 0.5 or x(d) - gap < 7.5:
+            gap = 8  # (no room for 16)
+        at = x(d) - gap
+        if at <= lo + 0.5 or at < 0.5:  # (the drop before, or the song's start, is there)
+            continue
         ups = [p for p in pts if head(p) == "Build-up" and lo + 0.5 < x(p) < x(d) - 0.5]
-        if ups and x(d) - 8 > lo + 0.5:
+        if ups:
             b = max(ups, key=x)
-            if not near(x(d) - 8, b):
-                b["s"] = round(d["s"] - 8 * size, 3)
+            if not near(at, b):
+                b["s"] = round(d["s"] - gap * size, 3)
+            continue
+        down = next((q for q in pts if head(q) == "Breakdown" and abs(x(q) - at) < 0.05), None)
+        if down is not None:  # (8 bars between two drops: the next one's Build-up)
+            down["label"] = "Build-up"
+        elif not near(at) and not any(abs(x(q) - at) < 1 or head(q) == "Build-up" and lo + 0.5 < x(q) < x(d) - 0.5
+                                      for q in others):  # (new: waits for a free pad, ahead of the others when it's Drop 1's, cues.importance)
+            pts.append({"s": round(d["s"] - gap * size, 3), "label": "Build-up"})
     new = []
     if drops and st["nine"] and not off and x(drops[0]) >= 23.5 and not near(8):
         one = next((p for p in pts if abs(x(p)) < 0.5 and head(p) in ("Intro", "Start")), None)
@@ -748,6 +987,7 @@ def ruled(have, got, step=None):
     nine = [q for q in new if q["label"] in ("Start", "Intro")]  # (always: a Fill puts what has no pad on a memory cue)
     new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
     every = pts + new + hits
+    renumber(every, st["number"])
     kept = lines([(x(q), q["label"]) for q in every], end, cut=False)
     out = [next(q for q in every if q["label"] == lab and abs(x(q) - b) < 0.01) if any(
         q["label"] == lab and abs(x(q) - b) < 0.01 for q in every) else {"s": round(first + b * size, 3), "label": lab}
@@ -757,6 +997,33 @@ def ruled(have, got, step=None):
     return out
 
 
+def renumber(pts, number=False):
+    """Michael's numbering, in song order (Dec 19: "it gave me build up 1 after drop 1 that make no sense"): the
+    Drops 1, 2, 3...; each Build-up the number of the Drop it leads to (the last one before it; another keeps its
+    name); a Drop hit its Drop's; the Breakdowns in turn. A first one has no number unless you number yours
+    (number) or that kind's first is numbered already ("Drop 1"). In place."""
+    pts = sorted(pts, key=lambda p: p["s"])
+    head = lambda p: p["label"].split(" ")[0]  # noqa: E731
+    ones = {head(p) for p in pts if p["label"].endswith(" 1") or p["label"].endswith(" 1 Hit")}
+    name = lambda kind, k: f"{kind} {k}" if number or k > 1 or kind in ones else kind  # noqa: E731
+    drops = [p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")]
+    for k, d in enumerate(drops, 1):
+        d["label"] = name("Drop", k)
+    downs = [p for p in pts if head(p) == "Breakdown"]
+    for k, d in enumerate(downs, 1):
+        d["label"] = name("Breakdown", k)
+    for p in pts:
+        if p["label"].endswith("Hit"):
+            d = [q for q in drops if q["s"] <= p["s"] + 0.01]
+            if d:
+                p["label"] = (d[-1]["label"] if " " in d[-1]["label"] else "Drop 1") + " Hit"
+    ups = [p for p in pts if head(p) == "Build-up"]
+    for k, d in enumerate(drops, 1):
+        lead = [u for u in ups if u["s"] < d["s"] and (k == 1 or u["s"] > drops[k - 2]["s"])]
+        if lead:
+            lead[-1]["label"] = name("Build-up", k)
+
+
 def rerun(have, got, lock=(), step=None, his=()):
     """A cued song worked out again once after VERSION was raised (smartedit.redo_due): as remap(), but only the
     cues The Crate put that are still as it put them follow; lock: the ids of the ones a deck shows you renamed,
@@ -764,7 +1031,8 @@ def rerun(have, got, lock=(), step=None, his=()):
     noted as yours ("you"; "deck" too for a deck's word), and no new point goes within a bar and a half of one, nor of one you took off on the
     page ("cut"). A fresh look that hears fewer drops
     than the cues there now keeps them (ruled()). Returns the song's new points as remap() does, with "fill": the
-    new points' ids for the empty pads (only a song with none of yours: cues.smart_place), or None when nothing of
+    new points' ids for the empty pads (only a song with none of yours but one on its start: cues.smart_place), or
+    None when nothing of
     The Crate's is left to move. his: your own cues on the decks [(seconds, name, colour)]: no point goes where
     one is, nor one of the same part within 8 bars of it ("1.1Bars" and "1.1 Bars" are one name)."""
     import cuelearn, smartedit
@@ -798,10 +1066,16 @@ def rerun(have, got, lock=(), step=None, his=()):
     was = {str(w[1]).split(" ")[0] for w in have.get("gone") or []}  # (parts taken off before: by you on the page
     # before "cut" was kept, or by an earlier redo; the two can't be told apart: not put back, on any deck, now or
     # when one is plugged in later)
-    out["points"] = sorted([p for p in out["points"] if not (p["id"] in new and head(p) in was)] + keep,
-                           key=lambda p: p["s"])
+    own = lambda p: head(p) == "Build-up" and any(  # noqa: E731 (a Drop's own Build-up, Dec 19: always, as phrased)
+        head(q) == "Drop" and not q["label"].endswith("Hit") and abs(q["s"] - p["s"] - k * size) < 0.1 * size
+        for q in out["points"] for k in (8, 16))
+    out["points"] = sorted([p for p in out["points"] if not (p["id"] in new and head(p) in was and not own(p))] +
+                           keep, key=lambda p: p["s"])
     out["put"] = sorted(set(out["put"]) | locked)
-    out["fill"] = [] if keep or cut else sorted(p["id"] for p in out["points"] if p["id"] in new)
+    start = smartedit.down(have)  # (a cue of yours on the song's start, as "1.1Bars", is no cue of yours for the
+    # empty pads (smartedit.none_own()): "Capochino - Tipsy"'s redo left its Drop 2 Hit off with 3 pads free, Dec 19)
+    mid = [k for k in keep if k["s"] - start > smartedit.START_S + 0.05]  # (as none_own() counts one)
+    out["fill"] = [] if mid or cut else sorted(p["id"] for p in out["points"] if p["id"] in new)
     return out
 
 

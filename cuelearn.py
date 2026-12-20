@@ -678,7 +678,11 @@ def styled(dir, rel=None):
         g = (load(dir).get("group_of") or {}).get(rel) if rel else None
         pick = (sty.get("groups") or {}).get(g) or sty.get("all") or {}
         st = {k: v for k, v in (pick.get("step") or {}).items() if k in CHOICES and v in CHOICES[k]}
-        return st, dict(pick.get("flags") or {})
+        flags = dict(pick.get("flags") or {})
+        up = (pick.get("shape") or {}).get("build_to_drop")  # (your Build-up, this many bars before its Drop: 8 or
+        if up in (8, 16):  # 16, on the 8-bar lines, smartcues "up"; Michael, Dec 19: "a 8 coutn bar right before
+            flags["up"] = int(up)  # the 1st drop as a ceu and have that as my actaul built up one")
+        return st, flags
     return step(dir), dict(data.get("style") or {})
 
 

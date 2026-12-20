@@ -41,9 +41,9 @@ class Redo(unittest.TestCase):
         return cues.sync(self.dir, self.src, "", rels=self.rels, smart=smart, keep=keep, is_open=lambda: False,
                          bars=True)
 
-    def placed(self, keep=True):
+    def placed(self, keep=True, old=OLD):
         """Every song cued by an earlier version (before the redo): The Crate's cues on rekordbox and the USB."""
-        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0,
+        smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in old], "bar": round(BAR, 4), "lead": 0,
                                                 "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}
                                             for r in self.rels}, "since": 0})
         mac = Fake("mac", "mac", {r: {} for r in self.rels})
@@ -111,6 +111,56 @@ class Redo(unittest.TestCase):
         self.new = [{"s": at(5), "label": "Drop"}]  # (worked out differently later: done once, not again)
         self.sync([mac, usb])
         self.assertEqual({p.name: {r: dict(p.cues(r)) for r in self.rels} for p in (mac, usb)}, before)
+
+    def test_a_redo_puts_the_crates_pads_in_song_order(self):
+        """FIXION's "6 Foot 7 Foot" (Dec 19): the redo's new Build-up 1 went on the pad after the last one, Drop 1
+        staying on B. After a redo The Crate's pads read in song order, on every library, kept or not kept in step;
+        a cue of yours keeps its pad."""
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                old = [{"s": at(1), "label": "Intro"}, {"s": at(17), "label": "Drop"}, {"s": at(49), "label": "Breakdown"}]
+                mac, usb = self.placed(keep, old)
+                for p in (mac, usb):
+                    self.assertEqual(self.pads(p, "pure.mp3"), [("A", at(1)), ("B", at(17)), ("C", at(49))])
+                    p.have["his.mp3"]["cues"]["hot:H"] = {"ms": int(at(25) * 1000), "name": "vocal"}  # (yours)
+                self.due()
+                self.sync([mac, usb], keep)
+                for p in (mac, usb):
+                    self.assertEqual(self.pads(p, "pure.mp3"), [("A", at(1)), ("B", at(9)), ("C", at(17)),
+                                                                ("D", at(41))], p.name)
+                    self.assertEqual(self.pads(p, "his.mp3")[-1], ("H", at(25)))
+                    self.assertEqual(self.pads(p, "his.mp3")[:3], [("A", at(1)), ("B", at(17)), ("C", at(41))])
+                self.tearDown()
+                self.setUp()
+
+    def test_serato_keeps_the_pads_of_a_song_you_set_in_the_cue_editor(self):
+        """A redo in the same run as pads you set in the Cue Editor: Serato's copy isn't put in song order for that
+        song either, as rekordbox's and the USB's aren't (your pads go on as you set them)."""
+        import cueedit
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                self.serato_order(keep, cueedit)
+                self.tearDown()
+                self.setUp()
+
+    def serato_order(self, keep, cueedit):
+        mac, usb = self.placed(keep)
+        self.due()
+        cueedit._write(self.dir, {"pure.mp3": {"t": 1.0, "base": {}, "cues": {"hot:H": {"ms": 150000, "name": "mine"}}}})
+        seen, was = [], cues.smart_serato
+        cues.smart_serato = lambda *a, **k: seen.append(set(k.get("order", a[12] if len(a) > 12 else ())))
+        try:
+            self.sync([mac, usb], keep)
+        finally:
+            cues.smart_serato = was
+        self.assertTrue(seen)
+        for order in seen:
+            self.assertNotIn("pure.mp3", order)
+            self.assertIn("mix.mp3", order)
+
+    def pads(self, place, rel):
+        return [(k[4:], round(v["ms"] / 1000, 3)) for k, v in sorted(place.cues(rel).items())
+                if v and k.startswith("hot:")]
 
     def test_a_song_all_yours_is_left_byte_for_byte(self):
         mac, usb = self.placed()
@@ -1398,18 +1448,219 @@ class Lines(unittest.TestCase):
         self.assertEqual((b["Build-up 1"], b["Drop 1"], b["Drop 2"]), (13.0, 21.0, 61.0))
         self.assertEqual(smartcues.off_lines(pts, 0.0, 2.0), [])
         self.assertEqual(smartcues.phase(self.song(96, [(16, 48), (56, 88)])["F"], []), 0)
-        self.assertEqual(smartcues.phase(s["F"], [(20.0, "Drop"), (40.0, "Breakdown"), (64.0, "Drop")]), 0)  # (one
-        # drop 4 off, one on: 1.1's lines, the odd one snaps)
+        self.assertEqual(smartcues.phase(s["F"], [(20.0, "Drop"), (40.0, "Breakdown"), (64.0, "Drop")]), 4)  # (one
+        # drop on 1.1's lines by rekordbox, three 4 bars on (its other one, and both where the waveform's bass comes in):
+        # the drops' lines, Dec 19)
 
     def test_snaps_a_drop_off_the_lines(self):
         have = {"bar": 2.0, "down": 0.0, "lead": 0, "from": "rekordbox", "done": ["truth"], "put": ["0", "1", "2"],
                 "points": [{"id": "0", "s": 16 * 2.0, "label": "Drop 1"}, {"id": "1", "s": 36 * 2.0, "label": "Drop 2"},
                            {"id": "2", "s": 30 * 2.0, "label": "Build-up 2"}]}
-        heard = {"points": [{"s": 33 * 2.0, "label": "Drop 2"}]}
+        heard = {"points": [{"s": 32 * 2.0, "label": "Drop 2"}]}  # (a fresh look's drops sit on its lines)
         b = self.bars(smartcues.ruled(dict(have, points=[dict(p) for p in have["points"]]), heard, {})["points"])
         self.assertEqual((b["Drop 2"], b["Build-up 2"]), (33.0, 25.0))  # (37.1 is 4 off: the drop the sound hears)
         b = self.bars(smartcues.ruled(dict(have, points=[dict(p) for p in have["points"]]), {"points": []}, {})["points"])
         self.assertEqual(b["Drop 2"], 41.0)  # (none heard: the later line)
+
+
+class RealDrop(unittest.TestCase):
+    """Dec 19 (Michael: "the real drop woudl be likely at the first very tall peak form. as well as take in the 8 bar
+    froms"): the 8-bar lines go where the song's drops really hit, by rekordbox's Drop phrases and the waveform's
+    bass, any bar on from 1.1; 1.1's lines only when no drop says otherwise."""
+
+    song = Lines.song
+    bars = Lines.bars
+
+    def test_a_two_bar_gap_before_a_drop_is_its_build(self):
+        """Dec 20 ("Champagne Drip - Me and You" on 33): 1 or 2 quiet bars right before the drop end its build; only a
+        3-bar dip is a fake drop, its line where the dip starts."""
+        import numpy as np
+        s = self.song(96, [(32, 64), (72, 96)])
+        s["F"][16:30, 1] = -5.0  # (the bass near full, then out for 2 bars, then the drop on 33)
+        self.assertEqual(smartcues._lined(s["F"], 32), 32)
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Drop 1"], b["Build-up 1"]), (33.0, 25.0))
+        self.assertNotIn("Drop 1 Hit", b)
+        F = np.array(s["F"])
+        F[16:29, 1], F[29, 1] = -5.0, -30.0  # (out for 3 bars: a fake drop, its line on 30)
+        self.assertEqual(smartcues._lined(F, 32), 29)
+
+    def test_a_half_bar_grid_drop_both_hear_wins_a_tie(self):
+        """Dec 20 ("John Summit - LIGHTS GO OUT (DENNETT REMIX)" on 29): rekordbox's grid half a bar off, its Drop on
+        27 with the bass only coming in halfway through that bar: the line a bar on, as the waveform hears it; that
+        first drop, both agreeing, wins a tie with a later one on another line."""
+        s = self.song(96, [(28, 43), (71, 87)])
+        s["F"][27, 1] = -8.0  # (half in)
+        parts = [(-0.5, "Intro"), (23.0, "Build-up"), (27.0, "Drop"), (43.0, "Breakdown"), (67.0, "Build-up"),
+                 (71.0, "Drop"), (87.0, "Outro")]
+        self.assertEqual(smartcues.phase(s["F"], parts, -0.5), 4)
+
+    def tipsy(self, dips=()):
+        """As "Capochino - Tipsy" is heard: the bass comes in on 19.1 and 43.1, rekordbox's Drops there too."""
+        s = self.song(64, [(18, 34), (42, 58)], dips)
+        s["parts"] = [(0.0, "Intro"), (2.0, "Build-up"), (14.0, "Build-up"), (18.0, "Drop"), (34.0, "Build-up"),
+                      (42.0, "Drop"), (58.0, "Outro")]
+        return s
+
+    def test_lines_from_the_real_drop(self):
+        s = self.tipsy()
+        self.assertEqual(smartcues.rises(s["F"]), [18, 42])
+        self.assertEqual(smartcues.phase(s["F"], s["parts"]), 2)
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Start"], b["Build-up 1"], b["Drop 1"], b["Drop 2"]), (1.0, 11.0, 19.0, 43.0))
+        self.assertTrue(all((x - 19) % 8 == 0 for l, x in b.items() if l != "Start"), b)  # (8k bars apart)
+        self.assertEqual(smartcues.phase(s["F"], []), 2)  # (the waveform alone says so too)
+
+    def test_drops_on_1_1s_lines_stay(self):
+        s = self.song(64, [(16, 32), (40, 56)])
+        s["parts"] = [(0.0, "Intro"), (8.0, "Build-up"), (16.0, "Drop"), (32.0, "Build-up"), (40.0, "Drop")]
+        self.assertEqual(smartcues.phase(s["F"], s["parts"]), 0)
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Build-up 1"], b["Drop 1"], b["Drop 2"]), (9.0, 17.0, 41.0))
+
+    def test_a_fake_drop_keeps_its_line_and_gets_its_hit(self):
+        s = self.song(64, [(16, 32), (40, 56)], dips=(16, 17))  # (its sub-bass holds back 2 bars, then hits)
+        s["parts"] = [(0.0, "Intro"), (8.0, "Build-up"), (16.0, "Drop"), (32.0, "Build-up"), (40.0, "Drop")]
+        self.assertEqual(smartcues.phase(s["F"], s["parts"]), 0)
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Drop 1"], b["Drop 1 Hit"], b["Drop 2"]), (17.0, 19.0, 41.0))
+        full = [(8 * k, "Drop %d" % (k + 1)) for k in range(8)]  # (no pad free: no hit, the line only)
+        self.assertNotIn((10, "Drop 1 Hit"), smartcues.lines(full + [(10, "Drop 1 Hit")]))
+
+    def test_a_held_song_follows_the_fresh_looks_lines(self):
+        have = {"bar": 2.0, "down": 0.0, "lead": 0, "from": "rekordbox", "done": ["truth"], "put": ["0", "1", "2"],
+                "points": [{"id": "0", "s": 8 * 2.0, "label": "Build-up 1"}, {"id": "1", "s": 16 * 2.0,
+                           "label": "Drop 1"}, {"id": "2", "s": 40 * 2.0, "label": "Drop 2"}]}
+        heard = {"points": [{"s": 18 * 2.0, "label": "Drop 1"}]}  # (the fresh look: lines 2 bars on)
+        b = self.bars(smartcues.ruled(have, heard, {})["points"])
+        self.assertEqual((b["Build-up 1"], b["Drop 1"], b["Drop 2"]), (11.0, 19.0, 43.0))
+
+    def test_redo_fills_free_pads_past_a_start_cue_of_yours(self):
+        """Tipsy (Dec 19): its only cue of yours is "1.1Bars" on the song's start; the redo's new parts still go on
+        its free pads (cues.smart_refill), as for a song with none of yours. One of yours mid-song: none do."""
+        old = [(0, "Intro"), (8, "Build-up 1"), (16, "Drop 1"), (40, "Drop 2"), (56, "Outro")]
+        have = {"bar": 2.0, "down": 0.0, "lead": 0, "from": "rekordbox", "done": ["truth"], "re": 5, "v": 5,
+                "put": ["0", "1", "2", "3", "4"], "placed": 1,
+                "points": [{"id": str(i), "s": b * 2.0, "label": l} for i, (b, l) in enumerate(old)]}
+        have["points"][0].update(you=True, name="1.1Bars")
+        self.assertTrue(smartedit.redo_due(have))  # (VERSION raised: once more, all but yours)
+        got = {"points": smartcues.phrased(self.tipsy(), {"number": True}), "bar": 2.0, "down": 0.0, "lead": 0}
+        out = smartcues.rerun(have, got)
+        b = {p["label"]: (p["s"] / 2.0 + 1, p["id"]) for p in out["points"]}
+        self.assertEqual(b["Intro"], (1.0, "0"))  # (yours, exactly as it was)
+        self.assertEqual((b["Drop 1"][0], b["Drop 2"][0], b["Build-up 1"][0]), (19.0, 43.0, 11.0))
+        self.assertEqual(b["Build-up 2"][0], 35.0)  # (8 bars before Drop 2: its Build-up, Dec 19)
+        self.assertEqual(out["fill"], [b["Build-up 2"][1]])
+        self.assertTrue([p for p in out["points"] if p["id"] == "0"][0]["you"])
+        have["points"][2].update(you=True, name="Drop 1")  # (your Drop 1 mid-song, renamed by you: it stays, and no
+        # new parts for the pads)
+        out = smartcues.rerun(have, got)
+        self.assertEqual(out["fill"], [])
+        self.assertEqual([p["s"] for p in out["points"] if p["id"] == "2"], [32.0])
+        self.assertFalse(smartedit.redo_due({**have, "points": [dict(p, you=True, name=p["label"])
+                                                                  for p in have["points"]]}))
+
+
+class BuildUps(unittest.TestCase):
+    """Dec 19 (Michael: "it makes no sense to have just a drop queue without a build-up queue before"; "it hsoudl be
+    either 8 or 16 bars really jsut depedns on what actauly makes sens for the sogn given teh wave form"): every Drop
+    has its Build-up, 8 or 16 bars before it where the waveform says (8 when it doesn't say), numbered in song order;
+    Drop 1's never left off for space."""
+
+    song = Lines.song
+    bars = Lines.bars
+
+    def fixion(self):
+        """"FIXION - 6 Foot 7 Foot (FIXION REMIX)" as The Crate had it (Dec 19): no Build-up before Drop 1 on 25.1,
+        and its "Build-up 1" on 65.1, after it."""
+        old = [(1, "Intro"), (9, "Intro"), (25, "Drop 1"), (57, "Breakdown 1"), (65, "Build-up 1"), (73, "Drop 2"),
+               (81, "Build-up 2"), (89, "Drop 3"), (137, "Outro")]
+        return {"bar": 2.0, "down": 0.0, "lead": 0, "from": "rekordbox", "done": ["truth"],
+                "points": [{"id": str(i), "s": (b - 1) * 2.0, "label": l} for i, (b, l) in enumerate(old)],
+                "put": [str(i) for i in range(len(old))]}
+
+    def test_a_build_up_before_every_drop(self):
+        pts = smartcues.phrased(self.song(96, [(16, 32), (40, 56), (64, 80)]), {"number": True})
+        b = self.bars(pts)
+        for k in (1, 2, 3):
+            self.assertEqual(b[f"Drop {k}"] - b[f"Build-up {k}"], 8, pts)
+        self.assertEqual((b["Build-up 1"], b["Build-up 2"], b["Build-up 3"]), (9.0, 33.0, 57.0))
+
+    def test_numbered_in_song_order(self):
+        """Each Build-up k comes just before Drop k: never a "Build-up 1" after Drop 1 (FIXION, Dec 19)."""
+        have = self.fixion()
+        got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
+        b = [(p["s"] / 2.0 + 1, p["label"]) for p in got["points"]]
+        self.assertEqual([x for x in b if x[1].split(" ")[0] in ("Build-up", "Drop", "Breakdown")],
+                         [(17.0, "Build-up 1"), (25.0, "Drop 1"), (57.0, "Breakdown 1"), (65.0, "Build-up 2"),
+                          (73.0, "Drop 2"), (81.0, "Build-up 3"), (89.0, "Drop 3")])
+        ids = {l: p["id"] for p, (_, l) in zip(got["points"], b)}
+        self.assertEqual((ids["Build-up 2"], ids["Build-up 3"]), ("4", "6"))  # (the same cues, renamed)
+        self.assertNotIn(ids["Build-up 1"], have["put"])  # (new: on a free pad, a Fill)
+        smartcues.renumber(pts := [{"s": 10.0, "label": "Drop"}, {"s": 2.0, "label": "Build-up"},
+                                   {"s": 30.0, "label": "Drop"}, {"s": 22.0, "label": "Build-up"}])
+        self.assertEqual([p["label"] for p in sorted(pts, key=lambda p: p["s"])],
+                         ["Build-up", "Drop", "Build-up 2", "Drop 2"])  # (unnumbered: the first has no number)
+
+    def test_drop_1s_build_up_kept_when_pads_are_short(self):
+        import cues
+        pts = smartcues.phrased(self.song(160, [(24, 40), (48, 64), (88, 104), (128, 144)]), {"number": True})
+        labels = [p["label"] for p in pts]
+        self.assertEqual(len(pts), smartcues.PADS)
+        self.assertIn("Build-up 1", labels)
+        self.assertLess(labels.index("Build-up 1"), labels.index("Drop 1"))
+        rank = lambda l: cues.importance({"label": l})  # noqa: E731 (on a deck's free pads, a new one on a Fill)
+        self.assertEqual(rank("Build-up"), rank("Build-up 1"))
+        self.assertTrue(rank("Build-up 1") < min(rank(l) for l in ("Breakdown 1", "Drop 2 Hit", "Build-up 3")))
+
+    def test_a_drop_9_bars_in_or_more_gets_its_build_up(self):
+        """Dec 20 (Rumble, Victory Lap, Beautiful Life): Drop 1 on 13.1 still gets Build-up 1 8 bars before it, on 5.1,
+        a few bars after 1.1; a Drop 1 on 9.1 has 1.1 for its build-up."""
+        b = self.bars(smartcues.phrased(self.song(64, [(12, 28), (36, 52)]), {"number": True}))
+        self.assertEqual((b["Build-up 1"], b["Drop 1"]), (5.0, 13.0))
+        b = self.bars(smartcues.phrased(self.song(64, [(8, 24), (32, 48)]), {"number": True}))
+        self.assertEqual(b["Drop 1"], 9.0)
+        self.assertNotIn("Build-up 1", b)
+
+    def test_a_16_bar_riser_picks_16(self):
+        import numpy as np
+        s = self.song(64, [(32, 48)])
+        s["F"][:16, 0], s["F"][:16, 2] = -20, -40  # (a quiet intro)
+        s["F"][16:32, 0], s["F"][16:32, 2] = -14, np.linspace(-30, -10, 16)  # (a riser from 17.1)
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Build-up 1"], b["Drop 1"]), (17.0, 33.0))
+        self.assertEqual(smartcues.lead(s["F"], [], 32, 8), 16)
+
+    def test_a_plain_intro_picks_8(self):
+        s = self.song(64, [(32, 48)])
+        b = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b["Build-up 1"], b["Drop 1"]), (25.0, 33.0))
+        self.assertEqual(smartcues.lead(s["F"], [], 32, 8), 8)
+        self.assertEqual(smartcues.lead(s["F"], [], 32, 8, base=16), 16)  # (your style: 16 when the waveform agrees)
+        self.assertEqual(smartcues.lead(s["F"], [(16.0, "Intro"), (24.0, "Build-up")], 32, 8, base=16), 16)
+        self.assertEqual(smartcues.lead(s["F"], [(8.0, "Intro"), (16.0, "Build-up")], 32, 8), 8)  # (rekordbox's
+        # alone, the waveform flat: 8)
+        s["F"][16:, 2] = -27  # (the highs come up some on 17.1, where rekordbox starts its Build-up: 16)
+        self.assertEqual(smartcues.lead(s["F"], [(8.0, "Intro"), (16.0, "Build-up")], 32, 8), 16)
+
+    def test_a_breakdown_lands_on_the_waveform_change(self):
+        """Where the bass leaves, on the nearest 8-bar line from the drop (3 bars on: that line; 5 on: the next)."""
+        for leaves, at in ((35, 33.0), (37, 41.0)):
+            b = self.bars(smartcues.phrased(self.song(96, [(16, leaves), (56, 72)]), {"number": True}))
+            self.assertEqual((b["Drop 1"], b["Breakdown 1"], b["Drop 2"]), (17.0, at, 57.0), leaves)
+            self.assertEqual((b["Breakdown 1"] - b["Drop 1"]) % 8, 0)
+            self.assertEqual(b["Drop 2"] - b["Build-up 2"], 8)
+
+    def test_learn_keeps_your_build_up_gap(self):
+        import cuelearn
+        with tempfile.TemporaryDirectory() as d:
+            cuelearn.save_style(d, {"all": {"flags": {"number": True}, "shape": {"songs": 4, "build_to_drop": 16}}},
+                                at=1000)
+            self.assertEqual(cuelearn.styled(d)[1]["up"], 16)
+            self.assertEqual(smartcues.learnt(d)["up"], 16)
+            cuelearn.save_style(d, {"all": {"flags": {"number": True}, "shape": {"songs": 4, "build_to_drop": 8}}},
+                                at=2000)
+            self.assertNotIn("up", smartcues.learnt(d))  # (8 is the default: other songs' tags stay as they were)
 
 
 class Style(unittest.TestCase):

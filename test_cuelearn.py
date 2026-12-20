@@ -641,11 +641,14 @@ class Phrased(unittest.TestCase):
                  (28, "Build-up"), (32, "Drop"), (48, "Drop"), (56, "Build-up"), (64, "Drop"), (80, "Drop"),
                  (88, "Build-up"), (96, "Build-up"), (100, "Drop"), (104, "Drop"), (120, "Outro")]
         got = self.labels(self.take_it_off(parts))
-        self.assertIn((25.0, "Build-up 1"), got)
+        self.assertIn((17.0, "Build-up 1"), got)  # (the highs step up 16 bars before the drop: its build-up, Dec 19)
         self.assertIn((33.0, "Drop 1"), got)
         self.assertIn((65.0, "Drop 2"), got)
-        self.assertGreaterEqual(len([l for _, l in got if l.startswith("Drop")]), 3, got)
         self.assertTrue(all((b - 1) % 8 == 0 for b, _ in got), got)
+        from unittest import mock
+        with mock.patch.object(smartcues, "PADS", 16):  # (every drop with its Build-up takes more than 8 pads: the
+            more = self.labels(self.take_it_off(parts))  # eight that matter most go on, FIRST)
+        self.assertGreaterEqual(len([l for _, l in more if l.startswith("Drop")]), 3, more)
 
     def test_flat_bass_without_phrases_goes_by_the_highs(self):
         """No rekordbox phrases: the highs and loudness find the drops, still on the 8-bar lines."""
@@ -702,6 +705,162 @@ class Phrased(unittest.TestCase):
         self.assertEqual(got[0], (0.5, "Start"))
         self.assertIn((16.5, "Drop 1"), got)
 
+    def test_half_bar_grid_rekordbox_drops_still_vote(self):
+        """rekordbox's first phrase half a bar early (a0 -0.5), its drops on its own whole bars: they still set the
+        lines (they were all thrown out, the bars counted from a0 never whole, Dec 20)."""
+        F = np.zeros((96, 4))
+        parts = [(-0.5, "Intro"), (2, "Up"), (18, "Drop"), (34, "Up"), (58, "Drop")]
+        self.assertEqual(smartcues.phase(F, parts, smartcues.anchor(parts)), 2)
+
+    def test_drops_that_dont_agree_keep_1_1(self):
+        """rekordbox's drops scattered over the lines ("Dabin - Worlds Away"'s on 6, 2, 6, 4), the waveform's first
+        drop on 9 + 1: no line has most of them, the waveform's first drop not on the most, so 1.1's own lines hold."""
+        song = self.song([(9, 16), (43, 60)])
+        for a in (6, 18, 30):  # (some bass under rekordbox's drops: a Drop phrase over none gets no vote)
+            song["F"][a:a + 3, 1] = -14
+        parts = [(0, "Intro"), (6, "Drop"), (10, "Up"), (18, "Drop"), (24, "Up"), (30, "Drop"), (40, "Up"), (44, "Drop")]
+        self.assertEqual(smartcues.rises(song["F"], 3.0), [9, 43])
+        self.assertEqual(smartcues.phase(song["F"], parts), 0)
+        self.assertEqual(smartcues.phase(np.zeros((96, 4)), parts), 6)  # (rekordbox's alone: its most and first)
+
+    def test_first_drop_a_little_under_the_last(self):
+        """The first drop 2.5 dB under the song's fullest ("ARMNHMR - Falling Apart"'s 25): with his learnt full of
+        2 dB it is still Drop 1, the bass jumping in from nothing."""
+        song = self.song([(24, 32), (56, 80)])
+        song["F"][24:32, 0], song["F"][24:32, 1] = -7, -8.5
+        got = self.labels(song, full=2.0)
+        self.assertIn((25.0, "Drop 1"), got)
+        self.assertIn((57.0, "Drop 2"), got)
+
+    def test_drop_out_of_a_verse_with_bass(self):
+        """A drop out of a verse that already has some bass ("Tove Lo - Talking Body"'s 37): the bass and loudness
+        both step up, so the waveform hears it and the lines go on 5, 13, 21, 29, 37."""
+        song = self.song([(36, 52), (68, 84)])
+        song["F"][8:36, 0], song["F"][8:36, 1] = -10, -10
+        song["F"][52:68, 0], song["F"][52:68, 1] = -10, -10
+        self.assertIn(36, smartcues.rises(song["F"], 3.0))
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 4)
+        self.assertIn((37.0, "Drop 1"), self.labels(song))
+
+    def test_fake_drop_lines_where_the_bass_dips(self):
+        """A build-up with some bass, the sub-bass gone 3 bars, then the drop: the line goes where it dips (Drop 1 on
+        16, its Hit on 19), not on the hit. Gone only 2 bars, that's the end of the build (Dec 20, "Champagne Drip -
+        Me and You"'s 33): Drop 1 on the drop, 19, its Build-up 8 bars before."""
+        song = self.song([(18, 32), (58, 80)])
+        song["F"][8:15, 1], song["F"][48:55, 1] = -11, -11
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 7)
+        got = self.labels(song)
+        self.assertIn((16.0, "Drop 1"), got)
+        self.assertIn((19.0, "Drop 1 Hit"), got)
+        song["F"][15, 1], song["F"][55, 1] = -11, -11
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 2)
+        got = self.labels(song)
+        self.assertIn((19.0, "Drop 1"), got)
+        self.assertIn((11.0, "Build-up 1"), got)
+        self.assertNotIn("Drop 1 Hit", [lab for _, lab in got])
+
+    def test_half_bar_grid_drop_half_in_its_bar(self):
+        """rekordbox's grid half a bar off ("MIND G4ME - STUPID BOI"): the drop starts halfway through bar 8, so
+        the waveform hears it half in there; its line is the half bar after, Drop 1 on 8.5, not 7.5."""
+        song = self.song([(8, 32), (56, 80)], parts=[(-0.5, "Intro")])
+        song["F"][7, 1], song["F"][55, 1] = -8, -8
+        self.assertIn((8.5, "Drop 1"), self.labels(song))
+
+    def test_one_quiet_bar_before_a_drop_is_no_fake_out(self):
+        """One quiet bar before the drop out of a verse is only its gap, not a fake drop's dip ("Maroon 5 - What
+        Lovers Do"'s 21, Dec 20: it went on 25): the line is the drop's own."""
+        song = self.song([(20, 40), (60, 80)])
+        F = song["F"]
+        F[12:20, 1], F[52:60, 1] = -10, -10
+        F[19, 1], F[59, 1] = -30, -30
+        self.assertEqual(smartcues.phase(F, song["parts"]), 4)
+        self.assertIn((21.0, "Drop 1"), self.labels(song))
+
+    def test_drop_after_a_short_quiet_intro(self):
+        """A drop 7 bars in after a quiet intro is Drop 1, not the beat from the start ("LEVEL UP - Drop That"'s 8,
+        Dec 20: it went on 32); nor after a one-bar gap out of a lower intro ("Chris Lorenzo - In This Bih'"'s 7)."""
+        song = self.song([(7, 40), (56, 80)], parts=[(0, "Intro"), (7, "Drop"), (39, "Breakdown"), (55, "Drop")])
+        self.assertIn((8.0, "Drop 1"), self.labels(song))
+        song = self.song([(6, 30), (54, 80)])
+        song["F"][0:5, 1] = -10
+        song["F"][5, 1] = -30
+        self.assertIn((7.0, "Drop 1"), self.labels(song))
+
+    def test_first_drop_four_db_over_its_build(self):
+        """A first drop 4.5 dB over its build and 2.5 dB under the song's fullest ("Seven Lions - Light In The
+        Dark"'s 50, Dec 20: it went on 74) is Drop 1 with his learnt full of 2, and its next 8 bars at that level stay
+        in it (no Breakdown on 57)."""
+        song = self.song([(48, 64), (72, 88)])
+        F = song["F"]
+        F[40:48, 1] = -13
+        F[48:64, 1] = -8.5
+        got = self.labels(song, full=2.0)
+        self.assertIn((49.0, "Drop 1"), got)
+        self.assertNotIn(57.0, [x for x, _ in got])
+
+    def test_rekordbox_drop_on_a_step_to_near_full(self):
+        """rekordbox's Drop on a line where the bass steps 4 dB up to near full ("Throttle - Cities"'s 9, Dec 20: it
+        went on 33, where nothing happens): that block is the drop."""
+        song = self.song([], parts=[(-0.25, "Intro"), (8, "Drop"), (16, "Breakdown"), (24, "Up"), (28, "Drop"),
+                                    (48, "Breakdown"), (60, "Up"), (64, "Drop")])
+        F = song["F"]
+        F[0:8, 1], F[8:12, 1], F[12:28, 1], F[28, 1], F[29:48, 1], F[48:64, 1], F[64:80, 1] = -11.5, -7, -10, -30, -6, -11, -6
+        F[:, 0] = np.where(F[:, 1] >= -8, -6, -12)
+        self.assertEqual(smartcues.phase(F, song["parts"], 0.0, 2.0), 0)
+        self.assertIn((9.0, "Drop 1"), self.labels(song, full=2.0))
+
+    def test_rekordbox_drop_over_no_bass_gets_no_vote(self):
+        """rekordbox's Drop where the bass hasn't come in yet ("SLANDER - Getting Late"'s 11, its bass 15 dB under)
+        sets no line: the waveform's first drop does (19, Dec 20: it went on 15)."""
+        song = self.song([(18, 34), (50, 66)], parts=[(0, "Intro"), (11, "Drop"), (16, "Up"), (43, "Drop")])
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 2)
+        self.assertIn((19.0, "Drop 1"), self.labels(song))
+
+    def test_waveform_drops_half_a_line_apart_go_by_the_first(self):
+        """Only the waveform's drops, on 29 and 57 (lines 4 bars apart, a tie): the first drop's line, not 1.1's
+        ("ILLENIUM - Worst Day"'s 29, Dec 20: it went on 33); 1 to 3 bars after 1.1's line it stays a fake-out."""
+        song = self.song([(28, 44), (56, 72)])
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 4)
+        self.assertIn((29.0, "Drop 1"), self.labels(song))
+
+    def test_first_drop_keeps_its_line_when_the_phrases_shift_later(self):
+        """rekordbox's Drop on 25 where the bass steps up, the later drops 2 bars off its lines ("Subtronics -
+        Cyclops Rocks"'s 25 and 59, Dec 20: Drop 1 went on 35): the first drop's line."""
+        song = self.song([(24, 40), (58, 66), (74, 90)], parts=[(0, "Intro"), (15, "Up"), (24, "Drop"), (40, "Up"),
+                                                           (58, "Drop"), (66, "Up"), (74, "Drop")])
+        self.assertEqual(smartcues.rises(song["F"], 3.0), [24, 58, 74])  # (most on 2 bars after the lines)
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 0)
+        self.assertIn((25.0, "Drop 1"), self.labels(song))
+
+    def test_rekordbox_drop_after_a_short_intro_is_drop_1(self):
+        """The bass already in from 1.1, a bit under, then rekordbox's Drop on 5 where it steps up ("SETH DAVID -
+        KEYGLOCK26"'s 5, Dec 20: the run counted as the intro, Drop 1 went on 29)."""
+        song = self.song([(4, 24), (36, 56)], parts=[(0, "Intro"), (4, "Drop"), (24, "Up"), (36, "Drop")])
+        song["F"][0:4, 1] = -12
+        self.assertIn((5.0, "Drop 1"), self.labels(song))
+
+    def test_rekordbox_drop_on_a_pumping_bass(self):
+        """The bass pumping every other bar, 4 to 5 dB apart, on rekordbox's Drop: by its 2-bar peaks it is full, Drop 1
+        ("Surfaces - Good Day"'s 25, Dec 20: its median was just under, Drop 1 went on 57)."""
+        song = self.song([(24, 40), (56, 72)], parts=[(0, "Intro"), (8, "Up"), (24, "Drop"), (40, "Up"), (56, "Drop")])
+        song["F"][25:40:2, 1] = -13
+        self.assertIn((25.0, "Drop 1"), self.labels(song))
+
+    def test_a_drop_out_of_a_long_quiet_intro_is_on_its_own_line(self):
+        """16 bars of a quiet bass, two quieter, then the drop: no fake-out (its bass was never near full before),
+        the line is the drop's ("CHANEL FLIP"'s 19, Dec 20: it went on 17)."""
+        song = self.song([(18, 34), (50, 66)])
+        song["F"][2:16, 1], song["F"][16:18, 1] = -16, -19
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 2)
+
+    def test_first_drop_rekordbox_and_the_waveform_agree_on(self):
+        """Both hear the first drop on 31, the bass stepping to full there; later drops split between two lines (a
+        fake-out on the last): the first drop's line, not 1.1's ("Zedd - Beautiful Now"'s 31, Dec 20: it went on 33)."""
+        song = self.song([(30, 46), (66, 82), (98, 106)], n=112,
+                         parts=[(0, "Intro"), (22, "Up"), (30, "Drop"), (50, "Up"), (66, "Drop"), (90, "Up"), (98, "Drop")])
+        song["F"][94, 1] = -10
+        self.assertEqual(smartcues.phase(song["F"], song["parts"]), 6)
+
     def test_eight_pads_most_important_first(self):
         """More than 8: 1.1, the Drops and their Build-ups and the Outro come before Breakdowns and hits."""
         song = self.song([(16, 24), (40, 48), (64, 72), (88, 96)], n=112)
@@ -757,7 +916,7 @@ class Ruled(unittest.TestCase):
                           (65, "Drop 2"), (73, "Outro")])
         got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
         self.assertEqual([(b, l) for b, l, _ in self.bars(got)],
-                         [(1.0, "Start"), (9.0, "Intro"), (17.0, "Build-up 1"), (25.0, "Drop 1"), (49.0, "Breakdown"),
+                         [(1.0, "Start"), (9.0, "Intro"), (17.0, "Build-up 1"), (25.0, "Drop 1"), (49.0, "Breakdown 1"),
                           (57.0, "Build-up 2"), (65.0, "Drop 2"), (73.0, "Outro")])
         ids = {l: i for _, l, i in self.bars(got)}
         self.assertEqual((ids["Intro"], ids["Build-up 1"], ids["Build-up 2"]), ("0", "1", "4"))  # (the cues move)
@@ -770,7 +929,8 @@ class Ruled(unittest.TestCase):
                           (51, "Drop 2")])
         got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
         b = {l: x for x, l, _ in self.bars(got)}
-        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"], b["Breakdown"]),
+        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"], b["Breakdown 1"]),  # (numbered
+        # as you number yours, Dec 19)
                          (17.0, 49.0, 9.0, 41.0, 25.0))
         self.assertEqual((b["Drop 1 Hit"], b["Drop 2 Hit"]), (18.0, 51.0))
         self.assertNotIn("Start", b)  # (first drop under 24 bars in: no 9.1 Intro)
