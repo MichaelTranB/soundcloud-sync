@@ -110,6 +110,12 @@
   dialog .parts button { width: auto; flex: 1 1 auto; margin: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
   .parts button::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
   .parts button[hidden] { display: none; }
+  .barrow { display: flex; align-items: center; gap: 8px; margin: 4px 0; padding: 4px 4px 4px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .barrow span { flex: 1; }
+  .barrow input { width: 5.5em; min-height: 36px; padding: 4px 8px; font-size: 16px; text-align: center; }
+  .barrow input:focus { outline: none; border-color: var(--hot); }
+  dialog .barrow button { width: auto; margin: 0; min-height: 36px; padding: 4px 14px; background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
+  .barwhy { color: #ff7a7a; font-size: 13px; padding: 0 6px 4px; }
 </style>
 </head>
 <body>
@@ -170,7 +176,9 @@
   <p><button id="admDelGo" class="danger" disabled>Delete account</button></p></dialog>
 <dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
   <div class="nudge"><button data-a="-1" aria-label="One beat earlier">◀ 1 beat</button><button data-a="+1" aria-label="One beat later">1 beat ▶</button></div>
-  <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
+  <button data-a="here">Move to playhead</button>
+  <form class="barrow" id="menuBar" role="group" aria-label="Move to bar"><span>Move to bar</span><input id="menuBarIn" inputmode="decimal" maxlength="9" autocomplete="off" spellcheck="false" placeholder="19.1" aria-label="Move to bar (bar.beat)"><button aria-label="Move to this bar">✓</button></form><div class="barwhy" id="menuBarWhy" role="alert" hidden></div>
+ <button data-a="name">Rename</button>
   <div class="parts" id="menuParts" role="group" aria-label="Change to"><span class="dim">Change to</span><button data-a="part" data-k="Build-up" style="--c:#c3af04">Build-up</button><button data-a="part" data-k="Drop" style="--c:#e62828">Drop</button><button data-a="part" data-k="Breakdown" style="--c:#305aff">Breakdown</button><button data-a="part" data-k="Outro" style="--c:#b432ff">Outro</button></div>
   <button data-a="del" class="danger">Delete</button><button data-a="">Cancel</button></dialog>
 
@@ -828,6 +836,7 @@ $('#ok').onclick = async () => {
 const per = g => 60 / g.bpm;
 const firstDown = g => { const bar = 4 * per(g); let f = g.t0 + (((1 - g.b0) % 4 + 4) % 4) * per(g);
   if (f - bar >= -0.02) f -= Math.floor((f + 0.02) / bar) * bar; return f; };
+const barAt = (n, g) => g ? firstDown(g) + (n - 1) * 4 * per(g) : null;
 const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000;
   const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
 function barBeat(s, g) {
@@ -837,6 +846,27 @@ function barBeat(s, g) {
 }
 const clock = s => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
 const secs = () => (cur && cur.W && cur.W.secs) || A.duration || 0;
+// ---- move to bar: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) -------------------
+// A bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid: { s, at } or { why }
+const BAR_BEATS = 4;
+function parseBar(text, g, L) {
+  const t = String(text == null ? '' : text).trim();
+  if (!t) return { why: 'Type a bar, like 19.1.' };
+  if (/^[-−]/.test(t)) return { why: 'Bars start at 1.' };
+  const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(t);
+  if (!m) return { why: 'A bar and a beat, like 19.1 or 20.4.' };
+  const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
+  if (bar < 1) return { why: 'Bars start at 1.' };
+  if (beat < 1 || beat > BAR_BEATS) return { why: 'The beat is 1 to ' + BAR_BEATS + '.' };
+  if (!g) return { why: 'This song has no beat grid yet.' };
+  let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
+  if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
+  if (s < 0) return { why: 'That’s before the song starts.' };
+  if (!L) return { why: 'Still loading this song: try again in a moment.' };
+  if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
+  return { s, at: bar + '.' + beat };
+}
+// ---- end of move to bar
 function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
@@ -976,7 +1006,8 @@ const picked = () => !menuAt || !cur ? null : 'pad' in menuAt ? cur.pads[menuAt.
 function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
   $('#menuTitle').textContent = `${'pad' in menuAt ? 'Pad ' + LETTERS[menuAt.pad] : 'Memory cue'} · ${cueName(c)}`;
   for (const b of $('#menuParts').querySelectorAll('button')) { const { word, color } = partLook(b.dataset.k);
-    b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); } }
+    b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); }
+  const at = cur.grid ? barBeat(c.s, cur.grid) : ''; $('#menuBarIn').value = /^\d+\.\d+$/.test(at) ? at : ''; $('#menuBarWhy').hidden = true; }
 function menu(at) { menuAt = at; menuTitle(); if (picked()) $('#menu').showModal(); }
 $('#menu').onclick = e => {
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
@@ -997,6 +1028,22 @@ $('#menu').onclick = e => {
   if (a === 'name') { const n = prompt(('pad' in menuAt ? 'Name for pad ' + LETTERS[menuAt.pad] : 'Name for this memory cue'), c.name || '');
     if (n !== null) change(() => { c.name = n.slice(0, 60); }); }
 };
+
+// Move to bar: the cue's bar in the box; a new one typed (19 is 19.1), Enter or ✓; what's wrong in one red line. Its
+// letter, name and colour stay; the bar on its name follows, and the parts are numbered again (change)
+const barTag = (c, at) => { const [base, tail] = partSplit(c.name || ''); if (tail) c.name = base + ' ' + tail.replace(/\d+\.\d+/, at); };
+function barMove() {
+  const c = picked(), why = $('#menuBarWhy'); if (!c) return $('#menu').close();
+  const r = parseBar($('#menuBarIn').value, cur.grid, secs());
+  const n = r.why ? null : {s: r.s, ms: Math.max(0, Math.round((r.s + (cur.cues.shift || 0)) * 1000))};
+  const no = r.why || ('mem' in menuAt && cur.mem.some(x => x !== c && x.ms === n.ms) ? 'A memory cue is already there.' : '');
+  why.textContent = no; why.hidden = !no; if (no) return;
+  $('#menu').close(); if (Math.abs(c.s - r.s) < 0.0005) return;
+  change(() => { moveTo(c, n); barTag(c, r.at); sortMem(); });
+  if (A.paused) seek(c.s);
+}
+$('#menuBar').onsubmit = e => { e.preventDefault(); barMove(); };
+$('#menuBarIn').oninput = () => { $('#menuBarWhy').hidden = true; };
 
 // ---- the edit queue: kept on the phone until the Mac has it (phone.py sync) ---------------------------------------
 // One entry per change made while the last one was already on its way; each starts from the one before it, so the

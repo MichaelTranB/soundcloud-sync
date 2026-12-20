@@ -588,7 +588,7 @@ class MoveToBar(unittest.TestCase):
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
         self.assertIn("' is already there. Both stay, on the same beat.'", js)
         self.assertIn("item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky')", js)
-        self.assertIn("go.disabled = !!r.why", js)  # Move stays off until it's right
+        self.assertIn("why.hidden = !r.why; if (r.why) { place(); inp.focus(); return; }", js)  # nothing moves till it's right
         self.assertIn("did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.')", js)
         self.assertIn("el.addEventListener('contextmenu'", js)
         self.assertIn("e.pointerType !== 'touch'", js)  # a finger held on a cue opens it too
@@ -665,7 +665,7 @@ console.log(JSON.stringify(D.pads.slice(0, 3).map(c => [c.s, c.name])));""")
     def test_the_menu_row_and_key_all_use_it(self):
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
         menu = js[js.index("  function cueMenu(D"):js.index("  // the cue under the pointer")]
-        self.assertIn("box.append(head(), hereBtn, item(", menu)  # its first item
+        self.assertIn("box.append(head(), hereBtn, ...barRow(),", menu)  # its first item
         self.assertIn("if (m.value === '') return moveHere(D);", js)  # the row's Move, no letter picked
         self.assertIn("    here: D => moveHere(D),", js)
         self.assertIn("live(D); D.dirty = false;", js)  # the label follows the playhead

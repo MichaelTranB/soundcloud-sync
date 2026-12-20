@@ -18,8 +18,11 @@ def run(code):
     return json.loads(r.stdout)
 
 
-def block(src):
-    return src[src.index(START):src.index(END) + len(END)]
+def block(src, start=START, end=END):
+    return src[src.index(start):src.index(end) + len(end)]
+
+
+BAR_START, BAR_END = "// ---- move to bar", "// ---- end of move to bar"
 
 
 # the Cue Editor's own parts: its constants, its time helpers, Change to, change() and Undo
@@ -27,6 +30,7 @@ EDITOR = (JS[JS.index("  const LET ="):JS.index("  const JUMPS =")]
           + JS[JS.index("  const per = g =>"):JS.index("  const now =")]
           + JS[JS.index("  // Change to: the cue becomes"):JS.index("  function recolor(")]
           + JS[JS.index("  const snapshot ="):JS.index("  // A cue let go after a drag")]
+          + JS[JS.index("  async function moveToBar("):JS.index("  // Move here:")]
           + JS[JS.index("  function undo(D)"):JS.index("  function undo(D)") + 400].split("\n  }\n")[0] + "\n  }\n")
 G = {"bpm": 120, "t0": 0, "b0": 1}  # a bar: 2 s, bar n starts at 2(n-1)
 
@@ -207,6 +211,73 @@ retype(cur.pads[0], 'Drop'); console.log(JSON.stringify(cur.pads[0].name));
         self.assertIn("f(); parts(D, was);", body)
         self.assertEqual(JS.count("D.undo.push("), 1)  # (no edit pushes its own Undo past the numbering)
 
+
+
+@unittest.skipUnless(NODE, "needs node")
+class MoveToBar(unittest.TestCase):
+    """Dec 20, Michael: "also allow me to change it to a specific bar number as well easily"."""
+    SETUP = """function say(D, m) { said.push(m); } const ask = async () => true; const cueName = (D, i) => LET[i];
+D.pads[0] = cue(%s, 'Build-up 1 (17.1)'); D.pads[1] = cue(%s, 'Drop 1 (25.1)'); D.pads[2] = cue(%s, 'Build-up 2 (57.1)');""" % (bar(17), bar(25), bar(57))
+
+    def test_the_phone_and_the_mac_read_bars_alike(self):
+        self.assertEqual(block(JS, BAR_START, BAR_END).replace("\n  ", "\n").lstrip(), block(PHONE, BAR_START, BAR_END))
+
+    def test_it_moves_renumbers_and_one_undo_puts_it_back(self):
+        got = editor(self.SETUP, ["moveToBar(D, 2, parseBar('9', D.grid, 300))", "undo(D)"])
+        self.assertEqual(got["out"][0][0][:3], ["Build-up 2 (17.1)", "Drop 1 (25.1)", "Build-up 1 (9.1)"])
+        self.assertEqual(got["pads"][2]["s"], bar(57))  # (after the Undo)
+        self.assertEqual(got["out"][1][0][:3], ["Build-up 1 (17.1)", "Drop 1 (25.1)", "Build-up 2 (57.1)"])
+
+    def test_a_beat_in_the_bar(self):
+        got = editor(self.SETUP, ["moveToBar(D, 1, parseBar('27.3', D.grid, 300))"])
+        self.assertEqual((got["out"][0][0][1], got["pads"][1]["s"]), ("Drop 1 (27.3)", bar(27) + 1.0))
+
+    def test_out_of_the_song_or_no_grid_says_why(self):
+        got = editor(self.SETUP, ["out.push(parseBar('200', D.grid, 300), parseBar('19', null, 300), parseBar('19.5', D.grid, 300))"])
+        whys = [x["why"] for x in got["out"][:3]]
+        self.assertEqual(whys, ["The song ends at 151.1.", "This song has no beat grid yet.", "The beat is 1 to 4."])
+
+    def test_the_menu_row(self):
+        menu = JS[JS.index("  function cueMenu("):JS.index("  function cueAt(")]
+        self.assertIn("mk('span', { textContent: 'Move to bar' }), inp, go)", menu)
+        self.assertIn("if (e.key === 'Enter') { e.preventDefault(); move(); }", menu)
+        self.assertNotIn("Move to bar…", JS)
+        css = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        self.assertIn("background: var(--hot)", css[css.index(".songmenu .ceMenuBar .ceBarGo"):][:200])
+
+    def phone(self, code):
+        part = (PHONE[PHONE.index("// ---- time and the grid"):PHONE.index("function seek(")]
+                + PHONE[PHONE.index(START):PHONE.index("// ---- pads and memory cues")]
+                + PHONE[PHONE.index("const sortMem ="):PHONE.index("function addMem(")]
+                + PHONE[PHONE.index("function moveTo("):PHONE.index("// ---- the edit queue")])
+        return run("""
+const els = {}, $ = k => els[k] || (els[k] = { value: '', hidden: true, textContent: '', close() { this.open = false; }, showModal() {}, querySelectorAll: () => [] });
+const A = { paused: false, duration: 300 }, LETTERS = 'ABCDEFGH'; let queued = 0;
+const cueName = c => c.name; function seek() {}
+let cur = { grid: %s, cues: { shift: 0.025 }, W: { secs: 300 }, pads: Array(8).fill(null), mem: [] };
+%s
+function change(fn) { const was = { pads: JSON.parse(JSON.stringify(cur.pads)), mem: JSON.parse(JSON.stringify(cur.mem)) }; fn(); partsFix(was); queued++; }
+cur.pads[0] = { s: %s, ms: 0, name: 'Build-up 1 (17.1)' }; cur.pads[1] = { s: %s, ms: 0, name: 'Build-up 2 (57.1)' };
+%s
+""" % (json.dumps(G), part, bar(17), bar(57), code))
+
+    def test_the_phone_moves_and_renumbers_in_one_edit(self):
+        got = self.phone("""
+menu({ pad: 1 }); const was = $('#menuBarIn').value; $('#menuBarIn').value = '9'; barMove();
+console.log(JSON.stringify([was, cur.pads[1].name, cur.pads[0].name, cur.pads[1].s, cur.pads[1].ms, queued]));
+""")
+        self.assertEqual(got, ["57.1", "Build-up 1 (9.1)", "Build-up 2 (17.1)", bar(9), 16025, 1])
+
+    def test_the_phone_says_why_and_changes_nothing(self):
+        got = self.phone("""
+const out = [];
+for (const [g, t] of [[cur.grid, '200'], [null, '19'], [cur.grid, 'x']]) {
+  cur.grid = g; menu({ pad: 0 }); $('#menuBarIn').value = t; barMove(); out.push($('#menuBarWhy').hidden ? '' : $('#menuBarWhy').textContent); }
+console.log(JSON.stringify([out, cur.pads[0].name, queued]));
+""")
+        self.assertEqual(got, [["The song ends at 151.1.", "This song has no beat grid yet.", "A bar and a beat, like 19.1 or 20.4."], "Build-up 1 (17.1)", 0])
+        self.assertIn('<form class="barrow" id="menuBar"', PHONE)
+        self.assertIn("$('#menuBar').onsubmit = e => { e.preventDefault(); barMove(); };", PHONE)
 
 if __name__ == "__main__":
     unittest.main()

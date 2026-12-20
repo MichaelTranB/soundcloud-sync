@@ -533,6 +533,12 @@
   .songmenu .ceMenuParts button::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
   .ceBarIn { margin: 0 8px; padding: 6px 8px; font: inherit; font-size: 15px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
   .ceBarWhy { color: var(--bad); font-size: 12px; min-height: 16px; padding: 3px 10px 2px; }
+  .ceMenuBar { display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 10px; }
+  .ceMenuBar > span { flex: 1; white-space: nowrap; }
+  .ceMenuBar .ceBarIn { width: 4.5em; margin: 0; padding: 3px 6px; font-size: 13px; text-align: center; }
+  .ceMenuBar .ceBarIn:focus { outline: none; border-color: var(--hot); }
+  .songmenu .ceMenuBar .ceBarGo { width: auto; flex: none; padding: 3px 9px; background: var(--hot); color: #fff; border: 1px solid var(--hot); border-radius: 6px; font-weight: 700; }
+  .ceMenuBar + .ceBarWhy { min-height: 0; padding: 2px 10px 4px; }
   .songmenu .row button.on { background: var(--lib); color: #000; border-color: var(--lib); }
   .songmenu .row button:disabled { opacity: .45; cursor: default; }
   .songmenu button:disabled { color: var(--dim); cursor: default; }

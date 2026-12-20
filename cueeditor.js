@@ -205,8 +205,9 @@
     const p = pads.slice(); for (let j = gap; j > at; j--) p[j] = p[j - 1]; p[at] = c; return p; };
   const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
-  // "Move to bar": a bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid. { s, at } or { why }
-  const BEATS = 4;
+  // ---- move to bar: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) -------------------
+  // A bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid: { s, at } or { why }
+  const BAR_BEATS = 4;
   function parseBar(text, g, L) {
     const t = String(text == null ? '' : text).trim();
     if (!t) return { why: 'Type a bar, like 19.1.' };
@@ -215,15 +216,16 @@
     if (!m) return { why: 'A bar and a beat, like 19.1 or 20.4.' };
     const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
     if (bar < 1) return { why: 'Bars start at 1.' };
-    if (beat < 1 || beat > BEATS) return { why: 'The beat is 1 to ' + BEATS + '.' };
+    if (beat < 1 || beat > BAR_BEATS) return { why: 'The beat is 1 to ' + BAR_BEATS + '.' };
     if (!g) return { why: 'This song has no beat grid yet.' };
     let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
     if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
     if (s < 0) return { why: 'That’s before the song starts.' };
     if (!L) return { why: 'Still loading this song: try again in a moment.' };
-  if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
+    if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
     return { s, at: bar + '.' + beat };
   }
+  // ---- end of move to bar
   // ---- part names: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) ----------------------
   // A cue named Build-up, Drop, Breakdown or Outro, with a number or not and its bar on the end or not, is that part.
   // After each edit, every part it touched is numbered again in time order (Build-up 1, Build-up 2...): the bar on
@@ -662,7 +664,7 @@
     const i = D.sel; if (i < 0 || !D.pads[i]) return;
     change(D, () => { D.pads[i] = { ...D.pads[i], code, color: HEX[code] }; });
   }
-  // ---- right-click (or hold) a cue, on its pad or its flag: Move to bar…, Rename, Change to, Colour, Delete ------
+  // ---- right-click (or hold) a cue, on its pad or its flag: Move to bar, Rename, Change to, Colour, Delete ------
   // the ✓ of a menu action, with Undo beside it; said again once the save is through (it would say "Saved" over it)
   const did = (D, text) => { D.did = { text, rev: D.rev }; tick(D); };
   function tick(D, more) {
@@ -734,26 +736,29 @@
     types.setAttribute('role', 'group'); types.setAttribute('aria-label', 'Change to');
     Object.keys(PARTS).filter(k => k !== partNow(c)).forEach(k => { const { word, color } = partLook(k);
       const b = item(word, () => { closeMenu(true); retype(D, i, k); }); b.style.setProperty('--c', color); types.append(b); });
-    const bar = () => {  // Move to bar…: the box, a red line saying what's wrong, Move only once it's right
-      const was = barBeat(c.s, D.grid), inp = mk('input', { className: 'ceBarIn', value: was, maxLength: 9, inputMode: 'decimal', autocomplete: 'off', spellcheck: false });
-      inp.setAttribute('aria-label', 'Bar and beat, like 19.1');
-      const why = mk('div', { className: 'ceBarWhy', role: 'alert' }), go = mk('button', { textContent: 'Move', className: 'on' }), no = mk('button', { textContent: 'Cancel' });
-      const check = () => { const r = parseBar(inp.value, D.grid, length(D)); why.textContent = r.why || ''; go.disabled = !!r.why || Math.abs(r.s - c.s) < 0.0005; return r; };
-      const move = async () => { const r = check(); if (r.why || !still()) return; go.disabled = no.disabled = true; closeMenu(true); await moveToBar(D, i, r); };
-      inp.oninput = check; go.onclick = move; no.onclick = () => closeMenu(true);
+    // Move to bar: the cue's bar in a box; a new one typed (19 is 19.1), Enter or ✓; what's wrong in one red line
+    const barRow = () => {
+      const inp = mk('input', { className: 'ceBarIn', value: D.grid ? barBeat(c.s, D.grid) : '', maxLength: 9, inputMode: 'decimal', autocomplete: 'off', spellcheck: false, placeholder: '19.1' });
+      inp.setAttribute('aria-label', 'Move to bar (bar.beat)');
+      const go = mk('button', { textContent: '✓', className: 'ceBarGo' }); go.setAttribute('aria-label', 'Move to this bar');
+      const why = mk('div', { className: 'ceBarWhy', role: 'alert', hidden: true });
+      const move = async () => { if (!still()) return; const r = parseBar(inp.value, D.grid, length(D));
+        why.textContent = r.why || ''; why.hidden = !r.why; if (r.why) { place(); inp.focus(); return; }
+        closeMenu(true); await moveToBar(D, i, r); };
+      go.onclick = move; inp.oninput = () => { if (!why.hidden) { why.hidden = true; place(); } };
       inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); move(); } if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); } };
-      box.replaceChildren(mk('div', { className: 'say', textContent: 'Move ' + LET[i] + ' to bar (bar.beat, 1 to ' + BEATS + '):' }), inp, why, mk('div', { className: 'row' }, no, go));
-      check(); inp.focus(); inp.select(); place();
+      const row = mk('div', { className: 'ceMenuBar' }, mk('span', { textContent: 'Move to bar' }), inp, go);
+      row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Move to bar');
+      return [row, why];
     };
     const hereBtn = item(hereText(D), () => { closeMenu(true); moveHere(D, i); });
     hereBtn.dataset.here = '1'; hereBtn.title = 'Move ' + LET[i] + ' to the playhead: its name and colour stay' + (hereKey() ? ' (' + hereKey() + ')' : '');
     D.here = [...(D.here || []).filter(([b]) => b.isConnected), [hereBtn, i]]; hereBtn.disabled = onIt(D, c);
     const tagIt = barItem(D, c);
-    box.append(head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
+    box.append(head(), hereBtn, ...barRow(),
       ...(tagIt ? [item(tagIt, () => { closeMenu(true); tagBar(D, i); })] : []),
       item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), types, colours, mk('hr'),
       item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky'));
-    if (!D.grid) box.children[2].disabled = true;
     box.onkeydown = e => {  // ↑ ↓ through it, Esc closes (back on the cue)
       e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || e.target.tagName === 'INPUT') return;

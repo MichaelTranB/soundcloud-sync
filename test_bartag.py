@@ -266,7 +266,7 @@ undo(D); undo(D); console.log(JSON.stringify([after, D.pads[0].name, D.pads[1].n
     def test_the_menu_has_it_next_to_move_to_bar(self):
         menu = JS[JS.index("  function cueMenu("):JS.index("  function cueAt(")]
         self.assertIn("...(tagIt ? [item(tagIt, () => { closeMenu(true); tagBar(D, i); })] : [])", menu)  # (item: still())
-        self.assertLess(menu.index("Move to bar…"), menu.index("...(tagIt ?"))
+        self.assertLess(menu.index("...barRow()"), menu.index("...(tagIt ?"))
         self.assertLess(menu.index("...(tagIt ?"), menu.index("item('Rename'"))
 
 
