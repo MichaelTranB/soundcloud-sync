@@ -193,7 +193,7 @@ class TourTabs(unittest.TestCase):
         # The count is the same from the first step, before the Cue Editor has ever been opened.
         self.assertEqual({s["count"].split(" of ")[1] for s in out["steps"]}, {"19"}, [s["count"] for s in out["steps"]])
         targets = {"Two decks": "ceDecks", "Edit a cue": "ceTools", "Smart cues here": "ceSmart", "USB folders": "folders",
-                   "Club check": "club", "Update now": "run", "Find a song": "q"}
+                   "Club check": "club", "Send to decks": "run", "Find a song": "q"}
         self.assertEqual(len(out["held"]), 5, out["held"])
         self.assertTrue(all(s["title"] == "Smart cues here" for s in out["held"]), out["held"])
         for s in out["steps"] + [out["forced"]] + out["held"]:

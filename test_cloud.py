@@ -22,6 +22,7 @@ class Fake:
         self.lists, self.lists_hash = None, None
         self.on_its_way = b""  # (a blob whose body has this in it: 409, still on its way from an earlier try)
         self.style, self.style_at, self.style_posts, self.pool, self.inbox = None, 0, [], {}, []
+        self.agents = []  # (each call's User-Agent)
 
     def handler(fake):
         class H(BaseHTTPRequestHandler):
@@ -41,6 +42,7 @@ class Fake:
                 n = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(n) if n else b""
                 fake.calls.append((self.command, u.path))
+                fake.agents.append(self.headers.get("User-Agent", ""))
                 if u.path == "/auth/device":
                     return self.reply(200, {"device_code": "d" * 43, "user_code": "ABCD-EFGH"})
                 if u.path == "/auth/device/token":
@@ -164,6 +166,12 @@ class Cloud(unittest.TestCase):
         self.cover.stop()
         self.srv.shutdown()
         self.srv.server_close()
+
+    def test_names_itself_not_python(self):
+        """Cloudflare refuses Python's own User-Agent (error 1010), so every call says it is The Crate."""
+        cloud.connect_start(self.dir, self.url)
+        self.assertTrue(self.fake.agents)
+        self.assertTrue(all(a.startswith("TheCrate-Mac/") for a in self.fake.agents), self.fake.agents)
 
     def fake_aac(self, path):
         tmp = tempfile.mkdtemp()
