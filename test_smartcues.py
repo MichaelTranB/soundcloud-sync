@@ -648,7 +648,7 @@ class Aim(unittest.TestCase):
         self.assertEqual(smartedit.bar(song, 2.0), "2.1")  # 0.0 is a whole bar earlier: bar 1
         self.assertEqual(smartedit.bar(song, 3.5), "2.4")
         self.assertEqual(smartedit.bar({"points": []}, 3.0), "")
-        self.assertEqual(smartedit.forms(song, 2.0, "Drop (2.1)"), {"Drop (2.1)", "Drop"})
+        self.assertEqual(smartedit.forms(song, 2.0, "Drop (2.1)"), {"Drop (2.1)", "Drop", "Drop / 2.1", "Drop - 2.1"})  # (any style)
 
     def test_failed_edit_write_waits(self):
         """rekordbox opened between reading and writing: the rename is tried again."""

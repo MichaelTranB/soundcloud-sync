@@ -1201,7 +1201,7 @@ function drawSmartAsk() {
   const eg = el('code', {});
   sw.onclick = () => { pick.bars = !pick.bars; paint(); };
   const paint = () => { segs.forEach(([v, b]) => b.setAttribute('aria-pressed', pick.how === v)); sw.textContent = pick.bars ? 'On' : 'Off';
-    sw.setAttribute('aria-checked', pick.bars); eg.textContent = phrase('Drop').name + (pick.bars ? ' (17.1)' : ''); };
+    sw.setAttribute('aria-checked', pick.bars); eg.textContent = pick.bars ? barEg(o, phrase('Drop').name) : phrase('Drop').name; };
   paint();
   const go = el('button', { textContent: 'Save' }), cust = el('button', { className: 'linkish', textContent: 'Customize' });
   go.onclick = () => setOpt({ smartCues: pick.how, smartBars: pick.bars, smartAsked: true },
@@ -1237,7 +1237,7 @@ function drawSmart() {
     }
   }
   const more = songMenu('smart-cues', 'Smart cues', () => [
-    { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: phrase('Drop').name + ' (17.1)',
+    { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: barEg(o, phrase('Drop').name),
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
     { label: 'Rename and recolour…', run: customize },
     { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
@@ -2281,6 +2281,27 @@ function usbOpts(box, line) {
       el('span', { style: 'display:flex;gap:6px;flex-shrink:0' }, pick, forget));
   }
 }
+// "Bar number in cue names": its style ((17.1), / 17.1, - 17.1, 17.1, your own with {bar}) or Off (smartBars). A new
+// style is for bars named from then on (cueeditor.js addBar, bartag.py): cues already named stay as they are.
+function barEg(o, nm) { return window.crateBar ? window.crateBar.add(nm, '17.1', window.crateBar.tpl(o)) : nm + ' (17.1)'; }
+function barOpt(line, o) {
+  const BAR_SAY = [['paren', '(17.1)'], ['slash', '/ 17.1'], ['dash', '- 17.1'], ['space', '17.1'], ['custom', 'Custom'], ['off', 'Off']];
+  const on = o.smartBars !== false, now = on ? o.barStyle || 'paren' : 'off';
+  const pick = el('select', { className: 'mini' }, ...BAR_SAY.map(([v, t]) => el('option', { value: v, textContent: t })));
+  pick.value = now; pick.setAttribute('aria-label', 'Bar number in cue names');
+  const own = el('input', { className: 'mini', value: o.barCustom || '[{bar}]', maxLength: 16, spellcheck: false, autocomplete: 'off' });
+  own.setAttribute('aria-label', 'Your own style, {bar} where the bar goes'); own.hidden = now !== 'custom'; own.style.width = '7em';
+  const save = () => {
+    if (pick.value === 'off') return setOpt({ smartBars: false }, 'Smart cues lose their bar number at the next update.');
+    const body = { barStyle: pick.value, ...(pick.value === 'custom' ? { barCustom: own.value } : {}), ...(on ? {} : { smartBars: true }) };
+    setOpt(body, on ? 'New bar numbers look like ' + barEg({ ...o, ...body }, phrase('Drop').name) + '.' : 'Smart cues get their bar number at the next update.');
+  };
+  pick.onchange = () => { own.hidden = pick.value !== 'custom'; if (pick.value === 'custom') { own.focus(); own.select(); } else save(); };
+  own.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
+  own.onchange = save;
+  line('Bar number in cue names', on ? barEg(o, phrase('Drop').name) + ' · Cues already named stay as they are.' : 'Off',
+    el('span', { style: 'display:flex;gap:6px;flex-shrink:0' }, own, pick));
+}
 function drawOpts() {
   const box = $('optList'), f = S.fix || {}, o = S.options || {}; box.textContent = '';
   const line = (name, what, btn) => box.append(el('div', { className: 'opt' }, el('div', {}, el('b', { textContent: name }), el('small', { textContent: what })), btn));
@@ -2304,8 +2325,7 @@ function drawOpts() {
   sw('Keep cues in step', 'A cue set on one deck reaches the others. Off: each deck keeps its own.', o.cues,
     () => setOpt({ cues: !o.cues }, o.cues ? 'Cues are left as they are on each deck.' : 'Cues are kept in step again.'));
   line('Smart cues', 'Only songs with no cues of their own. Fix any in the Cue Editor.', smartSeg(o.smartCues || 'new'));
-  sw('Bar number in cue names', phrase('Drop').name + ' (17.1): the bar each smart cue starts on. Cues you named stay as they are.', o.smartBars !== false,
-    () => setOpt({ smartBars: o.smartBars === false }, o.smartBars === false ? 'Smart cues get their bar number at the next update.' : 'Smart cues lose their bar number at the next update.'));
+  barOpt(line, o);
   // smart cues learnt from songs you cued your way (cuelearn.py): Learn in the Cue Editor, or here for them all
   const l = S.learn || { songs: [] }, asSong = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
   const learnB = el('button', { className: 'ghost mini', textContent: l.busy ? 'Learning…' : 'Learn', disabled: l.busy || !l.songs.length });

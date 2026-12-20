@@ -163,11 +163,28 @@
   }
   // "Bar number in cue names" (Settings, on unless switched off): a cue's name ends in the bar it starts on, "Drop (17.1)"
   const barsOn = () => ((typeof S !== 'undefined' && S && S.options) || {}).smartBars !== false;
-  const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? (name ? name + ' (' + at + ')' : '(' + at + ')') : name; };
+  // ...in the style picked there, {bar} where the bar.beat goes (bartag.py's, the same). (25.1), / 25.1 and - 25.1 are
+  // always read back as a bar (a new style never adds a second one); 25.1 alone and your own only while picked
+  const BAR_STYLES = { paren: '({bar})', slash: '/ {bar}', dash: '- {bar}', space: '{bar}' };
+  const BAR_STRICT = [BAR_STYLES.paren, BAR_STYLES.slash, BAR_STYLES.dash];
+  const barCustom = v => { v = typeof v === 'string' ? v.split(/\s+/).filter(Boolean).join(' ') : '';
+    return v.split('{bar}').length === 2 && v.length <= 16 && !/[{}]/.test(v.replace('{bar}', '')) ? v : null; };
+  const barTpl = (o = (typeof S !== 'undefined' && S && S.options) || {}) =>
+    o.barStyle === 'custom' ? barCustom(o.barCustom) || BAR_STYLES.paren : BAR_STYLES[o.barStyle] || BAR_STYLES.paren;
+  const reEsc = t => t.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+  const barRe = t => { const [pre, post] = t.split('{bar}').map(x => x.trim());
+    return new RegExp('^' + (pre ? '(?:(.*?)\\s*)?' + reEsc(pre) + '\\s*' : '(?:(.*?)\\s+)?') + '(\\d+\\.\\d+)' + (post ? '\\s*' + reEsc(post) : '') + '$'); };
+  // [the name without its bar, the bar.beat] of a name ending in one; else [name, '']
+  const splitBar = (name, t = barTpl()) => { name = name || '';
+    for (const x of new Set([...BAR_STRICT, t])) { const m = barRe(x).exec(name); if (m) return [(m[1] || '').trimEnd(), m[2]]; }
+    return [name, '']; };
+  // the name with bar.beat at on its end in the picked style, any bar it ended in replaced
+  const addBar = (name, at, t = barTpl()) => { const base = splitBar(name, t)[0], tag = t.replace('{bar}', at); return base ? base + ' ' + tag : tag; };
+  const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? addBar(name, at) : name; };
   // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay);
   // moved before bar 1, the bar comes off its name (as a new cue there has none)
-  const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m || !g) return c;
-    const at = barBeat(c.s, g); return at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
+  const renumber = (c, g) => { const [base, was] = splitBar(c.name); if (!was || !g) return c;
+    const at = barBeat(c.s, g); return at !== was ? { ...c, name: at ? addBar(base, at) : base } : c; };
   // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
@@ -483,8 +500,8 @@
         inp.onclick = e => e.stopPropagation();
         b.append(inp);
         setTimeout(() => { inp.focus(); inp.select(); }, 0);
-      } else { const n = mk('span', { className: 'ceN' }), m = /^(.*?)\s*(\(\d+\.\d+\))$/.exec(c ? c.name || '' : '');
-        n.dataset.t = m ? m[1] : c ? c.name || '' : ''; n.dataset.b = m ? m[2] : ''; b.append(n); }
+      } else { const n = mk('span', { className: 'ceN' }), nm = c ? c.name || '' : '', [t, at] = splitBar(nm);
+        n.dataset.t = at ? t : nm; n.dataset.b = at ? nm.slice(t.length).trim() : ''; b.append(n); }
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
       b.onclick = () => { if (D.naming !== i) pad(D, i); };  // never while its name is being typed (see onkeyup)
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
@@ -619,6 +636,16 @@
     if (b.textContent !== t) b.textContent = t; if (b.disabled !== off) b.disabled = off;
   }
   const live = D => (D.here || []).forEach(([b, i]) => { if (b.isConnected) paint(D, b, i); });
+  // Add bar (25.1): the cue's own bar on the end of its name, in the style picked in Settings; a name already ending
+  // in a bar gets the right one instead (Update bar). Saved as your own rename. Null when there's nothing to do.
+  const barItem = (D, c) => { const at = D.grid ? barBeat(c.s, D.grid) : '', had = splitBar(c.name)[1];
+    return at && had !== at ? (had ? 'Update bar (' : 'Add bar (') + at + ')' : null; };
+  function tagBar(D, i) {
+    const c = D.pads[i], at = c && D.grid ? barBeat(c.s, D.grid) : ''; if (!at) return;
+    const name = addBar(c.name || '', at); if (name === (c.name || '')) return;
+    change(D, () => { D.pads[i] = { ...c, name }; delete D.pads[i].smart; D.sel = i; });
+    did(D, '✓ ' + LET[i] + ' is now "' + name + '".');
+  }
   let menu = null;  // the open cue menu: { box, out, back }
   function closeMenu(focus) {
     if (!menu) return; const m = menu; menu = null; m.box.remove();
@@ -632,7 +659,7 @@
     const box = mk('div', { className: 'songmenu ceCueMenu' }); box.setAttribute('role', 'menu'); box.setAttribute('aria-label', 'Cue ' + LET[i]);
     const still = () => D.pads[i] === c || (closeMenu(), say(D, 'That cue changed meanwhile: open its menu again.', true), false);
     const item = (text, go, cls) => { const b = mk('button', { textContent: text, className: cls || '' }); b.setAttribute('role', 'menuitem'); b.onclick = () => { if (still()) go(); }; return b; };
-    const head = () => mk('div', { className: 'say', textContent: cueName(D, i) + (D.grid && !/\(\d+\.\d\)$/.test(c.name || '') ? ' · ' + where(c.s, D) : '') });
+    const head = () => mk('div', { className: 'say', textContent: cueName(D, i) + (D.grid && !splitBar(c.name)[1] ? ' · ' + where(c.s, D) : '') });
     const colours = mk('div', { className: 'ceMenuColors' }); colours.setAttribute('role', 'group'); colours.setAttribute('aria-label', 'Colour');
     MENU.forEach(([code, hex]) => { const b = mk('button', { className: c.code === code ? 'on' : '' }); b.style.background = hex; b.setAttribute('aria-label', 'Colour ' + code);
       b.onclick = () => { if (!still()) return; closeMenu(true); if (c.code === code) return; D.sel = i; recolor(D, code); did(D, '✓ ' + LET[i] + ' has a new colour.'); }; colours.append(b); });
@@ -650,9 +677,10 @@
     const hereBtn = item(hereText(D), () => { closeMenu(true); moveHere(D, i); });
     hereBtn.dataset.here = '1'; hereBtn.title = 'Move ' + LET[i] + ' to the playhead: its name and colour stay' + (hereKey() ? ' (' + hereKey() + ')' : '');
     D.here = [...(D.here || []).filter(([b]) => b.isConnected), [hereBtn, i]]; hereBtn.disabled = onIt(D, c);
-    box.append(head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
-      item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
-      item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky'));
+    const tagIt = barItem(D, c);
+    box.append(...[head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
+      tagIt && item(tagIt, () => { if (!still()) return; closeMenu(true); tagBar(D, i); }), item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
+      item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky')].filter(Boolean));
     if (!D.grid) box.children[2].disabled = true;
     box.onkeydown = e => {  // ↑ ↓ through it, Esc closes (back on the cue)
       e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
@@ -1577,6 +1605,7 @@
     if (s) window.crateCueOpen(s); else { show('cues'); say(decks[0], 'That song isn\'t in the library yet.', true); }
   }
   window.crateWave = { bandWave, drawBands, drawGrid, size, per, firstDown };  // the Library's player draws its moving waveform the same way
+  window.crateBar = { tpl: barTpl, add: addBar, split: splitBar, custom: barCustom };  // (Settings' example, dj.html)
   window.crateDeckAudio = deckAudio;  // (tests)
   // the playlist box (cueplaylist.js): which deck a song goes to, and putting it there
   window.crateCue = { load: (n, s) => { const D = decks[n]; active = n; D.gone = null; load(D, s); }, song: n => decks[n].song,
