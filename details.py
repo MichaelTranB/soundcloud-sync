@@ -533,7 +533,8 @@ def decide(cands, wants, secs, table=None):
             continue
         seen.append(c)
         ask.append({k: c.get(k, "") for k in ("title", "artist", "album", "year", "length", "source", "cover", "url")}
-                   | {"genre": _genre(c.get("genre"), table), "checks": "pass" if ok else "unsure"})
+                   | {"genre": _genre(c.get("genre"), table), "checks": "pass" if ok else "unsure",
+                      "compilation": bool(c.get("compilation")), "exact": bool(c.get("exact"))})
         if len(ask) == 3:
             break
     return write, covers, ask
@@ -735,6 +736,134 @@ def look(d, src, rel, row=None):
     return cands, wants, secs, reached
 
 
+OWN = 0.1  # the song's own SoundCloud page: its length may differ this much (another master, a tail of silence)
+
+
+def _readings(path, f=None):
+    """[(artist, title)] the file goes by: its tags and its file name."""
+    f = f or _open(path)
+    have = _now(f)
+    a, sep, t = os.path.splitext(os.path.basename(path))[0].partition(" - ")
+    out = guesses(have.get("artist") or "", have.get("title") or "")
+    out += guesses(a.strip(), t.strip()) if sep else []
+    return out or [("", os.path.splitext(os.path.basename(path))[0])], float(f.info.length or 0)
+
+
+def trusted(c, wants, secs):
+    """A candidate sure enough to write on its own: it passed every check (length, title, artist), or it is the
+    song's own SoundCloud page (title and artist match, length within 10%)."""
+    if c.get("checks") == "pass":
+        return True
+    if c.get("source") != "SoundCloud" or not secs or not c.get("length") or abs(c["length"] - secs) > OWN * secs:
+        return False
+    return any(same_title(t, c["title"]) or same_title(t, a + " - " + c["title"]) for a, t in wants) and \
+        any(same_artist(a, c["artist"], c["title"]) for a, t in wants)
+
+
+def _known(cands, wants, secs):
+    """What the best trusted candidate fills (title, artist, album, year, cover), when no other trusted one is
+    another song. Genre stays for two sources (decide)."""
+    ok = [c for c in cands if trusted(c, wants, secs)]
+    if not ok or any(not _same_song(ok[0], c) for c in ok[1:]):
+        return None
+    top = ok[0]
+    # a compilation's album, year and cover are the compilation's, not the song's (decide); one filed before that
+    # was noted (no "compilation") gives only its title and artist
+    own = top.get("compilation") is False
+    keys = ("title", "artist") + (("year",) if own else ()) + (("album",) if own and top.get("album") else ())
+    return top, {k: (top[k], top["source"]) for k in keys if top.get(k)}
+
+
+TRACK_NO = re.compile(r"^[\d\s.\-_#]+$")  # "01 - Song.mp3": a track number, not an artist
+
+
+def _by_name(path, miss):
+    """A title or artist still empty, from the file name ('Artist - Title'), as rekordbox and Mp3tag read it. Only
+    when the half the file already holds agrees with the name: "Song - Someone Remix.mp3" with the title "Song -
+    Someone Remix" in it names no artist."""
+    a, sep, t = os.path.splitext(os.path.basename(path))[0].partition(" - ")
+    a, t = a.strip(), t.strip()
+    if not sep or not a or not t or TRACK_NO.match(a) or not {"artist", "title"} & set(miss):
+        return {}
+    if "title" not in miss or "artist" not in miss:
+        try:
+            have = _now(_open(path))
+        except Exception:
+            return {}
+        tag_t, tag_a = have.get("title") or "", have.get("artist") or ""
+        if "title" not in miss and tag_t.casefold() != t.casefold() and not same_title(tag_t, t):
+            return {}
+        if "artist" not in miss and tag_a.casefold() != a.casefold() and not same_artist(tag_a, a, t):
+            return {}
+    return {k: (v, "the file name") for k, v in (("artist", a), ("title", t)) if k in miss}
+
+
+def adopt(d, src, rels=None):
+    """Songs already filed for your pick: the fields a trusted candidate (or the file name) knows are written now,
+    so only a real choice is left for you. Returns how many songs got something (0 while a lookup is at it)."""
+    with open(os.path.join(d, ".details.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0
+        return _adopt(d, src, rels)
+
+
+def _adopt(d, src, rels):
+    """(one filed for your pick is tried once while its file stays as it is: a cover too small to use isn't fetched
+    again at every deck update; one you took back with Undo is yours, never filled again by itself)"""
+    n = 0
+    for rel in list(rels if rels is not None else _load(d, ASK, {})):
+        a, path = _load(d, ASK, {}).get(rel), os.path.join(src, rel)
+        if a is None or a.get("undone") or not os.path.isfile(path):
+            continue
+        try:
+            st = os.stat(path)
+            if a.get("adopted") == [st.st_size, int(st.st_mtime)]:
+                continue
+            f = _open(path)
+            if f is None:
+                continue
+            miss = [x for x in FIELDS if x not in _now(f)]
+            if not miss:
+                _keep(d, rel, None)
+                continue
+            wants, secs = _readings(path, f)
+            got = _known(a.get("candidates") or [], wants, secs)
+            write, cover = {}, None
+            if got:
+                top, write = got[0], {k: v for k, v in got[1].items() if k in miss}
+                if "cover" in miss and top.get("cover") and top.get("compilation") is False:
+                    img = _image(top["cover"])
+                    cover = (img, top["source"]) if img else None
+            write |= {k: v for k, v in _by_name(path, miss).items() if k not in write}
+            done = _apply(d, src, rel, write, cover, " (checks passed)" if got else "") if write or cover else []
+            if done:
+                n += 1
+                tell(d, f"details: added {', '.join(done)} to {os.path.basename(rel)}")
+            left, st = missing(path), os.stat(path)
+            cands = [c for c in a.get("candidates") or [] if any(c.get(f) for f in left)]
+            _keep(d, rel, {**a, "missing": left, "candidates": cands, "size": st.st_size, "mtime": int(st.st_mtime),
+                           "adopted": [st.st_size, int(st.st_mtime)]} if left else None)
+        except Exception as e:  # one file that can't be read or written never holds up the rest
+            if os.path.exists(path):
+                tell(d, f"details: {os.path.basename(rel)}: couldn't add its details ({str(e)[:120]})")
+    if n:
+        _safe(d, src)
+    return n
+
+
+def _keep(d, rel, entry):
+    """One song's needs-a-look entry, read again right before it is saved: a pick or Undo on the page meanwhile
+    stays (None: off the list)."""
+    asks = _load(d, ASK, {})
+    if entry is None:
+        asks.pop(rel, None)
+    else:
+        asks[rel] = entry
+    _save(d, ASK, asks)
+
+
 def fill(d, src, rels, say=None, show=False, again=False):
     """Looks up every song that lacks something; writes what passes the checks, files the rest as needs-a-look.
     show: the page follows how far it is. again: you asked for these yourself, so a song nothing was found for is
@@ -779,6 +908,13 @@ def fill(d, src, rels, say=None, show=False, again=False):
             write, covers, ask = decide(cands, wants, secs, table)
             write = {k: v for k, v in write.items() if k in miss}
             cover = _cover(covers) if "cover" in miss and covers else None
+            known = None if write or cover else _known(ask, wants, secs)  # one trusted source, no second to agree
+            if known:
+                write = {k: v for k, v in known[1].items() if k in miss}
+                if "cover" in miss and known[0].get("cover"):
+                    img = _image(known[0]["cover"])
+                    cover = (img, known[0]["source"]) if img else None
+            write |= {k: v for k, v in _by_name(path, miss).items() if k not in write}
             done = _apply(d, src, rel, write, cover) if write or cover else []
             if done:
                 n["filled"] += 1
@@ -945,9 +1081,12 @@ def save(d, rec):
     _save(d, SET, rec)
 
 
+OLD_MAX = 25  # songs from before the first look, looked up per deck update (each asks up to three catalogues)
+
+
 def auto(d, src, rels):
-    """Fills in the songs that arrived since the first look. The ones already here then are yours to pick on the
-    page, and so is every song that arrives while the switch is off."""
+    """Fills in the songs that arrived since the first look, and by and by the ones already here then (never looked
+    up, or nothing found 30 days ago); writes what a trusted candidate knows for songs filed for your pick."""
     rec, stem = load(d), lambda r: os.path.splitext(r)[0]
     scan(d, src, rels)
     if rec["seen"] is None or not rec["auto"]:
@@ -955,9 +1094,24 @@ def auto(d, src, rels):
         return None
     seen = set(rec["seen"])
     new = [r for r in rels if stem(r) not in seen]
-    if not new:
+    adopt(d, src)  # what is already filed for your pick and known for sure: written now
+    lacks, asks, now = have(d), _load(d, ASK, {}), time.time()
+
+    def due_now(r):  # never looked up, or nothing found 30 days ago (or its file changed since); never one you undid
+        a = asks.get(r)
+        if not a:
+            return True
+        if a.get("candidates") or a.get("undone"):
+            return False
+        try:
+            st = os.stat(os.path.join(src, r))
+        except OSError:
+            return False
+        return now - a.get("at", 0) >= AGAIN or [a.get("size"), a.get("mtime")] != [st.st_size, int(st.st_mtime)]
+    due = [r for r in rels if stem(r) in seen and r in lacks and due_now(r)]
+    if not new and not due:
         return None
-    n = fill(d, src, new)
+    n = fill(d, src, new + due[:OLD_MAX])  # one looked up within 30 days is passed over (fill)
     if n is None:
         return None
     asks, lacks, logged = _load(d, ASK, {}), have(d), {e["rel"] for e in _load(d, LOG, [])}
