@@ -68,7 +68,7 @@
   .wait[hidden] { display: none; }
   .wait button { min-height: 34px; padding: 4px 12px; }
   .nudge { display: flex; gap: 8px; }
-  #notes, #asks { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks, #joins { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
@@ -115,6 +115,7 @@
     <select id="filter" style="max-width:46%"></select>
   </div>
   <div id="asks"></div>
+  <div id="joins"></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <footer class="bar">
@@ -310,6 +311,7 @@ async function costNote(me) {
   if (c && c.limited) toast(c.text, 'Ask for more', askMore, true);
   else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, 'Ask for more', askMore);
   asks(me.asks);
+  joins(me.joins);
   bell(me);
 }
 async function askMore() {
@@ -319,10 +321,32 @@ function asks(list) {
   $('#asks').innerHTML = (list || []).map(a => `<div class="note"><span class="grow">${esc(a.line)}</span>
     <button data-give="${esc(a.id)}">Give $5 more</button></div>`).join('');
 }
+// the administrator: friends asking to join (the cloud's front page), each with Approve and Decline; Approve gives
+// their one-use join link (shown this once) to send them: the share sheet, else copied
+function joins(list) {
+  $('#joins').innerHTML = (list || []).map(j => `<div class="note"><span class="grow">${esc(j.name)} asked to join · ${esc(j.email)}</span>
+    <button data-join="approve" data-id="${esc(j.id)}">Approve</button><button data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('');
+}
 $('#asks').onclick = async e => {
   const b = e.target.closest('[data-give]'); if (!b) return;
   try { const r = await api('/api/admin/give', {id: b.dataset.give, ask: true}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
   catch (err) { toast(err.status ? err.message : 'That needs the cloud: try again online.'); }
+};
+$('#joins').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const row = b.closest('.note');
+  if (b.dataset.link) {
+    const link = b.dataset.link;
+    if (navigator.share) { try { return await navigator.share({text: 'Your link to join The Crate (it works once): ' + link}); } catch (x) { if (x.name === 'AbortError') return; } }
+    try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (x) { prompt('Copy the link', link); }
+    return;
+  }
+  for (const x of row.querySelectorAll('button')) x.disabled = true;
+  try {
+    const r = await api('/api/admin/request', {op: b.dataset.join, id: b.dataset.id});
+    if (b.dataset.join === 'decline') return row.remove();
+    row.innerHTML = `<span class="grow">${esc(r.name)}${r.mailed ? ' · emailed' : ''}</span><button data-link="${esc(r.link)}">Send link</button>`;
+  } catch (x) { for (const y of row.querySelectorAll('button')) y.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
 // ---- the bell and the administrator's panel (the cloud only: its messages for this account, kept in D1) ----------
 const ago = t => { const s = Date.now() / 1000 - t; return !t ? '' : s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };

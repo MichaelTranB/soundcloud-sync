@@ -7,6 +7,7 @@ import * as admin from './admin.js';
 import * as inbox from './inbox.js';
 import * as style from './style.js';
 import * as profile from './profile.js';
+import * as signup from './signup.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -35,7 +36,8 @@ async function route(req, env, ctx) {
   if (!env.SESSION_KEY || !env.MEDIA_KEY) return fail(500, 'not set up');
   if (url.protocol !== 'https:' && env.DEV !== '1') return fail(400, 'https only');
 
-  // sign-in
+  // the front page (ask to join) and sign-in
+  if (path === '/' && m === 'GET') return signup.home(req, env);
   if (path === '/signin' && m === 'GET') return auth.signinPage(req, env);
   if (path === '/auth/apple/callback' && m === 'POST') return auth.oidcBack(req, env, 'apple');
   if (path === '/auth/device' && m === 'POST') return auth.deviceStart(req, env);
@@ -51,6 +53,7 @@ async function route(req, env, ctx) {
   if (path === '/auth/signout' && m === 'POST') return auth.signOut(req, env);
   if (path === '/join' && m === 'GET') return auth.joinPage(req, env);
   if (path === '/join' && m === 'POST') return auth.joinUse(req, env);
+  if (path === '/join/ask' && m === 'POST') return signup.ask(req, env);
   if (path === '/auth/code' && m === 'POST') return auth.codeUse(req, env);
   if (path === '/auth/code/new' && m === 'POST') return auth.codeNew(req, env, await auth.who(req, env));
 
@@ -59,7 +62,8 @@ async function route(req, env, ctx) {
   if (!web) return env.ASSETS ? env.ASSETS.fetch(req) : fail(404, 'not found');
   if (m === 'GET' && path !== '/link' && foreign(req)) return fail(403, 'wrong origin');
   const user = await auth.who(req, env);
-  if (path === '/link') return m === 'POST' ? auth.linkAllow(req, env, user) : auth.linkPage(req, env, user);
+  if (path === '/link') return m === 'POST' ? auth.linkAllow(req, env, user) :
+    auth.linkPage(req, env, user, isAdmin(env, user) ? await signup.openJoins(env) : null);
   if (!user || user.kind !== 'web') return fail(401, 'Sign in again.');
   if (m === 'GET') {
     if (path === '/m/api/songs') return lib.songs(env, user);
@@ -68,12 +72,13 @@ async function route(req, env, ctx) {
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
     if (path === '/api/me') return json({name: await profile.nameOf(env, user.id), email: user.email, bytes: user.bytes_used, cost: await meter(env, user.id),
-      unread: await inbox.unread(env, user.id), ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {})});
+      unread: await inbox.unread(env, user.id), ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env), joins: await signup.openJoins(env)} : {})});
     if (path === '/api/inbox') return inbox.messages(env, user);
     if (path === '/api/style') return style.get(env, user);
     if (path === '/api/admin/styles') return style.exportAll(env, user);
     if (path === '/api/admin/users') return admin.users(env, user);
     if (path === '/api/admin/user') return admin.preview(env, user, url.searchParams.get('id'));
+    if (path === '/api/admin/requests') return signup.requests(env, user);
     if (path === '/api/admin/asks') return isAdmin(env, user) ? json({asks: await openAsks(env)}) : fail(403, 'Only the administrator can do that.');
     if (path === '/api/devices') return auth.devices(env, user);
   } else if (m === 'POST') {
@@ -87,6 +92,7 @@ async function route(req, env, ctx) {
     if (path === '/api/inbox/read') return inbox.read(req, env, user);
     if (path === '/api/admin/give') return admin.act(req, env, user, 'give');
     if (path === '/api/admin/act') return admin.act(req, env, user);
+    if (path === '/api/admin/request') return signup.answer(req, env, user);
     if (path === '/api/account/delete') {
       await lib.deleteAccount(env, user);
       return json({ok: true}, 200, {'Set-Cookie': cookie('crate', '', 0)});
