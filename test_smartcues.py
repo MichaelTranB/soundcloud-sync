@@ -691,6 +691,8 @@ class Upgrade(unittest.TestCase):
     BAR, DOWN = 4 * 60 / 138.0, 0.894  # (rekordbox's grid starts two beats before bar 1: "I RUN")
 
     def setUp(self):
+        smartedit.REDO_ON_DECK = True  # (the old redo of songs on a deck, kept under test for Undo: smartedit.on_deck)
+        self.addCleanup(setattr, smartedit, "REDO_ON_DECK", False)
         self.tmp = tempfile.TemporaryDirectory()
         self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
         os.makedirs(self.src)

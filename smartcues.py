@@ -49,6 +49,7 @@ FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Intro", "Outr
          "Breakdown 2", "Breakdown 3", "Drop 1 Hit", "Drop 2 Hit", "Drop 3 Hit")  # (a Hit only on a pad left free: lines())
 PADS = 8
 from smartedit import COLORS, FIX, due, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
+import smartedit  # noqa: E402 (on_deck, REDO_ON_DECK)
 
 
 def bars(grid):
@@ -1084,10 +1085,12 @@ MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate 
 LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 
 
+
 def cued(song):
     """True once The Crate has put the song's smart cues on a deck: from then on only you change them (the Cue
-    Editor, or redo() when you ask for it), never a sync."""
-    return bool(song.get("placed") or song.get("put") or song.get("done"))
+    Editor, or redo() when you ask for it), never a sync, a new VERSION, Learn or a Redo of many songs
+    (smartedit.on_deck)."""
+    return smartedit.on_deck(song)
 
 
 def redo(dir, src, rel, pssi=None, data=None, hold=False):
@@ -1199,9 +1202,18 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 changed = True
             continue
         have = songs.get(rel) or {}
+        if cued(have) and have.get("again") is True and not have.get("sure") and not smartedit.REDO_ON_DECK:
+            have["again"] = "mine"  # (a Redo auto cues from before Dec 20 still waiting, never said yes to for this
+            songs[rel] = have  # song on a deck: it's his, it stays exactly as it is, smartedit.on_deck)
+            changed = True
+        if not cued(have) and have.get("sure"):  # (a yes for a song on a deck: none now)
+            have.pop("sure")
+            songs[rel] = have
+            changed = True
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
         same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
-        if same and have.get("size") == st.st_size and have.get("rb", rb) == rb and not due(have):
+        if same and have.get("size") == st.st_size and have.get("rb", rb) == rb and not due(have) and \
+                not (have.get("again") is True and not cued(have)):  # (Redo auto cues on a song on no deck: afresh)
             continue
         if cued(have) and not due(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
             if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)
@@ -1288,6 +1300,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         keep = {k: v for k, v in have.items() if k in KEEP}
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag,
                       "re": VERSION}  # (worked out now: no redo for this VERSION)
+        if have.get("again") is True and have.get("points"):  # (Redo auto cues on a song on no deck: as it was,
+            songs[rel]["redid"] = json.loads(json.dumps(  # for its Undo, cues.undo)
+                {k: v for k, v in have.items() if k not in ("redid", "again", "sure") and k not in LATE}))
         if tag:
             songs[rel]["st"] = tag
         changed = True
