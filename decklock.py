@@ -12,6 +12,14 @@
            CRATE_LOCK_UNTIL (a clock time, in seconds) is one deadline for every wait of the process (usb.sh: a backup
            waits for two locks, and the whole of it is bounded): no wait goes past it. Read once and taken out of the
            environment, so a run this one starts has its own.
+  fair     a run waiting for a lock exclusive (the owner's cue Undo, a deck run) is let in before new readers: while it
+           waits it leaves <lock>.want (its pid, its id and the time) beside the lock, and a step asking for it
+           shared afresh (not one that holds it already on this thread) waits while that note is live, within its
+           own bounded wait, so readers that overlap one another never keep a writer out for good (Dec 20: backup.py,
+           usb_tidy.py, recognise.py and health steps kept .dj.lock shared in turns; Undo gave up after 5 minutes).
+           The writer takes its note back however its wait ends, and only while it is still its own; a note whose
+           process is gone, or 10 minutes old, counts for nothing. A raise of this thread's own shared hold leaves a
+           note too and never waits on it: only new shared takers do.
 
   handoff  a deck run that gave up on its wait leaves .dj-handoff (what it was asked to run) beside .dj-again; whoever
            lets go of .dj.lock last starts that run then (follow()), so an edit made while a USB backup or a health
@@ -30,6 +38,7 @@ except ValueError:
 TRY = 0.2
 LIBRARY = "another run held the library"
 HANDOFF, AGAIN = ".dj-handoff", ".dj-again"
+WANT, STALE = ".want", 600  # a waiting writer's note beside the lock (<lock>.want), live for STALE seconds at most
 _held = threading.local()  # .mine, this thread's: real path: {"file": the open file, "ex": held exclusive, "depth": holds open}
 
 
@@ -55,20 +64,88 @@ def log(dir, text):
         pass
 
 
-def _take(f, mode, wait):
-    """flock without blocking, again and again until it's had or the wait is over. True when had."""
+def _take(f, mode, wait, want=""):
+    """flock without blocking, again and again until it's had or the wait is over. True when had. want: the writers'
+    note beside the lock. Exclusive: leaves it while it waits (after a first try that failed) and takes it back
+    however the wait ends. Shared: tries only while no other thread's note is live."""
     end = time.monotonic() + max(0.0, wait)
-    while True:
+    writer, me = bool(mode & fcntl.LOCK_EX), None
+    try:
+        while True:
+            if writer or not (want and _ahead(want)):
+                try:
+                    fcntl.flock(f, mode | fcntl.LOCK_NB)
+                    return True
+                except OSError as e:
+                    if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EINTR):
+                        raise
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            if writer and want:
+                me = me or {"pid": os.getpid(), "tid": threading.get_ident(), "id": os.urandom(8).hex()}
+                _want(want, me)  # (again on every try: a note another writer took back with it is left anew)
+            time.sleep(min(TRY, left))
+    finally:
+        if me:
+            _drop(want, me)
+
+
+def _note(want):
+    """The writer's note at want ({"pid", "tid", "id", "at"}), or None."""
+    try:
+        with open(want) as f:
+            m = json.load(f)
+        return m if isinstance(m, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _live(m):
+    """The note's writer is still waiting: its process is there and the note is under STALE seconds old."""
+    try:
+        pid, age = int(m["pid"]), time.time() - float(m["at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not -60 < age < STALE or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _ahead(want):
+    """A writer of another thread (or process) waits for this lock: a new shared hold lets it in first."""
+    m = _note(want)
+    return bool(m and _live(m) and (m.get("pid"), m.get("tid")) != (os.getpid(), threading.get_ident()))
+
+
+def _want(want, me):
+    """Leaves this writer's note, unless a live one (its own or another writer's) is there already."""
+    m = _note(want)
+    if m and _live(m):
+        return
+    tmp = f"{want}.{me['pid']}.{me['tid']}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(dict(me, at=time.time()), f)
+        os.replace(tmp, want)
+    except OSError:
+        pass  # (a folder it can't write: the wait goes on as before, without the note)
+
+
+def _drop(want, me):
+    """Takes this writer's note back, only while it is still its own."""
+    m = _note(want)
+    if m and m.get("id") == me["id"]:
         try:
-            fcntl.flock(f, mode | fcntl.LOCK_NB)
-            return True
-        except OSError as e:
-            if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EINTR):
-                raise
-        left = end - time.monotonic()
-        if left <= 0:
-            return False
-        time.sleep(min(TRY, left))
+            os.unlink(want)
+        except OSError:
+            pass
 
 
 def _gave_up(path, wait, what, by):
@@ -93,14 +170,14 @@ def acquire(path, exclusive=False, wait=None, what="", by=LIBRARY):
         have["depth"] += 1
         return key, False
     if have:  # held shared here, asked for exclusive: the same open file is raised
-        if not _take(have["file"], fcntl.LOCK_EX, wait):
+        if not _take(have["file"], fcntl.LOCK_EX, wait, key + WANT):
             raise _gave_up(path, wait, what, by)
         have["ex"] = True
         have["depth"] += 1
         return key, True
     f = open(path, "a")
     try:
-        if not _take(f, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH, wait):
+        if not _take(f, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH, wait, key + WANT):
             raise _gave_up(path, wait, what, by)
     except BaseException:
         f.close()
