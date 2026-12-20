@@ -201,6 +201,7 @@ export async function macState(env, user) {
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
     hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
     unread: await unread(env, user.id),  // (the bell's count)
+    choice: await choiceOf(env, user),  // (whose sound goes up: {all}, {lists}, or null: details only until chosen)
     styleAt: u?.style_at || 0,  // (when the account's cue style was learnt: the Mac fetches it only when newer)
     ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
@@ -220,6 +221,23 @@ export async function macSeen(env, user) {
   const u = await env.DB.prepare('SELECT mac_progress, mac_at FROM users WHERE id = ?').bind(user.id).first();
   const p = parse(u?.mac_progress, null);
   return p && typeof p === 'object' ? {n: p.n | 0, N: p.N | 0, sending: !!p.sending, ago: Math.max(0, now() - (u.mac_at || 0))} : null;
+}
+
+/** Which songs the phone keeps (and the Mac sends the sound of): {all: true}, {lists: [names]}, or null before it's chosen. */
+export async function choiceOf(env, user) {
+  const u = await env.DB.prepare('SELECT phone_songs FROM users WHERE id = ?').bind(user.id).first();
+  const c = parse(u?.phone_songs, null);
+  return c && c.all === true ? {all: true} : c && Array.isArray(c.lists) && c.lists.length ? {lists: c.lists} : null;
+}
+
+/** The phone's answer to "Which songs on this phone?": All songs, or only these playlists (1 to 200 of them, by name). */
+export async function setChoice(req, env, user) {
+  const b = await body(req, 100_000), name = n => typeof n === 'string' && n.length > 0 && n.length <= 300;
+  const c = b && b.all === true ? {all: true}
+    : b && Array.isArray(b.lists) && b.lists.length > 0 && b.lists.length <= 200 && b.lists.every(name) ? {lists: [...new Set(b.lists)]} : null;
+  if (!c) return fail(400, 'bad request');
+  await env.DB.prepare('UPDATE users SET phone_songs = ? WHERE id = ?').bind(JSON.stringify(c), user.id).run();
+  return json({choice: c});
 }
 
 /** No room for `n` more bytes: the account's month at its limit (its words, with the button), else its space or the cloud's. */

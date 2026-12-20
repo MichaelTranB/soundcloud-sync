@@ -72,7 +72,7 @@ async function route(req, env, ctx) {
     if (path === '/m/aac' || path === '/play') return lib.media(req, env, user, f, 'aac');
     if (path === '/art' || path === '/m/art') return lib.media(req, env, user, f, 'cover');
     if (path === '/api/me') return json({name: await profile.nameOf(env, user.id), email: user.email, bytes: user.bytes_used, cost: await meter(env, user.id),
-      unread: await inbox.unread(env, user.id), mac: await lib.macSeen(env, user), ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env), joins: await signup.openJoins(env)} : {})});
+      unread: await inbox.unread(env, user.id), mac: await lib.macSeen(env, user), choice: await lib.choiceOf(env, user), ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env), joins: await signup.openJoins(env)} : {})});
     if (path === '/api/inbox') return inbox.messages(env, user);
     if (path === '/api/style') return style.get(env, user);
     if (path === '/api/admin/styles') return style.exportAll(env, user);
@@ -88,6 +88,7 @@ async function route(req, env, ctx) {
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
     if (path === '/api/account/name') return profile.setName(req, env, user);
+    if (path === '/api/account/songs') return lib.setChoice(req, env, user);
     if (path === '/api/ask') return ask(env, user);
     if (path === '/api/inbox/read') return inbox.read(req, env, user);
     if (path === '/api/admin/give') return admin.act(req, env, user, 'give');
