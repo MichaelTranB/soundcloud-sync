@@ -14,6 +14,7 @@ Usage: playlists.py tobuy URL DIR    writes DIR/to-buy.tsv (tracks not on the Ma
 import html, json, os, re, sys, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import download_status
 import ignore
 
 SPOTIFY = re.compile(r"^https://open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?playlist/([A-Za-z0-9]{10,40})(?:[/?#]\S*)?$")
@@ -241,6 +242,7 @@ def tobuy(url, d):
     with open(os.path.join(d, ".service"), "w") as f:  # what the page shows: which service, and Spotify's cap
         json.dump({"service": service(url), "count": len(p["tracks"]), "capped": p["capped"],
                    "pasted": p.get("pasted", 0), "missing": p.get("missing", 0)}, f)
+    download_status.save(d, url, [{"name": name(t), "link": t["link"]} for t in p["tracks"]])
     print(f"{service(url)}: {len(p['tracks'])} tracks, {len(rows)} to get")
 
 

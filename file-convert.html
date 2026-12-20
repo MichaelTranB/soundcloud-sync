@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0c12">
+  <title>File Convert · The Crate</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <style>
+    :root { color-scheme: dark; --bg:#0c0c12; --panel:#15151d; --line:#353542; --text:#f0eef8; --dim:#b5b2c6; --hot:#c8102e; --ok:#9be36b; --bad:#ffa7ad; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif; }
+    main { width:min(100%,880px); margin:auto; padding:48px clamp(16px,5vw,40px) 72px; }
+    nav a { color:var(--dim); text-decoration:none; }
+    nav a:hover { color:var(--text); }
+    h1 { font-size:clamp(2.4rem,7vw,4rem); letter-spacing:-.055em; line-height:1; margin:20px 0 26px; }
+    .panel { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:clamp(16px,4vw,28px); }
+    .drop { display:grid; justify-items:center; gap:10px; padding:32px 16px; text-align:center; border:1px dashed #626274; border-radius:14px; }
+    .drop.dragging { border-color:#ff748b; background:#301a26; }
+    .drop p, #destination { margin:0; color:var(--dim); }
+    button, select { font:inherit; color:var(--text); border-radius:10px; }
+    button { cursor:pointer; background:none; border:1px solid var(--line); padding:9px 15px; font-weight:650; }
+    button:hover:not(:disabled) { border-color:var(--dim); }
+    button:disabled, select:disabled { cursor:default; opacity:.55; }
+    select { padding:9px 12px; background:var(--bg); border:1px solid var(--line); width:100%; }
+    .actions { display:flex; align-items:end; flex-wrap:wrap; gap:12px; margin:22px 0 14px; }
+    .actions label { display:grid; gap:5px; min-width:min(100%,245px); font-weight:650; }
+    #convert { background:var(--hot); color:white; border-color:var(--hot); }
+    #status { margin:16px 0 0; }
+    ul { list-style:none; padding:0; margin:16px 0 0; }
+    li { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 0; border-top:1px solid var(--line); }
+    .track { flex:1 1 18ch; overflow-wrap:anywhere; font-weight:600; }
+    .detail { color:var(--dim); }
+    .saved { color:var(--ok); }
+    .failed { color:var(--bad); }
+    :focus-visible { outline:2px solid #fff; outline-offset:3px; }
+  </style>
+  <script src="/file-convert.js" defer></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="The Crate"><a href="/">← The Crate</a></nav>
+    <h1>File Convert</h1>
+    <section class="panel" aria-label="Audio converter">
+      <div id="drop" class="drop">
+        <button type="button" id="choose">Choose audio files</button>
+        <input type="file" id="files" multiple hidden>
+        <p>Or drag one or more tracks here.</p>
+      </div>
+      <div class="actions">
+        <label for="format">Output format <select id="format" disabled></select></label>
+        <button type="button" id="convert" disabled>Convert</button>
+        <button type="button" id="folder" hidden>Show folder in Finder</button>
+      </div>
+      <p id="destination">Single files are saved in Downloads. Multiple files go into a new folder there.</p>
+      <p id="status" role="status"></p>
+      <ul id="tracks" aria-label="Selected tracks"></ul>
+    </section>
+  </main>
+</body>
+</html>

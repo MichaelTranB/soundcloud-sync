@@ -78,16 +78,24 @@ elif [ -n "$STORE" ] && [ -d "$STORE" ]; then echo "sign-in blocked: operation n
 # Songs he said "Don't get this song" to (ignore.py) are skipped: never downloaded, and tobuy.py leaves them off.
 SKIP=(); F="$(python3 "$DIR/ignore.py" ytfilter "$DIR" 2>/dev/null)"; [ -n "$F" ] && SKIP=(--match-filters "$F")
 get() { # seconds between requests, then the links
-  yt-dlp "${AUTH[@]}" "${SKIP[@]}" -f download --download-archive "$DIR/archive.txt" --ignore-errors --ignore-no-formats-error \
+  yt-dlp "${AUTH[@]}" "${SKIP[@]}" --newline --progress --progress-template 'download:CRATE_PROGRESS %(info.id)s %(progress.downloaded_bytes)s %(progress.total_bytes)s' \
+    -f download --download-archive "$DIR/archive.txt" --ignore-errors --ignore-no-formats-error \
     --no-overwrites --extractor-args "soundcloud:formats=none" --sleep-requests "$1" \
     --print-to-file pre_process:"%()j" "$DIR/.listing.part" \
     --print-to-file after_move:"%(extractor_key)s %(id)s	%(filepath)s" "$DIR/.originals" \
     --embed-metadata -o "$OUT/%(uploader)s - %(title)s.%(ext)s" "${@:2}"
 }
-: >"$DIR/.originals"; : >"$DIR/.listing.part"  # (.listing itself is swapped only once the pass is over: tobuy.py --keep)
-get 1 "$URL" >"$DIR/last-run.log" 2>&1
-# The playlist's own track list (one request): what the pass above should have seen.
-yt-dlp --flat-playlist --print "%(id)s %(url)s" "$URL" >"$DIR/.playlist" 2>>"$DIR/last-run.log"
+: >"$DIR/.originals"; : >"$DIR/.listing.part"
+# Read membership before downloading so the dashboard can show the whole queue.
+: >"$DIR/last-run.log"
+TRACKS="$(mktemp)"
+if [ -n "$TRACKS" ]; then
+  yt-dlp "${AUTH[@]}" --flat-playlist --print "%(id)s %(url)s" --print-to-file '%()j' "$TRACKS" \
+    "$URL" >"$DIR/.playlist" 2>>"$DIR/last-run.log"
+  python3 "$DIR/download_status.py" "$DIR" "$URL" <"$TRACKS" 2>>"$DIR/last-run.log"
+  rm -f "$TRACKS"
+fi
+get 1 "$URL" >>"$DIR/last-run.log" 2>&1
 # Every track's own name (scnames.py): the ones this pass didn't list (an original already here, a track that left
 # the playlist but whose song is here) are asked once, then kept in sc-names.json.
 python3 "$DIR/scnames.py" "$DIR" >"$DIR/.sc-ask" 2>>"$DIR/last-run.log"

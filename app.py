@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import searchname
+import download_status, file_convert
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -1605,6 +1606,7 @@ def _state():
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
+        "downloadTracks": download_status.rows(DIR, read("playlist.txt").strip(), have, buy, phase, read, by_link),
         "inboxWhy": {k: v.get("text", "") for k, v in freedl.load_json(DIR, freedl.WHY).items() if isinstance(v, dict)},
         "inboxFile": {k: os.path.basename(v["file"]) for k, v in freedl.load_json(DIR, freedl.WHY).items()
                       if isinstance(v, dict) and v.get("file") and os.path.exists(v["file"])},
@@ -3960,6 +3962,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.page() == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
+        if self.path in ("/file-convert", "/file-convert.js"):
+            html = self.path == "/file-convert"
+            with open(os.path.join(DIR, "file-convert.html" if html else "file-convert.js"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8" if html else "text/javascript; charset=utf-8")
+        if self.path == "/api/file-convert/formats":
+            return self.send(200, {"formats": {key: spec[0] for key, spec in file_convert.FORMATS.items()}})
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
             svg = self.path == "/icon.svg"
             with open(os.path.join(DIR, "icon.svg" if svg else "icon.png"), "rb") as f:
@@ -4192,6 +4200,23 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if not self.host_ok() or (urllib.parse.urlparse(origin).netloc not in HOSTS and not phone.origin_ok(DIR, origin)):
             return self.send(403, {"error": "wrong origin"})
+        if self.path == "/api/file-convert":
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                filename = urllib.parse.unquote(self.headers.get("X-Crate-Filename", ""))
+                format_key = self.headers.get("X-Crate-Format", "")
+                batch = self.headers.get("X-Crate-Folder", "")
+                self.connection.settimeout(60)
+                return self.send(200, file_convert.convert(self.rfile, length, filename, format_key, batch))
+            except ValueError as e:
+                message = str(e) if isinstance(e, file_convert.Problem) else "Invalid file upload."
+                return self.send(400, {"error": message})
+            except TimeoutError:
+                return self.send(408, {"error": "The upload timed out. Try this file again."})
+            except OSError:
+                return self.send(500, {"error": "The Crate could not write to Downloads. Check free space and macOS file access."})
         try:
             # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB; a
             # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
@@ -4202,6 +4227,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
             return self.send(400, {"error": "bad request"})
+        if self.path == "/api/file-convert/show":
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            try:
+                if not isinstance(body, dict):
+                    raise file_convert.Problem("Invalid output location.")
+                file_convert.reveal(str(body.get("folder", "")), str(body.get("file", "")))
+            except (file_convert.Problem, OSError) as e:
+                return self.send(400, {"error": str(e) if isinstance(e, file_convert.Problem) else "Could not open Finder."})
+            return self.send(200, {})
         if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
             return self.phone_post(body)
         if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
@@ -4218,6 +4253,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             bad = review_post(body)
             return self.send(400, {"error": bad}) if bad else self.send(200, review_list())
+        if self.path == "/api/dj/show":
+            bad = dj_post(self.path, body if isinstance(body, dict) else {})
+            return self.send(400, {"error": bad}) if bad else self.send(200, {})
         if self.path == "/api/cloud/call":
             return self.send(*cloud_call(body))
         if self.path == "/api/dj/redo-count":  # Redo auto cues' confirm: how many songs, how many left as they are
