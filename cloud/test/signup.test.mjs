@@ -108,6 +108,23 @@ test('only the administrator sees and answers requests; everyone else 403 and no
   assert.equal((await answer(boss, 'approve', 'nope')).status, 400);
 });
 
+test('a name or address with markup shows as text, on the thanks page and the administrator\'s; another site can\'t answer', async () => {
+  const name = '<img src=x onerror=alert(1)>"\'', email = "o'brien&co@example.com";
+  const r = await askAs({name, email});
+  assert.equal(r.status, 200);
+  assert.doesNotMatch(r.data, /<img src=x/);
+  const row = await open(email);
+  assert.ok(row);
+  const page = (await boss('/link')).data;
+  assert.doesNotMatch(page, /<img src=x/);
+  assert.match(page, /&lt;img src=x onerror=alert\(1\)&gt;&quot;&#39;/);
+  assert.match(page, /o&#39;brien&amp;co@example\.com/);
+  for (const op of ['approve', 'decline'])
+    assert.equal((await boss('/api/admin/request', {method: 'POST', json: {op, id: row.id}, headers: {Origin: 'https://evil.test'}})).status, 403);
+  assert.equal((await open(email)).status, 'open');
+  assert.equal((await answer(boss, 'decline', row.id)).status, 200);
+});
+
 test('Approve: a one-use invite (the same /join as deploy.sh invite), emailed when mail is set up; the account has no address on it', async () => {
   await askAs({name: 'Riya', email: 'riya@example.com'});
   const req = await open('riya@example.com');
