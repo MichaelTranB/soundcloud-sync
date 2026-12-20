@@ -57,6 +57,9 @@ def nfc(s):
     return unicodedata.normalize("NFC", s or "")
 
 
+MAX_MS = 0xFFFFFFFE  # (the latest time a USB analysis file holds: 0xFFFFFFFF there means "no loop end")
+
+
 def letter(key):
     return LETTERS.index(key[4:]) if key.startswith("hot:") else -1
 
@@ -112,6 +115,8 @@ def project(place, key, v, rel):
     if v is None:
         return None
     hot = key.startswith("hot:")
+    if place != "engine" and (v["ms"] < 0 or v["ms"] > MAX_MS):  # (Dec 20: before the song's start, or past what
+        return None  # a USB file can hold: never written, so one bad cue can't stop a whole library's write)
     if place == "engine":
         if apart(rel):
             return None
@@ -685,9 +690,19 @@ def pco2(kind, cues):
     return b"PCO2" + struct.pack(">IIIHH", 20, 20 + len(body), kind, len(cues), 0) + body
 
 
+def anlz_fits(v):
+    """A cue an analysis file can hold: its time (and a loop's end) from 0 to MAX_MS (Dec 20: one before the song's
+    start stopped every USB cue write with "'I' format requires 0 <= number <= 4294967295")."""
+    try:
+        return 0 <= int(v["ms"]) <= MAX_MS and (v.get("end") is None or 0 <= int(v["end"]) <= MAX_MS)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def anlz_apply(data, cues, ext):
     """The analysis file with its cue lists made from cues ({key: cue}); every other part byte for byte as it was.
     Lists the file lacks are added at its end; a cue left outside any list (anlz_ok) is dropped."""
+    cues = {k: v for k, v in cues.items() if v and anlz_fits(v)}  # (a time it can't hold is left out, never packed)
     hot = sorted((k, v) for k, v in cues.items() if k.startswith("hot:"))
     mem = sorted(((k, v) for k, v in cues.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
     made = {(b"PCOB", 1): pcob(1, hot), (b"PCOB", 0): pcob(0, mem)}
@@ -2720,9 +2735,10 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None, s
     were only added stay, but for a song that run worked out again (a redo, "redone"): the cues the redo added come
     off and the ones it took off come back (not a pad you set in the Cue Editor), and once every place is put back
     the song is as before the redo and not redone again for this VERSION (yours now). only: Undo of Redo auto cues,
-    these songs alone, each from the newest run that redid it (the rest of that run stays; it is undone once
-    nothing of it is left); since: only runs from then on (the Redo's time: an older redo of the same song, a new
-    VERSION's or an earlier Redo's, is not this one's to undo). Returns one line."""
+    these songs alone, every run since that redid them taken back as one (chain(): each pad as before the first,
+    wherever it still holds a cue any of them wrote; the rest of those runs stays, each undone once nothing of it is
+    left); since: only runs from then on (the Redo's time: an older redo of the same song, a new VERSION's or an
+    earlier Redo's, is not this one's to undo). Returns one line."""
     path = os.path.join(dir, "cues-history.json")
     runs = load(path, [])
     if only is None:
@@ -2734,25 +2750,80 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None, s
             last["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
             save(path, runs)
         return out
-    left, said = set(only), []
-    for run in reversed(runs):
-        mine = left & set(run.get("redone") or {}) if not run.get("undone") and run_since(run, since) else set()
-        if not mine:
-            continue
-        left -= mine  # (an older run's redo of the same song is not this one's to undo)
-        part = {**run, "changes": [c for c in run["changes"] if c["rel"] in mine],
-                "truth": {r: t for r, t in (run.get("truth") or {}).items() if r in mine},
-                "redone": {r: w for r, w in run["redone"].items() if r in mine}}
-        out, ok = undo_run(dir, src, usb, part, mac_db, is_open, backups)
-        said.append(out)
-        if ok:  # (these songs are out of the run; what's left of it can still be undone on its own)
-            run["changes"] = [c for c in run["changes"] if c["rel"] not in mine]
-            run["truth"] = {r: t for r, t in (run.get("truth") or {}).items() if r not in mine}
-            run["redone"] = {r: w for r, w in run["redone"].items() if r not in mine}
+    # (Dec 20: every run since the Redo that redid these songs, as one: each pad goes back to what it was before the
+    # first of them wherever it still holds a value any of them wrote. Was: each song from its newest run alone, so a
+    # pad a later run wrote again, or a run that couldn't write every place, kept the redo's cue and hid the older
+    # runs: thousands of his cues stayed replaced, and Undo again said "nothing was replaced")
+    mine = [r for r in runs if not r.get("undone") and run_since(r, since)]
+    part = chain(mine, set(only))
+    if not part["changes"] and not part["redone"]:
+        return "nothing to undo"
+    out, ok = undo_run(dir, src, usb, part, mac_db, is_open, backups)
+    if ok:  # (these songs are out of those runs; what's left of each can still be undone on its own)
+        gone = set(part["redone"]) | {c["rel"] for c in part["changes"]}
+        for run in mine:
+            run["changes"] = [c for c in run["changes"] if c["rel"] not in gone]
+            run["truth"] = {r: t for r, t in (run.get("truth") or {}).items() if r not in gone}
+            run["redone"] = {r: w for r, w in (run.get("redone") or {}).items() if r not in gone}
             if not run["changes"] and not run["truth"] and not run["redone"]:
                 run["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            save(path, runs)
-    return said[0] if len(said) == 1 else "; ".join(said[:2]) if said else "nothing to undo"
+        save(path, runs)
+    return out
+
+
+def chain(runs, songs, every=False):
+    """The redo of these songs in these runs (oldest first) as one run for undo_run: per place and pad, the value
+    before the first ("old"), every value any of them wrote ("news": the place goes back wherever it still holds one),
+    and each song's shared cues and smart cues from before the first ("truth", "redone"). A run's change counts when
+    that run redid the song, or the change is marked as a redo's (every: any change of these songs, as
+    tools/restore_cues.py may); a lost edit stays as it was."""
+    out, seen = {"changes": [], "truth": {}, "redone": {}, "chain": True}, {}
+    for run in runs:
+        redid = songs & set(run.get("redone") or {})
+        if run.get("alone") and (redid or any(c.get("rel") in songs for c in run.get("changes") or [])):
+            out["alone"] = True
+        for rel in sorted(redid):
+            out["redone"].setdefault(rel, run["redone"][rel])
+            if rel in (run.get("truth") or {}):
+                out["truth"].setdefault(rel, run["truth"][rel])
+        for c in run.get("changes") or []:
+            if c.get("rel") not in songs or not (every or c["rel"] in redid or c.get("redo")):
+                continue
+            if c.get("lost"):
+                out["changes"].append(c)
+                continue
+            k = (c["rel"], c["place"], c["key"])
+            if k not in seen:
+                seen[k] = dict(c, news=[c["new"]])
+                out["changes"].append(seen[k])
+            else:
+                seen[k]["news"].append(c["new"])
+                seen[k]["new"] = c["new"]
+                seen[k]["redo"] = bool(seen[k].get("redo") or c.get("redo"))
+    return out
+
+
+def chain_truth(state, last, writes, done, apart=()):
+    """The shared cues of a chain's songs (chain()) after its Undo: each pad put back in a library takes its value
+    from before the redo (the run's "truth", else the Mac's old one, else any place's); every other pad stays."""
+    olds = {}
+    for c in last["changes"]:
+        if not c["place"].startswith("serato@") and not c.get("lost"):
+            k = (c["rel"], c["key"])
+            if k not in olds or c["place"] == "mac":
+                olds[k] = c["old"]
+    for name in done:
+        for rel, keys in writes[name].items():
+            if (name, rel) in apart:
+                continue
+            truth = state["tracks"].setdefault(rel, {"truth": {}}).setdefault("truth", {})
+            snap = (last.get("truth") or {}).get(rel)
+            for key in keys:
+                v = snap.get(key) if isinstance(snap, dict) else olds.get((rel, key))
+                if v is None:
+                    truth.pop(key, None)
+                else:
+                    truth[key] = v
 
 
 def run_since(run, since):
@@ -2821,14 +2892,19 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
             if p is None or not p.writable or have is None:
                 left.append(c)
                 continue
-            if have.get(c["key"]) == c["new"] and (c["old"] is not None or c["new"] is not None):
+            if (have.get(c["key"]) == c["new"] or have.get(c["key"]) in c.get("news", ())) and \
+                    have.get(c["key"]) != c["old"] and (c["old"] is not None or c["new"] is not None):
                 writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = c["old"]
         done = apply(places, usb, writes, backups, problems, is_open)
         tags = serato_undo(dir, usb, [c for c in last["changes"] if c["place"].startswith("serato@") and
                                       not (c["old"] is None and not c.get("redo")) and not c.get("lost")], left)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
         added = {(c["rel"], c["key"]) for c in last["changes"] if c.get("redo") and c["old"] is None}
-        for rel, truth in last.get("truth", {}).items():
+        apart = {(p.name, r) for p in places if p.kind == "engine" for r in getattr(p, "mp3", {}) if p.cues(r) is None}
+        if last.get("chain"):  # (only the pads put back: one he set since keeps his shared cue, or the next run
+            # would put the old one over it)
+            chain_truth(state, last, writes, done, apart)
+        for rel, truth in ({} if last.get("chain") else last.get("truth", {})).items():
             t = state["tracks"].setdefault(rel, {})
             for key in set(t.get("truth") or {}) - set(truth):  # (a pad's shared cue gone again: what Serato's
                 # copy was given there, only added to an empty pad, is Serato's own now, never taken off, Codex;
@@ -2843,7 +2919,6 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 truth.pop(key, None)
             else:
                 truth[key] = v
-        apart = {(p.name, r) for p in places if p.kind == "engine" for r in getattr(p, "mp3", {}) if p.cues(r) is None}
         for name in done:
             for rel, keys in writes[name].items():
                 if (name, rel) not in apart:  # (no starting point kept for cues kept apart)
@@ -2867,6 +2942,13 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 pass
     n = sum(len(k) for name in done for k in writes[name].values()) + tags
     out = f"{n} cue{'s' * (n != 1)} put back as they were" if n or left else "nothing was replaced (new cues stay)"
+    if last.get("chain") and n:  # (where: each library's own count)
+        by = {}
+        for p in places:
+            if p.name in done:
+                by[PLACES.get(p.kind, p.kind)] = by.get(PLACES.get(p.kind, p.kind), 0) + \
+                    sum(len(k) for k in writes[p.name].values())
+        out += " (" + ", ".join(f"{k} {v}" for k, v in by.items() if v) + ")"
     if left:
         out += f"; {len(left)} wait until their library can be written (rekordbox closed, the USB in)"
     return ", ".join([out] + problems[:1]), ok

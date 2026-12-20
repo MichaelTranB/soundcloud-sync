@@ -930,6 +930,8 @@ def ruled(have, got, step=None):
             on = lo if b - lo < hi - b else hi
         if end is not None and on > end - 2 and on == hi:  # (past the song's end: the line before)
             on = lo
+        if on < 0:  # (Dec 20: never a line before 1.1, which can be before the song's start: an Intro at 1.1 on
+            on = hi  # songs whose drops sit on the 7th bar's line went 1 bar early, to -1.8 s)
         hit = p["label"] + " Hit" if " " in p["label"] else "Drop 1 Hit"  # (as phrased() names it)
         if head(p) == "Drop" and 0.9 < b - on < 3.1 and not any(q["label"] == hit for q in pts):
             hits.append({"s": p["s"], "label": hit})
@@ -993,6 +995,8 @@ def ruled(have, got, step=None):
     out = [next(q for q in every if q["label"] == lab and abs(x(q) - b) < 0.01) if any(
         q["label"] == lab and abs(x(q) - b) < 0.01 for q in every) else {"s": round(first + b * size, 3), "label": lab}
         for b, lab in kept]
+    for q in out:  # (never before the song's start, as points() puts them: no deck can hold a cue there)
+        q["s"] = max(q["s"], 0.0)
     out = {"points": sorted(out, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
     out.update({k: have[k] for k in ("down", "from") if k in have})
     return out
