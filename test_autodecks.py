@@ -96,10 +96,10 @@ class Pending(Folders):
         autodecks.finish(self.dir, 0, "", rb_open=False)
         self.assertEqual(autodecks.load(self.dir)["n"], 2)
         self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"],
-                         "2 changes go on “Lexar” next time you plug it in")
+                         "2 changes wait for Lexar")
         autodecks.result(self.dir, autodecks.gen(self.dir), ok=True)  # the run at the next plug-in
         self.assertEqual(autodecks.load(self.dir)["n"], 0)
-        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Decks up to date")
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Up to date")
 
     def test_a_change_made_during_a_run_waits_for_the_next(self):
         for _ in range(2):
@@ -154,9 +154,10 @@ class RekordboxOpen(Folders):
         autodecks.result(self.dir, autodecks.gen(self.dir), ok=True)
         autodecks.finish(self.dir, 0, "rekordbox: waits until rekordbox is closed", rb_open=True)
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"],
-                         "Decks up to date. rekordbox catches up when you close it")
+                         "Up to date")
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["tip"], "rekordbox catches up when you close it")
         autodecks.finish(self.dir, 0, "", rb_open=False)  # (the run when it closes)
-        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Decks up to date")
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Up to date")
 
     def test_the_update_runs_again_when_rekordbox_closes(self):
         import app, inspect
@@ -193,7 +194,9 @@ class Failure(Folders):
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             page = f.read()
         self.assertIn("el('span', { textContent: K.fail }),\n      el('button', { textContent: 'Try again'", page)
-        self.assertIn('<button class="go" id="run">Update now</button><small id="decksSay">', page)
+        self.assertIn('>Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span>', page)
+        self.assertNotIn('Update now', page)  # (one name for it everywhere)
+        self.assertNotIn('class="go" id="run"', page)  # (the app's normal quiet button, never the big red one)
 
 
 class Roles(Folders):
@@ -1161,13 +1164,15 @@ class EachTargetsFailure(Folders):
 
     def test_songs_not_on_main_yet_wait_for_it_even_with_no_edit(self):
         self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=True)["say"],
-                         "New songs go on “Lexar” next time you plug it in")
+                         "New songs wait for Lexar")
         self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=3)["say"],
-                         "3 new songs go on “Lexar” next time you plug it in")
+                         "3 new songs wait for Lexar")
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=1)["say"], "1 new song waits for Lexar")
+        self.assertEqual(autodecks.status(self.dir, False, "", new_songs=2)["say"], "2 new songs wait for your USB")
         autodecks.mark(self.dir)
         self.assertEqual(autodecks.status(self.dir, False, "Lexar", new_songs=True)["say"],
-                         "1 change and new songs go on “Lexar” next time you plug it in")
-        self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"], "1 change go on “Lexar” next time you plug it in")
+                         "1 change and new songs wait for Lexar")
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"], "1 change waits for Lexar")
         src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
         self.assertIn('new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done")', src)
 
@@ -1226,7 +1231,7 @@ class AskEachStick(AppMainOnly):
     def test_a_kept_sticks_copy_never_stands_for_mains(self):
         with open(os.path.join(self.dir, ".usb-copy"), "w") as f:
             f.write(f"{os.getpid()} copying 3 keep Lexar 1\n")
-        got = self.app.usb_copy()  # (still a copy running: Update now and a rebuild wait for it)
+        got = self.app.usb_copy()  # (still a copy running: Send to decks and a rebuild wait for it)
         self.assertEqual((got["total"], got["usb"], got["kept"]), (3, "Lexar 1", True))
         with open(os.path.join(self.dir, ".usb-copy"), "w") as f:
             f.write(f"{os.getpid()} copying 3")

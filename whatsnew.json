@@ -1,4 +1,7 @@
 {
+  "2026-12-21": [
+    "Clearer Send to decks button at the top of the Library Manager, with one short status beside it."
+  ],
   "2026-12-20": [
     "Each playlist shows its songs as they download, with a progress bar for the one coming in.",
     "File Convert: drop in audio files and get them back as MP3, WAV, AIFF, FLAC, M4A and more, saved in Downloads.",

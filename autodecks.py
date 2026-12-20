@@ -215,26 +215,28 @@ def standing(dir, rec):
 
 
 def status(dir, main_in, main="", new_songs=0):
-    """The page's one line, and the alert when an update failed: {"say", "busy", "fail"}."""
+    """The page's one status chip beside Send to decks, and the alert when an update failed: {"say", "busy", "fail",
+    "tip"} (tip: the chip's hover, when there is more to it)."""
     rec = load(dir)
     n = int(rec.get("n") or 0)
     if rec.get("running") and time.time() - float(rec["running"].get("at") or 0) < 3600:
-        return {"say": "Updating your decks…", "busy": True, "fail": ""}
+        return {"say": "Sending\u2026", "busy": True, "fail": "", "tip": ""}
     fail = (standing(dir, rec) or {}).get("why", "")
     if fail:
-        return {"say": "", "busy": False, "fail": "Couldn't update your decks: " + fail.rstrip(".") + "."}
+        return {"say": "", "busy": False, "fail": "Couldn't update your decks: " + fail.rstrip(".") + ".", "tip": ""}
     # new_songs: songs not copied to Main yet (a count, or True when only that some are waiting): they wait for it
     # even with no edit waiting (a sync while Main is out marks none)
     songs = ("new songs" if new_songs is True else f"{new_songs} new song{'s' if new_songs != 1 else ''}") if new_songs else ""
     if (n or songs) and not main_in:
         what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
-        return {"say": f"{what[:1].upper() + what[1:]} go on {('“' + main + '”') if main else 'your USB'} next time "
-                       "you plug it in", "busy": False, "fail": ""}
+        one = what in ("1 change", "1 new song")  # (one thing waits; "new songs", or two of them, wait)
+        return {"say": f"{what[:1].upper() + what[1:]} wait{'s' if one else ''} for {main or 'your USB'}", "busy": False,
+                "fail": "", "tip": "They go on the next time you plug it in"}
     if n:
-        return {"say": "Updating your decks in a moment", "busy": False, "fail": ""}
+        return {"say": "Sending in a moment", "busy": False, "fail": "", "tip": ""}
     if rec.get("rb"):
-        return {"say": "Decks up to date. rekordbox catches up when you close it", "busy": False, "fail": ""}
-    return {"say": "Decks up to date", "busy": False, "fail": ""}
+        return {"say": "Up to date", "busy": False, "fail": "", "tip": "rekordbox catches up when you close it"}
+    return {"say": "Up to date", "busy": False, "fail": "", "tip": ""}
 
 
 if __name__ == "__main__":

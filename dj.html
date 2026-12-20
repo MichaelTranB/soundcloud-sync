@@ -55,9 +55,13 @@
   .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .alert button { margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
-  .runAt { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
-  .runAt small { color: var(--dim); font-size: 12px; }
-  .runAt small.bad { color: var(--bad); }
+  /* Send to decks: the app's normal quiet button, in the row with the way back, and one status chip beside it */
+  .runAt { display: contents; }  /* (the button and its chip wrap as whole items of the row, never mid-label) */
+  #run { white-space: nowrap; }
+  .deckChip { display: inline-block; max-width: min(16rem, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8125rem; font-weight: 600; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: .3rem .7rem; }
+  .deckChip .dot { width: .5rem; height: .5rem; margin-right: .4rem; vertical-align: .05rem; }
+  .deckChip .spin { width: .6rem; height: .6rem; margin-right: .4rem; }
+  .deckChip.bad { color: var(--bad); border-color: var(--bad); }
   .optHd { font-size: 13px; color: var(--dim); margin: 18px 0 0; }
   .alert details { flex: 1 1 260px; }
   .alert summary { cursor: pointer; }
@@ -596,7 +600,7 @@
     <div class="acts">
       <button class="ghost bell" id="bell" aria-haspopup="dialog" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="n" id="bellN" hidden></span></button>
       <a class="ghost lib" href="/">&larr; The Crate</a>
-      <span class="runAt"><button class="go" id="run">Update now</button><small id="decksSay">rekordbox · Engine · Serato</small></span>
+      <span class="runAt"><button class="ghost" id="run" title="Sends new songs, cues, genres, tempo and key to rekordbox, Engine, Serato and your main USB now, then checks your USB. It also happens by itself a minute after each change.">Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span></span>
     </div>
   </header>
   <div class="ceTabs" role="tablist" aria-label="Library Manager">
@@ -630,7 +634,7 @@
     </ol>
 
     <h3>When it runs</h3>
-    <p>By itself: a minute after any change here, after every sync, and when you plug in your main USB. Or press <b class="ui go">Update now</b>.</p>
+    <p>By itself: a minute after any change here, after every sync, and when you plug in your main USB. Or press <b class="ui">Send to decks</b>.</p>
 
     <h3>Genres</h3>
     <p>Each genre is a playlist on your decks. A song's genre comes from the file, from SoundCloud, or from its sound. Your own pick here always wins.</p>
@@ -671,7 +675,7 @@
     </ol>
 
     <h3>Backup and repair</h3>
-    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost USB? Plug in a new one and press <b class="ui">New USB</b>: every song, playlist and cue comes back. Damaged songs? <b class="ui go">Update now</b> checks and fixes them. Erasing a USB is never done for you.</p>
+    <p>Each time you plug in your USB, its deck libraries (cues, grids, playlists, history) and any song only it has are backed up to your iCloud Drive, or this Mac when iCloud is off. Lost USB? Plug in a new one and press <b class="ui">New USB</b>: every song, playlist and cue comes back. Damaged songs? <b class="ui">Send to decks</b> checks and fixes them. Erasing a USB is never done for you.</p>
 
     <h3>Your USB is asked first</h3>
     <p>A USB that already has things on it is not touched until you press <b class="ui go">Go ahead</b>. After that, songs go only into The Crate's own folder and playlists into its own <b>The Crate</b> folder. Your files, folders and playlists are never moved, renamed or deleted. You can stop any time.</p>
@@ -724,7 +728,7 @@
   <summary class="hd"><b>Your decks</b>
     <button class="q" data-help="hDecks" aria-expanded="false" aria-label="How your decks are updated">?</button></summary>
   <div class="help" id="hDecks" hidden>
-    <p>Your decks update by themselves a minute after each change: new songs, cues, genres, tempo and key go to your main USB, rekordbox, Engine and Serato. Not plugged in: they go on it the next time it is. <b>Update now</b> does it right away, then checks every song and fixes what it can. rekordbox is written only while it's closed; it catches up when you close it.</p>
+    <p>Your decks update by themselves a minute after each change: new songs, cues, genres, tempo and key go to your main USB, rekordbox, Engine and Serato. Not plugged in: they go on it the next time it is. <b>Send to decks</b> does it right away, then checks every song and fixes what it can. rekordbox is written only while it's closed; it catches up when you close it.</p>
     <p><b>Cues</b> you set on the Prime 4, in rekordbox or on a club's decks reach the others. Newest wins, none is deleted, and <b>Undo</b> puts the last change back.</p>
     <p><b>Never:</b> moves or deletes your own playlists, folders or files.</p>
     <p><b>Undo:</b> every library is copied to <b>dj-backups</b> first.</p>
@@ -914,7 +918,7 @@ const crateName = () => (S && S.place && S.place.name) || 'SoundCloud Sync';  //
 let picks = new Set();        // the songs ticked in the list (their files)
 let look = new Set();         // songs whose "which one is it?" candidates are open
 let inList = [];              // the songs in the list right now (what "Select all" ticks)
-let ranAt = 0;  // when Update now was pressed: its result shows once the check after it is in
+let ranAt = 0;  // when Send to decks was pressed: its result shows once the check after it is in
 let fixUsb = location.hash === '#repair', fixPick = '', fixFrom = '', fixBak = '';  // "New USB" is open, and the backup picked in it ("USB name\nbackup")
 // (fixFrom: Use a new USB: the worn-out stick, by the name it is plugged in under, so its backup never goes back onto
 // that same stick; fixBak: that stick's own backup, by the name backup.named keeps for it across renames)
@@ -979,7 +983,7 @@ function usbAlert(H) {
     const said = P.worn ? 'This USB\'s memory is wearing out. Use a new USB.' : left.length ? 'Your USB has ' + hurtN(left.length) + '.'
       : 'Damaged songs keep turning up on this USB.';
     kids = [left.length ? el('details', {}, el('summary', { textContent: said }), songList(left, H.labels)) : el('span', { textContent: said }),
-      P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn('Update now', () => $('run').click())];
+      P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn('Send to decks', () => $('run').click())];
   }
   const N = !kids && (S.newUsb || [])[0];  // a USB with no role yet: never written until you say (usbroles.py)
   if (N) {
@@ -1793,9 +1797,13 @@ function draw() {
   }
   $('run').disabled = S.busy;
   const K = S.decks || {}, main = (S.sticks || []).find(x => x.role === 'main');
-  $('decksSay').textContent = K.fail ? 'Couldn\'t update your decks' : K.say || 'rekordbox · Engine · Serato';
-  $('decksSay').className = K.fail ? 'bad' : '';
-  if (main) $('decksSay').title = main.label;
+  // the one chip beside Send to decks: how the decks stand, in a word or three (autodecks.status); more on hover
+  const chip = $('decksSay'), said = K.fail ? 'Couldn\'t send' : K.say || '';
+  const mark = K.fail ? 'bad' : S.busy || K.busy ? 'spin' : /^Up to date/.test(said) ? 'dot ok' : 'dot warn';
+  chip.hidden = !said;
+  if (chip.dataset.s !== mark + said) chip.dataset.s = mark + said, chip.replaceChildren(...(mark === 'bad' ? [] : [el('span', { className: mark })]), said);
+  chip.className = 'deckChip' + (K.fail ? ' bad' : '');
+  chip.title = [K.fail || K.tip || '', main ? main.label : ''].filter(Boolean).join('\n');
   // One short plain line (app.plain: a song by its name, never a path or the log's own words) and one button that
   // opens the card where it's put right. The log line itself is on hover.
   const a = $('alert'), pl = plainOf(S.problem);
@@ -2591,7 +2599,7 @@ $('optsClose').onclick = () => $('opts').close();
 $('opts').onclick = e => { if (e.target === $('opts')) $('opts').close(); };
 $('faqClose').onclick = () => $('faq').close();
 $('faq').onclick = e => { if (e.target === $('faq')) $('faq').close(); };
-$('run').onclick = () => { ranAt = Date.now() / 1000; say('Updating your decks and checking your USB.'); post('/api/dj/run', {}); };  // (ranAt: its result shows once the check after it is in)
+$('run').onclick = () => { ranAt = Date.now() / 1000; say('Sending to your decks and checking your USB.'); post('/api/dj/run', {}); };  // (ranAt: its result shows once the check after it is in)
 async function addGenre() {
   const name = $('addName').value.trim(), words = $('addWords').value.trim(); if (!name) return;
   if (await post('/api/dj/list', { add: name, words })) {

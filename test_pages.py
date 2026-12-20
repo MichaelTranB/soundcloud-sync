@@ -625,7 +625,7 @@ class DecksFold(unittest.TestCase):
 
 class UsbButtons(unittest.TestCase):
     """New USB puts a backup on a fresh stick; a damaged stick's own row and alert say Put back the last good backup,
-    the button that puts it back on that stick; Update now checks and fixes songs. No note names a button that does
+    the button that puts it back on that stick; Send to decks checks and fixes songs. No note names a button that does
     something else, and no button only presses another."""
     def test_each_note_names_the_button_that_does_it(self):
         page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
@@ -633,7 +633,7 @@ class UsbButtons(unittest.TestCase):
         self.assertNotIn("New USB puts back", page)  # (it doesn't: the damaged stick's own button does)
         self.assertIn("textContent: 'Put back the last good backup', disabled: !S.usbIn", page)
         self.assertNotRegex(page, r"press Repair[:'\s]|'Repair puts|'Repair USB'|Repair USB checks")
-        self.assertNotIn("$('run').click();  // the same as", page)  # (no second button that only runs Update now)
+        self.assertNotIn("$('run').click();  // the same as", page)  # (no second button that only runs Send to decks)
         tour = open(os.path.join(HERE, "tour.js"), encoding="utf-8").read()
         self.assertNotIn("{Repair USB}", tour)
         src = open(os.path.join(HERE, "backup.py"), encoding="utf-8").read()
