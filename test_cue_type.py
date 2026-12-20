@@ -237,6 +237,16 @@ D.pads[0] = cue(%s, 'Build-up 1 (17.1)'); D.pads[1] = cue(%s, 'Drop 1 (25.1)'); 
         whys = [x["why"] for x in got["out"][:3]]
         self.assertEqual(whys, ["The song ends at 151.1.", "This song has no beat grid yet.", "The beat is 1 to 4."])
 
+    def test_no_grid_is_said_first_and_a_comma_is_a_dot(self):  # (review)
+        got = editor(self.SETUP, ["out.push(parseBar('', null, 300), parseBar('19,3', D.grid, 300))"])
+        self.assertEqual(got["out"][:2], [{"why": "This song has no beat grid yet."}, {"s": bar(19) + 1.0, "at": "19.3"}])
+
+    def test_every_bar_style_follows_the_move(self):  # (review: "Drop / 17.1" and "Drop - 17.1", as on the phone)
+        got = editor("""function say() {} const ask = async () => true; const cueName = (D, i) => LET[i];
+D.pads[0] = cue(%s, 'Vocal / 17.1'); D.pads[1] = cue(%s, 'Hook - 25.1');""" % (bar(17), bar(25)),
+                     ["moveToBar(D, 0, parseBar('9', D.grid, 300)); moveToBar(D, 1, parseBar('33', D.grid, 300))"])
+        self.assertEqual(got["out"][0][0][:2], ["Vocal / 9.1", "Hook - 33.1"])
+
     def test_the_menu_row(self):
         menu = JS[JS.index("  function cueMenu("):JS.index("  function cueAt(")]
         self.assertIn("mk('span', { textContent: 'Move to bar' }), inp, go)", menu)
@@ -252,7 +262,8 @@ D.pads[0] = cue(%s, 'Build-up 1 (17.1)'); D.pads[1] = cue(%s, 'Drop 1 (25.1)'); 
                 + PHONE[PHONE.index("function moveTo("):PHONE.index("// ---- the edit queue")])
         return run("""
 const els = {}, $ = k => els[k] || (els[k] = { value: '', hidden: true, textContent: '', close() { this.open = false; }, showModal() {}, querySelectorAll: () => [] });
-const A = { paused: false, duration: 300 }, LETTERS = 'ABCDEFGH'; let queued = 0;
+const A = { paused: false, duration: 300 }, LETTERS = 'ABCDEFGH'; let queued = 0, asked = [], yes = true;
+const confirm = m => { asked.push(m); return yes; };
 const cueName = c => c.name; function seek() {}
 let cur = { grid: %s, cues: { shift: 0.025 }, W: { secs: 300 }, pads: Array(8).fill(null), mem: [] };
 %s
@@ -267,6 +278,19 @@ menu({ pad: 1 }); const was = $('#menuBarIn').value; $('#menuBarIn').value = '9'
 console.log(JSON.stringify([was, cur.pads[1].name, cur.pads[0].name, cur.pads[1].s, cur.pads[1].ms, queued]));
 """)
         self.assertEqual(got, ["57.1", "Build-up 1 (9.1)", "Build-up 2 (17.1)", bar(9), 16025, 1])
+
+    def test_the_phone_asks_before_landing_on_a_pad(self):  # (review: as the Mac asks)
+        got = self.phone("""
+yes = false; menu({ pad: 1 }); $('#menuBarIn').value = '17'; barMove(); const no = [cur.pads[1].s, queued];
+yes = true; menu({ pad: 1 }); $('#menuBarIn').value = '17'; barMove();
+console.log(JSON.stringify([no, cur.pads[1].s, queued, asked.length, asked[0]]));
+""")
+        self.assertEqual(got[:4], [[bar(57), 0], bar(17), 1, 2])
+        self.assertIn("is already there. Both stay, on the same beat.", got[4])
+
+    def test_the_phone_box_and_tick_are_finger_sized(self):
+        self.assertIn(".barrow input { width: 5.5em; min-height: 44px;", PHONE)
+        self.assertIn("dialog .barrow button { width: auto; margin: 0; min-height: 44px;", PHONE)
 
     def test_the_phone_says_why_and_changes_nothing(self):
         got = self.phone("""

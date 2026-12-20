@@ -112,9 +112,9 @@
   .parts button[hidden] { display: none; }
   .barrow { display: flex; align-items: center; gap: 8px; margin: 4px 0; padding: 4px 4px 4px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
   .barrow span { flex: 1; }
-  .barrow input { width: 5.5em; min-height: 36px; padding: 4px 8px; font-size: 16px; text-align: center; }
+  .barrow input { width: 5.5em; min-height: 44px; padding: 4px 8px; font-size: 16px; text-align: center; }
   .barrow input:focus { outline: none; border-color: var(--hot); }
-  dialog .barrow button { width: auto; margin: 0; min-height: 36px; padding: 4px 14px; background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
+  dialog .barrow button { width: auto; margin: 0; min-height: 44px; padding: 4px 14px; background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
   .barwhy { color: #ff7a7a; font-size: 13px; padding: 0 6px 4px; }
 </style>
 </head>
@@ -850,7 +850,8 @@ const secs = () => (cur && cur.W && cur.W.secs) || A.duration || 0;
 // A bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid: { s, at } or { why }
 const BAR_BEATS = 4;
 function parseBar(text, g, L) {
-  const t = String(text == null ? '' : text).trim();
+  if (!g) return { why: 'This song has no beat grid yet.' };
+  const t = String(text == null ? '' : text).trim().replace(',', '.');  // (19,1 is 19.1)
   if (!t) return { why: 'Type a bar, like 19.1.' };
   if (/^[-−]/.test(t)) return { why: 'Bars start at 1.' };
   const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(t);
@@ -858,7 +859,6 @@ function parseBar(text, g, L) {
   const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
   if (bar < 1) return { why: 'Bars start at 1.' };
   if (beat < 1 || beat > BAR_BEATS) return { why: 'The beat is 1 to ' + BAR_BEATS + '.' };
-  if (!g) return { why: 'This song has no beat grid yet.' };
   let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
   if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
   if (s < 0) return { why: 'That’s before the song starts.' };
@@ -1039,6 +1039,8 @@ function barMove() {
   const no = r.why || ('mem' in menuAt && cur.mem.some(x => x !== c && x.ms === n.ms) ? 'A memory cue is already there.' : '');
   why.textContent = no; why.hidden = !no; if (no) return;
   $('#menu').close(); if (Math.abs(c.s - r.s) < 0.0005) return;
+  const other = cur.pads.find(x => x && x !== c && Math.abs(x.s - r.s) < 0.05);  // (a pad there: asked first, as on the Mac)
+  if (other && 'pad' in menuAt && !confirm('Move ' + cueName(c) + ' onto ' + r.at + '? ' + cueName(other) + ' is already there. Both stay, on the same beat.')) return;
   change(() => { moveTo(c, n); barTag(c, r.at); sortMem(); });
   if (A.paused) seek(c.s);
 }

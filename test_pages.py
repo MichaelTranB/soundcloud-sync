@@ -559,7 +559,7 @@ class MoveToBar(unittest.TestCase):
     def test_anything_else_is_said_and_never_moves(self):
         bad = {"": "Type a bar", "   ": "Type a bar", "0": "Bars start at 1", "0.1": "Bars start at 1", "-3": "Bars start at 1",
                "−3.1": "Bars start at 1", "19.0": "The beat is 1 to 4", "19.5": "The beat is 1 to 4", "19.10": "The beat is 1 to 4",
-               "abc": "A bar and a beat", "19a": "A bar and a beat", "19.1.2": "A bar and a beat", "19,1": "A bar and a beat",
+               "abc": "A bar and a beat", "19a": "A bar and a beat", "19.1.2": "A bar and a beat", "19,1,2": "A bar and a beat",
                "19.": "A bar and a beat", ".4": "A bar and a beat", "1e3": "A bar and a beat", "+19": "A bar and a beat",
                "１９": "A bar and a beat", "101.1": "The song ends at 100.4", "99999": "The song ends at 100.4"}
         out = self.parse(list(bad))

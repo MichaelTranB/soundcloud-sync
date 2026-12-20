@@ -185,8 +185,8 @@
   const addBar = (name, at, t = barTpl()) => barOn(splitBar(name, t)[0], at, t);
   const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? addBar(name, at) : name; };
   // a cue that moved: the bar at the end of its name moves with it, in the style it's in (only a name that ends in
-  // (17.1) or the picked style; yours stay); moved before bar 1, the bar comes off its name (as a new cue there has none)
-  const renumber = (c, g) => { const [base, was, t] = barHit(c.name, [BAR_STYLES.paren, barTpl()]); if (!was || !g) return c;
+  // (17.1), / 17.1, - 17.1 or the picked style; yours stay); moved before bar 1, the bar comes off its name (as a new cue there has none)
+  const renumber = (c, g) => { const [base, was, t] = barHit(c.name, [...BAR_STRICT, barTpl()]); if (!was || !g) return c;
     const at = barBeat(c.s, g); return at !== was ? { ...c, name: at ? barOn(base, at, t) : base } : c; };
   // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
@@ -209,7 +209,8 @@
   // A bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid: { s, at } or { why }
   const BAR_BEATS = 4;
   function parseBar(text, g, L) {
-    const t = String(text == null ? '' : text).trim();
+    if (!g) return { why: 'This song has no beat grid yet.' };
+    const t = String(text == null ? '' : text).trim().replace(',', '.');  // (19,1 is 19.1)
     if (!t) return { why: 'Type a bar, like 19.1.' };
     if (/^[-−]/.test(t)) return { why: 'Bars start at 1.' };
     const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(t);
@@ -217,7 +218,6 @@
     const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
     if (bar < 1) return { why: 'Bars start at 1.' };
     if (beat < 1 || beat > BAR_BEATS) return { why: 'The beat is 1 to ' + BAR_BEATS + '.' };
-    if (!g) return { why: 'This song has no beat grid yet.' };
     let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
     if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
     if (s < 0) return { why: 'That’s before the song starts.' };
