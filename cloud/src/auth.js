@@ -1,10 +1,11 @@
-// Signing in: an invite link, a code from another signed-in device, an email link, Google, Apple; a cookie session on
-// the phone, a token for the Mac. No passwords. Invite-only unless INVITE_ONLY is "0": a new account needs an invite
+// Signing in: email and password first (password.js), then an invite link, a code from another signed-in device, an
+// email link, Google, Apple; a cookie session on the phone, a token for the Mac. Invite-only unless INVITE_ONLY is "0": a new account needs an invite
 // link (deploy.sh invite) or an address in INVITES.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
 import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
+import {form as pwForm, signupLine, hasPw, PW_MIN, PW_MAX} from './password.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10;
 export const INVITE_DAYS = 14;
@@ -29,7 +30,7 @@ export async function who(req, env) {
   return {id: row.user_id, email: row.email, bytes_used: row.bytes_used, liked: row.liked, kind, hash};
 }
 
-async function newSession(env, user, kind, label = null) {
+export async function newSession(env, user, kind, label = null) {
   const token = random(32), t = now(), days = kind === 'mac' ? MAC_DAYS : WEB_DAYS;
   await env.DB.prepare('INSERT INTO sessions (hash, user_id, kind, label, created, expires, seen) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(await sha256(token), user, kind, label, t, t + days * 86400, t).run();
@@ -37,7 +38,7 @@ async function newSession(env, user, kind, label = null) {
 }
 
 /** Signed in on this browser: a new session (the old one on this browser ends), then on to next. */
-async function signedIn(req, env, user, next) {
+export async function signedIn(req, env, user, next) {
   const old = cookies(req)['__Host-crate'];
   if (old && old.length <= 128) await env.DB.prepare("DELETE FROM sessions WHERE hash = ? AND kind = 'web'").bind(await sha256(old)).run();
   const token = await newSession(env, user, 'web', deviceName(req.headers.get('User-Agent')));
@@ -447,7 +448,7 @@ export async function linkPage(req, env, user, joins = null) {
   const near = await nearby(req, env);
   const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
   const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
-  const name = await nameOf(env, user.id), devs = await deviceRows(env, user);
+  const name = await nameOf(env, user.id), devs = await deviceRows(env, user), pw = await hasPw(env, user.id);
   return page(near ? 'Connect your Mac' : 'Your account', `${near ? `<form method="post" action="/link" class="near">
     <input type="hidden" name="code" value="${esc(near.code)}"><p>Connect <b>${esc(near.label)}</b> to your account?</p>
     <button>Connect this Mac</button><p class="small">Code ${esc(near.code)}</p></form>` : ''}<div class="me"><span class="av" id="av" aria-hidden="true">${esc(initial(name))}</span>
@@ -468,6 +469,10 @@ export async function linkPage(req, env, user, joins = null) {
     <button>Connect this Mac</button></form>
     <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>
     <h2>Sign in your phone</h2><form method="post" action="/auth/code/new"><button class="btn">Show a code for my phone</button></form>
+    <h2>${pw ? 'Change password' : 'Set a password'}</h2><form id="pwF">
+    ${pw ? `<label>Current password<br><input type="password" id="pwCur" maxlength="${PW_MAX}" autocomplete="current-password" required></label>` : ''}
+    <label>New password<br><input type="password" id="pwNew" minlength="${PW_MIN}" maxlength="${PW_MAX}" autocomplete="new-password" required></label>
+    <button id="pwGo">Save password</button></form>
     <h2>Devices</h2>${devs.map(d => `<div class="dev"><span>${esc(d.label)}</span>
       <span class="small">${d.here ? 'This device' : esc(ago(d.seen || d.created))}</span>${d.here ? '' :
       `<button class="x" type="button" data-rev="${esc(d.id)}" aria-label="Sign out ${esc(d.label)}">×</button>`}</div>`).join('')}
@@ -484,6 +489,12 @@ export async function linkPage(req, env, user, joins = null) {
       if (r.ok) { was = ni.value = r.name; sv.textContent = 'Saved'; $('av').textContent = [...r.name][0].toUpperCase(); }
       else { sv.textContent = 'Try again'; sv.disabled = false; }
     };
+    $('pwF').onsubmit = async e => {
+      e.preventDefault(); const g = $('pwGo'), c = $('pwCur'); g.disabled = true; g.textContent = 'Saving…';
+      const r = await post('/api/account/password', {current: c ? c.value : '', password: $('pwNew').value});
+      g.disabled = false; g.textContent = r.ok ? 'Saved' : (r.error || 'Try again');
+      if (r.ok) { $('pwNew').value = ''; if (c) c.value = ''; }
+    };
     $('ask').onclick = async e => {
       const b = e.target, r = await post('/api/ask');
       if (r.ok) { b.textContent = r.text; b.disabled = true; }
@@ -499,6 +510,7 @@ export async function linkPage(req, env, user, joins = null) {
       if (!r.ok) { row.firstChild.textContent = r.error || 'Try again.'; for (const x of row.querySelectorAll('button')) x.disabled = false; return; }
       if (b.dataset.join === 'decline') return row.remove();
       row.textContent = '';
+      if (r.account) { row.textContent = r.name + ' · can sign in now'; return; }
       const s = document.createElement('span'), send = document.createElement('button');
       s.textContent = r.name + (r.mailed ? ' · emailed' : ''); send.className = 'sm'; send.type = 'button'; send.textContent = 'Send link';
       send.onclick = async () => {
@@ -568,13 +580,13 @@ export function signinPage(req, env) {
   const mail = mailOn(env) ? `<p class="or">or</p><form method="post" action="/auth/email"><input type="hidden" name="next" value="${esc(next)}">
     <label>Email<br><input type="email" name="email" autocomplete="email" required></label>
     <button>Email me a sign-in link</button></form>` : '';
-  return page('Sign in', `${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
-    ${on.length ? '<p class="or">or</p>' : ''}
+  return page('Sign in', `${pwForm(next)}${signupLine}
+    <details class="more"><summary>Other ways</summary>
+    ${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
     <form method="post" action="/auth/code"><input type="hidden" name="next" value="${esc(next)}">
     <label>A code from The Crate on your Mac (Sign in your phone)<br>
     <input name="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
-    <button>Sign in</button></form>${mail}
-    <p class="small">No password. New here? <a href="/">Ask to join</a>. Your music stays in your own private space.</p>
+    <button>Sign in with the code</button></form>${mail}</details>
     <script>{const m=/[#&]email=([^&]*)/.exec(location.hash),f=document.querySelector('input[type=email]');
     if(m&&f){f.value=decodeURIComponent(m[1]).slice(0,254);f.form.scrollIntoView({block:'center'})}}</script>`);
 }
@@ -597,6 +609,7 @@ label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-a
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}
 button:disabled{opacity:.55;cursor:default}.near{margin:0 0 1.5rem}.near p{margin:0 0 .5rem}.me{display:flex;gap:.75rem;align-items:center}
 .av{flex:none;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:600;font-size:1.1rem}
+.more{margin:1.5rem 0 0}.more summary{color:var(--mut);font-size:14px;cursor:pointer}
 .row{display:flex;gap:.5rem;align-items:center;flex:1;min-width:0;margin:0}.row input{margin:0;min-width:0}.row button{width:auto;margin:0;padding:.7rem .9rem;flex:none}
 .dev{display:flex;gap:.5rem;align-items:center;padding:.4rem 0;border-top:1px solid var(--line)}
 .dev span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

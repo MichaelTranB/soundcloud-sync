@@ -5075,10 +5075,27 @@ def cloud_post(body):
 
 
 def signin_first_post(body):
-    """The sign-in screen (signin_first.py): {op: start, email} | {op: open} | {op: later}. None, or what went wrong."""
+    """The sign-in screen (signin_first.py): {op: signin, email, password} | {op: create, name, email, password} |
+    {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Other ways: the code) | {op: open} |
+    {op: later}. None, or what went wrong. A password is passed on to the cloud only, never kept or logged."""
     op = body.get("op")
+    s = lambda k, n: str(body.get(k) or "")[:n]
+    if op == "signin":
+        return signin_first.signin(DIR, s("email", signin_first.EMAIL_MAX), s("password", signin_first.PW_MAX + 1),
+                                   on_connected=_cloud_now.set)
+    if op == "create":
+        return signin_first.create(DIR, s("name", 80), s("email", signin_first.EMAIL_MAX),
+                                   s("password", signin_first.PW_MAX + 1), on_connected=_cloud_now.set)
+    if op == "setpw":
+        return signin_first.set_password(DIR, s("password", signin_first.PW_MAX + 1))
+    if op == "pwlater":
+        signin_first.password_later(DIR)
+        return None
+    if op == "back":
+        signin_first.back(DIR)
+        return None
     if op == "start":
-        return signin_first.start(DIR, str(body.get("email") or "")[:signin_first.EMAIL_MAX], on_connected=_cloud_now.set)
+        return signin_first.start(DIR, s("email", signin_first.EMAIL_MAX), on_connected=_cloud_now.set)
     if op == "open":
         return signin_first.reopen(DIR)
     if op == "later":
@@ -5095,6 +5112,8 @@ CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, thr
     "act": lambda b: cloud.admin_act(DIR, b),
     "styles": lambda b: cloud.admin_styles(DIR),
     "phone": lambda b: cloud.phone_code(DIR),  # Sign in your phone: a code shown on the page, never logged
+    "password": lambda b: cloud.set_password(DIR, str(b.get("password") or "")[:200]),  # Options > Cloud: never logged
+    "reset": lambda b: cloud.admin_reset(DIR, str(b.get("id") or "")),  # the panel: a one-time link to set a new one
 }
 
 

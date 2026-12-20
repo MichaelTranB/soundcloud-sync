@@ -2,13 +2,17 @@
 so everyone with The Crate has an account their Mac is connected to (a git install from before accounts too, on its
 next open after the update).
 
-Sign in: the Mac asks the cloud for a connect code (cloud.connect_start), tells the cloud this address would like in
-(its /join/ask: kept for the administrator only when it can't sign in already) and opens the cloud's page in the
-browser, the code and the address filled in there. Signed in on that browser already (or once the email link is
-opened), connecting is one tap. A new address waits for Michael's yes: the screen says so, the code is renewed while it
-waits (KEEP_HOURS), and "Use offline for now" always opens the app (for LATER_DAYS), so the app is never locked.
+Sign in: email and password, sent to the cloud, which gives this Mac its own token at once (cloud.password_signin):
+connected, no code, no browser. Create account: name, email and password; the cloud keeps it for Michael's Approve
+(his own address: at once) and gives a ticket this Mac waits with (cloud.join_wait, up to WAIT_DAYS), so his yes
+connects it by itself. "Use offline for now" always opens the app (for LATER_DAYS), so the app is never locked.
+A connected Mac whose account has no password yet (made before passwords) is asked once for one: "Set a password"
+(cloud.set_password), or "Not now" (for LATER_DAYS); it is also in Options > Cloud.
+Other ways (a browser that is signed in already): the old code, the cloud's page opened with it (start, reopen).
 
-State in signin-first.json: {"email", "asked" (time), "later" (time "Use offline for now" was pressed), "error"}.
+Passwords are only ever sent to the cloud: never kept, logged or shown here.
+State in signin-first.json: {"email", "name", "asked" (time Create account was sent), "ticket", "url", "later" (time
+"Use offline for now" was pressed), "pw_later", "error"}.
 """
 import json
 import os
@@ -22,9 +26,13 @@ import cloud
 
 STATE = "signin-first.json"
 LATER_DAYS = 7       # "Use offline for now": the app opens without the screen for this long, then it shows again
-KEEP_HOURS = 24      # waiting for Michael: the Mac keeps a code good this long after Sign in (one every 10 minutes)
+KEEP_HOURS = 24      # Other ways: the Mac keeps a code good this long after asking (one every 10 minutes)
+WAIT_DAYS = 14       # Create account: the Mac looks for Michael's yes this long (every POLL seconds)
+POLL = 20
 RENEW_GAP = 300      # seconds: never two new codes closer than this (the cloud allows 20 an hour from one address)
 EMAIL_MAX = 254
+PW_MAX = 200
+NAME_MAX = 40
 
 _lock = threading.Lock()
 _keeping = [False]
@@ -63,21 +71,120 @@ def has_account(dir):
     return bool(cloud.token(dir)) or bool(cloud.load(dir).get("account"))
 
 
+def _recent(t, now, days):
+    return bool(t) and (now or time.time()) - t < days * 86400
+
+
+def needs_password(dir, now=None):
+    """Connected, and the cloud said this account has no password yet (not "Not now" lately)."""
+    return bool(cloud.token(dir)) and cloud.load(dir).get("password") is False and \
+        not _recent(load(dir).get("pw_later"), now, LATER_DAYS)
+
+
 def needed(dir, now=None):
     """True when the app's pages show the sign-in screen instead (CRATE_NO_GATE: the tests that open the app's pages)."""
-    if os.environ.get("CRATE_NO_GATE") or has_account(dir):
+    if os.environ.get("CRATE_NO_GATE"):
         return False
-    later = load(dir).get("later") or 0
-    return not (later and (now or time.time()) - later < LATER_DAYS * 86400)
+    if has_account(dir):
+        return needs_password(dir, now)
+    return not _recent(load(dir).get("later"), now, LATER_DAYS)
+
+
+def _waiting(s, now=None):
+    return bool(s.get("ticket")) and _recent(s.get("asked"), now, WAIT_DAYS)
 
 
 def state(dir):
-    """GET /api/signin-first: {gate, step: start | waiting | done, email, code, error}."""
+    """GET /api/signin-first: {gate, step: start | waiting | password | done, email, code, error}. waiting: Create
+    account sent, Michael's yes not come yet; password: connected, the account has none yet."""
     s, st = load(dir), cloud.status(dir)
     done = has_account(dir)
-    waiting = not done and bool(s.get("asked")) and time.time() - s["asked"] < KEEP_HOURS * 3600
-    return {"gate": needed(dir), "step": "done" if done else "waiting" if waiting else "start",
-            "email": s.get("email", ""), "code": st.get("code", "") if waiting else "", "error": s.get("error", "")}
+    code = not done and not _waiting(s) and bool(s.get("coded")) and time.time() - s["coded"] < KEEP_HOURS * 3600
+    step = ("password" if needs_password(dir) else "done") if done else "waiting" if _waiting(s) else "start"
+    return {"gate": needed(dir), "step": step, "email": s.get("email", "") or st.get("email", ""),
+            "code": st.get("code", "") if code else "", "error": s.get("error", "")}
+
+
+AWAY = "The Crate can't reach its cloud right now. Check the internet, or use it offline for now."
+
+
+def _say(e):
+    return AWAY if e.status == 0 else str(e)
+
+
+def _clean(email):
+    return (email or "").strip().lower()[:EMAIL_MAX]
+
+
+def signin(dir, email, password, on_connected=None):
+    """Sign in: email and password; this Mac connected to that account in the same step. None, or what went wrong."""
+    email = _clean(email)
+    if not valid_email(email):
+        return "Type your email address."
+    if not isinstance(password, str) or not password:
+        return "Type your password."
+    try:
+        cloud.password_signin(dir, email, password[:PW_MAX])
+    except cloud.CloudError as e:
+        if e.status == 403:  # (asked to join, Michael hasn't said yes yet)
+            return "Michael hasn't let you in yet."
+        return _say(e)
+    _change(dir, email=email, error="", ticket="", asked=0, later=0)
+    if on_connected:
+        on_connected()
+    return None
+
+
+def create(dir, name, email, password, on_connected=None):
+    """Create account: kept for Michael's yes; this Mac waits for it with the cloud's ticket (keep). An address with an
+    account already and this same password is simply signed in. None, or what went wrong."""
+    email, name = _clean(email), (name or "").strip()[:NAME_MAX] or _name(_clean(email))
+    if not valid_email(email):
+        return "Type your email address."
+    if not isinstance(password, str) or len(password) < cloud.PW_MIN:
+        return f"Use at least {cloud.PW_MIN} characters for the password."
+    if len(password) > PW_MAX:
+        return "That password is too long."
+    try:
+        cloud.password_signin(dir, email, password)
+        _change(dir, email=email, error="", ticket="", asked=0, later=0)
+        if on_connected:
+            on_connected()
+        return None
+    except cloud.CloudError as e:
+        if e.status == 0:
+            return AWAY
+    try:
+        got = cloud.create_account(dir, name, email, password)
+    except cloud.CloudError as e:
+        return _say(e)
+    if not got.get("ticket"):
+        return "The cloud didn't answer. Try again."
+    _change(dir, email=email, name=name, asked=time.time(), ticket=got["ticket"], url=got["url"], later=0, error="")
+    keep(dir, on_connected)
+    return None
+
+
+def set_password(dir, password):
+    """Set a password (a connected Mac whose account has none). None, or what went wrong."""
+    if not isinstance(password, str) or len(password) < cloud.PW_MIN:
+        return f"Use at least {cloud.PW_MIN} characters."
+    if len(password) > PW_MAX:
+        return "That password is too long."
+    try:
+        cloud.set_password(dir, password)
+    except cloud.CloudError as e:
+        return _say(e)
+    return None
+
+
+def password_later(dir):
+    _change(dir, pw_later=time.time())
+
+
+def back(dir):
+    """Waiting, Back: the sign-in form again (the request stays with Michael)."""
+    _change(dir, ticket="", asked=0, error="")
 
 
 def _name(email):
@@ -105,21 +212,21 @@ def valid_email(email):
 
 
 def start(dir, email, opener=_open, on_connected=None):
-    """Sign in: a code, the request to join, the browser opened at the cloud's page. None, or what went wrong."""
+    """Other ways: a code, the request to join, the browser opened at the cloud's page. None, or what went wrong."""
     email = (email or "").strip().lower()
     if not valid_email(email):
         return "Type your email address."
     url = cloud.find(dir)
     if not url:
-        _change(dir, error="The Crate can't reach its cloud right now. Check the internet, or use it offline for now.")
-        return load(dir)["error"]
+        _change(dir, error=AWAY)
+        return AWAY
     try:
         got = cloud.connect_start(dir, url)
     except cloud.CloudError as e:
-        msg = "The Crate can't reach its cloud right now. Check the internet, or use it offline for now." if e.status == 0 else str(e)
+        msg = _say(e)
         _change(dir, error=msg)
         return msg
-    _change(dir, email=email, asked=time.time(), later=0, error="", renewed=time.time())
+    _change(dir, email=email, coded=time.time(), later=0, error="", renewed=time.time())
     try:  # (best effort: an address that can sign in already keeps nothing there, a new one waits for Michael)
         cloud.api(dir, "POST", "/join/ask", {"name": _name(email), "email": email}, url=url, auth=False, timeout=15)
     except cloud.CloudError:
@@ -149,14 +256,36 @@ def later(dir):
 
 
 def keeping(dir):
-    """True when a Sign in is still waiting (after a restart, the wait goes on)."""
+    """True while Create account waits for Michael, or a code from Other ways is kept good (after a restart, the wait
+    goes on)."""
     s = load(dir)
-    return not has_account(dir) and bool(s.get("asked")) and time.time() - s["asked"] < KEEP_HOURS * 3600
+    if has_account(dir):
+        return False
+    return _waiting(s) or (bool(s.get("coded")) and time.time() - s["coded"] < KEEP_HOURS * 3600)
+
+
+def _wait_yes(dir, sleep):
+    """Create account: looks every POLL seconds until Michael's yes connects this Mac (True), or he said no (False)."""
+    while keeping(dir) and _waiting(load(dir)):
+        s = load(dir)
+        try:
+            if cloud.join_wait(dir, s["ticket"], s.get("url")):
+                _change(dir, ticket="", asked=0, error="")
+                return True
+        except cloud.CloudError as e:
+            if e.status == 403:
+                _change(dir, ticket="", asked=0, error="Michael didn't let this account in.")
+                return False
+            if e.status == 400:  # (no such ticket any more: start again)
+                _change(dir, ticket="", asked=0, error="That request ran out. Create the account again.")
+                return False
+        sleep(POLL)
+    return False
 
 
 def keep(dir, on_connected=None, sleep=time.sleep):
-    """In the background: waits for the code to be used and makes a new one when it runs out, until connected or
-    KEEP_HOURS after Sign in. One at a time."""
+    """In the background: Create account's wait for Michael's yes; or Other ways' code, a new one when it runs out,
+    until connected or KEEP_HOURS later. One at a time."""
     with _lock:
         if _keeping[0]:
             return
@@ -164,6 +293,10 @@ def keep(dir, on_connected=None, sleep=time.sleep):
 
     def run():
         try:
+            if _waiting(load(dir)):
+                if _wait_yes(dir, sleep) and on_connected:
+                    on_connected()
+                return
             while keeping(dir):
                 if not cloud.waiting(dir):
                     s = load(dir)

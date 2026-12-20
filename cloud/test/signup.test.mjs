@@ -27,14 +27,15 @@ test('the front page: the form, and Sign in; signed in already, straight to the 
   assert.match(r.data, /action="\/join\/ask"/);
   assert.match(r.data, /name="name"[^>]*required/);
   assert.match(r.data, /type="email" name="email"[^>]*required/);
-  assert.match(r.data, /<button>Ask to join<\/button>/);
+  assert.match(r.data, /<button>Create account<\/button>/);
+  assert.match(r.data, /type="password" name="password"[^>]*required/);
   assert.match(r.data, /href="\/signin"/);
   assert.match(r.data, /width=device-width/);
   const signed = await jo('/');
   assert.equal(signed.status, 302);
   assert.equal(signed.headers.get('Location'), '/m/');
   assert.equal((await c('/signin')).status, 200);
-  assert.match((await c('/signin')).data, /href="\/">Ask to join/);
+  assert.match((await c("/signin")).data, /href="\/">Create an account/);
   assert.equal((await c('/link')).status, 302);
   assert.equal((await c('/m/api/songs')).status, 401);
   assert.equal((await jo('/m/api/songs')).status, 200);

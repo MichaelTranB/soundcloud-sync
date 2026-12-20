@@ -8,6 +8,7 @@ import * as inbox from './inbox.js';
 import * as style from './style.js';
 import * as profile from './profile.js';
 import * as signup from './signup.js';
+import * as password from './password.js';
 import {json, fail, cookie} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -51,9 +52,12 @@ async function route(req, env, ctx) {
   const o = path.match(/^\/auth\/(google|apple)(\/callback)?$/);
   if (o && m === 'GET') return o[2] ? auth.oidcBack(req, env, o[1]) : auth.oidcStart(req, env, o[1]);
   if (path === '/auth/signout' && m === 'POST') return auth.signOut(req, env);
+  if (path === '/auth/password' && m === 'POST') return password.signIn(req, env);
+  if (path === '/reset') return m === 'POST' ? password.resetUse(req, env) : password.resetPage(req, env);
   if (path === '/join' && m === 'GET') return auth.joinPage(req, env);
   if (path === '/join' && m === 'POST') return auth.joinUse(req, env);
   if (path === '/join/ask' && m === 'POST') return signup.ask(req, env);
+  if (path === '/join/wait' && m === 'POST') return password.joinWait(req, env);  // (the Mac that asked, waiting)
   if (path === '/auth/code' && m === 'POST') return auth.codeUse(req, env);
   if (path === '/auth/code/new' && m === 'POST') return auth.codeNew(req, env, await auth.who(req, env));
 
@@ -88,6 +92,8 @@ async function route(req, env, ctx) {
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
     if (path === '/api/account/name') return profile.setName(req, env, user);
+    if (path === '/api/account/password') return password.webSet(req, env, user);
+    if (path === '/api/admin/reset') return password.adminReset(req, env, user);
     if (path === '/api/ask') return ask(env, user);
     if (path === '/api/inbox/read') return inbox.read(req, env, user);
     if (path === '/api/admin/give') return admin.act(req, env, user, 'give');
@@ -125,6 +131,8 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/inbox/read') return inbox.read(req, env, user);
   if (m === 'POST' && path === '/api/mac/signout') return auth.signOut(req, env);
   if (m === 'POST' && path === '/api/mac/code') return auth.macCode(req, env, user);  // (Sign in your phone)
+  if (m === 'POST' && path === '/api/mac/password') return password.macSet(req, env, user);
+  if (m === 'POST' && path === '/api/mac/admin/reset') return password.adminReset(req, env, user);
   return fail(404, 'not found');
 }
 
