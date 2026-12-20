@@ -237,6 +237,74 @@ test('connecting a Mac: the code is typed, never filled in; a Mac token cannot a
   await env.db.prepare("UPDATE device_codes SET ip = 'elsewhere'").run();  // (the other tests share this address)
 });
 
+test('connecting a Mac from the same network: one tap; from anywhere else the code is still typed', async () => {
+  const web = await signIn(env, 'onetap@example.com'), mac = env.client();
+  const home = {'CF-Connecting-IP': '2001:db8:5:6::10'}, phone = {'CF-Connecting-IP': '2001:db8:5:6:aaaa::7'};
+  const d = (await mac('/auth/device', {method: 'POST', json: {label: 'Alex Mac'}, headers: {Origin: undefined, ...home}})).data;
+  // not signed in yet: sign-in comes back to this same code
+  const out = await env.client()(`/link?code=${d.user_code}`, {headers: phone});
+  assert.equal(out.headers.get('Location'), '/signin?next=' + encodeURIComponent(`/link?code=${d.user_code}`));
+  // the same home network (IPv6 /64): its code is filled in with one Connect button, with the code or without
+  for (const path of [`/link?code=${d.user_code}`, '/link']) {
+    const p = (await web(path, {headers: phone})).data;
+    assert.match(p, /<input type="hidden" name="code" value="[A-Z]{4}-[A-Z]{4}">/);
+    assert.ok(p.includes(d.user_code) && p.includes('Alex Mac') && p.includes('Connect this Mac'));
+  }
+  // anywhere else: nothing filled in, not even when the link names the code (someone else's code can't be slipped in)
+  for (const path of [`/link?code=${d.user_code}`, '/link'])
+    assert.ok(!(await web(path, {headers: {'CF-Connecting-IP': '198.51.100.9'}})).data.includes(d.user_code));
+  // the one tap connects it
+  assert.equal((await web('/link', {method: 'POST', form: {code: d.user_code}, headers: phone})).status, 200);
+  assert.ok((await mac('/auth/device/token', {method: 'POST', json: {device_code: d.device_code}})).data.token);
+  assert.ok(!(await web('/link', {headers: phone})).data.includes(d.user_code));  // (used: gone from the page)
+  // two Macs waiting on one network: neither is guessed
+  const a = (await mac('/auth/device', {method: 'POST', json: {label: 'A'}, headers: {Origin: undefined, ...home}})).data;
+  const b = (await mac('/auth/device', {method: 'POST', json: {label: 'B'}, headers: {Origin: undefined, ...home}})).data;
+  const both = (await web('/link', {headers: phone})).data;
+  assert.ok(!both.includes(a.user_code) && !both.includes(b.user_code));
+  assert.ok((await web(`/link?code=${b.user_code}`, {headers: phone})).data.includes(b.user_code));
+  await env.db.prepare('DELETE FROM device_codes WHERE user_id IS NULL').run();
+});
+
+test('the sign-in page fills in the email the Mac sent along (in the #fragment, never sent to the cloud)', async () => {
+  const p = (await env.client()('/signin?next=' + encodeURIComponent('/link?code=ABCD-EFGH'))).data;
+  assert.match(p, /location\.hash/);
+  assert.match(p, /name="next" value="\/link\?code=ABCD-EFGH"/);
+});
+
+test("Sign in your phone from the Mac: only a Mac's token; one use, 10 minutes, 20 an hour; the phone is that account", async () => {
+  const {web, mac} = await user('phonein@example.com');
+  // a browser's session, or nothing at all: refused (it is the Mac's; a browser has /auth/code/new)
+  assert.equal((await web('/api/mac/code', {method: 'POST', json: {}})).status, 401);
+  assert.equal((await env.client()('/api/mac/code', {method: 'POST', json: {}, headers: {Origin: undefined}})).status, 401);
+  const r = await mac('/api/mac/code', {method: 'POST', json: {}});
+  assert.equal(r.status, 200);
+  assert.match(r.data.code, /^[A-Z]{4}-[A-Z]{4}$/);
+  assert.equal(r.data.url, 'https://crate.test/m/');
+  assert.equal(r.data.minutes, 10);
+  const row = await env.db.prepare('SELECT user_id, created, expires FROM signin_codes WHERE hash = ?').bind(await sha('signin|' + r.data.code)).first();
+  assert.equal(row.expires - row.created, 600);
+  // typed on the phone: signed in as this account, once
+  const ph = env.client();
+  assert.equal((await ph('/auth/code', {method: 'POST', form: {code: r.data.code, next: '/m/'}})).status, 303);
+  assert.equal((await ph('/api/me')).data.email, 'phonein@example.com');
+  assert.equal((await env.client()('/auth/code', {method: 'POST', form: {code: r.data.code}})).status, 400);
+  // run out: refused
+  const old = (await mac('/api/mac/code', {method: 'POST', json: {}})).data.code;
+  await env.db.prepare('UPDATE signin_codes SET expires = ? WHERE hash = ?').bind(Math.floor(Date.now() / 1000) - 1, await sha('signin|' + old)).run();
+  assert.equal((await env.client()('/auth/code', {method: 'POST', form: {code: old}})).status, 400);
+  // a new one replaces the one before
+  const a = (await mac('/api/mac/code', {method: 'POST', json: {}})).data.code, b = (await mac('/api/mac/code', {method: 'POST', json: {}})).data.code;
+  assert.equal((await env.client()('/auth/code', {method: 'POST', form: {code: a}})).status, 400);
+  // 20 an hour, the Mac's and the browser's together
+  let last;
+  for (let i = 0; i < 20; i++) last = await mac('/api/mac/code', {method: 'POST', json: {}});
+  assert.equal(last.status, 429);
+  assert.equal((await web('/auth/code/new', {method: 'POST'})).status, 429);
+  assert.ok(b);
+  await env.db.prepare("DELETE FROM throttle WHERE key LIKE 'code%'").run();
+});
+
 test('cloud edits: no-op edits are not sent to the Mac; taken-back reviews reach it; Mac times date its slots; old taken edits pruned', async () => {
   const {web, mac} = await user('more@example.com');
   const t0 = Math.floor(Date.now() / 1000);

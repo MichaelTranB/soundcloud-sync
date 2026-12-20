@@ -122,6 +122,7 @@
   dialog.sheet { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px 20px; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; }
   dialog.sheet.wide { width: min(980px, calc(100vw - 32px)); }
   dialog.sheet::backdrop { background: rgba(0, 0, 0, .65); }
+  .bigCode { font: 600 2rem/1.2 ui-monospace, Menlo, monospace; letter-spacing: .12em; text-align: center; margin: 1rem 0; user-select: all; }
   .sheet .faqTop h2 { font-size: 19px; }
   .msgs { list-style: none; margin: 10px 0 0; padding: 0; }
   .msgs li { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; cursor: pointer; }
@@ -721,6 +722,22 @@
     <p id="admDelEdWhat" hidden></p>
     <input class="confirm" id="admDelEd" autocomplete="off" spellcheck="false" inputmode="numeric" aria-label="Type the number of phone edits to delete" hidden>
     <button class="ghost mini" id="admDelGo" disabled>Delete account</button>
+  </dialog>
+  <dialog id="phoneIn" class="sheet" aria-labelledby="phoneInHead">
+    <div class="faqTop"><h2 id="phoneInHead">Sign in your phone</h2><button class="ghost" id="phoneInClose" aria-label="Close">&times;</button></div>
+    <p id="phoneInHow">On your phone, open <b id="phoneInUrl"></b> and type:</p>
+    <p class="bigCode" id="phoneInCode" aria-live="polite"></p>
+    <p class="dim" id="phoneInNote">Works once, for 10 minutes.</p>
+  </dialog>
+  <dialog id="pwSet" class="sheet" aria-labelledby="pwSetHead">
+    <div class="faqTop"><h2 id="pwSetHead">Set a password</h2><button class="ghost" id="pwSetClose" aria-label="Close">&times;</button></div>
+    <form id="pwSetF">
+      <input id="pwSetUser" type="email" autocomplete="username" hidden>
+      <input class="confirm" id="pwSetCur" type="password" autocomplete="current-password" maxlength="200" placeholder="Current password" aria-label="Current password" hidden>
+      <input class="confirm" id="pwSetIn" type="password" autocomplete="new-password" minlength="8" maxlength="200" required placeholder="New password" aria-label="New password">
+      <button class="mini" id="pwSetGo">Save password</button>
+      <p class="dim" id="pwSetNote" role="alert" hidden></p>
+    </form>
   </dialog>
 
   <div class="alert" id="alert" hidden></div>
@@ -2418,6 +2435,10 @@ function drawOpts() {
     const b = cb(C.on ? 'On' : 'Off', { op: C.on ? 'off' : 'on' }, C.on ? 'The cloud is off. Your phone keeps what it has.' : 'The cloud is on.');
     b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', !!C.on); b.setAttribute('aria-label', 'Cloud');
     if (C.on) cb(C.busy ? 'Sending…' : 'Send now', { op: 'now' }, 'Sending what changed.').disabled = !!C.busy;
+    const ph = el('button', { className: 'mini', textContent: 'Sign in your phone' }); ph.onclick = phoneIn; cl.append(ph);
+    // (an account from before passwords has none: Set a password, the main button then; else Change password)
+    const pw = el('button', { className: C.password === false ? 'mini' : 'ghost mini', textContent: C.password === false ? 'Set a password' : 'Change password' });
+    pw.onclick = () => pwSet(C.password === false, C.email || ''); cl.append(pw);
     cb('Leave', { op: 'leave' }, 'This Mac left the cloud. Your songs there stay until you delete the account.');
   }
   // (this month's cost against the account's limit: said at 80%; at the limit its words. Its one button: Ask for
@@ -2613,6 +2634,36 @@ async function openInbox() {
 }
 $('bell').onclick = openInbox;
 $('inboxClose').onclick = () => $('inbox').close();
+// Sign in your phone: a code from the cloud for this account (10 minutes, once), typed on the phone's sign-in page.
+// (A Home Screen app keeps its own cookies apart from Safari's: this Mac is where it gets one.)
+async function phoneIn() {
+  const d = $('phoneIn'), code = $('phoneInCode');
+  code.textContent = '…'; $('phoneInHow').hidden = false; $('phoneInNote').hidden = true; $('phoneInUrl').textContent = '';
+  if (!d.open) d.showModal();
+  try {
+    const j = await cloudCall({ call: 'phone' });
+    $('phoneInUrl').textContent = j.url.replace(/^https:\/\//, ''); code.textContent = j.code;
+    $('phoneInNote').textContent = 'Works once, for ' + j.minutes + ' minutes.'; $('phoneInNote').hidden = false;
+  } catch (e) { $('phoneInHow').hidden = true; code.textContent = ''; $('phoneInNote').textContent = e.message; $('phoneInNote').hidden = false; }
+}
+// Set a password / Change password: this Mac's token is the proof (one field; never kept or logged on the Mac).
+function pwSet(first, email) {
+  $('pwSetHead').textContent = first ? 'Set a password' : 'Change password';
+  $('pwSetUser').value = email; $('pwSetIn').value = ''; $('pwSetNote').hidden = true; $('pwSetGo').disabled = false;
+  const cur = $('pwSetCur'); cur.value = ''; cur.hidden = first; cur.required = !first;
+  $('pwSetGo').textContent = 'Save password'; $('pwSet').showModal(); (first ? $('pwSetIn') : cur).focus();
+}
+$('pwSetF').onsubmit = async e => {
+  e.preventDefault(); const go = $('pwSetGo'), note = $('pwSetNote');
+  go.disabled = true; go.textContent = 'Saving…'; note.hidden = true;
+  try {
+    await cloudCall({ call: 'password', password: $('pwSetIn').value, current: $('pwSetCur').value });
+    $('pwSetIn').value = ''; $('pwSetCur').value = ''; $('pwSet').close(); toast('Password saved. Sign in with it on your phone and any Mac.');
+    if (typeof load === 'function') try { load(); } catch (_) {}
+  } catch (x) { note.textContent = x.message; note.hidden = false; go.disabled = false; go.textContent = 'Save password'; }
+};
+$('pwSetClose').onclick = () => { $('pwSet').close(); $('pwSetIn').value = ''; $('pwSetCur').value = ''; };
+$('phoneInClose').onclick = () => { $('phoneIn').close(); $('phoneInCode').textContent = ''; };
 $('inbox').onclick = e => { if (e.target === $('inbox')) $('inbox').close(); };
 $('inboxAll').onclick = async () => { try { setUnread((await cloudCall({ call: 'read' })).unread); openInbox(); } catch (e) { toast(e.message, true); } };
 
@@ -2637,8 +2688,19 @@ function drawAdmin(P) {
         btn('Give $5', b => act({ op: 'give' }, b)),
         btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap ?? ''); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
         btn(u.status === 'paused' ? 'Resume' : 'Pause', b => act({ op: u.status === 'paused' ? 'resume' : 'pause' }, b)),
+        btn('Reset password', b => resetPw(u, b)),
         btn('Delete account', b => askDelete(u, b)))));
   }
+}
+// Reset password: a one-time link (a day) for that person to set a new one; copied, never kept here.
+async function resetPw(u, b) {
+  b.disabled = true;
+  try {
+    const j = await cloudCall({ call: 'reset', id: u.id });
+    try { await navigator.clipboard.writeText(j.link); toast('Reset link for ' + u.name + ' copied. Send it to them; it works once, for a day.'); }
+    catch (_) { prompt('Reset link for ' + u.name + ' (works once, for a day)', j.link); }
+  } catch (e) { toast(e.message, true); }
+  b.disabled = false;
 }
 async function askDelete(u, b) {
   b.disabled = true;

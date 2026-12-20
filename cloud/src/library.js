@@ -195,12 +195,13 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email FROM users WHERE id = ?').bind(user.id).first();
+  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw FROM users WHERE id = ?').bind(user.id).first();
   return json({email: user.email, name: ownName(u), bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
     hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
     unread: await unread(env, user.id),  // (the bell's count)
+    password: !!u?.has_pw,  // (no password yet: the Mac offers Set a password)
     styleAt: u?.style_at || 0,  // (when the account's cue style was learnt: the Mac fetches it only when newer)
     ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
@@ -462,7 +463,7 @@ export async function deleteAccount(env, user, first = []) {  // (first: stateme
         SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
         UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
           FROM users WHERE id = ?1 RETURNING key, until`).bind(user.id, t)].concat(
-    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox'].map(tb =>
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
     ...forgetStyle(env, user.id),  // (its installs' shared cue styles, and their claims)

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · The Crate</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><meta name="color-scheme" content="dark">
+<!-- The sign-in screen (signin_first.py): a Mac with no account on The Crate cloud opens here instead of the app;
+     email and password, Create account, or Use offline for now. A connected account with no password: Set a password. -->
+<style>
+  :root { --bg: #0c0c12; --panel: #15151d; --line: #282834; --text: #f0eef8; --dim: #a4a2b6; --hot: #c8102e; --link: #ff4d6a; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 1rem/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; min-height: 100vh;
+    display: grid; place-items: center; }
+  main { width: 100%; max-width: 22rem; padding: 2rem 1rem; box-sizing: border-box; }
+  .brand { display: flex; align-items: center; gap: .75rem; margin: 0 0 2rem; }
+  .brand img { width: 2.75rem; height: 2.75rem; flex: none; }
+  .brand b { font-size: 1.75rem; letter-spacing: -.02em; }
+  .brand b span { color: var(--hot); }
+  h1 { font-size: 1.25rem; margin: 0 0 1rem; overflow-wrap: anywhere; }
+  label { display: block; color: var(--dim); font-size: .875rem; margin: 0 0 .25rem; }
+  input { width: 100%; box-sizing: border-box; padding: .7rem .75rem; border-radius: .625rem; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font: inherit; }
+  input:focus { outline: 2px solid var(--hot); outline-offset: 1px; }
+  button.go { display: flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; margin: .25rem 0 0;
+    padding: .75rem; border: 0; border-radius: .625rem; background: var(--hot); color: #fff; font: 600 1rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    cursor: pointer; }
+  button.go:disabled { opacity: .6; cursor: default; }
+  button.later { display: block; margin: 1.25rem auto 0; padding: .25rem .5rem; background: none; border: 0; color: var(--dim);
+    font: .875rem/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; text-decoration: underline; cursor: pointer; }
+  .dim { color: var(--dim); font-size: .875rem; margin: 0 0 .75rem; overflow-wrap: anywhere; }
+  form input { margin-bottom: .75rem; }
+  button.alt { display: block; width: 100%; margin: .75rem 0 0; padding: .65rem; border: 1px solid var(--line); border-radius: .625rem;
+    background: none; color: var(--text); font: 500 .9375rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; cursor: pointer; }
+  button.alt:hover { border-color: var(--dim); }
+  .more { margin: 1rem 0 0; }
+  .more summary { color: var(--dim); font-size: .875rem; cursor: pointer; text-align: center; list-style: none; }
+  .more summary::-webkit-details-marker { display: none; }
+  .wait { display: flex; align-items: center; gap: .5rem; color: var(--dim); font-size: .875rem; margin: 0 0 .5rem; }
+  .spin.dark { border-color: var(--line); border-top-color: var(--hot); flex: none; }
+  .code { font: 600 1.5rem/1.2 ui-monospace, Menlo, monospace; letter-spacing: .1em; text-align: center; margin: .75rem 0 0;
+    user-select: all; }
+  .code:empty { display: none; }
+  .err { color: var(--link); font-size: .875rem; margin: .5rem 0 0; }
+  .spin { width: .9rem; height: .9rem; border: 2px solid rgba(255, 255, 255, .4); border-top-color: #fff; border-radius: 50%;
+    animation: r .8s linear infinite; }
+  @keyframes r { to { transform: rotate(1turn); } }
+  [hidden] { display: none !important; }
+</style></head>
+<body><main>
+  <div class="brand"><img src="/icon.svg" alt=""><b>The <span>Crate</span></b></div>
+
+  <form id="signin" hidden>
+    <h1>Sign in to The Crate</h1>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="username" maxlength="254" required>
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" maxlength="200" required>
+    <button class="go" id="go">Sign in</button>
+    <p class="err" id="err" role="alert" hidden></p>
+    <button type="button" class="alt" id="toCreate">Create account</button>
+    <details class="more"><summary>Other ways</summary>
+      <p class="code" id="code"></p>
+      <button type="button" class="alt" id="byCode">Sign in in your browser</button>
+      <button type="button" class="alt" id="again" hidden>Open sign-in page</button>
+    </details>
+  </form>
+
+  <form id="create" hidden>
+    <h1>Create your account</h1>
+    <label for="cname">Name</label>
+    <input id="cname" autocomplete="name" maxlength="40" required>
+    <label for="cemail">Email</label>
+    <input id="cemail" type="email" autocomplete="username" maxlength="254" required>
+    <label for="cpw">Password</label>
+    <input id="cpw" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+    <button class="go" id="cgo">Create account</button>
+    <p class="err" id="cerr" role="alert" hidden></p>
+    <button type="button" class="alt" id="toSignin">Have an account? Sign in</button>
+  </form>
+
+  <section id="waiting" hidden>
+    <h1>Waiting for Michael to let you in</h1>
+    <p class="dim" id="wemail"></p>
+    <p class="wait"><span class="spin dark" role="status" aria-label="Waiting"></span></p>
+    <p class="err" id="werr" role="alert" hidden></p>
+    <button type="button" class="alt" id="back">Back</button>
+  </section>
+
+  <form id="password" hidden>
+    <h1>Set a password</h1>
+    <p class="dim" id="pemail"></p>
+    <input id="npw" type="password" autocomplete="new-password" minlength="8" maxlength="200" required aria-label="New password" placeholder="New password">
+    <input id="pwuser" type="email" autocomplete="username" hidden>
+    <button class="go" id="pgo">Save password</button>
+    <p class="err" id="perr" role="alert" hidden></p>
+    <button type="button" class="later" id="pwlater">Not now</button>
+  </form>
+
+  <section id="done" hidden><h1 id="doneWords">Signed in</h1><p class="dim">Opening The Crate…</p></section>
+
+  <button class="later" id="later" hidden>Use offline for now</button>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const VIEWS = ['signin', 'create', 'waiting', 'password', 'done'];
+let busy = false, timer = 0, view = '', mode = 'signin', saved = false;
+function only(v) { view = v; for (const id of VIEWS) $(id).hidden = id !== v; $('later').hidden = v === 'done' || v === 'password'; }
+function err(id, words) { $(id).textContent = words || ''; $(id).hidden = !words; }
+function show(s) {
+  if (s.step === 'done' || (!s.gate && s.step !== 'start' && s.step !== 'waiting')) {
+    $('doneWords').textContent = saved ? 'Password saved' : 'Signed in';
+    only('done'); clearInterval(timer); setTimeout(() => location.reload(), 800); return;
+  }
+  if (!s.gate) { clearInterval(timer); location.reload(); return; }  // (Use offline for now, Not now)
+  if (s.step === 'password') {
+    if (view !== 'password') { only('password'); $('pemail').textContent = s.email || ''; $('pwuser').value = s.email || ''; $('npw').focus(); }
+    return;
+  }
+  if (s.step === 'waiting') { only('waiting'); $('wemail').textContent = s.email || ''; err('werr', s.error); return; }
+  if (view !== mode) {
+    only(mode);
+    if (!$('email').value) $('email').value = s.email || '';
+    (mode === 'signin' ? ($('email').value ? $('pw') : $('email')) : $('cname')).focus();
+  }
+  $('code').textContent = s.code || ''; $('again').hidden = !s.code; $('byCode').hidden = !!s.code;
+  if (s.error && !busy) err(mode === 'signin' ? 'err' : 'cerr', s.error);
+}
+async function call(body, btn, errId, working) {
+  const was = btn.textContent; busy = true; btn.disabled = true; err(errId, '');
+  btn.textContent = ''; btn.append(Object.assign(document.createElement('span'), { className: 'spin' }), working || was);
+  try {
+    const r = await fetch('/api/signin-first', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) err(errId, j.error || 'Something went wrong. Try again.');
+    else if (body.op === 'pwlater') { clearInterval(timer); location.reload(); }
+    else { if (body.op === 'setpw') saved = true; show(j); }
+  } catch (_) {
+    err(errId, 'The Crate isn\'t answering. Open it again.');
+  } finally { btn.textContent = was; btn.disabled = false; busy = false; }
+}
+$('signin').onsubmit = ev => { ev.preventDefault(); call({ op: 'signin', email: $('email').value.trim(), password: $('pw').value }, $('go'), 'err', 'Signing in…'); };
+$('create').onsubmit = ev => {
+  ev.preventDefault();
+  call({ op: 'create', name: $('cname').value.trim(), email: $('cemail').value.trim(), password: $('cpw').value }, $('cgo'), 'cerr', 'Creating…');
+};
+$('password').onsubmit = ev => { ev.preventDefault(); call({ op: 'setpw', password: $('npw').value }, $('pgo'), 'perr', 'Saving…'); };
+$('toCreate').onclick = () => { mode = 'create'; if (!$('cemail').value) $('cemail').value = $('email').value; view = ''; poll(); };
+$('toSignin').onclick = () => { mode = 'signin'; if (!$('email').value) $('email').value = $('cemail').value; view = ''; poll(); };
+$('byCode').onclick = () => {
+  if (!$('email').checkValidity() || !$('email').value) { err('err', 'Type your email address.'); $('email').focus(); return; }
+  call({ op: 'start', email: $('email').value.trim() }, $('byCode'), 'err', 'Opening your browser…');
+};
+$('again').onclick = () => call({ op: 'open' }, $('again'), 'err');
+$('back').onclick = () => { mode = 'signin'; view = ''; call({ op: 'back' }, $('back'), 'werr'); };
+$('later').onclick = () => call({ op: 'later' }, $('later'), 'err');
+$('pwlater').onclick = () => call({ op: 'pwlater' }, $('pwlater'), 'perr');
+async function poll() {
+  try { const r = await fetch('/api/signin-first', { cache: 'no-store' }); if (r.ok && !busy) show(await r.json()); } catch (_) {}
+}
+poll(); timer = setInterval(poll, 3000);
+</script>
+</body></html>
