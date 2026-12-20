@@ -49,6 +49,22 @@ class Names(unittest.TestCase):
             thread.assert_called_once()
             self.assertEqual(os.listdir(d), [])
 
+    def test_only_formats_its_ffmpeg_can_make(self):
+        # Homebrew's ffmpeg has no libvorbis: Ogg isn't offered, and asked for anyway it says why (not "unreadable")
+        no_vorbis = {spec[2][1] for spec in fc.FORMATS.values()} - {"libvorbis"}
+        with mock.patch.object(fc, "encoder", lambda: "/x/ffmpeg"), mock.patch.object(fc, "encoders", lambda ff: no_vorbis):
+            self.assertNotIn("ogg", fc.formats())
+            self.assertIn("mp3", fc.formats())
+            with self.assertRaisesRegex(fc.Problem, "can't make Ogg"):
+                fc.convert(io.BytesIO(b"x" * 10), 10, "a.wav", "ogg")
+        with mock.patch.object(fc, "encoder", lambda: ""):
+            self.assertEqual(set(fc.formats()), set(fc.FORMATS))  # (still being fetched: all of them)
+
+    @unittest.skipUnless(FF, "needs ffmpeg")
+    def test_encoders_are_read_from_ffmpeg(self):
+        self.assertTrue({"flac", "pcm_s24le", "pcm_s24be"} <= fc.encoders(FF))
+        self.assertEqual(fc.encoders("/no/such/ffmpeg"), set())
+
     def test_reveal_only_inside_downloads(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fc, "DOWNLOADS", Path(d)):
             for folder, file in (("", "../x (converted).mp3"), ("", "Song.mp3"), ("../Desktop", "")):

@@ -34,6 +34,32 @@ def encoder():
     return mp3tools.find("ffmpeg")
 
 
+_encoders = {}
+
+
+def encoders(ffmpeg):
+    """The audio encoders this ffmpeg was built with (Homebrew's has no libvorbis), read once per build."""
+    try:
+        key = (ffmpeg, os.stat(ffmpeg).st_mtime_ns)
+    except OSError:
+        return set()
+    if key not in _encoders:
+        try:
+            out = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            return set()
+        _encoders[key] = {m.group(1) for m in re.finditer(r"^ A\S* +(\S+)", out, re.M)}
+    return _encoders[key]
+
+
+def formats():
+    """{format: label} this Mac can make: only what its ffmpeg encodes (every one while it is still being fetched)."""
+    ffmpeg = encoder()
+    have = encoders(ffmpeg) if ffmpeg else None
+    return {key: spec[0] for key, spec in FORMATS.items() if have is None or spec[2][1] in have}
+
+
 def get_encoder():
     """No ffmpeg yet: fetch The Crate's own in the background (as the MP3 setting does), never on this request."""
     if not mp3tools.busy():
@@ -68,8 +94,10 @@ def convert(stream, length, filename, format_key, batch=""):
         if not ffmpeg:
             get_encoder()
             raise Problem("Getting the converter ready. Try again in a minute.")
+        label, suffix, options = FORMATS[format_key]
+        if options[1] not in encoders(ffmpeg):
+            raise Problem(f"This Mac's converter can't make {label} files. Choose another format.")
         DOWNLOADS.mkdir(exist_ok=True)
-        _, suffix, options = FORMATS[format_key]
         name = output_name(filename, not batch)
         with tempfile.TemporaryDirectory(prefix=".crate-convert-", dir=DOWNLOADS) as work:
             source, output = Path(work) / "upload", Path(work) / f"output.{suffix}"

@@ -3984,7 +3984,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(DIR, "file-convert.html" if html else "file-convert.js"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8" if html else "text/javascript; charset=utf-8")
         if self.path == "/api/file-convert/formats":
-            return self.send(200, {"formats": {key: spec[0] for key, spec in file_convert.FORMATS.items()}})
+            return self.send(200, {"formats": file_convert.formats()})
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
             svg = self.path == "/icon.svg"
             with open(os.path.join(DIR, "icon.svg" if svg else "icon.png"), "rb") as f:
