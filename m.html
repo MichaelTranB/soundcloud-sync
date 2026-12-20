@@ -308,7 +308,7 @@ const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
 async function costNote(me) {
   me = me || await api('/api/me').catch(() => ({}));
   const c = me.cost;
-  if (c && c.limited) toast(c.text, 'Ask for more', askMore, true);
+  if (c && c.limited && !c.unlimited) toast(c.text, 'Ask for more', askMore, true);
   else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, 'Ask for more', askMore);
   asks(me.asks);
   joins(me.joins);
@@ -445,7 +445,7 @@ $('#admRows').onclick = async e => {
   if (op === 'delete') return askDelete(u, b);
   const body = {op, id};
   if (op === 'limit') {
-    const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap); if (v === null || v.trim() === '') return;
+    const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap ?? ''); if (v === null || v.trim() === '') return;
     const t = v.trim().replace(/^\$\s*/, ''); if (!/^\d+(\.\d+)?$/.test(t)) return toast('A limit in dollars, like 5 or 2.50.');
     body.usd = Number(t);
   }

@@ -2423,7 +2423,7 @@ function drawOpts() {
   // (this month's cost against the account's limit: said at 80%; at the limit its words. Its one button: Ask for
   // more, the request kept in the cloud for its administrator)
   const K = C.connected && C.cost, usd = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
-  if (K && (K.limited || K.warn)) {
+  if (K && !K.unlimited && (K.limited || K.warn)) {
     const a = el('button', { className: 'ghost mini', textContent: K.asked ? 'Sent' : 'Ask for more', disabled: !!K.asked });
     a.onclick = () => setOpt({ op: 'ask' }, 'Sent. Michael will get back to you.', '/api/dj/cloud');
     cl.prepend(a);
@@ -2635,7 +2635,7 @@ function drawAdmin(P) {
       el('td', { className: 'st-' + u.status, textContent: u.status }),
       el('td', { className: 'acts' },
         btn('Give $5', b => act({ op: 'give' }, b)),
-        btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
+        btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap ?? ''); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
         btn(u.status === 'paused' ? 'Resume' : 'Pause', b => act({ op: u.status === 'paused' ? 'resume' : 'pause' }, b)),
         btn('Delete account', b => askDelete(u, b)))));
   }
