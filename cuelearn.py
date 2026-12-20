@@ -407,6 +407,20 @@ def others(dir, skip=()):
     return out
 
 
+UPS = (8, 16)  # (the only gaps a Build-up may have before its Drop, in bars: Michael, Dec 20, "it makes no sense to do
+# build up 1 3 bars before drop 1": counted on the 8-bar lines, never 3, 4 or 6)
+
+
+def up_gap(bars):
+    """A Build-up's gap to its Drop (bars) as one the learner may learn: 8 or 16 (within 0.15 of the line), else None
+    (an old cue 3, 4 or 6 bars before its Drop is never learnt, nor applied)."""
+    try:
+        g = int(round(float(bars)))
+    except (TypeError, ValueError):
+        return None
+    return g if g in UPS and abs(float(bars) - g) < 0.15 else None
+
+
 def habits(examples):
     """What your cues do, in a few words: where your Intro cue sits and how far before its Drop a Build-up starts
     (the most common, each counted once per song), e.g. "Intro 9.1, Build-up 8 bars before its Drop"."""
@@ -420,8 +434,9 @@ def habits(examples):
         for i, t in enumerate(mine):
             if "Drop" in t["kinds"]:
                 up = [u for u in mine[:i] if "Build-up" in u["kinds"]]
-                if up and 0 < t["bar"] - up[-1]["bar"] <= 32:
-                    ups[round(t["bar"] - up[-1]["bar"])] += 1
+                g = up_gap(t["bar"] - up[-1]["bar"]) if up else None
+                if g:
+                    ups[g] += 1
     out = []
     if intro:
         out.append(f"Intro {intro.most_common(1)[0][0]}.1")
@@ -467,8 +482,9 @@ def shape(examples):
         for i, t in enumerate(mine):
             if head(t) == "Drop":
                 ups = [u["bar"] for u in mine[:i] if head(u) == "Build-up"]
-                if ups and 0 < t["bar"] - ups[-1] <= 32:
-                    up[round(t["bar"] - ups[-1])] += 1
+                g = up_gap(t["bar"] - ups[-1]) if ups else None
+                if g:
+                    up[g] += 1
             if head(t) == "Intro":
                 intro[round(t["bar"])] += 1
             if head(t) == "Outro" and song.get("F") is not None and len(song["F"]):
@@ -498,7 +514,7 @@ def said(sh):
         out.append(f"every 16 in {sh['sixteen']}")
     if sh.get("intro"):
         out.append(f"Intro {sh['intro']}.1")
-    if sh.get("build_to_drop"):
+    if up_gap(sh.get("build_to_drop")):  # (a style learnt before Dec 20 may hold 3, 4 or 6: never said)
         out.append(f"Build-up {sh['build_to_drop']} bars before its Drop")
     if sh.get("outro_left"):
         out.append(f"Outro {sh['outro_left']} bars from the end")
@@ -680,7 +696,7 @@ def styled(dir, rel=None):
         st = {k: v for k, v in (pick.get("step") or {}).items() if k in CHOICES and v in CHOICES[k]}
         flags = dict(pick.get("flags") or {})
         up = (pick.get("shape") or {}).get("build_to_drop")  # (your Build-up, this many bars before its Drop: 8 or
-        if up in (8, 16):  # 16, on the 8-bar lines, smartcues "up"; Michael, Dec 19: "a 8 coutn bar right before
+        if up_gap(up):  # 16, on the 8-bar lines, smartcues "up"; Michael, Dec 19: "a 8 coutn bar right before
             flags["up"] = int(up)  # the 1st drop as a ceu and have that as my actaul built up one")
         return st, flags
     return step(dir), dict(data.get("style") or {})

@@ -417,6 +417,8 @@ def phrased(song, step=None):
     bars or more; the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number
     yours; the eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
     st = {**STEP, **(step or {})}
+    if st.get("up") not in UPS:  # (a learnt "up" is 8 or 16, never another gap)
+        st["up"] = 8
     F, at, parts = song["F"], [float(a) for a in song["at"]], song.get("parts") or []
     n = len(F)
     if n < 2 or len(at) < 2:
@@ -485,7 +487,7 @@ def phrased(song, step=None):
             ups += 1
             label = ("Build-up " + nxt.split(" ")[1]) if nxt and " " in nxt else ("Build-up" if not st["number"] and ups == 1 else f"Build-up {ups}")
         out.append((x, label))
-    out = lines(out, n)
+    out = spaced(lines(out, n), a0 + 0.5, n)  # (Dec 20: never a Build-up 3, 4 or 6 bars before its Drop)
 
     def t(x):
         i = max(0, min(int(np.floor(x)), len(at) - 2))
@@ -518,6 +520,37 @@ def lines(pts, end=None, step=8, cut=True):
     out = sorted(out[:PADS] if cut else out)  # (cut=False: none taken off, ruled())
     room = PADS - len(out)
     out += sorted(hits, key=lambda p: (rank(p[1]), p[0]))[:max(room, 0)]
+    return sorted(out)
+
+
+UPS = (8, 16)  # (bars a Build-up may sit before its Drop: on the 8-bar lines, never 3, 4 or 6; cuelearn.UPS)
+
+
+def spaced(pts, lo=0.5, end=None):
+    """Michael's rule (Dec 20, "it makes no sense to do build up 1 3 bars before drop 1") on [(bar, label)]: every
+    Build-up sits exactly 8 or 16 bars before the Drop after it (its line, not a Drop hit 1 to 3 bars later). One at
+    any other gap moves to 8 bars before (16 when it was nearer 16) where that line is free, after the drop before it
+    and on lo or later (1.1 Bars is there); else the other of the two; else it goes. A Build-up with no Drop after it
+    stays. Returns the list sorted."""
+    pts = sorted(pts)
+    head = lambda lab: lab.split(" ")[0]  # noqa: E731
+    out = list(pts)
+    for x, label in pts:
+        if head(label) != "Build-up":
+            continue
+        drops = [y for y, lab in out if head(lab) == "Drop" and not lab.endswith("Hit")]
+        d = next((y for y in drops if y > x + 0.01), None)
+        if d is None or any(abs(d - x - g) < 0.1 for g in UPS):
+            continue
+        before = max((y for y in drops if y < d - 0.01), default=None)
+        floor = max(lo, before + 0.5 if before is not None else lo)
+        out.remove((x, label))
+        for g in sorted(UPS, key=lambda g: abs(d - x - g)):
+            k = round(d - g, 3)
+            if k >= floor - 1e-6 and (end is None or k <= end) and not any(abs(k - y) < LINE for y, _ in out):
+                out.append((k, label))
+                break
+        out.sort()
     return sorted(out)
 
 
@@ -889,6 +922,8 @@ def ruled(have, got, step=None):
     (new ones wait for a Fill), or None."""
     import smartedit
     st = {**STEP, **(step or {})}
+    if st.get("up") not in UPS:
+        st["up"] = 8
     size = float(have.get("bar") or 0)
     mine = smartedit.placed(have)
     pts = [{k: v for k, v in p.items() if k in ("s", "label", "name")} for p in smartedit.ids(have) if p["id"] in mine]
@@ -954,9 +989,11 @@ def ruled(have, got, step=None):
         ups = [p for p in pts if head(p) == "Build-up" and lo + 0.5 < x(p) < x(d) - 0.5]
         if ups:
             b = max(ups, key=x)
+            if near(at, b) and gap == 8 and x(d) - 16 > lo + 0.5 and x(d) - 16 >= 0.5 and not near(x(d) - 16, b):
+                gap, at = 16, x(d) - 16  # (8 bars before is taken: 16, still on the lines)
             if not near(at, b):
                 b["s"] = round(d["s"] - gap * size, 3)
-            continue
+            continue  # (one still 3, 4 or 6 bars before its Drop: spaced() below moves it, or it goes)
         down = next((q for q in pts if head(q) == "Breakdown" and abs(x(q) - at) < 0.05), None)
         if down is not None:  # (8 bars between two drops: the next one's Build-up)
             down["label"] = "Build-up"
@@ -991,7 +1028,7 @@ def ruled(have, got, step=None):
     new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
     every = pts + new + hits
     renumber(every, st["number"])
-    kept = lines([(x(q), q["label"]) for q in every], end, cut=False)
+    kept = spaced(lines([(x(q), q["label"]) for q in every], end, cut=False), 0.5, end)  # (Dec 20: 8 or 16 bars)
     out = [next(q for q in every if q["label"] == lab and abs(x(q) - b) < 0.01) if any(
         q["label"] == lab and abs(x(q) - b) < 0.01 for q in every) else {"s": round(first + b * size, 3), "label": lab}
         for b, lab in kept]
@@ -1079,7 +1116,7 @@ def rerun(have, got, lock=(), step=None, his=()):
     out["put"] = sorted(set(out["put"]) | locked)
     start = smartedit.down(have)  # (a cue of yours on the song's start, as "1.1Bars", is no cue of yours for the
     # empty pads (smartedit.none_own()): "Capochino - Tipsy"'s redo left its Drop 2 Hit off with 3 pads free, Dec 19)
-    mid = [k for k in keep if k["s"] - start > smartedit.START_S + 0.05]  # (as none_own() counts one)
+    mid = [k for k in keep if k["s"] - start > smartedit.start_tol(have.get("bar")) + 0.05]  # (as none_own() counts one)
     out["fill"] = [] if mid or cut else sorted(p["id"] for p in out["points"] if p["id"] in new)
     return out
 
@@ -1242,7 +1279,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 continue
             if have.get("again") is True and (lock or any(smartedit.his(have, p) for p in smartedit.ids(have)) or
                                               not smartedit.none_own([float(c[0]) for c in his], have.get("points"),
-                                                                     have.get("down"))):
+                                                                     have.get("down"), have.get("bar"))):
                 have["again"] = "mine"  # (Redo auto cues, smartedit.redo_ok: a cue of yours on a deck, or one of
                 songs[rel] = have  # its own you changed there: the song stays exactly as it is, now and at any
                 changed = True  # later Redo)
