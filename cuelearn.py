@@ -421,6 +421,27 @@ def up_gap(bars):
     return g if g in UPS and abs(float(bars) - g) < 0.15 else None
 
 
+def drop_gap(up, drop):
+    """A Build-up's gap to its Drop (bars, 1 = 1.1), counted to the Drop's 8-bar line (Michael, Dec 20: a Drop where
+    the bass really hits off the lines, a fake drop's hit 1 to 3 bars either side, still belongs on the line the
+    Build-up's phrase leads to: his Build-up on 33.1 and Drop on 39.1 is 8 bars, to 41.1): 8 or 16, else None
+    (up_gap)."""
+    try:
+        up, drop = float(up), float(drop)
+    except (TypeError, ValueError):
+        return None
+    g = up_gap(drop - up)
+    if g:
+        return g
+    r = (drop - up) % 8
+    for line in (drop - r, drop + 8 - r):  # (the lines of the Build-up's own phrase either side of the Drop)
+        if 0.9 < abs(drop - line) < 3.1:
+            g = up_gap(line - up)
+            if g:
+                return g
+    return None
+
+
 def habits(examples):
     """What your cues do, in a few words: where your Intro cue sits and how far before its Drop a Build-up starts
     (the most common, each counted once per song), e.g. "Intro 9.1, Build-up 8 bars before its Drop"."""
@@ -434,7 +455,7 @@ def habits(examples):
         for i, t in enumerate(mine):
             if "Drop" in t["kinds"]:
                 up = [u for u in mine[:i] if "Build-up" in u["kinds"]]
-                g = up_gap(t["bar"] - up[-1]["bar"]) if up else None
+                g = drop_gap(up[-1]["bar"], t["bar"]) if up else None
                 if g:
                     ups[g] += 1
     out = []
@@ -482,7 +503,7 @@ def shape(examples):
         for i, t in enumerate(mine):
             if head(t) == "Drop":
                 ups = [u["bar"] for u in mine[:i] if head(u) == "Build-up"]
-                g = up_gap(t["bar"] - ups[-1]) if ups else None
+                g = drop_gap(ups[-1], t["bar"]) if ups else None
                 if g:
                     up[g] += 1
             if head(t) == "Intro":

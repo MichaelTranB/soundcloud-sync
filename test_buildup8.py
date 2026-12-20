@@ -108,7 +108,7 @@ class Learner(unittest.TestCase):
                          [None, None, None, None, 8, 16, 8, None, None])
 
     def test_never_learns_3_4_or_6(self):
-        for g in (3, 4, 6):
+        for g in (3, 4):
             ex = [self.ex(25 - g, 25)] * 5
             self.assertIsNone(cuelearn.shape(ex)["build_to_drop"], g)
             self.assertNotIn("bars before its Drop", cuelearn.habits(ex))
@@ -143,15 +143,17 @@ class OnlyOnOne(unittest.TestCase):
     def test_fix_tool_counts_it_untouched(self):
         self.assertFalse(fix_buildups.touched(levity(), [DOWN + 0.1]))
         self.assertTrue(fix_buildups.touched(levity(), [DOWN, s(30)]))
-        self.assertEqual(len(fix_buildups.plan(levity(), [DOWN])), 4)
+        self.assertEqual(len(fix_buildups.plan(levity(), [DOWN])), 6)
         self.assertEqual(fix_buildups.plan(levity(), [DOWN, s(30)]), [])
 
 
 class FixTool(unittest.TestCase):
     def test_levity_plan(self):
-        got = {m["label"]: (m["to"], m["gap"]) for m in fix_buildups.plan(levity(), [DOWN])}
-        self.assertEqual(got, {"Build-up 1": (s(16), 8), "Build-up 2": (s(30), 8), "Build-up 3": (s(44), 8),
-                               "Build-up 4": (s(71), 8)})
+        got = {m["label"]: (m["kind"], m["to"]) for m in fix_buildups.plan(levity(), [DOWN])}
+        self.assertEqual(got, {"Build-up 1": ("Build-up", s(16)), "Drop 2": ("Drop", s(40)),  # (17.1; 39.1 -> 41.1)
+                               "Build-up 2": ("Build-up", s(32)), "Build-up 3": ("Build-up", s(48)),  # (33.1, 49.1)
+                               "Drop 3": ("Drop", s(56)), "Drop 4": ("Drop", s(80))})  # (57.1; 80.1 -> 81.1)
+        self.assertTrue(all(m.get("nohit") for m in fix_buildups.plan(levity(), [DOWN]) if m["label"] in ("Drop 2", "Drop 4")))
         new = fix_buildups.moved_song(levity(), fix_buildups.plan(levity(), [DOWN]))
         p = next(p for p in smartedit.ids(new) if p["id"] == "1")
         self.assertEqual(smartedit.shown(new, p), "Build-up 1 (17.1)")
@@ -182,6 +184,113 @@ class FixTool(unittest.TestCase):
         song.pop("re")
         new = fix_buildups.moved_song(song, fix_buildups.plan(song, [DOWN]))
         self.assertFalse(any(smartedit.his(new, p) for p in smartedit.ids(new)))
+
+
+def climb(up_at):
+    """A bass curve (bar from 1.1 -> dB) quiet until up_at, full from there."""
+    return lambda x: -6.0 if x >= up_at else -15.0
+
+
+class DropLines(unittest.TestCase):
+    """A Drop off the 8-bar lines (a fake drop's real hit) goes on its line, picked by the bass (Dec 17 and 20), and
+    keeps a Drop Hit where it hit when a pad is free; then its Build-up 8 or 16 bars before that line."""
+
+    def test_nearer_line(self):
+        self.assertEqual(smartcues.drop_line(38), 40)  # (Levity's Drop 2: 39.1 -> 41.1)
+        self.assertEqual(smartcues.drop_line(26), 24)
+        self.assertEqual(smartcues.drop_line(24), 24)
+
+    def test_tie_by_energy(self):
+        self.assertEqual(smartcues.drop_line(36), 40)  # (no waveform: the later)
+        self.assertEqual(smartcues.drop_line(36, bass=climb(32)), 32)  # (the bass steps up on 33.1)
+        self.assertEqual(smartcues.drop_line(36, bass=climb(40)), 40)
+        self.assertEqual(smartcues.drop_line(37, bass=climb(32)), 32)  # (nearer 41.1, but the bass came in on 33.1)
+        self.assertEqual(smartcues.drop_line(38, bass=lambda x: -10.0), 40)  # (no step either way: the nearer)
+
+    def test_levity_ruled(self):
+        out = smartcues.ruled(levity(), {"points": [], "till": 230.0})
+        at = {p["label"]: p["s"] for p in out["points"]}
+        self.assertEqual((at["Build-up 2"], at["Drop 2"]), (s(32), s(40)))  # (33.1, 41.1)
+        self.assertEqual((at["Build-up 3"], at["Drop 3"]), (s(48), s(56)))  # (49.1, 57.1)
+        self.assertFalse(any(p["label"].endswith("Hit") for p in out["points"]))  # (no free pad: only the Drop)
+        for g in gaps(out["points"]):
+            self.assertIn(g, (8, 16))
+
+    def test_ruled_by_the_waveform(self):
+        have = {"points": [{"id": "1", "label": "Build-up 1", "s": s(8)}, {"id": "2", "label": "Drop 1", "s": s(16)},
+                           {"id": "3", "label": "Build-up 2", "s": s(26)}, {"id": "4", "label": "Drop 2", "s": s(36)},
+                           {"id": "5", "label": "Outro", "s": s(64)}],
+                "bar": BAR, "down": DOWN, "placed": 1, "put": ["1", "2", "3", "4", "5"]}
+        bass = [-15.0] * 16 + [-6.0] * 8 + [-15.0] * 8 + [-6.0] * 40  # (Drop 2's bass comes in on 33.1)
+        out = smartcues.ruled(have, {"points": [], "till": 200.0, "bass": bass, "bass0": DOWN})
+        at = {p["label"]: p["s"] for p in out["points"]}
+        self.assertEqual((at["Build-up 2"], at["Drop 2"]), (s(24), s(32)))  # (25.1, 33.1: not 41.1, the later)
+        out = smartcues.ruled(have, {"points": [], "till": 200.0})
+        self.assertEqual({p["label"]: p["s"] for p in out["points"]}["Drop 2"], s(40))  # (no waveform: the later)
+
+    def late(self, x):
+        return {"points": [{"id": "1", "label": "Build-up", "s": s(16)}, {"id": "2", "label": "Drop", "s": s(x)},
+                           {"id": "3", "label": "Outro", "s": s(56)}],
+                "bar": BAR, "down": DOWN, "placed": 1, "put": ["1", "2", "3"]}
+
+    def test_hit_kept_with_room(self):
+        out = smartcues.ruled(self.late(26), {"points": [], "till": 200.0})  # (the bass 2 bars after 25.1)
+        at = {p["label"]: p["s"] for p in out["points"]}
+        self.assertEqual(at["Drop 1"], s(24))
+        self.assertEqual(at["Drop 1 Hit"], s(26))
+        self.assertEqual(next(v for k, v in at.items() if k.startswith("Build-up")), s(16))
+
+    def test_early_hit_is_its_drops(self):
+        out = smartcues.ruled(self.late(22), {"points": [], "till": 200.0})  # (the bass 2 bars before 25.1)
+        at = {p["label"]: p["s"] for p in out["points"]}
+        self.assertEqual(at["Drop 1"], s(24))
+        self.assertEqual(at["Drop 1 Hit"], s(22))
+        pts = [{"label": "Drop 1", "s": 10.0}, {"label": "Drop 1 Hit", "s": 52.0}, {"label": "Drop 2", "s": 57.0}]
+        smartcues.renumber(pts, True)
+        self.assertEqual(pts[1]["label"], "Drop 2 Hit")  # (the bass came in 2 bars before Drop 2's line)
+
+    def test_no_hit_without_a_pad(self):
+        have = self.late(26)
+        for i, x in enumerate((0, 8, 32, 40, 44, 48, 52), 4):
+            have["points"].append({"id": str(i), "label": "Breakdown" if x else "Start", "s": s(x)})
+            have["put"].append(str(i))
+        out = smartcues.ruled(have, {"points": [], "till": 200.0})
+        self.assertFalse(any(p["label"].endswith("Hit") for p in out["points"]))
+        self.assertTrue(any(p["label"] == "Drop" or p["label"] == "Drop 1" and p["s"] == s(24) for p in out["points"]))
+
+    def test_learner_counts_to_the_line(self):
+        ex = lambda up, drop: ({"F": [0] * 100}, [{"bar": 1, "kinds": {"Start"}, "name": "1.1Bars"},  # noqa: E731
+                                                  {"bar": up, "kinds": {"Build-up"}, "name": "Build-up"},
+                                                  {"bar": drop, "kinds": {"Drop"}, "name": "Drop"}])
+        self.assertEqual(cuelearn.drop_gap(33, 39), 8)  # (his Drop where the bass hits, 2 bars before 41.1)
+        self.assertEqual(cuelearn.drop_gap(17, 27), 8)  # (2 bars after 25.1)
+        self.assertIsNone(cuelearn.drop_gap(22, 25))
+        self.assertEqual(cuelearn.shape([ex(33, 39)] * 3)["build_to_drop"], 8)
+        self.assertNotIn("6 bars", cuelearn.habits([ex(33, 39)] * 3))
+
+    def test_fix_tool_hit_on_a_free_pad(self):
+        moves = fix_buildups.plan(levity(), [DOWN], room=1)
+        hit = next(m for m in moves if m["kind"] == "Hit")
+        self.assertEqual((hit["label"], hit["to"]), ("Drop 2 Hit", s(38)))  # (where the bass hits: 39.1)
+        new = fix_buildups.moved_song(levity(), moves)
+        self.assertEqual(new["fill"], [hit["id"]])  # (it goes on the free pad at the next sync)
+        p = next(p for p in smartedit.ids(new) if p["id"] == hit["id"])
+        self.assertEqual(smartedit.shown(new, p), "Drop 2 Hit (39.1)")
+        self.assertEqual(smartedit.color(p), smartedit.HIT)
+        self.assertEqual(len([m for m in fix_buildups.plan(levity(), [DOWN], room=0) if m["kind"] == "Hit"]), 0)
+
+    def test_fix_tool_by_the_waveform(self):
+        song = levity()
+        bass = [-15.0] * 36 + [-6.0] * 80  # (a song whose bass came in on 37.1: Drop 2 on 39.1 is 37.1's)
+        moves = {m["label"]: m["to"] for m in fix_buildups.plan(song, [DOWN], sound={"bass": bass, "bass0": DOWN})}
+        self.assertNotEqual(moves.get("Drop 2"), s(32))
+
+    def test_fix_tool_never_his_drop(self):
+        song = levity()
+        song["points"][3]["name"] = "my drop"  # (Drop 2 renamed on the page: his song)
+        self.assertEqual(fix_buildups.plan(song, [DOWN]), [])
+        got = fix_buildups.plan(levity(), [DOWN, s(30)], (), fix_buildups.FORCE[REL])  # (his song: only pad B)
+        self.assertEqual([m["label"] for m in got], ["Build-up 1"])
 
 
 if __name__ == "__main__":

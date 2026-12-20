@@ -1,8 +1,10 @@
-"""One-off (Dec 20): every auto Build-up 8 (or 16) bars before its Drop, on the decks too.
+"""One-off (Dec 20): every auto Drop on its 8-bar line and every auto Build-up 8 (or 16) bars before it, on the decks too.
 
 Michael: "it makes no sense to do build up 1 3 bars before drop 1". Songs cued before the Dec 17 8-bar rule and the
 Dec 19 Build-up rule kept Build-ups 3, 4, 6 or 7 bars before their Drops, and a song on a deck is never worked out
-again (smartedit.on_deck). This moves each such Build-up The Crate put, still exactly as it put it, to 8 bars before
+again (smartedit.on_deck). A Drop The Crate put off the 8-bar lines (a fake drop's real hit, "Let's Get It
+Started"'s Drop 2 on 39.1) first goes on its line (41.1: the nearer, or the one the waveform's bass steps up on),
+where it was kept as its Drop Hit when a pad is free. This moves each such Build-up The Crate put, still exactly as it put it, to 8 bars before
 its Drop's line (16 when it sat nearer 16; the line before a Drop hit 1 to 3 bars late), with its bar in the name
 ("Build-up 1 (17.1)"), in rekordbox, the Prime 4's Engine library and the USB's rekordbox library, the shared cues
 and smart-cues.json. Never a song of his: one with a point changed on the page (smartedit.his), on a deck
@@ -40,11 +42,16 @@ def touched(song, own=(), lock=()):
         not smartedit.none_own(list(own), song.get("points") or [], song.get("down"), song.get("bar"))
 
 
-def plan(song, own=(), lock=(), force=()):
-    """The moves for one song: [{"id", "label", "s" (now), "to" (seconds), "bars" (gap now), "gap" (8 or 16)}]. Only
-    the Build-ups The Crate put (smartedit.placed) and still as it put them, in an untouched song (touched()), plus
-    the ones named in force (labels). own: his own cues on the decks (seconds); lock: point ids a deck shows he
-    changed (cues.smart_lock)."""
+def plan(song, own=(), lock=(), force=(), sound=None, room=0):
+    """The moves for one song, in song order: [{"id", "label", "kind": "Drop" | "Build-up" | "Hit", "s" (now; None
+    for a new Hit), "to" (seconds), "bars" (a Build-up's gap now, a Drop's bars off its line), "gap" (8 or 16, a
+    Build-up's)}]. First each Drop off the 8-bar lines goes on its line (smartcues.drop_line: the nearer, or the one
+    the bass steps up on; sound: points()'s {"bass", "bass0"}), and where it was stays as its Drop Hit when that's
+    1 to 3 bars from the line and a pad is free (room: the free hot pads; it goes on one at the next sync, a
+    refill); then each Build-up goes 8 (or 16) bars before its Drop's line. Only the cues The Crate put
+    (smartedit.placed) and still as it put them, in an untouched song (touched()), plus the ones named in force
+    (labels). own: his own cues on the decks (seconds); lock: point ids a deck shows he changed (cues.smart_lock)."""
+    import smartcues
     size = float(song.get("bar") or 0)
     pts = smartedit.ids(song)
     if size <= 0 or not pts or not smartedit.on_deck(song) or song.get("off") or song.get("old"):
@@ -56,46 +63,75 @@ def plan(song, own=(), lock=(), force=()):
     while first - size >= -0.02:
         first -= size
     x = lambda s: (s - first) / size  # noqa: E731 (0 = 1.1)
-    drops = sorted(x(p["s"]) for p in pts if head(p["label"]) == "Drop" and not p["label"].endswith("Hit"))
-    res = [round(d) % 8 for d in drops if abs(d - round(d)) < 0.1]
-    off = 4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
-
-    def line(d):  # (the Drop's 8-bar line: its own, or the one 1 to 3 bars before a late hit)
-        r = (d - off) % 8
-        if r < 0.1 or r > 7.9:
-            return round(d)
-        return d - r if 0.9 < r < 3.1 else d
+    bass = smartcues.curve(sound or {}, first, size)
     mine = smartedit.placed(song)
-    taken = [x(p["s"]) for p in pts] + [x(float(t)) for t in own]
-    out = []
+    ours = lambda p: p["id"] in mine and not smartedit.his(song, p) and p["id"] not in set(lock) and (  # noqa: E731
+        not his or p["label"] in force)
+    drops = sorted((p for p in pts if head(p["label"]) == "Drop" and not p["label"].endswith("Hit")), key=lambda p: p["s"])
+    res = [round(x(d["s"])) % 8 for d in drops if abs(x(d["s"]) - round(x(d["s"]))) < 0.1]
+    off = 4 if res and res.count(4) > res.count(0) and res.count(4) * 2 > len(res) else 0
+    at = {p["id"]: x(p["s"]) for p in pts}  # (each point's bar once moved)
+    taken = lambda k, but: any(abs(k - v) < LINE for i, v in at.items() if i != but) or \
+        any(abs(k - x(float(t))) < LINE for t in own)  # noqa: E731
+    hits = {p["label"][:-4] for p in pts if p["label"].endswith(" Hit")}
+    out, used = [], {p["id"] for p in pts}
+    lines = {}  # (each Drop's line, in bars, for its Build-up)
+    for d in drops:
+        b = x(d["s"])
+        on = smartcues.drop_line(b, off, bass)
+        r = (b - off) % 8
+        late = b - r if 0.9 < r < 3.1 else b  # (not moved: the line before a late hit, as before)
+        if abs(b - on) < 0.05:
+            lines[d["id"]] = round(b)
+            continue
+        if not (ours(d) or d["id"] not in mine and not smartedit.his(song, d) and d["id"] not in set(lock) and not his) \
+                or taken(on, d["id"]):  # (one on no deck, "noroom", moves too: only smart-cues.json has it)
+            lines[d["id"]] = late
+            continue
+        at[d["id"]] = on
+        lines[d["id"]] = on
+        out.append({"id": d["id"], "label": d["label"], "kind": "Drop", "s": d["s"], "to": round(first + on * size, 3),
+                    "bars": round(b - on, 2)})
+        name = d["label"] if " " in d["label"] else "Drop 1"
+        if 0.9 < abs(b - on) < 3.1 and name not in hits and d["label"] not in hits:
+            if room > 0:  # (where the bass really hits: a Drop Hit, on a free pad only; none free, only the Drop)
+                n = 0
+                while str(n) in used:
+                    n += 1
+                used.add(str(n))
+                room -= 1
+                at[str(n)] = b
+                out.append({"id": str(n), "label": name + " Hit", "kind": "Hit", "s": None, "to": d["s"],
+                            "bars": round(b - on, 2)})
+            else:
+                out[-1]["nohit"] = True
+    ends = sorted(lines.values())
     for p in sorted(pts, key=lambda p: p["s"]):
-        if head(p["label"]) != "Build-up" or p["id"] not in mine or smartedit.his(song, p) or p["id"] in set(lock):
+        if head(p["label"]) != "Build-up" or not ours(p):
             continue
-        if his and p["label"] not in force:
+        b = at[p["id"]]
+        dl = next((y for y in ends if y > b + 0.01), None)
+        if dl is None:
             continue
-        b = x(p["s"])
-        d = next((y for y in drops if y > b + 0.01), None)
-        if d is None:
-            continue
-        at = line(d)
-        gap = at - b
+        gap = dl - b
         if any(abs(gap - g) < 0.1 for g in UPS):
             continue
-        before = max((y for y in drops if y < d - 0.01), default=None)
-        floor = max(0.5, line(before) + 0.5 if before is not None else 0.5)
+        before = max((y for y in ends if y < dl - 0.01), default=None)
+        floor = max(0.5, before + 0.5 if before is not None else 0.5)
         for g in sorted(UPS, key=lambda g: abs(gap - g)):
-            k = at - g
-            if k >= floor - 1e-6 and not any(abs(k - t) < LINE for t in taken if abs(t - b) > 1e-6):
-                taken = [t for t in taken if abs(t - b) > 1e-6] + [k]
-                out.append({"id": p["id"], "label": p["label"], "s": p["s"], "to": round(first + k * size, 3),
-                            "bars": round(gap, 2), "gap": g})
+            k = dl - g
+            if k >= floor - 1e-6 and not taken(k, p["id"]):
+                at[p["id"]] = k
+                out.append({"id": p["id"], "label": p["label"], "kind": "Build-up", "s": p["s"],
+                            "to": round(first + k * size, 3), "bars": round(gap, 2), "gap": g})
                 break
-    return out
+    return sorted(out, key=lambda m: m["to"])
 
 
 def moved_song(song, moves):
     """The song with these moves made: each point on its new time, where it was kept in "was" (smart_marks finds
-    the old cue by it), and, for a song from before "re", "moved" at its "rev" (a work-out's move, not his)."""
+    the old cue by it), and, for a song from before "re", "moved" at its "rev" (a work-out's move, not his). A new
+    Drop Hit waits for a free pad at the next sync ("fill", cues.smart_refill)."""
     new = copy.deepcopy(song)
     by = {m["id"]: m for m in moves}
     for p in new.get("points") or []:
@@ -103,6 +139,13 @@ def moved_song(song, moves):
         if m is not None:
             p["was"] = list(p.get("was") or []) + [[p["s"], smartedit.shown(song, p)]]
             p["s"] = m["to"]
+    add = [m for m in moves if m.get("kind") == "Hit"]
+    for m in add:
+        new.setdefault("points", []).append({"id": m["id"], "label": m["label"], "s": m["to"]})
+    if add:
+        new["points"].sort(key=lambda p: p["s"])
+        new["fill"] = [m["id"] for m in add]
+        new.pop("filled", None)
     if "re" not in new:
         new["moved"] = int(new.get("rev") or 0)
     return new
@@ -153,9 +196,11 @@ def main():
     held = sum(1 for rel, s in songs.items() if isinstance(s, dict) and smartedit.on_deck(s) and
                len(seen.get(rel) or []) == 1 and smartedit.none_own(own0(rel), s.get("points") or [], s.get("down"),
                                                                     s.get("bar")))
-    print(f"songs with an auto Build-up not 8 or 16 bars before its Drop: {len(first)}; "
-          f"Build-ups to move: {sum(len(m) for m in first.values())} (from smart-cues.json and the cues last seen; "
-          f"{held} songs on a deck whose only cue of yours is on 1.1 count as untouched)")
+    kinds = lambda ms, k: sum(1 for m in ms if m.get("kind") == k)  # noqa: E731
+    print(f"songs with an auto Drop off its 8-bar line or Build-up not 8 or 16 bars before its Drop: {len(first)}; "
+          f"Drops to move: {sum(kinds(m, 'Drop') for m in first.values())}, Build-ups to move: "
+          f"{sum(kinds(m, 'Build-up') for m in first.values())} (from smart-cues.json and the cues last seen, the "
+          f"nearer line; {held} songs on a deck whose only cue of yours is on 1.1 count as untouched)")
     cues.LABEL = os.path.basename(a.usb.rstrip("/"))
     usb = a.usb if os.path.isdir(a.usb) else ""
     if not usb:
@@ -165,6 +210,21 @@ def main():
     if not a.dry_run and cues.running():
         sys.exit("rekordbox is open: close it, then run this again")
     rels = sorted(first)
+    import cuelearn, smartcues
+    pssi = cuelearn.pssi_of(a.src, [r for r in rels if kinds(first[r], "Drop")])
+    grid = smartcues.grids(a.dir)
+
+    def sound(rel):  # (the waveform's bass, for the line each Drop off them belongs on: smartcues.drop_line)
+        if not kinds(first[rel], "Drop"):
+            return None
+        path = os.path.join(a.src, rel)
+        try:
+            got = smartcues.analyse(path, pssi.get(rel), **smartcues.on(grid.get(rel), path))
+        except Exception:
+            return None
+        if not len(got["F"]) or not len(got["at"]):
+            return None
+        return {"bass": [float(v) for v in got["F"][:, 1]], "bass0": float(got["at"][0])}
     problems = []
     places, closers, _ = cues.gather(a.src, usb, rels, None, cues.running, problems, dir=a.dir, budget=0)
     state = cues.load(os.path.join(a.dir, "cues-state.json"), {"tracks": {}})
@@ -178,7 +238,8 @@ def main():
             truth = dict((state["tracks"].get(rel) or {}).get("truth") or {})
             own = cues.smart_own(rel, song, places, truth)
             lock = cues.smart_lock(rel, song, places, truth) or set()
-            moves = plan(song, own, lock, FORCE.get(rel, set()))
+            room = sum(1 for k in (f"hot:{c}" for c in cues.LETTERS) if not truth.get(k))
+            moves = plan(song, own, lock, FORCE.get(rel, set()), sound(rel), room)
             if not moves:
                 continue
             new = moved_song(song, moves)
@@ -216,7 +277,10 @@ def main():
             except Exception:
                 pass
     n = sum(len(m) for m, _ in final.values())
-    print(f"after reading the libraries: {len(final)} songs, {n} Build-ups; library cues to change: "
+    dn, un, hn = (sum(kinds(m, k) for m, _ in final.values()) for k in ("Drop", "Build-up", "Hit"))
+    nh = sum(1 for m, _ in final.values() for x in m if x.get("nohit"))
+    print(f"after reading the libraries (and the waveforms): {len(final)} songs, {dn} Drops onto their line, {un} "
+          f"Build-ups, {hn} Drop Hits for a free pad at the next sync ({nh} with no free pad: only the Drop); library cues to change: "
           + (", ".join(f"{k} {v}" for k, v in sorted(by_place.items())) or "none") +
           f"; shared cues of {len(undo['truth'])} songs" + (f"; {problems[0]}" if problems else ""))
     for rel in sorted(final)[:a.show]:
@@ -225,8 +289,13 @@ def main():
         pts = {p["id"]: p for p in smartedit.ids(new)}
         print("  " + rel)
         for m in moves:
+            if m["kind"] == "Hit":
+                print(f"    + {smartedit.shown(new, pts[m['id']])}  (where the bass hits, on a free pad)")
+                continue
             was = smartedit.shown(song, next(p for p in smartedit.ids(song) if p["id"] == m["id"]))
-            print(f"    {was} -> {smartedit.shown(new, pts[m['id']])}  ({m['bars']:g} bars before its Drop -> {m['gap']})")
+            why = f"{m['bars']:g} bars off its line" if m["kind"] == "Drop" else \
+                f"{m['bars']:g} bars before its Drop -> {m['gap']}"
+            print(f"    {was} -> {smartedit.shown(new, pts[m['id']])}  ({why})")
     if a.dry_run:
         return
     import decklock
@@ -249,7 +318,7 @@ def main():
         hist = cues.load(path, [])
         hist.append(run)  # (the page's Undo takes it back: each cue as it was, the song's auto cues too)
         cues.save(path, hist)
-    print(f"moved {n} Build-ups in {len(final)} songs")
+    print(f"moved {dn} Drops and {un} Build-ups in {len(final)} songs; {hn} Drop Hits go on at the next sync")
 
 
 if __name__ == "__main__":
