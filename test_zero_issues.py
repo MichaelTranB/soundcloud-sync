@@ -37,6 +37,28 @@ class Names(unittest.TestCase):
                 naming.auto(d, "/nowhere")
             self.assertEqual(fixed, ["a.mp3"])  # (one waiting for your pick isn't asked about again)
 
+    def test_a_name_fix_you_undid_is_never_made_again_by_itself(self):
+        with tempfile.TemporaryDirectory() as d:
+            songs = {"a.mp3": song("a.mp3"), "b.mp3": song("b.mp3")}
+            fixed = []
+            with open(os.path.join(d, naming.FILE), "w") as f:
+                json.dump({"fixed": {}, "was": {"a.mp3": {"title": ["x"], "artist": []}}, "ask": {}, "fine": {}}, f)
+            with mock.patch.object(naming, "_songs", lambda d_, s: songs), \
+                    mock.patch.object(naming, "got", lambda d_, s: set()), \
+                    mock.patch.object(naming, "look", lambda s, g=False, rec=None: {"kind": "fix"}), \
+                    mock.patch.object(naming, "fix", lambda d_, s, rels: fixed.extend(rels) or {"fixed": 1, "ask": 0}):
+                details.save(d, {"auto": True, "seen": []})
+                naming.auto(d, "/nowhere")
+            self.assertEqual(fixed, ["b.mp3"])
+
+    def test_the_name_check_never_starts_a_second_deck_update_from_inside_one(self):
+        """naming.py auto runs inside dj.run (which holds the deck lock): a copy to the decks from there would wait
+        on that lock, or with the USB in write it while the deck update is writing it."""
+        with open(naming.__file__, encoding="utf-8") as f:
+            src = f.read()
+        branch = src[src.index('a[0] == "auto"'):src.index('a[0] == "one"')]
+        self.assertNotIn("decks(", branch)
+
     def test_the_deck_update_runs_the_name_check(self):
         with tempfile.TemporaryDirectory() as d:
             ran = []
@@ -116,6 +138,56 @@ class Details(unittest.TestCase):
             self.assertEqual(details.adopt(self.d, self.src), 0)
         self.assertIn("title", details.missing(path))
         self.assertEqual(details.adopt(self.d, self.src), 1)
+
+    def test_a_file_name_that_is_a_track_number_or_disagrees_names_no_one(self):
+        self.put("01 - Intro.mp3")
+        self.assertEqual(details._by_name(os.path.join(self.src, "01 - Intro.mp3"), ["artist", "title"]), {})
+        p = self.put("Song - Someone Remix.mp3")
+        details._write(p, {"title": "Song - Someone Remix"})
+        self.assertEqual(details._by_name(p, ["artist"]), {})  # (its title says the name holds no artist)
+        p = self.put("Know Good - Hold On.mp3")
+        details._write(p, {"title": "Hold On"})
+        self.assertEqual(details._by_name(p, ["artist"]), {"artist": ("Know Good", "the file name")})
+
+    def test_details_you_undid_are_never_written_again_by_themselves(self):
+        path = self.put("Know Good - Hold On.mp3")
+        self.ask("Know Good - Hold On.mp3")
+        asks = details._load(self.d, details.ASK, {})
+        asks["Know Good - Hold On.mp3"]["undone"] = True
+        details._save(self.d, details.ASK, asks)
+        self.assertEqual(details.adopt(self.d, self.src), 0)
+        self.assertIn("title", details.missing(path))
+        rels = ["Know Good - Hold On.mp3"]
+        details.save(self.d, {"auto": True, "seen": [os.path.splitext(r)[0] for r in rels]})
+        got = []
+        with mock.patch.object(details, "have", lambda d: set(rels)), \
+                mock.patch.object(details, "fill", lambda d, s, r: got.extend(r) or {"filled": 0}):
+            details.auto(self.d, self.src, rels)
+        self.assertEqual(got, [])
+
+    def test_a_compilations_year_and_cover_are_not_the_songs(self):
+        self.put("COSTA - Dimension.mp3")
+        self.ask("COSTA - Dimension.mp3", {"title": "Dimension", "artist": "COSTA", "album": "Best of 2025",
+                                           "year": "2025", "length": 3.0, "source": "Apple Music", "genre": "",
+                                           "cover": "http://x/c.jpg", "checks": "pass", "compilation": True})
+        fetched = []
+        with mock.patch.object(details, "_image", lambda url: fetched.append(url)):
+            details.adopt(self.d, self.src)
+        self.assertIn("year", details.missing(os.path.join(self.src, "COSTA - Dimension.mp3")))
+        self.assertEqual(fetched, [])
+
+    def test_a_song_looked_up_lately_does_not_hold_up_the_rest(self):
+        for i in range(30):
+            self.put(f"Old - Song {i}.mp3", 1)
+        rels = sorted(os.listdir(self.src))
+        for r in rels[:25]:
+            self.ask(r)  # (nothing found, just now)
+        details.save(self.d, {"auto": True, "seen": [os.path.splitext(r)[0] for r in rels]})
+        got = []
+        with mock.patch.object(details, "adopt", lambda d, s: 0), \
+                mock.patch.object(details, "fill", lambda d, s, r: got.extend(r) or {"filled": 0}):
+            details.auto(self.d, self.src, rels)
+        self.assertEqual(got, rels[25:])
 
     def test_auto_looks_up_older_songs_too_a_few_at_a_time(self):
         for i in range(30):

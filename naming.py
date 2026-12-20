@@ -522,11 +522,13 @@ AUTO_MAX = 40  # names checked by one deck update: the rest at the next one (eac
 def auto(d, src):
     """Every name that looks off is checked by itself (with "fill in by itself" on: details.load): a sure one is
     written, one a catalogue confirms too; the rest wait for your pick. Each song is checked once: one it filed for
-    your pick isn't asked about again."""
+    your pick isn't asked about again, and one whose fix you took back with Undo is yours: never fixed again by itself."""
     if not details.load(d)["auto"]:
         return None
     songs, mine, rec = _songs(d, src), got(d, src), load(d)
-    todo = [r for r in sorted(songs) if (look(songs[r], r in mine, rec) or {}).get("kind") == "fix"]
+    undone = {r for r in rec["was"] if r not in rec["fixed"]}
+    todo = [r for r in sorted(songs)
+            if r not in undone and (look(songs[r], r in mine, rec) or {}).get("kind") == "fix"]
     return fix(d, src, todo[:AUTO_MAX]) if todo else None
 
 
@@ -546,11 +548,9 @@ if __name__ == "__main__":
         if fix(a[1], a[2], rels)["fixed"]:
             details._safe(a[1], a[2])
             aiff.decks(a[1], a[2])
-    elif len(a) == 3 and a[0] == "auto":
-        import aiff
+    elif len(a) == 3 and a[0] == "auto":  # (from the deck update itself, which then copies to the decks: dj.convert)
         if (auto(a[1], a[2]) or {}).get("fixed"):
             details._safe(a[1], a[2])
-            aiff.decks(a[1], a[2])
     elif len(a) == 4 and a[0] == "one":
         songs = _songs(a[1], a[2])
         r = one(a[1], a[2], songs[a[3]], got(a[1], a[2])) if a[3] in songs else ""
