@@ -55,7 +55,7 @@
   .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .alert button { margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
-  /* Send to decks: the app's normal quiet button, in the row with the way back, and one status chip beside it */
+  /* Send to decks: the app's red, at the normal size, in the row with the way back, and one status chip beside it */
   .runAt { display: contents; }  /* (the button and its chip wrap as whole items of the row, never mid-label) */
   #run { white-space: nowrap; }
   .deckChip { display: inline-block; max-width: min(16rem, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8125rem; font-weight: 600; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: .3rem .7rem; }
@@ -353,10 +353,12 @@
   .cand button { padding: 8px 14px; font-size: 14px; }
   @media (max-width: 820px) { .fix, .cands { margin-left: 0; } .doit label { flex-basis: 100%; } }
   @media (max-width: 820px) { main { padding: 32px 16px 72px; } .strip { grid-template-columns: 1fr 1fr; } h1 { font-size: 40px; } .brand img { width: 44px; height: 44px; } .bar { flex-wrap: wrap; } .decks, .setup { padding-left: 18px; padding-right: 18px; } .decks .row { grid-template-columns: 17px 1fr; } .decks .row .say, .decks .row time { grid-column: 2; } .setup li small { padding-left: 0; } }
-  /* Calmer: the way back is quiet, one filled button, help as plain links, status on one line, rare things folded. */
-  a.ghost.lib { background: transparent; border-color: var(--line); color: var(--text); font-weight: 600; }
-  a.ghost.lib:hover { border-color: var(--dim); }
+  /* Calmer: one filled button, help as plain links, status on one line, rare things folded. The two at the top
+     keep the main page's colours (milk way back, red Send to decks) at the header's size. */
+  a.ghost.lib:hover { background: #fff; border-color: #fff; }  /* (as the main page's Library Manager) */
   button.go { padding: 14px 26px; }
+  header .acts button.ghost.go { padding: 10px 18px; }
+  .setup li a.ghost:hover { border-color: var(--dim); }  /* (set-up's Get the key stays quiet: its one filled button is Turn it on) */
   .helplinks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 12px; }
   .helplinks button, .helplinks a { background: none; border: 0; padding: 2px 0; font: inherit; font-weight: 600; font-size: 14.5px; color: var(--dim); text-decoration: none; border-radius: 4px; cursor: pointer; }
   .helplinks button:hover, .helplinks a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
@@ -607,7 +609,7 @@
     <div class="acts">
       <button class="ghost bell" id="bell" aria-haspopup="dialog" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="n" id="bellN" hidden></span></button>
       <a class="ghost lib" href="/">&larr; The Crate</a>
-      <span class="runAt"><button class="ghost" id="run" title="Sends new songs, cues, genres, tempo and key to rekordbox, Engine, Serato and your main USB now, then checks your USB. It also happens by itself a minute after each change.">Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span></span>
+      <span class="runAt"><button class="ghost go" id="run" title="Sends new songs, cues, genres, tempo and key to rekordbox, Engine, Serato and your main USB now, then checks your USB. It also happens by itself a minute after each change.">Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span></span>
     </div>
   </header>
   <div class="ceTabs" role="tablist" aria-label="Library Manager">
@@ -761,7 +763,7 @@
     <h2 id="setupHead">Turn on song recognition</h2>
     <p>The Crate listens to each song and looks it up by its sound. That fills in missing genres and warns you when a <span class="dl-only">Soulseek </span>file is really another song. Free, about a minute, done once.</p>
     <ol>
-      <li><span>Get your free key from AcoustID</span> <a class="ghost lib" href="https://acoustid.org/new-application" target="_blank" rel="noopener">Get the key &nearr;</a>
+      <li><span>Get your free key from AcoustID</span> <a class="ghost" href="https://acoustid.org/new-application" target="_blank" rel="noopener">Get the key &nearr;</a>
         <small>Sign in there, type any name and version (like The Crate, 1), and copy the API key it shows you.</small></li>
       <li><input id="recKey" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Paste the key here" aria-label="AcoustID API key">
         <button id="recGo">Turn it on</button></li>
