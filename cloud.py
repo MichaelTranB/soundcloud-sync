@@ -306,7 +306,7 @@ def disconnect(dir):
         pass
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
-        for k in ("on", "pending", "email", "sent", "media", "skip", "wait", "probe", "full", "asks", "asks_seen", "unread", "admin",
+        for k in ("on", "pending", "email", "name", "sent", "media", "skip", "wait", "probe", "full", "asks", "asks_seen", "unread", "admin",
                   "style_sent", "shared"):
             c.pop(k, None)
 
@@ -315,7 +315,7 @@ def status(dir):
     c = load(dir)
     p = c.get("pending") or {}
     return {"connected": bool(token(dir)), "on": bool(c.get("on")) and bool(token(dir)), "url": _shown(dir, c),
-            "email": c.get("email", ""), "bytes": c.get("bytes", 0),
+            "email": c.get("email", ""), "name": c.get("name", ""), "bytes": c.get("bytes", 0),
             "quota": c.get("quota", 0), "songs": len(c.get("sent") or {}), "error": c.get("error", ""),
             "note": "" if c.get("audio", True) else OFF,
             "cost": c.get("cost"),  # (this month's estimate against the account's limit: {usd, cap, warn, limited, asked})
@@ -678,7 +678,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
             return False
-        c.update(email=st.get("email", ""), bytes=st.get("bytes", 0), quota=st.get("quota", 0), cost=st.get("cost"),
+        c.update(email=st.get("email", ""), name=str(st.get("name") or "")[:40], bytes=st.get("bytes", 0), quota=st.get("quota", 0), cost=st.get("cost"),
                  asks=st.get("asks") or [], unread=int(st.get("unread") or 0), admin=bool(st.get("admin")))
         if st.get("email"):
             c["account"] = st["email"]

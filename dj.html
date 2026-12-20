@@ -2362,7 +2362,7 @@ function drawOpts() {
   }
   const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + ' of ' + usd(K.cap) + ' this month.';
   line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
-    (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used' + (C.email ? ', ' + C.email : '') + '.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
+    (C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? (C.name || C.email ? 'Connected as ' + (C.name || C.email) + '. ' : '') + gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
   if (C.connected) sw('Help improve auto cues: share my cue style (no songs or names)', '', !!C.share,
     () => setOpt({ op: 'share', on: !C.share }, C.share ? 'Not shared. What was shared is deleted.' : 'Your cue style is shared at the next send.', '/api/dj/cloud'));

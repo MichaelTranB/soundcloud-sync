@@ -4,6 +4,7 @@
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
 import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
+import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10, INVITE_DAYS = 14;
 const enc = new TextEncoder();
@@ -38,7 +39,7 @@ async function newSession(env, user, kind, label = null) {
 async function signedIn(req, env, user, next) {
   const old = cookies(req)['__Host-crate'];
   if (old && old.length <= 128) await env.DB.prepare("DELETE FROM sessions WHERE hash = ? AND kind = 'web'").bind(await sha256(old)).run();
-  const token = await newSession(env, user, 'web');
+  const token = await newSession(env, user, 'web', deviceName(req.headers.get('User-Agent')));
   return new Response(null, {status: 303, headers: {Location: safeNext(next), 'Set-Cookie': cookie('crate', token, WEB_DAYS * 86400),
     'Cache-Control': 'no-store'}});
 }
@@ -298,12 +299,13 @@ export async function joinPage(req, env) {
     .bind(await sha256(c), now()).first();
   if (!ok) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
   return page('Join The Crate', `<p>You're invited. Your songs and cues stay in your own private space: nobody else sees them.</p>
-    <form method="post" action="/join"><input type="hidden" name="c" value="${esc(c)}"><button>Join</button></form>
+    <form method="post" action="/join"><input type="hidden" name="c" value="${esc(c)}">
+    <label>Your name<br><input name="name" maxlength="${NAME_MAX}" autocomplete="name" required></label><button>Join</button></form>
     <p class="small">Already joined on another device? Sign in with a code from it instead: <a href="/signin">Sign in</a>.</p>`);
 }
 
 export async function joinUse(req, env) {
-  const b = await body(req, 4096), c = String(b?.c || '');
+  const b = await body(req, 4096), c = String(b?.c || ''), name = cleanName(b?.name) || null;
   if (!INVITE.test(c)) return page('Join The Crate', '<p>That invite isn\'t complete.</p>', 400);
   const hash = await sha256(c), user = newId(), t = now();
   // (the administrator's invite carries its address: one account per address, so when that account is already there the
@@ -318,13 +320,14 @@ export async function joinUse(req, env) {
     const used = await env.DB.prepare(`UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ?
         AND created > ? - 86400 RETURNING 1`).bind(had.id, hash, t, t).first();
     if (!used) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+    if (name) await env.DB.prepare('UPDATE users SET name = ? WHERE id = ? AND name IS NULL').bind(name, had.id).run();
     return signedIn(req, env, had.id, '/link');
   }
   const got = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING label')
     .bind(user, hash, t).first();
   if (!got) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO users (id, email, created) VALUES (?, ?, ?)').bind(user, email, t),
+    env.DB.prepare('INSERT INTO users (id, email, name, created) VALUES (?, ?, ?, ?)').bind(user, email, name, t),
     env.DB.prepare('INSERT INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)').bind('invite', hash, user, t)]);
   return signedIn(req, env, user, '/link');
 }
@@ -408,15 +411,39 @@ export async function linkPage(req, env, user) {
   if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
   const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
   const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
-  return page('Your crate', `<p>Signed in${user.email ? ` as <b>${esc(user.email)}</b>` : ''}. <a href="/m/">Open your songs</a></p>
+  const name = await nameOf(env, user.id), devs = await deviceRows(env, user);
+  return page('Your account', `<div class="me"><span class="av" id="av" aria-hidden="true">${esc(initial(name))}</span>
+    <form class="row" id="nameF"><input id="name" maxlength="${NAME_MAX}" autocomplete="name" value="${esc(name)}"
+      placeholder="Your name" aria-label="Name" required><button id="save" disabled>Save</button></form></div>
+    ${user.email ? `<p class="small">${esc(user.email)}</p>` : ''}
     <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>
     <button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>
     ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
       <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
+    <p><a href="/m/">Open your songs</a></p>
+    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
+    <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
+    <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
+    <button>Connect this Mac</button></form>
+    <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>
+    <h2>Sign in your phone</h2><form method="post" action="/auth/code/new"><button class="btn">Show a code for my phone</button></form>
+    <h2>Devices</h2>${devs.map(d => `<div class="dev"><span>${esc(d.label)}</span>
+      <span class="small">${d.here ? 'This device' : esc(ago(d.seen || d.created))}</span>${d.here ? '' :
+      `<button class="x" type="button" data-rev="${esc(d.id)}" aria-label="Sign out ${esc(d.label)}">×</button>`}</div>`).join('')}
+    <button class="btn" id="out" type="button">Sign out</button>
     <script>
     const post = (u, b) => fetch(u, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b || {})})
       .then(r => r.json()).catch(() => ({}));
-    document.getElementById('ask').onclick = async e => {
+    const $ = id => document.getElementById(id), ni = $('name'), sv = $('save');
+    let was = ni.value;
+    ni.oninput = () => { sv.textContent = 'Save'; sv.disabled = !ni.value.trim() || ni.value.trim() === was; };
+    $('nameF').onsubmit = async e => {
+      e.preventDefault(); sv.disabled = true; sv.textContent = 'Saving…';
+      const r = await post('/api/account/name', {name: ni.value});
+      if (r.ok) { was = ni.value = r.name; sv.textContent = 'Saved'; $('av').textContent = [...r.name][0].toUpperCase(); }
+      else { sv.textContent = 'Try again'; sv.disabled = false; }
+    };
+    $('ask').onclick = async e => {
       const b = e.target, r = await post('/api/ask');
       if (r.ok) { b.textContent = r.text; b.disabled = true; }
     };
@@ -424,14 +451,20 @@ export async function linkPage(req, env, user) {
       const r = await post('/api/admin/give', {id: b.dataset.give});
       b.parentNode.textContent = r.ok ? 'Given: $' + r.cap + ' a month now.' : (r.error || 'Try again.');
     };
-    </script>
-    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
-    <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
-    <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
-    <button>Connect this Mac</button></form>
-    <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>
-    <h2>Sign in your phone</h2><form method="post" action="/auth/code/new"><button class="btn">Show a code for my phone</button></form>`);
+    for (const b of document.querySelectorAll('[data-rev]')) b.onclick = async () => {
+      b.disabled = true;
+      if ((await post('/api/devices/revoke', {id: b.dataset.rev})).ok) b.parentNode.remove(); else b.disabled = false;
+    };
+    $('out').onclick = async () => {  // (only once the cloud has ended this session: no signal, it stays and says so)
+      const b = $('out'); b.disabled = true;
+      if ((await post('/auth/signout')).ok) location.href = '/signin'; else { b.disabled = false; b.textContent = 'Try again'; }
+    };
+    </script>`);
 }
+
+const initial = name => ([...String(name || '')][0] || '?').toUpperCase();
+const ago = t => { const s = now() - (t || 0); return s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm ago' :
+  s < 86400 ? Math.round(s / 3600) + 'h ago' : Math.round(s / 86400) + 'd ago'; };
 
 export async function linkAllow(req, env, user) {
   if (!user || user.kind !== 'web') return page('Connect a Mac', '<p>Sign in first.</p>', 401);
@@ -450,18 +483,24 @@ export async function linkAllow(req, env, user) {
   return page('Mac connected', '<p>Your Mac is connected. You can go back to it now.</p>');
 }
 
+/** This account's own signed-in devices, the most recently used first: {id (its session's first 16 hex), kind, label,
+ * created, seen, here (this one)}. */
+async function deviceRows(env, user) {
+  const {results} = await env.DB.prepare(`SELECT hash, kind, label, created, seen FROM sessions WHERE user_id = ? AND expires > ?
+      ORDER BY coalesce(seen, created) DESC LIMIT 100`).bind(user.id, now()).all();
+  return results.map(r => ({id: r.hash.slice(0, 16), kind: r.kind, label: deviceLabel(r), created: r.created,
+    seen: r.seen, here: r.hash === user.hash}));
+}
+
 export async function devices(env, user) {
-  const {results} = await env.DB.prepare('SELECT hash, kind, label, created, seen FROM sessions WHERE user_id = ? AND expires > ? ORDER BY created')
-    .bind(user.id, now()).all();
-  return json({devices: results.map(r => ({id: r.hash.slice(0, 16), kind: r.kind, label: r.label, created: r.created,
-    seen: r.seen, here: r.hash === user.hash}))});
+  return json({devices: await deviceRows(env, user)});
 }
 
 export async function deviceRevoke(req, env, user) {
   const b = (await body(req, 4096)) || {}, id = String(b.id || '');
   if (!/^[0-9a-f]{16}$/.test(id)) return fail(400, 'bad id');
   const r = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND substr(hash, 1, 16) = ?').bind(user.id, id).run();
-  return r.meta.changes ? json({ok: true}) : fail(404, 'not found');
+  return r.meta.changes ? json({ok: true}) : fail(404, 'That device is signed out already.');
 }
 
 // ---- pages ---------------------------------------------------------------------------------------------------------
@@ -495,7 +534,13 @@ button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:bor
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
 .small{color:var(--mut);font-size:13px}.warn{color:var(--acc);font-size:14px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
-.code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}</style></head>
+.code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}
+button:disabled{opacity:.55;cursor:default}.me{display:flex;gap:.75rem;align-items:center}
+.av{flex:none;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:600;font-size:1.1rem}
+.row{display:flex;gap:.5rem;align-items:center;flex:1;min-width:0;margin:0}.row input{margin:0;min-width:0}.row button{width:auto;margin:0;padding:.7rem .9rem;flex:none}
+.dev{display:flex;gap:.5rem;align-items:center;padding:.4rem 0;border-top:1px solid var(--line)}
+.dev span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.x{width:auto;margin:0;padding:.1rem .5rem;background:none;color:var(--mut);font-size:1.2rem;line-height:1}</style></head>
 <body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});
 }

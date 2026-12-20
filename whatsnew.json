@@ -3,7 +3,8 @@
     "The Crate now fixes song names, covers, titles and artists by itself, and looks for a better copy of any song below gig quality.",
     "A song with no genre takes its artist's genre when their other songs agree.",
     "The to-do chips now show only songs that need you.",
-    "Clearer Send to decks button at the top of the Library Manager, with one short status beside it."
+    "Clearer Send to decks button at the top of the Library Manager, with one short status beside it.",
+    "Cloud accounts have a name: change it, see your devices and sign one out from Your account on your phone."
   ],
   "2026-12-20": [
     "Cue Editor: right-click a pad and pick Move here to put it at the playhead. Its name and colour stay, the bar updates.",

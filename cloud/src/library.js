@@ -7,6 +7,7 @@ import {forget as forgetStyle} from './style.js';
 import {signedUrl} from './media.js';
 import {hold, isAdmin, limited, meter, notePeak, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
 import {unread} from './inbox.js';
+import {ownName} from './profile.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -194,8 +195,8 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  const u = await env.DB.prepare('SELECT lists_hash, style_at FROM users WHERE id = ?').bind(user.id).first();
-  return json({email: user.email, bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
+  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email FROM users WHERE id = ?').bind(user.id).first();
+  return json({email: user.email, name: ownName(u), bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
     hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
