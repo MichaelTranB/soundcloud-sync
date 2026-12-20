@@ -2831,26 +2831,31 @@ def redo_songs(body):
 
 
 def redo_count(body):
-    """Redo auto cues, before it starts: {"n": songs it works out again, "skipped": songs left as they are, as they
-    have cues of yours} (smartedit.redo_pick, on the smart cues with the edits not run yet), or None."""
+    """Redo auto cues' confirm (Dec 20): {"n": songs not used yet, worked out again unless unticked, "yours": songs
+    with auto cues on a deck, only when Yours is ticked, "kept": songs with cues of his, never in it, "skipped": yours
+    and kept, with each group's files} (smartedit.redo_groups, on the smart cues with the edits not run yet), or None."""
     rels = redo_songs(body)
     if rels is None:
         return None
-    todo, mine = smartedit.redo_pick(smartedit.view(DIR), rels, jload("cues-seen.json"))
-    return {"n": len(todo), "skipped": len(mine), "files": todo}
+    todo, yours, kept = smartedit.redo_groups(smartedit.view(DIR), rels, jload("cues-seen.json"))
+    return {"n": len(todo), "yours": len(yours), "kept": len(kept), "skipped": len(yours) + len(kept),
+            "files": todo, "yours_files": yours, "kept_files": kept}
 
 
 def redo_do(body):
-    """Redo auto cues: the songs whose cues are all still The Crate's are worked out again with today's rules (and
-    the style learnt), through the same once-only redo as a new smartcues.VERSION (smartedit "redo"), at the next
-    update with your USB in: now when it's plugged in. Songs with cues of yours are never touched."""
+    """Redo auto cues: the songs ticked in its confirm are worked out again with today's rules (and the style
+    learnt), through the same once-only redo as a new smartcues.VERSION (smartedit "redo"), at the next update with
+    your USB in: now when it's plugged in. Not used yet goes unless "unused" is false; a song whose auto cues are on a
+    deck is his (smartedit.on_deck): only with "yours" true, said by the request itself; one with cues of his never."""
     got = redo_count(body)
     if got is None:
         return "Pick the songs first."
-    if not got["n"]:
-        return "No songs to redo: every one has cues of yours." if got["skipped"] else "No songs with auto cues there."
-    smartedit.queue(DIR, {"op": "redo", "files": got["files"]})
-    rec = {"t": time.time(), "files": got["files"], "skipped": got["skipped"]}
+    files = got["files"] if body.get("unused", True) is not False else []
+    yours = got["yours_files"] if body.get("yours") is True else []
+    if not files and not yours:
+        return redo_none(got["skipped"]) if not got["n"] else "No songs ticked."
+    smartedit.queue(DIR, {"op": "redo", "files": files, "yours": yours})
+    rec = {"t": time.time(), "files": files + yours, "skipped": got["skipped"] - len(yours) + (got["n"] - len(files))}
     with open(os.path.join(DIR, REDO + ".tmp"), "w") as f:
         json.dump(rec, f, ensure_ascii=False)
     os.replace(os.path.join(DIR, REDO + ".tmp"), os.path.join(DIR, REDO))
@@ -2860,6 +2865,13 @@ def redo_do(body):
         dj.log(DIR, f"DECKS PROBLEM: a change wasn't noted ({e!r})"[:300])
     dj_run(0)  # (the button is the yes: no quiet minute to wait for; the USB away, its next plug-in)
     return None
+
+
+def redo_none(skipped):
+    """What Redo auto cues says when it would change no song (dj.html redoCues says the same)."""
+    if not skipped:
+        return "No songs with auto cues there."
+    return "No songs to change: " + ("it's yours." if skipped == 1 else f"all {skipped:,} are yours.")
 
 
 def redo_undo():
@@ -4309,7 +4321,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(*cloud_call(body))
         if self.path == "/api/dj/redo-count":  # Redo auto cues' confirm: how many songs, how many left as they are
             got = redo_count(body) if isinstance(body, dict) else None
-            return self.send(200, {k: got[k] for k in ("n", "skipped")}) if got else self.send(400, {"error": "bad request"})
+            return self.send(200, {k: got[k] for k in ("n", "yours", "kept", "skipped", "files", "yours_files",
+                                                       "kept_files")}) if got else self.send(400, {"error": "bad request"})
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})

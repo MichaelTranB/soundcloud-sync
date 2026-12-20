@@ -1664,6 +1664,8 @@ def smart_mark(data, marks, done_places, places=(), writes=None):
             continue
         if song.get("fill"):  # (a redo's new points: this place has had them)
             song["filled"] = sorted(set(song.get("filled") or []) | {name})
+        if not song.get("done") and "deck_at" not in song:  # (first on a deck now: not used yet for a day,
+            song["deck_at"] = int(time.time())  # smartedit.unused)
         song["put"] = sorted(smartedit.placed(song) | set(put[0] if put else []))
         song["done"] = sorted(set(song.get("done") or []) | {name})
         song["placed"] = song.get("placed", 0) + n

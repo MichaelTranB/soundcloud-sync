@@ -281,7 +281,7 @@ class Scopes(Songs):
     def test_nothing_to_redo_says_why(self):
         self.mixed()
         self.assertEqual(app.redo_do({"scope": "files", "files": ["his.mp3", "pad.mp3"]}),
-                         "No songs to redo: every one has cues of yours.")
+                         "No songs to change: all 2 are yours.")
         self.assertEqual(app.redo_do({"scope": "files", "files": ["off.mp3"]}), "No songs with auto cues there.")
         self.assertEqual(app.redo_do({"scope": "nope"}), "Pick the songs first.")
         self.assertFalse(os.path.exists(os.path.join(self.dir, app.REDO)))

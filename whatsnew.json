@@ -10,7 +10,8 @@
     "Each playlist shows its songs as they download, with a progress bar for the one coming in.",
     "File Convert: drop in audio files and get them back as MP3, WAV, AIFF, FLAC, M4A and more, saved in Downloads.",
     "New setting \"Lossless songs become\": 320 MP3, AAC 256 (M4A), AIFF, or left as they are. Your current choice is kept.",
-    "Auto cues now land on the real drop, with a build-up before each drop."
+    "Auto cues now land on the real drop, with a build-up before each drop.",
+    "Redo auto cues asks first: songs whose cues are on your decks stay as they are unless you tick Yours."
   ],
   "2026-12-19": [
     "Redo auto cues: for all songs, the ones you tick, or a playlist. Songs you cued yourself stay as they are.",

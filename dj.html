@@ -509,6 +509,13 @@
   .ceAskNote { color: var(--dim); }
   .ceAskBtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   dialog.ceAsk .ceDanger { background: var(--hot); color: #fff; border: 0; }
+  dialog.ceAsk .ceDanger:disabled { opacity: .45; cursor: default; }
+  .redoGroup { margin: 8px 0 0; font-size: .8125rem; }
+  .redoLine { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .redoGroup.dim label { color: var(--dim); }
+  .redoShow { padding: 2px 8px; font-size: .75rem; }
+  .redoNames { max-height: 10rem; overflow-y: auto; margin: 6px 0 0; padding: 0 0 0 1.6rem; list-style: none; color: var(--dim); }
+  .redoNames li { padding: 1px 0; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #cueEditor .ceSw { width: 30px; height: 30px; padding: 0; border: 2px solid var(--line); background: #2a2a36; }
   .ceColors { position: absolute; z-index: 6; bottom: 36px; left: 0; display: grid; grid-template-columns: repeat(8, 26px); gap: 4px; padding: 6px; background: #1b1b25; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px #0009; }
   #cueEditor .ceColors button { width: 26px; height: 26px; padding: 0; border-radius: 4px; border: 2px solid transparent; }
@@ -1248,17 +1255,56 @@ function drawSmart() {
 }
 $('smLearn').onclick = () => { $('tabCues').click(); scrollTo(0, 0); };
 // Redo auto cues (app.py redo_*): every song, the ticked ones or a playlist's (cueplaylist.js) worked out again with
-// today's rules and the style learnt. Only songs whose cues are all still The Crate's; songs with cues of yours stay.
+// today's rules and the style learnt, only after its confirm (redoAsk). Not used yet: ticked; Yours (auto cues on a
+// deck, or cues of yours): unticked, and only the server's "yours" takes them (smartedit.redo_groups, Dec 20).
 function redoHidden() { try { return Number(localStorage.getItem('crate-redo-hidden')) || 0; } catch (e) { return 0; } }
+const songsWord = n => num(n) + (n === 1 ? ' song' : ' songs');
+const songName = f => String(f).split('/').pop().replace(/\.[^.]+$/, '');
+function redoAsk(c) {
+  return new Promise(done => {
+    const back = document.activeElement, dlg = el('dialog', { className: 'ceAsk redoAsk' }); dlg.setAttribute('aria-labelledby', 'redoAskH');
+    const h = el('h3', { id: 'redoAskH' }), no = el('button', { className: 'ghost', textContent: 'Cancel' }), ok = el('button', { className: 'ceDanger' });
+    const group = (label, files, on, grey) => {
+      const box = el('input', { type: 'checkbox', checked: on }), names = el('ul', { className: 'redoNames' });
+      names.append(...files.slice(0, 500).map(f => el('li', { textContent: songName(f) })));
+      const show = el('button', { className: 'ghost redoShow', textContent: 'Songs', type: 'button' });
+      names.hidden = true; show.hidden = !files.length; show.onclick = () => { names.hidden = !names.hidden; };
+      box.disabled = !files.length; box.onchange = count;
+      const row = el('div', { className: 'redoGroup' + (grey ? ' dim' : '') },
+        el('div', { className: 'redoLine' }, el('label', {}, box, ' ' + label + ' (' + num(files.length) + ')'), show), names);
+      return { row, box };
+    };
+    const fresh = group('Not used yet', c.files || [], true, false);
+    const mine = group('Yours', c.yours_files || [], false, true);  // (cues you changed: never here, only one song at a time)
+    function count() {
+      const n = (fresh.box.checked ? c.n : 0) + (mine.box.checked ? c.yours : 0);
+      h.textContent = 'Replace the cues on ' + songsWord(n) + '?';
+      ok.textContent = 'Replace cues on ' + songsWord(n); ok.disabled = !n; return n;
+    }
+    count();
+    dlg.append(h, el('p', { textContent: 'This overwrites their cues in rekordbox, on your USB and on the Prime 4.' }), fresh.row, mine.row,
+      el('div', { className: 'ceAskBtns' }, no, ok));
+    const close = r => { if (dlg.open) dlg.close(); dlg.remove(); if (back && back.isConnected && back.focus) back.focus(); done(r); };
+    const shown = Date.now();
+    no.onclick = () => { if (Date.now() - shown > 200) close(null); };
+    dlg.oncancel = e => { e.preventDefault(); close(null); };  // (Escape: Cancel)
+    dlg.onkeydown = e => { if (e.key === 'Enter' && document.activeElement !== no) e.preventDefault(); e.stopPropagation(); };  // (Enter never says yes)
+    ok.onclick = () => { if (Date.now() - shown > 200 && count()) close({ unused: fresh.box.checked, yours: mine.box.checked, n: count() }); };
+    document.body.append(dlg); dlg.showModal(); no.focus();
+  });
+}
 async function redoCues(scope, then) {
   let c = null;
   try { const r = await fetch('/api/dj/redo-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
     c = r.ok ? await r.json() : null; } catch (e) { c = null; }
   if (!c) { const why = 'The app didn\'t answer. Try again in a moment.'; say(why, true); toast(why, true); return; }
-  if (!c.n) { const why = c.skipped ? 'No songs to redo: ' + (c.skipped === 1 ? 'it has' : 'they all have') + ' cues of yours.' : 'No songs with auto cues there.'; say(why); toast(why); return; }
-  const songs = n => num(n) + (n === 1 ? ' song' : ' songs');
-  if (!await askFirst({ title: 'Redo cues on ' + songs(c.n) + (c.skipped ? '; ' + num(c.skipped) + ' skipped (your own cues)' : ''), yes: 'Redo cues' })) return;
-  if (await post('/api/dj/redo', scope)) { if (then) then(); draw(); }
+  if (!c.n && !c.yours) { const why = c.skipped ? 'No songs to change: ' + (c.skipped === 1 ? 'it\'s yours.' : 'all ' + num(c.skipped) + ' are yours.') : 'No songs with auto cues there.'; say(why); toast(why); return; }
+  const got = await redoAsk(c);
+  if (!got) return;
+  if (await post('/api/dj/redo', { ...scope, unused: got.unused, yours: got.yours })) {
+    if (then) then(); draw();
+    toast('Replacing cues on ' + songsWord(got.n) + '.', false, { click: redoUndo });
+  }
 }
 async function redoUndo() {
   const R = (S.fix || {}).redo || {}, n = R.done || 0;

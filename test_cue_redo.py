@@ -18,6 +18,8 @@ OLD = [{"s": at(1), "label": "Intro"}, {"s": at(13), "label": "Build-up"}, {"s":
 
 class Redo(unittest.TestCase):
     def setUp(self):
+        smartedit.REDO_ON_DECK = True  # (the old redo of songs on a deck, kept under test for Undo: smartedit.on_deck)
+        self.addCleanup(setattr, smartedit, "REDO_ON_DECK", False)
         self.tmp = tempfile.TemporaryDirectory()
         self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
         os.makedirs(self.src)
@@ -1470,6 +1472,10 @@ class RealDrop(unittest.TestCase):
 
     song = Lines.song
     bars = Lines.bars
+
+    def setUp(self):
+        smartedit.REDO_ON_DECK = True  # (the old redo of songs on a deck, kept under test for Undo: smartedit.on_deck)
+        self.addCleanup(setattr, smartedit, "REDO_ON_DECK", False)
 
     def test_a_two_bar_gap_before_a_drop_is_its_build(self):
         """Dec 20 ("Champagne Drip - Me and You" on 33): 1 or 2 quiet bars right before the drop end its build; only a
