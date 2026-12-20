@@ -17,6 +17,7 @@ class Fake:
         self.songs, self.blobs, self.edits, self.reviews = {}, {}, [], {}
         self.calls, self.token, self.approved, self.polls = [], "tok-" + "x" * 40, False, 0
         self.email, self.full, self.big, self.max, self.redirect = "dj@example.test", False, False, 0, False
+        self.name = "DJ Sam"
         self.audio, self.resting, self.limited = True, False, False
         self.asks, self.asked, self.given = [], 0, []
         self.lists, self.lists_hash = None, None
@@ -56,7 +57,7 @@ class Fake:
                     self.end_headers()
                     return
                 if u.path == "/api/mac/state":
-                    return self.reply(200, {"email": fake.email, "maxSongs": fake.max, "lists": fake.lists_hash,
+                    return self.reply(200, {"email": fake.email, "name": fake.name, "maxSongs": fake.max, "lists": fake.lists_hash,
                                             "audio": fake.audio, "cost": {"usd": 5, "cap": 5, "warn": True, "limited": True,
                                                 "asked": bool(fake.asked), "text": LIMIT} if fake.limited else
                                             {"usd": 0.12, "cap": 5, "warn": False, "limited": False},
@@ -250,6 +251,16 @@ class Cloud(unittest.TestCase):
         s = cloud.status(self.dir)
         self.assertTrue(s["connected"] and s["on"])
         self.assertGreater(self.fake.polls, 1)
+
+    def test_options_says_whose_account_and_forgets_it_on_leave(self):
+        self.connect()
+        self.run_once()
+        self.assertEqual(cloud.status(self.dir)["name"], "DJ Sam")
+        self.fake.name = "x" * 90  # (the cloud caps it at 40; a longer one is never kept whole)
+        self.run_once()
+        self.assertEqual(cloud.status(self.dir)["name"], "x" * 40)
+        cloud.disconnect(self.dir)
+        self.assertEqual(cloud.status(self.dir)["name"], "")
 
     def test_sends_only_what_changed(self):
         self.connect()

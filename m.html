@@ -96,6 +96,12 @@
   .adm td.who { white-space: normal; overflow-wrap: anywhere; }
   .adm .acts td { padding-top: 0; }
   .adm .acts button + button { margin-left: 4px; }
+  /* Your account (the cloud only): its initial in the header opens it */
+  #meOpen { width: 30px; height: 30px; min-height: 0; padding: 0; border-radius: 50%; background: var(--hot); color: #fff; border: 0; font-weight: 700; font-size: 14px; line-height: 30px; }
+  .arow { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; } .arow input { flex: 1; min-width: 0; }
+  .dev { display: flex; gap: 8px; align-items: center; padding: 7px 2px; border-top: 1px solid var(--line); font-size: 14px; }
+  .dev span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  dialog.sheet button.x { background: none; border: 0; color: var(--dim); font-size: 17px; padding: 0 6px; min-height: 28px; }
   .st-warned { color: var(--warn); } .st-limited, .st-paused { color: var(--bad, #ff7a7a); }
   dialog button { width: 100%; margin: 4px 0; }
   .danger { color: #ff6b6b; }
@@ -103,7 +109,7 @@
 </head>
 <body>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span><button id="help" aria-label="Help">?</button></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:46%"></select>
@@ -146,6 +152,10 @@
   <p>Cue edits made here, even with no signal, go to your Mac and your USB by themselves.</p>
   <p>Add to Home Screen to keep songs offline.</p><button id="helpOk">OK</button></dialog>
 <dialog id="inbox" class="sheet" aria-label="Messages"><div class="top"><b>Messages</b><button id="inboxAll">Mark all read</button><button data-close aria-label="Close">✕</button></div><div id="msgs"></div></dialog>
+<dialog id="acct" class="sheet" aria-label="Your account"><div class="top"><b>Your account</b><button data-close aria-label="Close">✕</button></div>
+  <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
+  <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
+  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctOut">Sign out</button></p></dialog>
 <dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
   <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
 <dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
@@ -319,6 +329,7 @@ const ago = t => { const s = Date.now() / 1000 - t; return !t ? '' : s < 3600 ? 
 const gb = b => (b / 1e9).toFixed(b < 1e10 ? 1 : 0);
 let isAdmin = false;
 function bell(me) {
+  meIcon(me);
   if (!me || me.unread == null) return;
   const n = me.unread || 0; isAdmin = !!me.admin;
   $('#bell').hidden = false; $('#adminOpen').hidden = !isAdmin;
@@ -326,6 +337,42 @@ function bell(me) {
   $('#bell').setAttribute('aria-label', n ? n + ' new messages' : 'Messages');
 }
 for (const b of document.querySelectorAll('dialog.sheet [data-close]')) b.onclick = () => b.closest('dialog').close();
+// ---- Your account (the cloud only): its name (changed here), email, this month, its signed-in devices, Sign out --------
+let me = null;
+const initial = n => ([...String(n || '')][0] || '?').toUpperCase();
+function meIcon(m) {
+  if (!m || m.name === undefined) return;
+  me = m; $('#meOpen').hidden = false; $('#meOpen').textContent = initial(m.name);
+}
+async function openAcct() {
+  if (!$('#acct').open) $('#acct').showModal();
+  const m = me || {}, c = m.cost;
+  $('#acctIn').value = m.name || ''; $('#acctSave').disabled = true; $('#acctSave').textContent = 'Save';
+  $('#acctMail').textContent = m.email || ''; $('#acctMail').hidden = !m.email;
+  $('#acctUse').textContent = c && c.cap != null ? `${money(c.usd || 0)} of ${money(c.cap)} this month` : '';
+  const box = $('#acctDevs');
+  let got; try { got = await api('/api/devices'); } catch (e) { box.innerHTML = `<div class="dev dim">${esc(e.status ? e.message : 'Devices need the cloud: try again online.')}</div>`; return; }
+  box.innerHTML = got.devices.map(d => `<div class="dev"><span>${esc(d.label)}</span><small class="dim">${d.here ? 'This device' : esc(ago(d.seen || d.created))}</small>${d.here ? ''
+    : `<button class="x" data-rev="${esc(d.id)}" aria-label="Sign out ${esc(d.label)}">×</button>`}</div>`).join('');
+}
+$('#meOpen').onclick = openAcct;
+$('#acctIn').oninput = () => { const v = $('#acctIn').value.trim(); $('#acctSave').textContent = 'Save'; $('#acctSave').disabled = !v || v === (me && me.name); };
+$('#acctF').onsubmit = async e => {
+  e.preventDefault(); const b = $('#acctSave'); b.disabled = true; b.textContent = 'Saving…';
+  try { const r = await api('/api/account/name', {name: $('#acctIn').value}); me.name = $('#acctIn').value = r.name; meIcon(me); b.textContent = 'Saved'; }
+  catch (x) { b.disabled = false; b.textContent = 'Save'; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+};
+$('#acctDevs').onclick = async e => {
+  const b = e.target.closest('[data-rev]'); if (!b) return;
+  b.disabled = true;
+  try { await api('/api/devices/revoke', {id: b.dataset.rev}); b.closest('.dev').remove(); }
+  catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+};
+$('#acctOut').onclick = async () => {
+  $('#acctOut').disabled = true;
+  try { await fetch(API + '/auth/signout', {method: 'POST'}); } catch (e) {}
+  location.href = API + '/signin?next=/m/';
+};
 async function openInbox() {
   const box = $('#msgs'); if (!$('#inbox').open) $('#inbox').showModal();
   let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }
