@@ -344,6 +344,36 @@ class PhoneFill(unittest.TestCase):
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), ["The cloud is resting until 1 Jan.", "", "", ""], r.stderr)
 
+    def test_the_synced_playlist_is_saved_first_after_the_played_ones(self):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index("async function ranks(")
+        fn = html[i:html.index("\n}\n", i) + 3]
+        js = ("const store = {played: {g: 2}};\nconst kv = async (k, d) => k in store ? store[k] : d;\n"
+              "let songs = 'abcdefg'.split('').map(f => ({f, pl: 'ce'.includes(f) ? 'JL' : ''}));\n"
+              "let lists = [{name: 'All songs', files: ['a', 'b']}, {name: 'Newest', files: ['f', 'b']}, {name: 'JL', files: ['e', 'c']}];\n" + fn +
+              "(async () => { const at = await ranks(); console.log(JSON.stringify([...at.keys()])); })();")
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout), list("gecfbad"), r.stderr)
+
+    def test_the_phone_says_the_mac_is_sending_or_to_open_it(self):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index("let macBusy = ")
+        fn = html[i:html.index("\n}\n", html.index("function macLine(", i)) + 3]
+        js = ("const els = {};\nconst $ = id => (els[id] = els[id] || {});\nlet HOME = 'the cloud', songs = [], listAt = 0, fresh = 0;\n"
+              "const freshList = async () => { fresh++; };\n" + fn +
+              "const say = me => { macLine(me); return $('#macLine').hidden ? '' : $('#macLine').textContent; };\n"
+              "const out = [say({mac: {n: 120, N: 2400, sending: true, ago: 5}}), say({mac: {n: 130, N: 2400, sending: true, ago: 5}}), fresh,\n"
+              "  say({mac: {n: 130, N: 2400, sending: true, ago: 4000}}), say({mac: {n: 2400, N: 2400, sending: false, ago: 9000}}),\n"
+              "  say({mac: null}), (songs = [{f: 'a'}], say({mac: null})), say({}), (HOME = 'the Mac', say({mac: {n: 1, N: 2, sending: true, ago: 1}}))];\n"
+              "console.log(JSON.stringify(out));")
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(r.stdout), [
+            "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 1,
+            "Open The Crate on your Mac to send your songs", "",  # (finished: the phone works with the Mac off)
+            "Open The Crate on your Mac to send your songs", "", "", ""], r.stderr)
+
     def test_an_iphone_is_asked_once(self):
         ask = self.out["ask"]
         self.assertEqual(ask["kept"], 0)

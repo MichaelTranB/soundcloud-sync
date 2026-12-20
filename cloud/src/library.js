@@ -206,6 +206,22 @@ export async function macState(env, user) {
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }
 
+/** How far the Mac is in sending its songs (cloud.py's progress): kept for the phone's one line (/api/me). */
+export async function macProgress(req, env, user) {
+  const b = await body(req, 1000), int = v => Number.isInteger(v) && v >= 0 && v <= 1e7;
+  if (!b || !int(b.n) || !int(b.N) || typeof b.sending !== 'boolean') return fail(400, 'bad request');
+  await env.DB.prepare('UPDATE users SET mac_progress = ?, mac_at = ? WHERE id = ?')
+    .bind(JSON.stringify({n: Math.min(b.n, b.N), N: b.N, sending: b.sending}), now(), user.id).run();
+  return json({ok: true});
+}
+
+/** The phone's view of it: {n, N, sending, ago} (seconds since the Mac said so), or null before it ever did. */
+export async function macSeen(env, user) {
+  const u = await env.DB.prepare('SELECT mac_progress, mac_at FROM users WHERE id = ?').bind(user.id).first();
+  const p = parse(u?.mac_progress, null);
+  return p && typeof p === 'object' ? {n: p.n | 0, N: p.N | 0, sending: !!p.sending, ago: Math.max(0, now() - (u.mac_at || 0))} : null;
+}
+
 /** No room for `n` more bytes: the account's month at its limit (its words, with the button), else its space or the cloud's. */
 async function full(env, user, at, n) {
   const ok = await env.DB.prepare(`SELECT ${withinLimit(env, at, '?1', 'bytes_used + ?2', 1)} AS ok FROM users WHERE id = ?1`)
