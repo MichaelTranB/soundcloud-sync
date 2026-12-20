@@ -130,6 +130,7 @@ class PhoneClash(unittest.TestCase):
         acct = "".join(ln + "\n" for ln in html.splitlines() if ln.startswith(("let acct = ", "const mine = ", "const setAcct = ")))
         k = html.index("async function change(fn)")
         change = html[k:html.index("// flush(): true", k)]
+        change = html[html.index("// ---- part names"):html.index("// ---- pads and memory cues")] + change  # (partsFix)
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "clash.js")
             with open(path, "w") as f:

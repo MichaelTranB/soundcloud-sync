@@ -527,6 +527,10 @@
   .ceMenuColors { display: grid; grid-template-columns: repeat(8, 18px); gap: 4px; padding: 4px 10px 6px; }
   .songmenu .ceMenuColors button { width: 18px; height: 18px; padding: 0; border-radius: 3px; border: 2px solid transparent; }
   .songmenu .ceMenuColors button.on, .songmenu .ceMenuColors button:focus-visible { border-color: #fff; }
+  .ceMenuParts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 2px 4px 4px; }
+  .songmenu .ceMenuParts .say { padding: 0 4px 0 4px; flex-basis: 100%; font-size: 12px; }
+  .songmenu .ceMenuParts button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; font-size: 13px; border: 1px solid var(--line); border-radius: 999px; }
+  .songmenu .ceMenuParts button::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
   .ceBarIn { margin: 0 8px; padding: 6px 8px; font: inherit; font-size: 15px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
   .ceBarWhy { color: var(--bad); font-size: 12px; min-height: 16px; padding: 3px 10px 2px; }
   .songmenu .row button.on { background: var(--lib); color: #000; border-color: var(--lib); }

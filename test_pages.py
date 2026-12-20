@@ -229,7 +229,7 @@ class Saves(unittest.TestCase):
     def test_quick_edits_save_one_at_a_time_newest_last(self):
         """Three edits fast, the first save slow: the server gets them in order, the last with the newest pads (Codex)."""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
-        part = js[js.index("  const snapshot = D =>"):js.index("  // ---- the waveforms")]
+        part = js[js.index("  const per = g =>"):js.index("  const now =")] + js[js.index("  const snapshot = D =>"):js.index("  // ---- the waveforms")]  # (with the part names change() numbers)
         code = """
 const sent = []; let slow = true; const quant = false; const $ = () => null; function drawPads() {} function drawTools() {} function say() {}
 global.fetch = (u, o) => new Promise(res => { const b = JSON.parse(o.body); sent.push(b.pads[0].n);
@@ -248,7 +248,7 @@ setTimeout(() => console.log(JSON.stringify([sent, D.saved])), 300);
     def test_a_save_waiting_its_turn_keeps_its_song_when_you_load_another(self):
         """Song A edited twice while its first save is out, then song B loaded: A's newest edit still goes, for A (Codex)."""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
-        part = js[js.index("  const snapshot = D =>"):js.index("  // ---- the waveforms")]
+        part = js[js.index("  const per = g =>"):js.index("  const now =")] + js[js.index("  const snapshot = D =>"):js.index("  // ---- the waveforms")]  # (with the part names change() numbers)
         code = """
 const sent = []; let slow = true; const quant = false; const $ = () => null; function drawPads() {} function drawTools() {} function say() {}
 global.fetch = (u, o) => new Promise(res => { const b = JSON.parse(o.body); sent.push([b.file, b.base[0] && b.base[0].n, b.pads[0] && b.pads[0].n]);
@@ -270,9 +270,9 @@ class DragUndo(unittest.TestCase):
     def test_undo_after_a_drag_brings_the_cue_back_with_its_own_time(self):
         """A dragged cue let go, then Undo: it goes back with its rekordbox ms, so the save never snaps it (review)."""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
-        part = js[js.index("  const snapshot = D =>"):js.index("  // One save at a time per deck")]
+        part = js[js.index("  const per = g =>"):js.index("  const now =")] + js[js.index("  const snapshot = D =>"):js.index("  // One save at a time per deck")]  # (with the part names change() numbers)
         code = """
-const renumber = c => c; const sent = []; function drawPads() {} function drawTools() {}
+const sent = []; function drawPads() {} function drawTools() {}
 function save(D) { sent.push(D.pads.map(c => c && { ...c })); }
 %s
 const D = { ready: true, pads: [{ s: 10.003, ms: 10051, name: 'Mine' }], mem: [], undo: [], sel: 0 };
@@ -655,7 +655,8 @@ console.log(JSON.stringify([on, off, none, said, saved.length]));""")
 D.scrub = 250.3; await moveHere(D); D.sel = 2; D.scrub = 32.4; await moveHere(D);
 D.sel = 0; quant = false; D.scrub = 0.1; await moveHere(D);
 console.log(JSON.stringify(D.pads.slice(0, 3).map(c => [c.s, c.name])));""")
-        self.assertEqual(out, [[0.1, "Intro"], [250.25, "Drop 2 (126.1)"], [32.25, "Build 3 (17.1)"]])
+        # (its bar follows it; the song's only Drop is Drop 1, as the parts number in time order: test_cue_type.py)
+        self.assertEqual(out, [[0.1, "Intro"], [250.25, "Drop 1 (126.1)"], [32.25, "Build 3 (17.1)"]])
 
     def test_the_quantize_switch_repaints_the_label(self):
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
