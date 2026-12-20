@@ -74,6 +74,10 @@ def main():
     live = os.path.join(a.dir, "cues-history.json")
     runs = merged(extra + [live], a.since)
     songs = {c["rel"] for r in runs for c in r["changes"]} | {s for r in runs for s in r["redone"]}
+    gone = {r for r in songs if not os.path.exists(os.path.join(a.src, r))}  # (no longer in the library: no deck
+    songs -= gone  # holds it, so it could never go back and the run would never finish, the smart cues left redone)
+    if gone:
+        print(f"left out, no longer in your library: {len(gone)} song{'s' * (len(gone) != 1)}")
     part = cues.chain(runs, songs, every=not a.redo_only)
     redo = {(c["rel"], c["place"], c["key"]) for c in cues.chain(runs, songs)["changes"]}
     print(f"runs since {a.since}: {len(runs)} ({', '.join(r['time'][11:] for r in runs)}); songs: {len(songs)}; "

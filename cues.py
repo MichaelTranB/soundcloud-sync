@@ -2782,8 +2782,12 @@ def chain(runs, songs, every=False):
         redid = songs & set(run.get("redone") or {})
         if run.get("alone") and (redid or any(c.get("rel") in songs for c in run.get("changes") or [])):
             out["alone"] = True
+        took = set(redid) | {c["rel"] for c in run.get("changes") or [] if c.get("rel") in songs and
+                             (every or c["rel"] in redid or c.get("redo"))}
         for rel in sorted(redid):
             out["redone"].setdefault(rel, run["redone"][rel])
+        for rel in sorted(took):  # (the shared cues from before the first run that changed the song, the same run
+            # its pads go back to: a later redo's copy held the earlier runs' values, so the next sync put them back)
             if rel in (run.get("truth") or {}):
                 out["truth"].setdefault(rel, run["truth"][rel])
         for c in run.get("changes") or []:
@@ -2801,6 +2805,39 @@ def chain(runs, songs, every=False):
                 seen[k]["new"] = c["new"]
                 seen[k]["redo"] = bool(seen[k].get("redo") or c.get("redo"))
     return out
+
+
+def chain_stay(last, places):
+    """The pads a chain's Undo (chain()) leaves as they are in every library: one a library holds a cue on that no run
+    wrote there and that isn't the one from before (yours, set since: never written over, nor the other libraries
+    put out of step with it), or one a library no run wrote holds another cue on than the one that would go back (it
+    was out of step before the runs: going back would only bring an older cue back over the one every deck holds)."""
+    def holds(p, rel):
+        have = p.cues(rel)
+        if have is None:  # (Engine's cues kept apart)
+            have = (getattr(p, "mp3", {}).get(rel) or {}).get("cues")
+        return have
+    core = lambda v: None if not v else (int(v["ms"]), v.get("name") or "")  # noqa: E731 (colours differ by library)
+    rec, stay = {}, set()
+    for c in last["changes"]:
+        if not c["place"].startswith("serato@") and not c.get("lost"):
+            rec.setdefault((c["rel"], c["key"]), {})[c["place"]] = c
+    for (rel, key), by in rec.items():
+        ref = by[sorted(by, key=lambda n: (not n.startswith("mac"), n.startswith("engine"), n))[0]]["old"]
+        for p in places:
+            want = project(p.kind, key, ref, rel) if ref else None
+            c = by.get(p.name)
+            if c is not None:
+                have = holds(p, rel)
+                if have is not None and have.get(key) != c["old"] and have.get(key) not in c.get("news", [c["new"]]):
+                    stay.add((rel, key))
+                if core(c["old"]) != core(want) and not (ref and want is None):  # (the libraries didn't hold the same cue
+                    stay.add((rel, key))  # before: one's "before" was an older run's, and would only go back to that)
+                continue
+            have = p.cues(rel)
+            if have is not None and want is not None and core(have.get(key)) != core(want):
+                stay.add((rel, key))
+    return stay
 
 
 def chain_truth(state, last, writes, done, apart=()):
@@ -2880,11 +2917,14 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                         else:
                             left.append(c)
                 continue
+        stay = chain_stay(last, places) if last.get("chain") else set()
         for c in last["changes"]:
             if c["place"].startswith("serato@"):  # (Serato's tags in the USB's song files: below)
                 continue
             p = next((p for p in places if p.name == c["place"]), None)
             if (c["old"] is None and not c.get("redo")) or c.get("lost") or (c["rel"], c["key"]) in lost:  # (added: stays, but for the redo's own; a lost edit's own Undo wins)
+                continue
+            if (c["rel"], c["key"]) in stay:
                 continue
             have = None if p is None else p.cues(c["rel"])
             if have is None and p is not None:  # (Engine's cues kept apart)

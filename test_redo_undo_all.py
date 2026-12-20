@@ -105,6 +105,64 @@ class Chain(unittest.TestCase):
         self.assertEqual(mac.cues("a.mp3"), HIS)
 
 
+    def restore(self, runs, state):
+        """tools/restore_cues.py's way: every change of the runs since, in one chain."""
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {"a.mp3": state}})
+        smartcues.save(self.dir, {"songs": {}})
+        return cues.undo_run(self.dir, self.src, "", cues.chain(runs, {"a.mp3"}, every=True), None, lambda: False)
+
+    def test_the_shared_cues_go_back_to_before_the_first_run_a_recolour_too(self):
+        """Dec 20: the recolour at 00:50 (no redo) came before the redo of the song: the shared cues go back to his,
+        as the libraries do, not to the recoloured copy the redo's run kept (the next sync would put it back)."""
+        recol = {**HIS, "hot:B": {**HIS["hot:B"], "color": "#c3af04"}}
+        ch = lambda place, old, new, redo: [  # noqa: E731
+            {"rel": "a.mp3", "place": place, "key": k, "old": old.get(k), "new": new.get(k), **({"redo": True} if redo else {})}
+            for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)]
+        runs = [{"time": "2026-12-20 00:50:08", "changes": ch("mac", HIS, recol, False) + ch("usbdb@X", HIS, recol, False),
+                 "truth": {"a.mp3": dict(HIS)}},
+                {"time": "2026-12-20 01:43:47", "changes": ch("mac", recol, RUN1, True) + ch("usbdb@X", recol, RUN1, True),
+                 "truth": {"a.mp3": dict(recol)}, "redone": {"a.mp3": {"points": [], "re": 5}}}]
+        mac, usb = self.places(dict(RUN1), dict(RUN1))
+        out, ok = self.restore(runs, {"truth": dict(RUN1), "mac": dict(RUN1), "usbdb@X": dict(RUN1)})
+        self.assertTrue(ok, out)
+        self.assertEqual(mac.cues("a.mp3"), HIS)
+        self.assertEqual(usb.cues("a.mp3"), HIS)
+        state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+        self.assertEqual(state["tracks"]["a.mp3"]["truth"], HIS)
+
+    def test_a_pad_he_set_since_in_one_library_stays_in_every_library(self):
+        """A cue he set since in rekordbox alone (the USB not synced yet): no library's copy of it goes back, so the
+        next sync takes his, never the older one over it."""
+        now = time.time()
+        self.history(now)
+        mine = {"ms": 90000, "name": "Mine", "color": "#ffffff"}
+        mac, usb = self.places({**RUN2, "hot:B": mine}, dict(RUN2))
+        cues.undo(self.dir, self.src, "", is_open=lambda: False, only=["a.mp3"], since=now - 120)
+        self.assertEqual(mac.cues("a.mp3"), {"hot:A": HIS["hot:A"], "hot:B": mine})
+        self.assertEqual(usb.cues("a.mp3"), {"hot:A": HIS["hot:A"], "hot:B": RUN2["hot:B"]})
+        state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+        self.assertEqual(state["tracks"]["a.mp3"]["truth"]["hot:A"], HIS["hot:A"])
+        self.assertNotEqual(state["tracks"]["a.mp3"]["truth"]["hot:B"], HIS["hot:B"])
+
+    def test_a_library_that_only_caught_up_keeps_what_every_library_holds(self):
+        """Dec 20 02:46: a run that only caught the USB's analysis files up to what rekordbox holds. Its "before" is
+        an older run's: going back would put a stale cue (an earlier redo's) on the USB alone."""
+        ch = lambda place, old, new, redo: [  # noqa: E731
+            {"rel": "a.mp3", "place": place, "key": k, "old": old.get(k), "new": new.get(k), **({"redo": True} if redo else {})}
+            for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)]
+        for runs in ([{"time": "2026-12-20 02:46:05", "changes": ch("usbdb@X", RUN1, HIS, False), "truth": {}}],
+                     [{"time": "2026-12-20 02:00:06", "changes": ch("mac", HIS, RUN1, True), "truth": {"a.mp3": dict(HIS)},
+                       "redone": {"a.mp3": {"points": [], "re": 5}}},
+                      {"time": "2026-12-20 02:06:25", "changes": ch("mac", RUN1, HIS, False), "truth": {}},
+                      {"time": "2026-12-20 02:46:05", "changes": ch("usbdb@X", RUN1, HIS, False), "truth": {}}]):
+            mac, usb = self.places(dict(HIS), dict(HIS))
+            self.restore(runs, {"truth": dict(HIS), "mac": dict(HIS), "usbdb@X": dict(HIS)})
+            self.assertEqual(mac.cues("a.mp3"), HIS)
+            self.assertEqual(usb.cues("a.mp3"), HIS)
+            state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+            self.assertEqual(state["tracks"]["a.mp3"]["truth"], HIS)
+
+
 class NoBadTimes(unittest.TestCase):
     """A cue before the song's start (or past what a file holds) is never written, and never stops the rest."""
 
