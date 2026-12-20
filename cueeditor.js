@@ -164,9 +164,10 @@
   // "Bar number in cue names" (Settings, on unless switched off): a cue's name ends in the bar it starts on, "Drop (17.1)"
   const barsOn = () => ((typeof S !== 'undefined' && S && S.options) || {}).smartBars !== false;
   const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? (name ? name + ' (' + at + ')' : '(' + at + ')') : name; };
-  // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay)
-  const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m) return c;
-    const at = barBeat(c.s, g); return at && at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
+  // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay);
+  // moved before bar 1, the bar comes off its name (as a new cue there has none)
+  const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m || !g) return c;
+    const at = barBeat(c.s, g); return at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
   // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
@@ -213,7 +214,7 @@
     const root = $('cueEditor');
     const qb = mk('button', { id: 'ceQuant', className: 'ceTog', textContent: 'Quantize' });
     qb.setAttribute('aria-pressed', 'true');
-    qb.onclick = () => { quant = !quant; qb.setAttribute('aria-pressed', quant); };
+    qb.onclick = () => { quant = !quant; qb.setAttribute('aria-pressed', quant); decks.forEach(D => { D.dirty = true; }); };  // (Move here's beat follows)
     const top = mk('div', { className: 'ceTop' }, qb, mk('div', { id: 'ceSmart' }), mk('span', { id: 'ceBusy', className: 'ceBusy' }), mk('span', { id: 'ceSaid', className: 'ceSaid', role: 'status' }),
       mk('button', { className: 'ceMini ceKeysBtn', textContent: 'Shortcuts', title: 'rekordbox\'s keyboard shortcuts (?)', onclick: () => openKeys() }));
     const waves = mk('div', { className: 'ceWaves' });

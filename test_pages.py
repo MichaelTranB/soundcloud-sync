@@ -650,6 +650,17 @@ console.log(JSON.stringify([on, off, none, said, saved.length]));""")
         self.assertEqual(out[:3], [["Move here (22.1)", True], ["Move here (26.1)", False], ["Move here", True]])
         self.assertEqual(out[3:], [["Pick a pad first."], 0])
 
+    def test_names_with_other_numbers_and_bars_past_100_and_before_bar_1(self):
+        out = self.run_js("""D.pads[1].name = 'Drop 2 (22.1)'; D.pads[2].name = 'Build 3 (130.4)'; D.pads[0].name = 'Intro (5.1)';
+D.scrub = 250.3; await moveHere(D); D.sel = 2; D.scrub = 32.4; await moveHere(D);
+D.sel = 0; quant = false; D.scrub = 0.1; await moveHere(D);
+console.log(JSON.stringify(D.pads.slice(0, 3).map(c => [c.s, c.name])));""")
+        self.assertEqual(out, [[0.1, "Intro"], [250.25, "Drop 2 (126.1)"], [32.25, "Build 3 (17.1)"]])
+
+    def test_the_quantize_switch_repaints_the_label(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        self.assertIn("quant = !quant; qb.setAttribute('aria-pressed', quant); decks.forEach(D => { D.dirty = true; });", js)
+
     def test_the_menu_row_and_key_all_use_it(self):
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
         menu = js[js.index("  function cueMenu(D"):js.index("  // the cue under the pointer")]
