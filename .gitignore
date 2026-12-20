@@ -288,3 +288,5 @@ usb-wear.json.tmp
 .soulseek-busy.lock
 .dl-progress
 .tracks.part
+whatsnew-seen.json
+whatsnew-seen.json.*

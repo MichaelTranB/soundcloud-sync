@@ -37,7 +37,9 @@
   /* Help sits under the title as quiet links, not buttons. */
   .helplinks { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 12px; }
   .helplinks button, .helplinks a { background: none; border: 0; padding: 2px 0; font: inherit; font-weight: 600; font-size: 14.5px; color: var(--dim); text-decoration: none; border-radius: 4px; cursor: pointer; }
-  .helplinks #update { color: var(--ok); }
+  /* Update: a green pill, so a waiting update is seen at a glance (also when it can't apply by itself). */
+  .helplinks #update { color: var(--ok); border: 1px solid var(--ok); border-radius: 999px; padding: .0625rem .75rem; }
+  .helplinks #update:hover:not(:disabled) { background: var(--ok); color: var(--bg); text-decoration: none; }
   .helplinks button:hover, .helplinks a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
   button.lib svg { width: 19px; height: 19px; flex: none; }
   .spin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: r 1s linear infinite; vertical-align: -1px; margin-right: 8px; }

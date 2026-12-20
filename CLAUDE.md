@@ -448,6 +448,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   320 CBR. Page shows "Getting the tools"; a failure is an MP3 PROBLEM. Tests never download (`test_mp3tools.py`).
  (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
   line in `get.sh` (README); `uninstall.sh` removes it, music stays.
+- **What's new (`whatsnew.json`, `whatsnew.py`, the notice in `alive.js`):** after an update the next page open says "The Crate
+  updated" once per version (seen kept in `whatsnew-seen.json`), with "What's new" listing the lines added since.
+  **Every user-visible PR adds one plain line under today's date** (everyday words, no file names); never reword an
+  old line (a changed line shows again). Small fixes add nothing. `test_whatsnew.py` fails if the file doesn't parse.
 - **Music lives in** `~/Music/SoundCloud Sync/`. State (`playlist.txt`, `usb.txt`, `archive.txt`, logs) is git-ignored.
 - **Sign-in:** standalone, no Claude needed. yt-dlp borrows the SoundCloud sign-in already in his browser (`browser.txt`, Chrome by default). macOS blocks reading it unless the job runs through Crate Helper (`crate-helper.c`, built by install.sh) with Full Disk Access on; without it the sync runs signed out and the page says so. SoundCloud's sign-in lasts about a day, so originals need soundcloud.com opened in that browser within a day. The page's status is one answer (`app.sc_status`, banner and chip alike): Sign in pressed or the page back in focus asks for a check at once (`ask_signin`, one at a time, at most every 10 s), "Checking…" until a check started after the ask answers (never for the background checks, so a real "Not signed in" keeps its button); a check newer than the sync's own reading (`signin.log`'s time) wins, and a sync that ran signed out syncs once more when it ends (`resync`, at most once an hour). Tests: `test_signin.py`.
 
