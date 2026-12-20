@@ -3,6 +3,7 @@
 // once the month's or the day's budget for every account together, or the day's for one account, is used up.
 // In the same count, each account's estimated cost this month (limits.js cost: its peak storage and its operations at
 // list price) is held under its own limit (PER_USER_USD, or its own from ./deploy.sh extend): past it, nothing more.
+// The administrator's account (ADMIN_EMAIL) has no such limit: only the day's budgets and the whole cloud's stop hold it.
 // The count is one row written per R2 call (the account's month row, which holds its day too: D1 Free writes 100,000
 // rows a day); a request that makes no R2 call writes none.
 // Apart from that counting, a cron (watch, every 5 minutes) reads the month's totals and stops the whole cloud at 90% of
@@ -42,11 +43,19 @@ const spent = (at = new Date()) =>
 /** An account past its month's limit: the words the app shows, beside its one button: Ask for more (spend.js ask). */
 export const limitText = () => "You've reached this month's limit. The app's administrator is covering your costs for now.";
 const admin = env => /^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/i.test(env.ADMIN_EMAIL || '') ? env.ADMIN_EMAIL : '';
+/** The administrator's address, lower-case, to bind (or '' when there is none: it matches no account). */
+const adminBind = env => admin(env).toLowerCase();
+/** SQL: the account `id` is the administrator's, whose address is bound at `bind` (adminBind). He has no monthly limit:
+ * only the whole cloud's stop (watch) and the day's budgets hold him. */
+const freeSql = (id, bind) => `(${bind} <> '' AND coalesce((SELECT lower(email) FROM users WHERE id = ${id}) = ${bind}, 0))`;
 export const limited = (env, at = new Date()) => json({error: limitText(env), limit: true}, 429, wait(at, firstOfNextMonth(at)));
 
 /** The account's own SQL check: its month's cost, with its stored bytes at `bytes` and `a`, `b` more operations, still
- * within its limit. `id`, `bytes`: SQL (a bound parameter, a column); the rest are numbers. */
-export function withinLimit(env, at, id, bytes, a = 0, b = 0) {
+ * within its limit (always, for the administrator: `user`). `id`, `bytes`: SQL (a bound parameter, a column); the rest
+ * are numbers. */
+export function withinLimit(env, at, id, bytes, a = 0, b = 0, user = null) {
+  // (the administrator's month has no limit; its binds still named: D1 refuses a statement with one it doesn't use)
+  if (isAdmin(env, user)) return `(1 OR (${bytes}) IS NULL OR ${id} IS NULL)`;
   const month = at.toISOString().slice(0, 7), mine = c => `coalesce((SELECT ${c} FROM spend WHERE period = '${month}' AND who = ${id}), 0)`;
   return `${costSql(`max(${mine('peak')}, ${bytes})`, `${mine('a')} + ${Number(a)}`, `${mine('b')} + ${Number(b)}`, at)}
     <= coalesce((SELECT cap_usd FROM users WHERE id = ${id}), ${limits(env).perUser})`;
@@ -54,18 +63,22 @@ export function withinLimit(env, at, id, bytes, a = 0, b = 0) {
 
 /** "$4" or "$4.25". */
 export const usd = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
-/** The account's month in words: "$0.12 of $5 this month", the 80% warning, or the limit's words. */
-export const meterWords = m => m.limited ? m.text : m.warn ? `You've used ${usd(m.usd)} of your ${usd(m.cap)} this month.`
+/** The account's month in words: "$0.12 of $5 this month" ("$0.12 this month": no limit), the 80% warning, or the
+ * limit's words. */
+export const meterWords = m => m.limited ? m.text : m.cap == null ? `${usd(m.usd)} this month` : m.warn ? `You've used ${usd(m.usd)} of your ${usd(m.cap)} this month.`
   : `${usd(m.usd)} of ${usd(m.cap)} this month`;
 
 /** This account's month so far, for its page: {usd, cap, warn, limited, asked} (dollars; asked: Ask for more today;
- * paused: by the administrator, and limited with it). */
+ * paused: by the administrator, and limited with it). The administrator's: cap null and unlimited, never warned or
+ * limited (unless he paused his own), so nothing offers him Ask for more. */
 export async function meter(env, id, at = new Date()) {
-  const r = await env.DB.prepare(`SELECT u.bytes_used, u.cap_usd, u.paused, s.peak, s.a, s.b,
+  const r = await env.DB.prepare(`SELECT u.email, u.bytes_used, u.cap_usd, u.paused, s.peak, s.a, s.b,
         EXISTS (SELECT 1 FROM asks WHERE user_id = u.id AND day = ?3) AS asked FROM users u
       LEFT JOIN spend s ON s.period = ?1 AND s.who = u.id WHERE u.id = ?2`)
     .bind(at.toISOString().slice(0, 7), id, at.toISOString().slice(0, 10)).first() || {};
   const usd = cost({peak: Math.max(r.peak || 0, r.bytes_used || 0), a: r.a || 0, b: r.b || 0}, at);
+  if (isAdmin(env, r)) return {usd: Math.round(usd * 100) / 100, cap: null, unlimited: true, warn: false, limited: !!r.paused,
+    asked: false, ...(r.paused ? {paused: true, text: PAUSED} : {})};
   const cap = r.cap_usd ?? limits(env).perUser;
   const full = usd + PRICE.b > cap;  // (no room for one more read: where plays are refused too)
   return {usd: Math.round(usd * 100) / 100, cap, warn: usd >= WARN * cap, limited: full || !!r.paused, asked: !!r.asked,
@@ -81,6 +94,7 @@ export const ASKED = 'Sent. Michael will get back to you.';
  * {ok, sent (false: one already kept today), text}.
  */
 export async function ask(env, user, at = new Date()) {
+  if (isAdmin(env, user)) return json({error: 'Your account has no limit.'}, 400);  // (the administrator: nothing to ask)
   const m = await meter(env, user.id, at);
   const r = await env.DB.prepare(`SELECT id, email, name, bytes_used, (SELECT count(*) FROM songs WHERE user_id = ?1) AS n,
       ${LABEL('?1')} AS label FROM users WHERE id = ?1`)
@@ -132,18 +146,19 @@ export async function spend(env, who, a, b, at = new Date()) {
   if (a > B.dayA || b > B.dayB) return tired(at);
   if (a > B.a || b > B.b || a > B.allA || b > B.allB) return resting(at);
   const open = `NOT EXISTS (SELECT 1 FROM halt WHERE mode <> 'readonly' OR ${a > 0 ? 1 : 0})`;
-  const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)', bytes = 'coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)';
+  // (the administrator's month, ?6 his address: no limit)
+  const cap = 'coalesce((SELECT cap_usd FROM users WHERE id = ?2), ?7)', free = freeSql('?2', '?6'), bytes = 'coalesce((SELECT bytes_used FROM users WHERE id = ?2), 0)';
   const today = c => `CASE WHEN day = excluded.day THEN ${c} ELSE 0 END`;
   const take = () => env.DB.prepare(`INSERT INTO spend (period, who, a, b, day, da, db, peak)
         SELECT ?1, ?2, ?3, ?4, ?5, ?3, ?4, ${bytes}
         WHERE ${open} AND NOT coalesce((SELECT paused FROM users WHERE id = ?2), 0) AND ${within('a', '?3', '?10', a)}
           AND ${within('b', '?4', '?11', b)} AND ${within('da', '?3', '?12', a)} AND ${within('db', '?4', '?13', b)}
-          AND ?3 <= ?8 AND ?4 <= ?9 AND ${costSql(bytes, '?3', '?4', at)} <= ${cap}
+          AND ?3 <= ?8 AND ?4 <= ?9 AND (${free} OR ${costSql(bytes, '?3', '?4', at)} <= ${cap})
       ON CONFLICT (period, who) DO UPDATE SET a = a + excluded.a, b = b + excluded.b, peak = max(peak, excluded.peak),
         da = ${today('da')} + excluded.da, db = ${today('db')} + excluded.db, day = excluded.day
       WHERE ${today('da')} + excluded.da <= ?8 AND ${today('db')} + excluded.db <= ?9
-        AND ${costSql('max(peak, excluded.peak)', 'a + excluded.a', 'b + excluded.b', at)} <= ${cap}
-      RETURNING a`).bind(month, who, a, b, day, null, limits(env).perUser, B.dayA, B.dayB, B.a, B.b, B.allA, B.allB).first();
+        AND (${free} OR ${costSql('max(peak, excluded.peak)', 'a + excluded.a', 'b + excluded.b', at)} <= ${cap})
+      RETURNING a`).bind(month, who, a, b, day, adminBind(env), limits(env).perUser, B.dayA, B.dayB, B.a, B.b, B.allA, B.allB).first();
   if (await take()) return null;
   // refused: never an R2 call without its count. The read says why; when it sees no reason (a halt lifted between the
   // two, or a cost a hair over the limit in one and not the other) the count is tried once more, then refused
@@ -170,17 +185,17 @@ const within = (c, ask, max, n) => !n ? `(${ask} = 0 OR ${max} IS NULL)` : `(CAS
 async function why(env, who, a, b, at = new Date()) {
   const B = budget(env), iso = at.toISOString(), month = iso.slice(0, 7), day = iso.slice(0, 10);
   const r = await env.DB.prepare(`SELECT h.mode, h.why, s.a, s.b, s.peak, s.day, s.da, s.db, u.paused,
-        coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap,
+        coalesce(u.bytes_used, 0) AS bytes, coalesce(u.cap_usd, ?4) AS cap, (?3 <> '' AND coalesce(lower(u.email) = ?3, 0)) AS free,
         ${within('a', '?6', '?8', a)} AS ta, ${within('b', '?7', '?9', b)} AS tb,
         ${within('da', '?6', '?10', a)} AS tda, ${within('db', '?7', '?11', b)} AS tdb,
         ${all(lo('a'))} + ?6 <= ?8 AS sa, ${all(lo('b'))} + ?7 <= ?9 AS sb, ${all(lo('da'))} + ?6 <= ?10 AS sda, ${all(lo('db'))} + ?7 <= ?11 AS sdb
       FROM (SELECT 1) LEFT JOIN halt h ON h.id = 1 LEFT JOIN spend s ON s.period = ?1 AND s.who = ?2 LEFT JOIN users u ON u.id = ?2`)
-    .bind(month, who, null, limits(env).perUser, day, a, b, B.a, B.b, B.allA, B.allB).first();
+    .bind(month, who, adminBind(env), limits(env).perUser, day, a, b, B.a, B.b, B.allA, B.allB).first();
   if (r.paused) return paused();
   if (r.mode && (r.mode !== 'readonly' || a > 0)) return halted(r, at);
   const da = r.day === day ? r.da : 0, db = r.day === day ? r.db : 0;
   if (da + a > B.dayA || db + b > B.dayB) return tired(at);
-  if (cost({peak: Math.max(r.peak || 0, r.bytes), a: (r.a || 0) + a, b: (r.b || 0) + b}, at) > r.cap + 1e-12) return limited(env, at);
+  if (!r.free && cost({peak: Math.max(r.peak || 0, r.bytes), a: (r.a || 0) + a, b: (r.b || 0) + b}, at) > r.cap + 1e-12) return limited(env, at);
   // (refused from the rows added up, not from spend_all's one row alone: that count settled, so the next is. Only the
   // count that ran out: the other still steps on as it was, and settling it too would count it over, and refuse sooner)
   const out = (...c) => c.filter(x => !r['t' + x] && r['s' + x]);
@@ -260,14 +275,16 @@ export async function watch(env, at = new Date()) {
       console.log('The Crate\'s cloud is open again:', JSON.stringify(state));
     }
   }
-  // (each account at 80% of its limit, and at it, told once a month for each limit it has: its bell)
+  // (each account at 80% of its limit, and at it, told once a month for each limit it has: its bell; never the
+  // administrator, who has none)
   const mine = costSql('max(coalesce(s.peak, 0), u.bytes_used)', 'coalesce(s.a, 0)', 'coalesce(s.b, 0)', at), cap = 'coalesce(u.cap_usd, ?3)';
   await env.DB.batch([
     ['warn', `'You''ve used 80% of this month''s $' || printf('%g', ${cap}) || '.'`, `${mine} >= ${WARN} * ${cap}`],
     ['limit', `'You''ve reached this month''s $' || printf('%g', ${cap}) || ' limit.'`, `${mine} + ${PRICE.b} > ${cap}`],
   ].map(([kind, text, when]) => env.DB.prepare(`INSERT INTO inbox (user_id, at, kind, text, ref)
       SELECT u.id, ?2, '${kind}', ${text}, ?1 || ':' || ${cap} FROM users u LEFT JOIN spend s ON s.period = ?1 AND s.who = u.id
-      WHERE ${cap} > 0 AND ${when} ON CONFLICT (user_id, kind, ref) DO NOTHING`).bind(month, t, L.perUser)));
+      WHERE ${cap} > 0 AND ${when} AND coalesce(lower(u.email) <> ?4, 1) ON CONFLICT (user_id, kind, ref) DO NOTHING`)
+      .bind(month, t, L.perUser, adminBind(env))));
   // (rows older than last month go)
   const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
   await env.DB.batch([env.DB.prepare('DELETE FROM spend WHERE period < ?').bind(last),
