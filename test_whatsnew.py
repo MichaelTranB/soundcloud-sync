@@ -75,6 +75,12 @@ class Seen(unittest.TestCase):
             with self.assertRaises(ValueError):
                 whatsnew.notes(self.d)
 
+    def test_a_longer_short_commit_id_is_no_update(self):
+        self.write({"2026-12-01": ["One"]})
+        self.state("a1b2c3d")
+        self.assertFalse(self.state("a1b2c3d4")["updated"], "git grew the id by a letter: same commit")
+        self.assertTrue(self.state("a1b2c3e")["updated"])
+
     def test_no_version_no_notice(self):
         self.write({"2026-12-01": ["One"]})
         self.assertFalse(self.state("")["updated"])
@@ -144,13 +150,13 @@ NODE = r"""
 const assert = require('assert');
 const fs = require('fs');
 let els = {}, on = {}, posts = [], answer = {}, intervals = [];
-const el = tag => ({ tag, children: [], attrs: {}, classList: { add() {}, remove() {}, contains: () => false }, parent: null,
+const el = tag => ({ tag, children: [], attrs: {}, style: {}, classList: { add() {}, remove() {}, contains: () => false }, parent: null,
   append(...c) { this.children.push(...c); c.forEach(x => { x.parent = this; if (x.id) els[x.id] = x; }); },
   setAttribute(k, v) { this.attrs[k] = v; },
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); if (els[this.id] === this) delete els[this.id]; } });
 const tick = () => new Promise(r => setImmediate(r));
-const run = async a => {
-  els = {}; on = {}; posts = []; answer = a; intervals = [];
+const run = async (a, extra) => {
+  els = Object.assign({}, extra || {}); on = {}; posts = []; answer = a; intervals = [];
   globalThis.document = { createElement: el, getElementById: id => els[id] || null, head: el('head'), body: el('body'),
     documentElement: el('html'), visibilityState: 'visible', querySelector: q => q === 'meta[name="crate-loading"]' ? {} : null,
     addEventListener(ev, f) { (on[ev] = on[ev] || []).push(f); } };
@@ -190,11 +196,22 @@ const find = (n, cls) => n.className === cls ? n : (n.children || []).map(c => f
   assert.deepStrictEqual(posts, [{ version: 'v3' }]);
 
   await run({ updated: true, version: 'v4', notes: [] });  // left on screen: seen after 4 s in view
+  for (let i = 0; i < 6; i++) intervals.forEach(f => f());
+  assert.deepStrictEqual(posts, [], 'no one at the Mac (a reload after the daily update): never seen unread');
+  on.pointermove.forEach(f => f());
+  document.visibilityState = 'hidden';
+  for (let i = 0; i < 6; i++) intervals.forEach(f => f());
+  assert.deepStrictEqual(posts, [], 'a background tab never counts');
+  document.visibilityState = 'visible';
   for (let i = 0; i < 3; i++) intervals.forEach(f => f());
   assert.deepStrictEqual(posts, []);
   intervals.forEach(f => f());
   assert.deepStrictEqual(posts, [{ version: 'v4' }]);
   assert.ok(els.crateNew, 'still showing until closed');
+
+  const player = Object.assign(el('div'), { id: 'player', hidden: false, offsetHeight: 120 });
+  await run({ updated: true, version: 'v5', notes: [] }, { player });
+  assert.strictEqual(els.crateNew.style.bottom, 'calc(120px + 1rem)', "the player's controls stay uncovered");
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 """

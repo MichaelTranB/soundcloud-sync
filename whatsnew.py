@@ -64,6 +64,12 @@ def _save(d, data):
         raise
 
 
+def _same(a, b):
+    """The same version: a git copy's short commit id grows a letter as the history grows (git picks the length),
+    which is no update."""
+    return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
+
+
 def state(d, code_dir, version):
     """{"updated": bool, "version": str, "notes": [new lines]}: what the page's notice shows. d is the app's data
     folder, code_dir where whatsnew.json is (the same folder for a git copy)."""
@@ -82,7 +88,7 @@ def state(d, code_dir, version):
                 _save(d, data)
             except OSError:  # a read-only folder: still answer
                 pass
-        if data["version"] == version:
+        if _same(data["version"], version):
             return {"updated": False, "version": version, "notes": []}
         seen = set(data["seen"])
         return {"updated": True, "version": version, "notes": [t for t in lines if t not in seen][:MOST]}
@@ -93,7 +99,7 @@ def mark(d, code_dir, version):
     left open from an older version can't mark a newer one. False when there was nothing to mark."""
     with _lock:
         data = _load(d)
-        if not version or data is None or data["version"] == version:
+        if not version or data is None or _same(data["version"], version):
             return False
         _save(d, {"version": version, "seen": sorted(set(data["seen"]) | set(_lines(code_dir)))})
         return True

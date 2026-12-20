@@ -173,7 +173,16 @@
         real('/api/whatsnew', { method: 'POST', cache: 'no-store', body: JSON.stringify({ version: j.version }),
           headers: { 'Content-Type': 'application/json' } }).catch(() => {});
       };
-      const timer = setInterval(() => { if (document.visibilityState === 'visible' && ++shown >= 4) mark(); }, 1000);
+      // 4 s counts only once someone is at the page: a background tab, or a reload after the daily update with no one
+      // at the Mac (the window still "visible" on an idle screen), never marks it seen unread.
+      let here = false;
+      const stir = () => { here = true; };
+      for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'])
+        document.addEventListener(ev, stir, { passive: true, capture: true });
+      const timer = setInterval(() => {
+        const focused = typeof document.hasFocus !== 'function' || document.hasFocus();
+        if (here && focused && document.visibilityState === 'visible' && ++shown >= 4) mark();
+      }, 1000);
       if (!document.getElementById('crateNewCss')) {
         const style = document.createElement('style'); style.id = 'crateNewCss'; style.textContent = NEW_CSS;
         document.head.append(style);
@@ -196,6 +205,13 @@
       x.onclick = () => { mark(); box.remove(); };
       bar.append(x);
       document.body.append(box);
+      // A bar fixed along the bottom (the Library Manager's player) keeps its controls: the notice sits above it.
+      const dock = document.getElementById('player');
+      const lift = () => {
+        const h = dock && !dock.hidden ? dock.offsetHeight : 0;
+        box.style.bottom = h ? `calc(${h}px + 1rem)` : '';
+      };
+      if (dock) { lift(); if (typeof ResizeObserver === 'function') new ResizeObserver(lift).observe(dock); }
     }).catch(() => { told = false; });
   }
 
