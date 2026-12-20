@@ -1,4 +1,9 @@
 {
+  "2026-12-21": [
+    "The Crate now fixes song names, covers, titles and artists by itself, and looks for a better copy of any song below gig quality.",
+    "A song with no genre takes its artist's genre when their other songs agree.",
+    "The to-do chips now show only songs that need you."
+  ],
   "2026-12-20": [
     "Each playlist shows its songs as they download, with a progress bar for the one coming in.",
     "File Convert: drop in audio files and get them back as MP3, WAV, AIFF, FLAC, M4A and more, saved in Downloads.",

@@ -460,6 +460,22 @@ def library(dir, src):
             if apart and not row and not (song["from"] == "your pick" and song["genres"]):  # not filed yet: on its own list
                 song.update(apart=True, guess=song["genres"], genres=[], **{"from": ""})  # only, till you pick
         out.append(song)
+    guesses = genres.by_artist(out)
+    for song in out:  # no label places it: what its makers' other songs are (genres.by_artist)
+        guess = guesses.get(song["rel"])
+        if not guess:
+            continue
+        if song.get("apart"):
+            song["guess"] = [guess]
+            continue
+        song["genres"], song["from"] = [guess], genres.ARTIST
+        f, song["octave"] = tempo.octave(song, tapped, g.get("was"))
+        song["own_grid"], song["tap"] = tempo.fold(song["own_grid"], f / (song["tap"] or 1)), f
+        song["bpm"], song["bpm_from"] = tempo.said(settled, song)
+        if song["bpm_from"] == "grid" and song["own_grid"]:
+            song["bpm"] = float(song["own_grid"]["bpm"])
+        song["grid"] = tempo.grid_said(settled, song) or song["own_grid"]
+        song["check"] = tempo.check(song)
     out.sort(key=lambda s: (s["artist"].lower(), s["title"].lower()))
     return out
 
@@ -685,9 +701,11 @@ def convert(dir, src):
     if (pid and not os.environ.get("CRATE_FINAL") and os.getppid() != pid) or not os.path.exists(PY):
         return
     here = os.path.dirname(os.path.abspath(__file__))
-    for job, name in (("aiff.py", "AIFF"), ("mp3.py", "MP3"), ("details.py", "DETAILS"), ("credit.py", "NAMES")):
-        # then MP3s (when switched on: mp3.py), then their missing cover and details, and last the maker's credit
-        # in the artist (credit.py: a new MP3 made from a WAV's own notes gets it too)
+    for job, name in (("aiff.py", "AIFF"), ("mp3.py", "MP3"), ("details.py", "DETAILS"), ("naming.py", "NAMES"),
+                      ("credit.py", "NAMES")):
+        # then MP3s (when switched on: mp3.py), then their missing cover and details, then a name that looks off
+        # (naming.py: written when sure), and last the maker's credit in the artist (credit.py: a new MP3 made from
+        # a WAV's own notes gets it too)
         r = subprocess.run([PY, os.path.join(here, job), "auto", dir, src], capture_output=True, text=True)
         if r.returncode:
             log(dir, f"{name} PROBLEM: {(r.stderr.strip().splitlines() or ['it stopped'])[-1]}"[:300])

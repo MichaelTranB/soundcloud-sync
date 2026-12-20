@@ -2191,8 +2191,11 @@ def dj_state():
     at, plugged = main or os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb), bool(main)
     rec, lacks, det, back, on = aiff.load(DIR), details.have(DIR), details.status(DIR), aiff.undoable(DIR), on_usb(at, plugged)
     lossy = mp3.undoable(DIR)  # now a 320 MP3, its lossless original kept in iCloud (mp3.py)
+    turn = to_convert(rec)
     for s in songs:
         s.update(fix_song(s["file"], lacks, det, back, rec["skip"], on))
+        if turn(s["file"]):
+            s["convert"] = True  # still to become what "Lossless songs become" says
         if s["file"] in lossy:
             s["mp3back"] = True
         if club.deep(os.path.join(OUT, s["file"])):
@@ -3399,6 +3402,20 @@ def fix_post(path, body):
     return None
 
 
+def to_convert(rec):
+    """Is this song still to become what "Lossless songs become" says? (rel -> bool; rec: aiff.load()). Opens no file:
+    the page asks every few seconds. A song the converter left as it is for good (its "skip": another file by that
+    name, say) has its own question elsewhere, and a friend's songs stay as they came."""
+    m = mp3.load(DIR)
+    if m["on"]:
+        no = set(m["kept"]) | set(m["skip"]) | set(friend.load(DIR)["songs"])
+        return lambda rel: rel.lower().endswith(mp3.KINDS) and rel not in no
+    if rec["auto"]:
+        no = set(rec["skip"])
+        return lambda rel: rel.lower().endswith(".flac") and rel not in no
+    return lambda rel: False
+
+
 def lossless_to(rec):
     """What your lossless songs become (Options, "Lossless songs become"): "mp3" or "m4a" (mp3.py), "aiff" (new FLACs,
     aiff.py) or "keep". rec: aiff.load()."""
@@ -3733,9 +3750,11 @@ def dj_post(path, body):
                 return "A better copy just came in: it takes this one's place in a moment."
             rows = [r for r in friend.wanted(DIR) if r[6] != rel]
             if not off:
-                name = " - ".join(x for x in (s["artist"], s["title"]) if x) or os.path.splitext(rel)[0]
-                rows.append([name, "better:" + rel, "", round(s["length"] or 0) or "", s["artist"], s["title"], rel, ""])
+                rows.append(better_row(s))
             friend.save_wanted(DIR, rows)
+        stopped = [r for r in read(BETTER_OFF).splitlines() if r and r != rel] + ([rel] if off else [])
+        with open(os.path.join(DIR, BETTER_OFF), "w") as f:  # stopped by you: never looked for again by itself
+            f.writelines(r + "\n" for r in stopped)
         if not off:
             search_again()
         return None
@@ -4851,6 +4870,44 @@ def rebuild_start(go=False, name="", songs=None, token="", mode=""):
     return None
 
 
+BETTER_OFF = "better-off.txt"  # songs you stopped the better-copy search for (the page's "Stop looking")
+BETTER_EVERY = 600
+_better = {"at": 0.0}
+
+
+def better_row(s):
+    """The still-to-get row that asks Soulseek for a better copy of a song of yours below gig quality (dj.better
+    swaps it in once it lands)."""
+    rel = s["rel"]
+    name = " - ".join(x for x in (s["artist"], s["title"]) if x) or os.path.splitext(rel)[0]
+    return [name, "better:" + rel, "", round(s.get("length") or 0) or "", s["artist"], s["title"], rel, ""]
+
+
+def better_all(now=None):
+    """Every song below gig quality gets a better copy looked for by itself (as its own "Find a better copy"), unless
+    you marked it OK or stopped that search. Every 10 minutes at most, and only once Soulseek is signed in. Returns
+    how many were added."""
+    now = time.time() if now is None else now
+    if now - _better["at"] < BETTER_EVERY or not EDITION["downloads"] or not soulseek_ready():
+        return 0
+    _better["at"] = now
+    oks, stopped = okmark.rels(DIR), set(read(BETTER_OFF).splitlines())
+    lows = [s for s in dj.library(DIR, OUT) if s["key"].startswith("file:") and low_song(s) and s["rel"] not in oks
+            and s["rel"] not in stopped and not s.get("friend")]
+    if not lows:
+        return 0
+    with soulseek.locked(DIR):
+        rows = friend.wanted(DIR)
+        have = {r[6] for r in rows}
+        new = [better_row(s) for s in lows if s["rel"] not in have]
+        if new:
+            friend.save_wanted(DIR, rows + new)
+    if new:
+        dj.log(DIR, f"better copies: looking for {len(new)} song{'s' if len(new) != 1 else ''} below gig quality")
+        search_again()
+    return len(new)
+
+
 def watch_downloads():
     """Still-to-get tracks bought or unlocked by hand land in Downloads; take them (freedl.inbox), then copy
     anything new to the USB when it's plugged in. Every minute, or every 3 s for 45 min after a Free Download
@@ -4894,6 +4951,10 @@ def watch_downloads():
         except Exception as e:
             with open(os.path.join(DIR, "free.log"), "a") as f:
                 f.write(f"{time.strftime('%F %R')}  library check FAILED: {e!r}\n")
+        try:  # a song below gig quality: a better copy looked for by itself
+            better_all()
+        except Exception as e:
+            dj.log(DIR, f"BETTER PROBLEM: {e!r}"[:300])
 
 
 def deck_lists():
