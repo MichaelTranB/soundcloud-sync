@@ -173,7 +173,7 @@ straight into your decks' libraries, with no dragging and no clicks:
   same sound (compared sample for sample), with its details and cover. Only once the AIFF is checked does the
   FLAC go to the Trash, so no song is ever there twice, and its playlists and cues follow the new file. FLACs you
   already had, and WAVs, are your pick in the song list. **Undo** brings the original back.
-- **Lossless songs already on the USB:** with **Keep MP3 copies** on, FLACs and WAVs on the USB outside The Crate's
+- **Lossless songs already on the USB:** with **Lossless songs become** set to **320 MP3**, FLACs and WAVs on the USB outside The Crate's
   folder (a rekordbox export's `Contents`, say) become 320 MP3s too, in the background after a copy. Their
   playlists, cues and analysis follow them in rekordbox and Engine DJ. Each original goes to iCloud Drive
   (Lossless originals, USB *name*) and leaves the USB only once iCloud has it. A song Engine DJ holds cues for stays

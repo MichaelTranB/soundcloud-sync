@@ -2235,7 +2235,7 @@ def dj_state():
                                       new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done")),  # (as usbBehind)
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
-                    "mp3": mp3.load(DIR)["on"], "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
+                    "mp3": mp3.load(DIR)["on"], "to": lossless_to(rec), "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
                     "mp3Tools": mp3tools.busy(),  # the first time: ffmpeg and LAME being fetched
                     "lastMp3": next((l for l in reversed(log[-40:]) if ("MP3: " in l or "MP3 PROBLEM" in l) and "USB MP3" not in l), ""),
                     "usbMp3": progress(".usb-mp3-progress"), "lastUsbMp3": last("USB MP3: ", "USB MP3 PROBLEM"),
@@ -3323,11 +3323,21 @@ def fix_post(path, body):
         rec["auto"] = bool(body["auto"])
         aiff.save(DIR, rec)
         return None
-    if kind == "mp3" and "on" in body:  # your songs as 320 MP3s, the lossless originals in iCloud (mp3.py)
+    if kind == "mp3" and ("on" in body or "to" in body):  # your songs as 320 MP3s, the lossless originals in iCloud (mp3.py)
         rec = mp3.load(DIR)
-        rec["on"] = bool(body["on"])
+        if "to" in body:  # Options, "Lossless songs become": MP3 320, AAC 256 (M4A), AIFF (aiff.py) or left as they are
+            if body["to"] not in (*mp3.TO, "aiff", "keep"):
+                return "Pick one of the formats shown."
+            was, rec["on"] = (rec["on"], rec["to"]), body["to"] in mp3.TO
+            rec["to"] = body["to"] if rec["on"] else rec["to"]
+            a = aiff.load(DIR)
+            a["auto"] = body["to"] == "aiff"
+            aiff.save(DIR, a)
+            go = rec["on"] and was != (True, rec["to"])
+        else:
+            rec["on"] = go = bool(body["on"])
         mp3.save(DIR, rec)
-        if rec["on"]:
+        if go:
             fix_start("mp3", "pick", json.dumps(mp3.waiting(DIR, OUT)))  # the ones already here, now
         return None
     if kind == "details" and "auto" in body:
@@ -3383,6 +3393,13 @@ def fix_post(path, body):
     if not fix_start(kind, how, json.dumps(rels) if kind in ("aiff", "mp3") else "\n".join(rels)):
         return "Still working on the last ones. Try again when it's done."
     return None
+
+
+def lossless_to(rec):
+    """What your lossless songs become (Options, "Lossless songs become"): "mp3" or "m4a" (mp3.py), "aiff" (new FLACs,
+    aiff.py) or "keep". rec: aiff.load()."""
+    m = mp3.load(DIR)
+    return m["to"] if m["on"] else "aiff" if rec["auto"] else "keep"
 
 
 def paste_goes_to(url, text):

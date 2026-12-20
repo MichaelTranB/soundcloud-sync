@@ -9,27 +9,29 @@
   <style>
     :root { color-scheme: dark; --bg:#0c0c12; --panel:#15151d; --line:#353542; --text:#f0eef8; --dim:#b5b2c6; --hot:#c8102e; --ok:#9be36b; --bad:#ffa7ad; }
     * { box-sizing:border-box; }
-    body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif; }
-    main { width:min(100%,880px); margin:auto; padding:48px clamp(16px,5vw,40px) 72px; }
+    body { margin:0; background:var(--bg); color:var(--text); font:1rem/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif; }
+    main { width:min(100%,55rem); margin:auto; padding:3rem clamp(1rem,5vw,2.5rem) 4.5rem; }
     nav a { color:var(--dim); text-decoration:none; }
     nav a:hover { color:var(--text); }
-    h1 { font-size:clamp(2.4rem,7vw,4rem); letter-spacing:-.055em; line-height:1; margin:20px 0 26px; }
-    .panel { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:clamp(16px,4vw,28px); }
-    .drop { display:grid; justify-items:center; gap:10px; padding:32px 16px; text-align:center; border:1px dashed #626274; border-radius:14px; }
+    h1 { font-size:1.6rem; letter-spacing:-.02em; line-height:1.2; margin:1rem 0 1.25rem; }
+    .panel { background:var(--panel); border:1px solid var(--line); border-radius:1.125rem; padding:clamp(1rem,4vw,1.75rem); }
+    .drop { display:grid; justify-items:center; gap:0.625rem; padding:2rem 1rem; text-align:center; border:1px dashed #626274; border-radius:0.875rem; }
     .drop.dragging { border-color:#ff748b; background:#301a26; }
-    .drop p, #destination { margin:0; color:var(--dim); }
-    button, select { font:inherit; color:var(--text); border-radius:10px; }
-    button { cursor:pointer; background:none; border:1px solid var(--line); padding:9px 15px; font-weight:650; }
+    .drop p { margin:0; color:var(--dim); }
+    button, select { font:inherit; color:var(--text); border-radius:0.625rem; }
+    button { cursor:pointer; background:none; border:1px solid var(--line); padding:0.5625rem 0.9375rem; font-weight:650; }
     button:hover:not(:disabled) { border-color:var(--dim); }
     button:disabled, select:disabled { cursor:default; opacity:.55; }
-    select { padding:9px 12px; background:var(--bg); border:1px solid var(--line); width:100%; }
-    .actions { display:flex; align-items:end; flex-wrap:wrap; gap:12px; margin:22px 0 14px; }
-    .actions label { display:grid; gap:5px; min-width:min(100%,245px); font-weight:650; }
+    select { padding:0.5625rem 0.75rem; background:var(--bg); border:1px solid var(--line); width:100%; }
+    .actions { display:flex; align-items:end; flex-wrap:wrap; gap:0.75rem; margin:1.375rem 0 0.875rem; }
+    .actions label { display:grid; gap:0.3125rem; min-width:min(100%,15.3125rem); font-weight:650; }
     #convert { background:var(--hot); color:white; border-color:var(--hot); }
-    #status { margin:16px 0 0; }
-    ul { list-style:none; padding:0; margin:16px 0 0; }
-    li { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 0; border-top:1px solid var(--line); }
-    .track { flex:1 1 18ch; overflow-wrap:anywhere; font-weight:600; }
+    #status { margin:1rem 0 0; }
+    ul { list-style:none; padding:0; margin:1rem 0 0; }
+    li { display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem 0.875rem; padding:0.75rem 0; border-top:1px solid var(--line); }
+    .track { flex:1 1 18ch; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+    button.x { border:0; padding:0 .25rem; color:var(--dim); font-weight:400; font-size:1.1rem; line-height:1; }
+    button.x:hover { color:var(--text); }
     .detail { color:var(--dim); }
     .saved { color:var(--ok); }
     .failed { color:var(--bad); }
@@ -52,7 +54,6 @@
         <button type="button" id="convert" disabled>Convert</button>
         <button type="button" id="folder" hidden>Show folder in Finder</button>
       </div>
-      <p id="destination">Single files are saved in Downloads. Multiple files go into a new folder there.</p>
       <p id="status" role="status"></p>
       <ul id="tracks" aria-label="Selected tracks"></ul>
     </section>

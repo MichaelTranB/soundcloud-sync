@@ -78,24 +78,29 @@ elif [ -n "$STORE" ] && [ -d "$STORE" ]; then echo "sign-in blocked: operation n
 # Songs he said "Don't get this song" to (ignore.py) are skipped: never downloaded, and tobuy.py leaves them off.
 SKIP=(); F="$(python3 "$DIR/ignore.py" ytfilter "$DIR" 2>/dev/null)"; [ -n "$F" ] && SKIP=(--match-filters "$F")
 get() { # seconds between requests, then the links
-  yt-dlp "${AUTH[@]}" "${SKIP[@]}" --newline --progress --progress-template 'download:CRATE_PROGRESS %(info.id)s %(progress.downloaded_bytes)s %(progress.total_bytes)s' \
+  yt-dlp "${AUTH[@]}" "${SKIP[@]}" --newline --progress-delta 1 \
+    --progress-template 'download:CRATE_PROGRESS %(info.id)s %(progress.downloaded_bytes)s %(progress.total_bytes)s' \
     -f download --download-archive "$DIR/archive.txt" --ignore-errors --ignore-no-formats-error \
     --no-overwrites --extractor-args "soundcloud:formats=none" --sleep-requests "$1" \
     --print-to-file pre_process:"%()j" "$DIR/.listing.part" \
     --print-to-file after_move:"%(extractor_key)s %(id)s	%(filepath)s" "$DIR/.originals" \
     --embed-metadata -o "$OUT/%(uploader)s - %(title)s.%(ext)s" "${@:2}"
 }
-: >"$DIR/.originals"; : >"$DIR/.listing.part"
-# Read membership before downloading so the dashboard can show the whole queue.
-: >"$DIR/last-run.log"
-TRACKS="$(mktemp)"
-if [ -n "$TRACKS" ]; then
-  yt-dlp "${AUTH[@]}" --flat-playlist --print "%(id)s %(url)s" --print-to-file '%()j' "$TRACKS" \
-    "$URL" >"$DIR/.playlist" 2>>"$DIR/last-run.log"
-  python3 "$DIR/download_status.py" "$DIR" "$URL" <"$TRACKS" 2>>"$DIR/last-run.log"
-  rm -f "$TRACKS"
-fi
-get 1 "$URL" >>"$DIR/last-run.log" 2>&1
+: >"$DIR/.originals"; : >"$DIR/.listing.part"  # (.listing itself is swapped only once the pass is over: tobuy.py --keep)
+# The playlist's own track list (one request) first: what the pass below should see, and the page's list of the
+# playlist's songs while it runs (download_status.py).
+: >"$DIR/last-run.log"; : >"$DIR/.dl-progress"; : >"$DIR/.tracks.part"
+yt-dlp "${AUTH[@]}" --flat-playlist --print "%(id)s %(url)s" --print-to-file '%()j' "$DIR/.tracks.part" \
+  "$URL" >"$DIR/.playlist" 2>>"$DIR/last-run.log"
+python3 "$DIR/download_status.py" "$DIR" "$URL" <"$DIR/.tracks.part" 2>>"$DIR/last-run.log"; rm -f "$DIR/.tracks.part"
+# The song being downloaded and how far it has got go to .dl-progress (two lines, rewritten each second), never
+# into last-run.log, which the page reads whole.
+get 1 "$URL" 2>&1 | awk -v p="$DIR/.dl-progress" '
+  /^CRATE_PROGRESS / { print item "\n" $0 > p; close(p); next }
+  /^\[download\] Downloading item / { item = $0; print item > p; close(p) }
+  /^ERROR:/ { print item > p; close(p) }
+  { print; fflush() }' >>"$DIR/last-run.log"
+: >"$DIR/.dl-progress"
 # Every track's own name (scnames.py): the ones this pass didn't list (an original already here, a track that left
 # the playlist but whose song is here) are asked once, then kept in sc-names.json.
 python3 "$DIR/scnames.py" "$DIR" >"$DIR/.sc-ask" 2>>"$DIR/last-run.log"

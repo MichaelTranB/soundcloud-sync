@@ -24,13 +24,15 @@ function render() {
     const name = document.createElement('span');
     name.className = 'track';
     name.textContent = track.file.name;
+    name.title = track.file.name;
     const detail = document.createElement('span');
     detail.className = 'detail' + (track.error ? ' failed' : track.saved ? ' saved' : '');
     detail.textContent = track.error || track.label || 'Ready';
     li.append(name, detail);
     if (track.saved && !track.saved.folder) li.append(button('Show in Finder', () => reveal(track.saved)));
     if (!running) {
-      const remove = button('Remove', () => { tracks.splice(index, 1); render(); });
+      const remove = button('×', () => { tracks.splice(index, 1); render(); });
+      remove.className = 'x';
       remove.setAttribute('aria-label', 'Remove ' + track.file.name);
       li.append(remove);
     }
@@ -103,7 +105,7 @@ async function convert() {
     }
     const skipped = pending.length - saved;
     $('status').textContent = `${saved} of ${pending.length} saved${outputFolder ? ' in Downloads / ' + outputFolder : ' in Downloads'}.`
-      + (skipped ? ` ${skipped} failed. See the track list for details.` : '');
+      + (skipped ? ` ${skipped} didn't convert.` : '');
   } finally {
     running = false;
     render();

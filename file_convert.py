@@ -22,7 +22,6 @@ MAX_UPLOAD = 2 * 1024 ** 3
 INPUTS = "aac,ac3,acm,aiff,alaw,amr,ape,au,caf,dsf,dts,eac3,flac,gsm,m4v,matroska,mlp,mov,mp3,mpc,mpc8,mpeg,mpegts,ogg,rm,shorten,sox,spdif,tak,truehd,tta,voc,w64,wav,wv,asf"
 BATCH_NAME = re.compile(r"The Crate Converted \d{4}-\d{2}-\d{2} [0-9a-f]{12}")
 DOWNLOADS = Path.home() / "Downloads"
-RUNTIME = Path.home() / ".local/share/crate-ffmpeg/bin/python"
 _slots = threading.BoundedSemaphore(2)
 
 
@@ -31,17 +30,14 @@ class Problem(ValueError):
 
 
 def encoder():
-    executable = mp3tools.find("ffmpeg")
-    if executable:
-        return executable
-    if RUNTIME.is_file():
-        try:
-            return subprocess.check_output([str(RUNTIME), "-c",
-                "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"],
-                text=True, timeout=10, stderr=subprocess.DEVNULL).strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return ""
+    """The ffmpeg The Crate already uses (mp3tools: Homebrew's, else its own pinned build); "" while there is none."""
+    return mp3tools.find("ffmpeg")
+
+
+def get_encoder():
+    """No ffmpeg yet: fetch The Crate's own in the background (as the MP3 setting does), never on this request."""
+    if not mp3tools.busy():
+        threading.Thread(target=mp3tools.setup, daemon=True).start()
 
 
 def batch_folder(identifier):
@@ -70,7 +66,8 @@ def convert(stream, length, filename, format_key, batch=""):
     try:
         ffmpeg = encoder()
         if not ffmpeg:
-            raise Problem("FFmpeg is unavailable. Run file-convert-setup.sh to install it.")
+            get_encoder()
+            raise Problem("Getting the converter ready. Try again in a minute.")
         DOWNLOADS.mkdir(exist_ok=True)
         _, suffix, options = FORMATS[format_key]
         name = output_name(filename, not batch)
