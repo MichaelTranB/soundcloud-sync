@@ -504,8 +504,9 @@ def go(dir, usb):
         for f in files:
             if f.endswith(HIDDEN + ".mp3") and f.startswith("."):
                 os.remove(os.path.join(root, f))
-    if not mp3.load(dir)["on"]:  # only while "Keep MP3 copies" is on (what's already made still gets its room back)
-        return 0
+    rec_mp3 = mp3.load(dir)
+    if not rec_mp3["on"] or rec_mp3["to"] != "mp3":  # only while lossless songs become MP3s (what's already made
+        return 0  # still gets its room back); with M4A picked, the Mac's M4As reach the USB in the usual copy
     todo = waiting(dir, usb, rec)
     room_up = backup.quota()
     if todo and room_up is not None and room_up < sum(os.path.getsize(usb + r) for r in todo) + (5 << 30):

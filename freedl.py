@@ -12,7 +12,9 @@ Mediafire) stay one click on the page. Only top quality is kept: lossless, or MP
 opened and only its audio is taken. A link that gave a non-audio or low-quality file is not tried again.
 """
 import json, os, re, shutil, stat, sys, tempfile, time, urllib.parse, urllib.request, zipfile
+import hypeddit
 import safety
+from file_convert import BATCH_NAME, is_single
 import soulseek
 from soulseek import CUT, locked, split, version_words
 from audio import info, top_quality
@@ -40,8 +42,8 @@ def direct(url):
     if host == "pixeldrain.com":
         m = re.match(r"/u/(\w+)", u.path)
         return m and f"https://pixeldrain.com/api/file/{m.group(1)}?download"
-    if u.scheme == "https" and u.path.lower().endswith(AUDIO_EXT + (".zip",)):
-        return url
+    if u.scheme == "https" and u.path.lower().endswith(AUDIO_EXT + (".zip",)) and not hypeddit.is_link(url):
+        return url  # (never a Hypeddit address: its terms bar automated reads of its pages)
     return None
 
 
@@ -126,8 +128,11 @@ def wanted(name):
 
 def file_name(out, name, ext, tag):
     safe = re.sub(r'[/:\x00-\x1f]', "-", name).strip(". ")[:200]
-    dest = os.path.join(out, f"{safe}.{ext}")
-    return dest if not os.path.exists(dest) else os.path.join(out, f"{safe} ({tag}).{ext}")
+    dest, n = os.path.join(out, f"{safe}.{ext}"), 1
+    while os.path.lexists(dest):  # never over a song already there: "Name (download).wav", then "(download 2)"
+        dest = os.path.join(out, f"{safe} ({tag}{'' if n == 1 else ' ' + str(n)}).{ext}")
+        n += 1
+    return dest
 
 
 def record(d, got):
@@ -408,6 +413,15 @@ def claim(d, link):
         save_json(d, CLAIMS, c)
 
 
+def unclaim(d, link):
+    """The gray X on a song waiting for its download: stop watching Downloads for it (a file that comes later
+    is still taken when its name says it's the song, like any other download)."""
+    with locked(d, ".inbox-claims.lock"):
+        c = load_json(d, CLAIMS)
+        if c.pop(link, None) is not None:
+            save_json(d, CLAIMS, c)
+
+
 def inbox(d, out, folder=os.path.expanduser("~/Downloads"), days=30):
     """inbox_() with one pickup at a time (the sync and the app both call it)."""
     with locked(d, ".inbox.lock"):
@@ -443,8 +457,13 @@ def inbox_(d, out, folder, days):
     now, files = time.time(), []
     try:
         for root, dirs, names in os.walk(folder):
-            dirs[:] = [x for x in dirs if not x.startswith(".") and root == folder]  # Downloads and one level in
+            # Downloads and one level in; never inside Safari's "Song.wav.download" folder (a download not done yet),
+            # nor File Convert's own output (file_convert.py: its batch folders and "Song (converted).mp3")
+            dirs[:] = [x for x in dirs if not x.startswith(".") and not x.lower().endswith(".download")
+                       and not BATCH_NAME.fullmatch(x) and root == folder]
             for n in names:
+                if root == folder and is_single(n):
+                    continue
                 p = os.path.join(root, n)
                 try:
                     st = os.lstat(p)

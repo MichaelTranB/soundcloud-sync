@@ -19,7 +19,10 @@
       rows.push({ link, name: t.name, t, kind, at: m.at });
     };
     for (const [link, t] of buy) {
-      const f = fetch[link], m = memo[link] || {};
+      const m = memo[link] || {};
+      let f = fetch[link];
+      // Stopped with the gray X: the server's "waiting" from before it (a reply already on its way) doesn't bring it back.
+      if (m.cancelled && f && f.state === 'wait' && now - f.age * 1000 <= m.cancelled + 2000) f = null;
       const clicked = m.clicked && now - m.clicked < CLICK_MS;  // just clicked: on top before the server says so
       const live = t.state === 'downloading' || t.state === 'searching';
       const tried = f && now - f.age * 1000;                 // when the server's claim was made
@@ -29,11 +32,12 @@
       else if (f && !fresh) keep(link, t, f.state, tried);
       else if (clicked) keep(link, t, 'wait', m.clicked);
       else if (live) keep(link, t, 'live', now);
-      else if (memo[link]) delete memo[link];  // back in its own list (a Soulseek search that found nothing)
+      else if (memo[link] && !(m.cancelled && fetch[link])) delete memo[link];  // back in its own list (a Soulseek search that found nothing)
     }
     for (const link of Object.keys(memo)) {
       if (buy.has(link)) continue;
       const m = memo[link];
+      if (m.cancelled) { delete memo[link]; continue; }  // stopped with the X, then taken in some other way
       const got = have.some(h => (h.link && h.link === link) || h.name === m.name || h.song === m.name);
       if (!got) { delete memo[link]; continue; }  // left the list another way (Don't get this song)
       if (!m.done && seen) m.done = now;
@@ -46,6 +50,22 @@
   function clicked(memo, link, name, now) {
     memo[link] = { ...(memo[link] || {}), name, clicked: now, at: now, kind: 'wait' };
     delete memo[link].done;
+    delete memo[link].cancelled;
+  }
+  // The gray X on a song waiting for its download: off the top at once (the server stops watching, /api/unwatch),
+  // and kept off while a reply sent before the X still says it's waiting.
+  function cancel(memo, link, now) { memo[link] = { cancelled: now }; }
+  // A free link pasted in the one box: the song still to get behind that same gate (Hypeddit and the like), however
+  // it was written (no https://, www., a query or a trailing slash, any case), else null.
+  function gateKey(u) {
+    const m = /^(?:https?:\/\/)?(?:www\.)?([^\/?#\s]+)(\/[^?#\s]*)?/i.exec(String(u || '').trim());
+    const path = m && (m[2] || '').replace(/\/+$/, '');
+    return m && path ? m[1].toLowerCase() + path.toLowerCase() : '';
+  }
+  const isHypeddit = u => /^hypeddit\.com?\//.test(gateKey(u));
+  function gateFor(buy, url) {
+    const k = gateKey(url);
+    return (k && (buy || []).find(t => /^https?:\/\//.test(t.free || '') && gateKey(t.free) === k)) || null;
   }
   // While a sync re-reads SoundCloud the list can come back for a moment without a song's free link (and the file
   // is briefly being rewritten): a free link seen before is kept until the sync is over, so "Free links" never
@@ -71,6 +91,6 @@
     const shown = open || rows.length <= SHOW + 1 ? rows : rows.slice(0, SHOW);
     return { key, head: list.length > 1 ? list.length + ' new songs' : 'New song', rows: shown, more: rows.length - shown.length };
   }
-  const api = { plan, clicked, keepFree, gotNote, ACTIVE, DONE_MS };
+  const api = { plan, clicked, cancel, gateFor, isHypeddit, keepFree, gotNote, ACTIVE, DONE_MS };
   if (typeof module !== 'undefined') module.exports = api; else root.crateFetch = api;
 })(this);

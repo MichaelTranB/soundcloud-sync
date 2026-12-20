@@ -22,7 +22,7 @@ sample rate and would redo cues on an unanalysed song); the rest wait for the Pr
 
 Runs on the private Python (pyrekordbox, for rekordbox's locked libraries). From dj.py: a JSON job on stdin
 ({"dir", "src", "usb", "rels"?, "undo"?}), one line out."""
-import calendar, json, os, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
+import calendar, json, os, re, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
 
 import layout, place
 
@@ -1183,11 +1183,12 @@ def smart_recolored(song, p, place, key, rel, v, want=None):
     if want is None or not v.get("color") or not want.get("color") or code(v) == code(want):
         return False
 
-    def gave(lk):
-        c = dict(want, color=smartedit.color(p, lk))
-        c = c if place == "serato" else project(place, key, c, "")
-        return code(c) if c else None
-    return code(v) not in {gave(lk) for lk in [song.get("look")] + list(song.get("looks") or []) + [None]}
+    def gave(lk, label):
+        raw = dict(want, color=smartedit.color(dict(p, label=label), lk))
+        c = raw if place == "serato" else project(place, key, raw, "")
+        return {code(raw)} | ({code(c)} if c else set())  # (the shared cues keep a memory cue's colour as given)
+    return code(v) not in set().union(*(gave(lk, label) for lk in [song.get("look")] + list(song.get("looks") or []) + [None]
+                                        for label in smartedit.labels(song, p)))  # (and a part's it marked before)
 
 
 def smart_edit(rel, song, places, truth, bases, writes, keep, held):
@@ -1250,7 +1251,10 @@ def smart_lock(rel, song, places, truth, more=()):
     it is yours, so moving them all (a bar on, on the deck or in rekordbox), or dragging one and taking the rest off,
     makes the song all yours. A library with none of them, by name at any time or at their times under another name
     (the USB's nameless DAT cues: on their pads), never got them (a cue of yours there on bar 1 is no change to The
-    Crate's); one not taken off anywhere but gone from them all is yours too."""
+    Crate's); one not taken off anywhere but gone from them all is yours too. Not yours: one a library can't hold
+    (a memory cue in Engine or Serato: hot cues only there), nor The Crate's start cue where the library has your
+    "1.1Bars" on the first downbeat ("1.1 Bars", rekordbox's own: kept in step, it took the pad), as it wasn't
+    changed, only never kept."""
     import smartedit
     mine = smartedit.placed(song)
     pts = {p["id"]: p for p in smartedit.ids(song)}
@@ -1264,6 +1268,27 @@ def smart_lock(rel, song, places, truth, more=()):
     found = [(name, kind, cues, smart_ours(song, kind, rel, cues, named if kind == "usbanlz" else None))
              for name, kind, cues in every if cues or (cues is not None and name in put)]
     pads = {k for *_, ours in found for k, pid in ours.items() if pid is not None and not k.startswith("mem:")}
+    keys = {}  # (the pads each point is on where it is seen: a memory cue isn't looked for where none can go)
+    for *_, ours in found:
+        for k, pid in ours.items():
+            keys.setdefault(pid, set()).add(k)
+    lead, first = song.get("lead", 0), smartedit.down(song)
+
+    def holds(kind, pid):
+        ks = keys.get(pid)
+        if not ks or pid not in pts:
+            return True
+        if kind == "serato":
+            return any(k.startswith("hot:") for k in ks)
+        return kind != "engine" or any(smart_want(song, pts[pid], kind, k, rel, lead) is not None for k in ks)
+
+    def start(kind, cues, pid):  # (your start cue on The Crate's, on the first downbeat: it was never changed)
+        p = pts.get(pid)
+        if p is None or p["label"] not in ("Intro", "Start") or abs(p["s"] - first) > smartedit.START_S:
+            return False
+        at = smart_clock(kind, rel, lead)(p["s"])
+        return any(v and re.search(r"1\.1\s*bars", (v.get("name") or "").lower()) and
+                   abs(v["ms"] - at) <= smartedit.START_S * 1000 for v in cues.values())
     given = smart_names(song)
     seen, lock = set(), set()
     for name, kind, cues, ours in found:
@@ -1272,8 +1297,9 @@ def smart_lock(rel, song, places, truth, more=()):
         if not got and name not in put and not any(v and (v.get("name") in given or any(abs(v["ms"] - ms) <= smartedit.NEAR_MS for ms in at)
                                       if v.get("name") else kind == "usbanlz" and k in pads) for k, v in cues.items()):
             continue  # (none of the song's smart cues here, by name or at their times: it never got them)
+        got |= {pid for pid in mine - got if start(kind, cues, pid)}
         seen |= got
-        lock |= mine - got
+        lock |= {pid for pid in mine - got if holds(kind, pid)}
         lock |= {pid for k, pid in ours.items() if pid in mine and pid in pts and
                  smart_recolored(song, pts[pid], kind, k, rel, cues[k])}
     return lock | (mine - seen)
@@ -2167,6 +2193,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     import smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
+    if not data.get("settled"):  # (once: the points an earlier redo kept as yours that were The Crate's own moves)
+        smartedit.settle(data, load(os.path.join(dir, "cues-history.json"), []))
     smartedit.take(dir, data, lambda d: smartcues.save(dir, d))
     if data.get("bars", False) != bool(bars):  # "Show the bar" switched: The Crate's smart cues are renamed everywhere
         data["bars"] = bool(bars)
@@ -2678,15 +2706,60 @@ def apart_form(dir, rel, key, v, songs):
     return project("engine", key, v, "")
 
 
-def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
+def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None, since=None):
     """Puts back what the last run replaced, in each place (where nothing newer was set there since). Cues that
     were only added stay, but for a song that run worked out again (a redo, "redone"): the cues the redo added come
     off and the ones it took off come back (not a pad you set in the Cue Editor), and once every place is put back
-    the song is as before the redo and not redone again for this VERSION (yours now). Returns one line."""
-    runs = load(os.path.join(dir, "cues-history.json"), [])
-    last = next((r for r in reversed(runs) if not r.get("undone")), None)
-    if not last:
-        return "nothing to undo"
+    the song is as before the redo and not redone again for this VERSION (yours now). only: Undo of Redo auto cues,
+    these songs alone, each from the newest run that redid it (the rest of that run stays; it is undone once
+    nothing of it is left); since: only runs from then on (the Redo's time: an older redo of the same song, a new
+    VERSION's or an earlier Redo's, is not this one's to undo). Returns one line."""
+    path = os.path.join(dir, "cues-history.json")
+    runs = load(path, [])
+    if only is None:
+        last = next((r for r in reversed(runs) if not r.get("undone")), None)
+        if not last:
+            return "nothing to undo"
+        out, ok = undo_run(dir, src, usb, last, mac_db, is_open, backups)
+        if ok:
+            last["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save(path, runs)
+        return out
+    left, said = set(only), []
+    for run in reversed(runs):
+        mine = left & set(run.get("redone") or {}) if not run.get("undone") and run_since(run, since) else set()
+        if not mine:
+            continue
+        left -= mine  # (an older run's redo of the same song is not this one's to undo)
+        part = {**run, "changes": [c for c in run["changes"] if c["rel"] in mine],
+                "truth": {r: t for r, t in (run.get("truth") or {}).items() if r in mine},
+                "redone": {r: w for r, w in run["redone"].items() if r in mine}}
+        out, ok = undo_run(dir, src, usb, part, mac_db, is_open, backups)
+        said.append(out)
+        if ok:  # (these songs are out of the run; what's left of it can still be undone on its own)
+            run["changes"] = [c for c in run["changes"] if c["rel"] not in mine]
+            run["truth"] = {r: t for r, t in (run.get("truth") or {}).items() if r not in mine}
+            run["redone"] = {r: w for r, w in run["redone"].items() if r not in mine}
+            if not run["changes"] and not run["truth"] and not run["redone"]:
+                run["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save(path, runs)
+    return said[0] if len(said) == 1 else "; ".join(said[:2]) if said else "nothing to undo"
+
+
+def run_since(run, since):
+    """A cues-history.json run written at or after since (seconds; None: any)."""
+    if since is None:
+        return True
+    try:
+        return time.mktime(time.strptime(run.get("time") or "", "%Y-%m-%d %H:%M:%S")) >= int(since)
+    except (ValueError, OverflowError, TypeError):
+        return False
+
+
+def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
+    """undo() of one run (last: its record in cues-history.json). Returns (one line, True once all of it went back:
+    every place written)."""
+    ok = False
     src, usb = nfc(src).rstrip("/"), (usb or "").rstrip("/")
     backups = backups or os.path.join(dir, "dj-backups")
     redone = last.get("redone") or {}
@@ -2776,8 +2849,7 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
                 for rel, was in redone.items():
                     data["songs"][rel] = {**was, "re": smartedit.VERSION}
                 save(os.path.join(dir, "smart-cues.json"), data)
-            last["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            save(os.path.join(dir, "cues-history.json"), runs)
+            ok = True
     finally:
         for close in closers:
             try:
@@ -2788,7 +2860,7 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None):
     out = f"{n} cue{'s' * (n != 1)} put back as they were" if n or left else "nothing was replaced (new cues stay)"
     if left:
         out += f"; {len(left)} wait until their library can be written (rekordbox closed, the USB in)"
-    return ", ".join([out] + problems[:1])
+    return ", ".join([out] + problems[:1]), ok
 
 
 if __name__ == "__main__":
@@ -2800,7 +2872,7 @@ if __name__ == "__main__":
         print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
     FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")  # (undo reads under the same label)
     if job.get("undo"):
-        print(undo(job["dir"], job["src"], job.get("usb") or ""))
+        print(undo(job["dir"], job["src"], job.get("usb") or "", only=job.get("only"), since=job.get("since")))
     else:
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),

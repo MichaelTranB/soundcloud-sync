@@ -10,6 +10,7 @@ Two places fill it in (link-status.json, by the song's own link):
 A song marked paid, members only or gone drops off the assistant's list, so it isn't tried again.
 """
 import html, json, os, re, time, urllib.error, urllib.request
+import hypeddit
 
 FILE = "link-status.json"
 UA = "TheCrate (+https://github.com/MichaelTranB/soundcloud-sync)"  # who's asking, said plainly
@@ -63,6 +64,8 @@ def hint(url):
 def check(url):
     """What the page itself says, when it can be read without a browser: (kind, note), or None."""
     if "patreon.com" in url:  # Patreon turns away anything but a browser
+        return None
+    if hypeddit.is_link(url):  # Hypeddit's terms bar automated reads of its pages: its hint() note stands
         return None
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
     try:

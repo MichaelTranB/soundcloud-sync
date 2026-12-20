@@ -11,6 +11,7 @@ Usage: yt-dlp --dump-json ... | tobuy.py archive.txt to-buy.tsv
        tobuy.py --buttons DIR   adds each track's Free Download button link (read from its public page) to DIR/to-buy.tsv
 """
 import json, os, re, sys
+import hypeddit
 
 if sys.argv[1:2] == ["--unread"]:
     def ids(path, f):
@@ -203,6 +204,8 @@ for line in sys.stdin:
     if skip.has(t.get("webpage_url"), f"{t.get('uploader', '')} - {t.get('title', '')}"):
         continue
     links = [m.group(0).rstrip(".,") for m in FREE.finditer(t.get("description") or "")]
+    # A Hypeddit gate written without https:// ("Free DL: hypeddit.com/artist/song") counts too.
+    links += [u for u in hypeddit.find(t.get("description")) if hypeddit.key(u) not in map(hypeddit.key, links)]
     # A link straight to the file (freedl.py fetches those) beats a gate or a link page.
     links.sort(key=lambda u: not DIRECT.search(u))
     rows.append("\t".join([clean(f"{t.get('uploader', '')} - {t.get('title', '')}"), clean(t.get("webpage_url")),

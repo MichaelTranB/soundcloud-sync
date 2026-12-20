@@ -380,6 +380,8 @@
   .smartBar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 14px; }
   .smartBar > b { font-size: 14.5px; }
   .smartBar .smSay { color: var(--dim); flex: 1 1 auto; min-width: 0; }
+  .smartBar .smSay button.ghost { padding: 0.15rem 0.6rem; font-size: 0.85rem; }
+  .smartBar .smSay button.x { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; cursor: pointer; }
   .smartBar button.q { margin-left: 0; }
   .smartBar + .help { margin-top: -4px; }
   details.fold { margin: 0 0 40px; }
@@ -449,6 +451,12 @@
   .ceGroup + .ceGroup { margin-left: 8px; }
   #cueEditor .ceMini { padding: 4px 8px; background: #23232e; color: var(--text); border: 1px solid var(--line); }
   #cueEditor .ceBar { width: 54px; }
+  .ceSync { display: inline-flex; align-items: center; gap: 4px; }  /* rekordbox's keys: beat sync, master, tempo */
+  #cueEditor .ceTempo { font-family: var(--mono); min-width: 7ch; color: var(--dim); }
+  #cueEditor .ceTempo.on { color: #ffb347; }
+  #cueEditor .ceKeysBtn { color: var(--dim); }
+  .ceDeck.ceDrop, .ceWave.ceDrop { outline: 2px dashed var(--hot); outline-offset: -2px; }  /* a song dragged from the playlist box */
+  .ceDeck.ceDrop { background: #2a1520; }
   .cePads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
   .cePads[inert], .ceTools[inert] { opacity: .5; }
   #cueEditor .cePad { --c: #3a3a48; position: relative; min-width: 0; overflow: hidden; height: 60px; padding: 5px 8px; border-radius: 6px; background: color-mix(in srgb, var(--c) 82%, #000); color: #fff; text-align: left; display: flex; flex-direction: column; justify-content: space-between; border: 2px solid transparent; box-shadow: inset 0 -3px 0 #0004; }
@@ -535,6 +543,7 @@
   .cePlRow { position: absolute; left: 0; right: 0; top: 0; height: 34px; font-size: 13px; cursor: pointer; border-bottom: 1px solid #1c1c26; contain: strict; }
   .cePlRow:hover { background: #1b1b25; }
   .cePlRow.on { background: #2a1520; box-shadow: inset 3px 0 0 var(--hot); }
+  .cePlRow.bold { font-weight: 700; color: #fff; } .cePlRow.bold .pT b { font-weight: 800; }  /* ⌘B: a song shown in bold */
   .cePlRow > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cePlRow .pN { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
   .cePlRow .pN.deck { color: var(--hot); font-weight: 700; }
@@ -567,6 +576,7 @@
   @media (max-width: 520px) { .ceMeta { grid-column: 1 / -1; margin-top: 4px; } }
 .no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }  /* a paid edition (app.py no_dl) */
 </style>
+<meta name="crate-loading">
 <script src="/alive.js"></script>
 </head>
 <body>
@@ -819,6 +829,7 @@
       <button class="ghost" id="bulkAdd" title="Keeps their other genres">Add to genre</button>
       <button class="ghost go" id="bulkMove" title="Becomes their only genre">Move to genre</button>
       <button class="ghost" id="bulkSmart" title="In their empty pads, even where they have cues of yours">Add smart cues</button>
+      <button class="ghost" id="bulkRedo">Redo auto cues</button>
       <button class="ghost" id="bulkUsb">Remove from USB</button>
       <button class="ghost" id="bulkMac">Remove from Mac</button>
       <button class="ghost" id="bulkAll">Delete everywhere</button>
@@ -1046,8 +1057,8 @@ async function removeSongs(files, where) {
 }
 const unremove = id => post('/api/dj/unremove', { id }).then(ok => ok && say('Undone.'));
 
-async function load() {
-  if (document.hidden || saving) return;
+async function load(first) {
+  if ((document.hidden && first !== true) || saving) return;  // (the first load runs in a background tab too: no gray bars on switching to it)
   try {
     const r = await fetch('/api/dj'); const t = await r.text();
     if (r.ok && t !== raw && !saving) { raw = t; S = JSON.parse(t); draw(); }
@@ -1204,15 +1215,51 @@ function drawSmart() {
   $('smSeg').replaceChildren(smartSeg(how, true));
   $('smSay').textContent = how === 'off' ? (sm[0] ? 'Off · ' + num(sm[0]) + ' songs keep theirs' : 'Off')
     : sm[0] ? num(sm[0]) + ' songs cued' + (sm[1] ? ' · ' + num(sm[1]) + ' had no room' : '') : 'Starting with the next update';
+  // Redo auto cues: waiting (USB away, rekordbox open), how far it is, then its result with Undo, kept until the next
+  // Redo or Undo (app.py redo_state), so it's there the next time the page opens; the ✓ once per Redo on this Mac
+  const R = (S.fix || {}).redo, songs = n => num(n) + (n === 1 ? ' song' : ' songs');
+  if (R && !R.undone && R.left) $('smSay').replaceChildren(...(!S.usbIn ? ['Redo waits for your USB']
+    : S.rbOpen ? ['Waiting for rekordbox to close'] : [el('span', { className: 'spin' }), 'Redoing cues · ' + num(R.n - R.left) + ' of ' + num(R.n)]));
+  else if (R && !R.undone && R.t !== redoHidden()) {
+    const line = 'Cues redone on ' + songs(R.done) + (R.skipped ? ' · ' + num(R.skipped) + ' skipped' : '');
+    const x = el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => { try { localStorage.setItem('crate-redo-hidden', String(R.t)); } catch (e) {} draw(); } });
+    $('smSay').replaceChildren(line + ' ', el('button', { className: 'ghost', textContent: 'Undo', onclick: redoUndo }), x);
+    let seen = null; try { seen = localStorage.getItem('crate-redo-seen'); } catch (e) {}
+    if (seen !== String(R.t)) {
+      try { localStorage.setItem('crate-redo-seen', String(R.t)); } catch (e) {}
+      toast(line, false, el('button', { onclick: redoUndo }));
+    }
+  }
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: phrase('Drop').name + ' (17.1)',
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
     { label: 'Rename and recolour…', run: customize },
+    { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
+    R && !R.undone ? { label: 'Undo Redo auto cues', run: redoUndo } : null,
     { label: 'Remove all', yes: 'Remove all', ask: 'Take every smart cue off? Only the ones The Crate put in and you haven\'t changed on a deck. Yours stay.',
       run: () => post('/api/dj/smart', { op: 'removeall' }).then(ok => ok && say('Smart cues come off at the next update.')) }]);
   more.title = 'Smart cues options'; $('smMore').replaceChildren(more);
 }
 $('smLearn').onclick = () => { $('tabCues').click(); scrollTo(0, 0); };
+// Redo auto cues (app.py redo_*): every song, the ticked ones or a playlist's (cueplaylist.js) worked out again with
+// today's rules and the style learnt. Only songs whose cues are all still The Crate's; songs with cues of yours stay.
+function redoHidden() { try { return Number(localStorage.getItem('crate-redo-hidden')) || 0; } catch (e) { return 0; } }
+async function redoCues(scope, then) {
+  let c = null;
+  try { const r = await fetch('/api/dj/redo-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
+    c = r.ok ? await r.json() : null; } catch (e) { c = null; }
+  if (!c) { const why = 'The app didn\'t answer. Try again in a moment.'; say(why, true); toast(why, true); return; }
+  if (!c.n) { const why = c.skipped ? 'No songs to redo: ' + (c.skipped === 1 ? 'it has' : 'they all have') + ' cues of yours.' : 'No songs with auto cues there.'; say(why); toast(why); return; }
+  const songs = n => num(n) + (n === 1 ? ' song' : ' songs');
+  if (!await askFirst({ title: 'Redo cues on ' + songs(c.n) + (c.skipped ? '; ' + num(c.skipped) + ' skipped (your own cues)' : ''), yes: 'Redo cues' })) return;
+  if (await post('/api/dj/redo', scope)) { if (then) then(); draw(); }
+}
+async function redoUndo() {
+  const R = (S.fix || {}).redo || {}, n = R.done || 0;
+  say('Putting the auto cues back.');
+  if (await post('/api/dj/redo-undo', {})) say('Auto cues put back on ' + num(n) + (n === 1 ? ' song.' : ' songs.'));
+}
+window.crateRedo = redoCues;
 // Which songs get smart cues: none, songs that come from now on, or every song with no cues of its own.
 function smartSeg(how, short) {
   const opts = [['off', 'Off', 'No new smart cues. The ones placed stay.'], ['new', short ? 'New songs' : 'New songs only', 'Smart cues go on new songs.'],
@@ -1631,7 +1678,7 @@ function menu(song) {
       run: () => post('/api/dj/grid', { file: song.file, older: true }).then(ok => ok && say('The older beat grid goes on at the next update.')) },
     song.merged && undo('Made one', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash', '/api/dj/twins', { undo: song.merged }),
     song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
-    song.mp3back && undo('Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
+    song.mp3back && undo(/\.m4a$/i.test(song.file) ? 'Now M4A' : 'Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
     song.name && song.name.from !== undefined && undo('Renamed', 'It was "' + song.name.from + '"', '/api/dj/naming', { undo: song.file }),
     song.filled && undo('Added ' + song.filled.join(', '), 'The file\'s details as they were', '/api/dj/details', { undo: song.file }),
     song.smart ? { label: 'Remove smart cues', hint: 'Only the ones The Crate put in; yours stay',
@@ -2131,6 +2178,7 @@ function drawDoit(rows, songs) {
   };
   $('bulkAdd').onclick = bulk('add');
   $('bulkMove').onclick = bulk('move');
+  $('bulkRedo').onclick = () => redoCues({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
   $('bulkSmart').onclick = async () => {
     const n = on.length;
     if (await post('/api/dj/smart', { op: 'add', files: on.map(s => s.file) })) { picks.clear(); draw(); say('Smart cues go on ' + num(n) + (n === 1 ? ' song' : ' songs') + ' at the next update.'); }
@@ -2166,7 +2214,7 @@ function drawDoit(rows, songs) {
   const d = $('doing'); d.textContent = ''; d.hidden = !f.aiff && !f.mp3Busy && !f.usbMp3 && !f.details && !f.naming;
   if (f.naming) d.append(el('span', { className: 'spin' }), 'Checking names: ' + num(f.naming[0]) + ' of ' + num(f.naming[1]) + '. ');
   if (f.aiff) d.append(el('span', { className: 'spin' }), 'Converting to AIFF: ' + num(f.aiff[0]) + ' of ' + num(f.aiff[1]) + '. ');
-  if (f.mp3Busy) d.append(el('span', { className: 'spin' }), f.mp3Tools ? 'Getting the tools that make MP3s (a one-time download)... ' : 'Making 320 MP3s: ' + num(f.mp3Busy[0]) + ' of ' + num(f.mp3Busy[1]) + '. ');
+  if (f.mp3Busy) d.append(el('span', { className: 'spin' }), f.mp3Tools ? 'Getting the tools that make MP3s (a one-time download)... ' : (f.to === 'm4a' ? 'Making M4As: ' : 'Making 320 MP3s: ') + num(f.mp3Busy[0]) + ' of ' + num(f.mp3Busy[1]) + '. ');
   if (f.usbMp3) d.append(el('span', { className: 'spin' }), 'USB songs to 320 MP3: ' + num(f.usbMp3[0]) + ' of ' + num(f.usbMp3[1]) + '. ');
   if (f.details) d.append(el('span', { className: 'spin' }), 'Looking up covers and details: ' + num(f.details[0]) + ' of ' + num(f.details[1]) + '.');
   // a job that has just ended says how it went
@@ -2178,8 +2226,8 @@ function drawDoit(rows, songs) {
   if (jobs.naming && !f.naming && f.lastNames) say('Names: ' + said(f.lastNames), /PROBLEM/.test(f.lastNames));
   jobs = { aiff: !!f.aiff, mp3: !!f.mp3Busy, usbMp3: !!f.usbMp3, details: !!f.details, naming: !!f.naming };
   const auto = $('autoSay'); auto.textContent = '';
-  auto.append(f.auto ? 'New FLACs convert by themselves. ' : 'New FLACs are left as they are. ',
-    link(f.auto ? 'Switch off' : 'Switch on', () => post('/api/dj/aiff', { auto: !f.auto })));
+  auto.append({ mp3: 'New lossless songs become 320 MP3s', m4a: 'New lossless songs become M4As', aiff: 'New FLACs convert by themselves' }[f.to]
+    || 'New songs are left as they are', ' (Options).');
   const fill = $('autoFill'); fill.textContent = '';
   fill.append(f.autoDetails ? 'New songs are filled in by themselves. ' : 'New songs are left as they are. ',
     link(f.autoDetails ? 'Switch off' : 'Switch on', () => post('/api/dj/details', { auto: !f.autoDetails })));
@@ -2206,6 +2254,12 @@ function lookEditor() {
   return box;
 }
 const typing = box => { const a = document.activeElement; return !!a && a.tagName === 'INPUT' && box.contains(a); };
+// Options, "Lossless songs become" (mp3.py, aiff.py): [the pick, its line, what it says once picked]
+const TO_SAY = {
+  mp3: ['320 MP3', 'A quarter of the room. Originals kept in iCloud Drive; Undo is on the song.', 'Making 320 MP3s. The originals go to iCloud Drive.'],
+  m4a: ['AAC 256 (M4A)', 'A quarter of the room. Originals kept in iCloud Drive; Undo is on the song.', 'Making M4As. The originals go to iCloud Drive.'],
+  aiff: ['AIFF', 'New FLACs become AIFF: the same sound. Undo is on the song.', 'New FLACs convert by themselves.'],
+  keep: ['Left as they are', 'Every deck plays MP3, M4A, WAV and AIFF; older CDJs skip FLAC.', 'Your songs stay as they came.'] };
 async function setOpt(body, done, path) { if (await post(path || '/api/dj/options', body)) say(done); }
 // Your USBs (usbroles.py): Main gets every update; Backup ones are kept up to date too; Off ones are never written.
 const ROLE_SAY = { main: 'Main', keep: 'Keep up to date', off: 'Leave alone' };
@@ -2238,10 +2292,10 @@ function drawOpts() {
     line(name, what, b);
   };
   usbOpts(box, line);
-  sw('320 MP3s on this Mac and USB', 'A quarter of the room. Each lossless original is kept in iCloud Drive; Undo is on the song.', f.mp3,
-    () => setOpt({ on: !f.mp3 }, f.mp3 ? 'Your lossless songs stay as they are.' : 'Making 320 MP3s. The originals go to iCloud Drive.', '/api/dj/mp3'));
-  sw('Convert new FLACs to AIFF', 'The same sound, in a file every club deck plays. Undo is on each song.', f.auto,
-    () => setOpt({ auto: !f.auto }, f.auto ? 'New FLACs are left as they are.' : 'New FLACs convert by themselves.', '/api/dj/aiff'));
+  const to = el('select', { className: 'mini' }, ...Object.entries(TO_SAY).map(([v, t]) => el('option', { value: v, textContent: t[0] })));
+  to.value = f.to || 'keep'; to.setAttribute('aria-label', 'Lossless songs become');
+  to.onchange = () => setOpt({ to: to.value }, TO_SAY[to.value][2], '/api/dj/mp3');
+  line('Lossless songs become', TO_SAY[f.to || 'keep'][1], to);
   sw('Fill in covers and details', 'Only what is empty, and only when it\'s sure.', f.autoDetails,
     () => setOpt({ auto: !f.autoDetails }, f.autoDetails ? 'New songs are left as they are.' : 'New songs are filled in by themselves.', '/api/dj/details'));
   sw('Keep cues in step', 'A cue set on one deck reaches the others. Off: each deck keeps its own.', o.cues,
@@ -2602,8 +2656,10 @@ $('pRb').onclick = async () => {
 $('recKey').onkeydown = e => { if (e.key === 'Enter') saveKey(); };
 $('addName').onkeydown = $('addWords').onkeydown = e => { if (e.key === 'Enter') addGenre(); };
 document.addEventListener('visibilitychange', load);
-load().then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
+const firstLoad = load(true); if (window.crateLoading) crateLoading.until(firstLoad, 'Preparing your decks…');
+firstLoad.then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 </script>
+<script src="/keys.js"></script>
 <script src="/cueeditor.js"></script>
 <script src="/rbwait.js"></script>
 <script src="/cueplaylist.js"></script>

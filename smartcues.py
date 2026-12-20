@@ -1020,7 +1020,7 @@ def rerun(have, got, lock=(), step=None, his=()):
     """A cued song worked out again once after VERSION was raised (smartedit.redo_due): as remap(), but only the
     cues The Crate put that are still as it put them follow; lock: the ids of the ones a deck shows you renamed,
     moved or took off (cues.smart_lock), and the ones the page did (smartedit.his()) stay exactly as they are, each
-    noted as yours ("you"), and no new point goes within a bar and a half of one, nor of one you took off on the
+    noted as yours ("you"; "deck" too for a deck's word), and no new point goes within a bar and a half of one, nor of one you took off on the
     page ("cut"). A fresh look that hears fewer drops
     than the cues there now keeps them (ruled()). Returns the song's new points as remap() does, with "fill": the
     new points' ids for the empty pads (only a song with none of yours but one on its start: cues.smart_place), or
@@ -1030,14 +1030,16 @@ def rerun(have, got, lock=(), step=None, his=()):
     import cuelearn, smartedit
     mine = smartedit.placed(have)
     pts = smartedit.ids(have)
-    locked = {p["id"] for p in pts if p["id"] in mine and (p["id"] in set(lock) or smartedit.his(have, p))}
+    deck = {p["id"] for p in pts if p["id"] in mine and p["id"] in set(lock) and not smartedit.his(have, p)}
+    locked = deck | {p["id"] for p in pts if p["id"] in mine and smartedit.his(have, p)}
     free = mine - locked
     if not free:
         return None
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = lambda ps: sum(1 for p in ps if head(p) == "Drop" and not p["label"].endswith("Hit"))  # noqa: E731
     part = {**have, "put": sorted(free)}  # (remap and ruled() take only these; the locked ones keep their ids)
-    keep = [dict(p, you=True) for p in pts if p["id"] in locked]
+    keep = [dict(p, you=True, **({"deck": True} if p["id"] in deck else {})) for p in pts if p["id"] in locked]
+    # (a deck's word, "deck": smartedit.his() takes it as yours from then on; the page's are known by their edit)
     cut = [c[0] for c in have.get("cut") or []]  # (ones you took off on the page: yours too, never put back)
     near = 1.5 * float(have.get("bar") or got.get("bar") or 2.0)
     size = float(have.get("bar") or got.get("bar") or 2.0)
@@ -1161,7 +1163,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
     first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
     rels = sorted(rels, key=lambda r: (r not in first, not due(songs.get(r) or {})))
     grid = grids(dir)
-    import cuelearn
+    import cuelearn, smartedit
     try:
         of = cuelearn.group_more(dir, src, rels)  # (a song added since the last Learn: its group's style too)
     except Exception:
@@ -1184,6 +1186,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
         try:
             st = os.stat(path)
         except OSError:
+            if (songs.get(rel) or {}).get("again") is True:  # (Redo auto cues: its file gone, it's skipped, so the
+                songs[rel]["again"] = "gone"  # redo can finish; a later Redo can take it again)
+                changed = True
             continue
         have = songs.get(rel) or {}
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
@@ -1203,8 +1208,22 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             again = not upgrade(have)  # (smartedit.redo_due)
             lock = ahead(rel, have) if ahead is not None else None
             lock, his = lock if isinstance(lock, tuple) else (lock, ())  # (and your own cues on the decks)
+            if have.get("again") is True and lock is None:  # (Redo auto cues: on no deck here any more, it's
+                have["again"] = "gone"  # skipped, so the redo can finish; a later Redo can take it again)
+                songs[rel] = have
+                changed = True
+                if not due(have):
+                    continue
             if again and lock is None:  # (its cues on the decks couldn't be read: not now)
                 continue
+            if have.get("again") is True and (lock or any(smartedit.his(have, p) for p in smartedit.ids(have)) or
+                                              not smartedit.none_own([float(c[0]) for c in his], have.get("points"),
+                                                                     have.get("down"))):
+                have["again"] = "mine"  # (Redo auto cues, smartedit.redo_ok: a cue of yours on a deck, or one of
+                songs[rel] = have  # its own you changed there: the song stays exactly as it is, now and at any
+                changed = True  # later Redo)
+                if not due(have):
+                    continue
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
@@ -1221,6 +1240,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 new = rerun(have, got, lock, step, his) if got and got["points"] else None
                 if new is None:  # (nothing found, or every cue The Crate put is yours now: it stays exactly as it is)
                     have["re"] = VERSION
+                    if have.get("again") is True:
+                        have.pop("again")
                     have.pop("tries", None)
                     songs[rel] = have
                     changed = True
@@ -1230,7 +1251,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 # hears it now: a Replace works it out afresh, fresh())
                 for k in LATE:  # (an older redo's late USB write goes with it: this redo starts clean, so its Undo
                     song.pop(k, None)  # puts the song back one version, not two)
-                song["redid"] = json.loads(json.dumps({k: v for k, v in have.items() if k != "redid" and k not in LATE}))
+                song["redid"] = json.loads(json.dumps({k: v for k, v in have.items() if k not in ("redid", "again") and k not in LATE}))
                 # (as it was: the run that takes the move to the decks keeps it, so an Undo of that run puts it back,
                 # cues.undo)
                 if not song["fill"]:
@@ -1244,6 +1265,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 song = have
                 song.pop("pst", None), song.pop("pgs", None)  # (so a Replace or Learn works it out afresh: fresh() won't take these)
                 song["old"] = True  # (from before the fix: they stay where they are, no new deck gets them)
+                if song.get("again") is True:
+                    song.pop("again")
             song.pop("tries", None)
             song["re"] = VERSION  # (once: not again until VERSION is raised)
             song.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))

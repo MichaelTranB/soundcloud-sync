@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shortcuts · The Crate</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<meta name="theme-color" content="#0c0c12">
+<style>
+  :root {
+    --bg: #0c0c12; --panel: #15151d; --line: #282834; --text: #f0eef8; --dim: #a4a2b6;
+    --hot: #c8102e; --ok: #9be36b; --warn: #ffc24a;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 0.9375rem/1.45 -apple-system, "Helvetica Neue", sans-serif; }
+  main { max-width: 52rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+  header { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+  h1 { font-size: 1.6rem; margin: 0 auto 0 0; letter-spacing: -0.02em; }
+  h1 span { color: var(--hot); }
+  a.back { color: var(--dim); text-decoration: none; font-size: 0.875rem; }
+  a.back:hover { color: var(--text); }
+  button, input { font: inherit; font-size: 0.875rem; color: var(--text); }
+  button { background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 0.3rem 0.85rem; cursor: pointer; }
+  button[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #fff; }
+  button.go { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .bar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin: 1.25rem 0 0.5rem; }
+  .bar input { flex: 1 1 10rem; min-width: 0; background: #09090e; border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.85rem; }
+  .bar .n { color: var(--dim); font-size: 0.8125rem; white-space: nowrap; }
+  .chip { font-size: 0.75rem; color: var(--ok); border: 1px solid #2f4f22; border-radius: 999px; padding: 0.15rem 0.6rem; white-space: nowrap; }
+  h2 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 1.5rem 0 0.25rem; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  col.f { width: auto; } col.k { width: 7.5rem; } col.m { width: 1.75rem; }
+  td { padding: 0.3rem 0.4rem; border-top: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
+  td:first-child { padding-left: 0; }
+  thead td { border-top: 0; color: var(--dim); font-size: 0.75rem; padding-top: 0; padding-bottom: 0.15rem; }
+  kbd { font-family: var(--mono); font-size: 0.8125rem; background: var(--panel); border: 1px solid var(--line); border-radius: 0.3rem; padding: 0.05rem 0.35rem; white-space: nowrap; display: inline-block; margin: 0.05rem 0; }
+  td.m { font-size: 0.8125rem; color: var(--dim); text-align: right; padding-right: 0; white-space: nowrap; }
+  td.m.ok { color: var(--ok); }
+  kbd.kept { text-decoration: line-through; color: var(--dim); opacity: 0.7; }
+  tr.off td:not(.m) { color: var(--dim); }
+  tr.now td { background: #1f1218; }
+  tr.done td.m { color: var(--ok); }
+  .practice { position: sticky; top: 0; z-index: 2; background: var(--panel); border: 1px solid var(--line); border-radius: 0.75rem;
+    padding: 0.6rem 0.85rem; margin: 0.75rem 0; display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
+  .practice .ask { flex: 1 1 14rem; min-width: 0; }
+  .practice .ask b { font-size: 1.05rem; }
+  .practice .ask kbd { font-size: 1rem; }
+  .practice .got { color: var(--ok); font-weight: 600; min-width: 1.5rem; }
+  .practice .miss { color: var(--warn); }
+  @media (max-width: 34rem) { col.k { width: 5.5rem; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Short<span>cuts</span></h1>
+    <a class="back" href="/dj#cues">← Cue Editor</a>
+  </header>
+
+  <div class="bar">
+    <button type="button" data-tab="P1" aria-pressed="true">Performance 1</button>
+    <button type="button" data-tab="P2" aria-pressed="false">Performance 2</button>
+    <span class="chip" id="inuse">In use</span>
+    <button type="button" id="use" hidden>Use these</button>
+    <input id="find" type="search" placeholder="Find a shortcut" aria-label="Find a shortcut">
+    <span class="n" id="n"></span>
+    <button type="button" class="go" id="practise">Practise</button>
+  </div>
+
+  <div class="practice" id="prac" hidden>
+    <div class="ask" id="ask"></div>
+    <span class="got" id="got"></span>
+    <span class="n" id="score"></span>
+    <button type="button" id="skip">Skip</button>
+    <button type="button" id="stop">Done</button>
+  </div>
+
+  <div id="list"></div>
+</main>
+<script src="/keys.js"></script>
+<script>
+(() => {
+  const K = window.crateKeys, $ = s => document.querySelector(s);
+  let tab = K.using(), q = '';
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  // a key; one the browser or the Mac keeps for itself is struck through (the page never gets it)
+  // (a key rekordbox gives to two rows: the other row's name)
+  const owner = one => { const r = K[tab].find(x => [].concat(x.k).some(k => k.split('|').includes(one)) && K.act(tab, x, one)); return r ? r.f : ''; };
+  const kbd = (spec, r) => spec.split('|').map(one => { const kept = r && r.a && K.kept(one), other = r && r.a && !kept && !K.act(tab, r, one) && owner(one);
+    const t = kept ? 'The ' + kept + ' keeps this key' : other ? 'This key does ' + other + ' here' : '';
+    return '<kbd' + (t ? ' class="kept" title="' + esc(t) + '"' : '') + '>' + esc(K.label(one)) + '</kbd>'; }).join(' ');
+  const works = (r, spec) => spec.split('|').some(one => K.act(tab, r, one));
+  function draw() {
+    const rows = K[tab], groups = new Map();
+    let shown = 0;
+    rows.forEach((r, i) => {
+      const keys = Array.isArray(r.k) ? r.k : [r.k];
+      const hay = (r.g + ' ' + r.f + ' ' + keys.map(K.label).join(' ') + ' ' + keys.join(' ')).toLowerCase();
+      if (q && !hay.includes(q)) return;
+      shown++;
+      if (!groups.has(r.g)) groups.set(r.g, []);
+      groups.get(r.g).push([r, i, keys]);
+    });
+    $('#n').textContent = shown + ' shortcuts';
+    $('#list').innerHTML = [...groups].map(([g, list]) => '<h2>' + esc(g) + '</h2><table><colgroup><col class="f"><col class="k"><col class="k"><col class="m"></colgroup>'
+      + '<thead><tr><td></td><td>Deck 1</td><td>Deck 2</td><td></td></tr></thead><tbody>'
+      + list.map(([r, i, keys]) => {
+        const any = keys.some(k => works(r, k));
+        const cells = keys.length === 1 ? '<td colspan="2">' + kbd(keys[0], r) + '</td>' : keys.map(k => '<td>' + kbd(k, r) + '</td>').join('');
+        return '<tr data-i="' + i + '" class="' + (any ? '' : 'off') + '"><td>' + esc(r.f) + '</td>' + cells
+          + '<td class="m' + (any ? ' ok" title="Works in the Cue Editor">✓' : '" title="Not in The Crate yet">—') + '</td></tr>';
+      }).join('') + '</tbody></table>').join('');
+  }
+  // the set shown; "Use these" makes it the Cue Editor's (an open Cue Editor switches at once)
+  function tabs() {
+    document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-pressed', x.dataset.tab === tab));
+    const mine = K.using() === tab; $('#inuse').hidden = !mine; $('#use').hidden = mine;
+  }
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; tabs(); stop(); draw(); });
+  $('#use').onclick = () => { K.use(tab); tabs(); };
+  addEventListener('storage', e => { if (e.key === K.PICK) tabs(); });
+  $('#find').oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
+
+  // Practise: one working key at a time; press it to move on
+  let deck = [], at = 0, right = 0, timer = 0;
+  function cards() {
+    const out = [];
+    K[tab].forEach((r, i) => {
+      if (!r.a) return;
+      const keys = Array.isArray(r.k) ? r.k : [r.k];
+      keys.forEach((spec, d) => {
+        const ok = spec.split('|').filter(s => K.act(tab, r, s));
+        if (ok.length) out.push({ i, f: r.f, d: keys.length === 1 ? 0 : d + 1, spec: ok.join('|'), ids: ok.map(s => K.id(K.parse(s))) });
+      });
+    });
+    return out;
+  }
+  function ask() {
+    const c = deck[at];
+    document.querySelectorAll('tr.now').forEach(t => t.classList.remove('now'));
+    if (!c) { $('#ask').innerHTML = '<b>All done</b>'; $('#got').textContent = '✓'; return; }
+    $('#ask').innerHTML = '<b>' + esc(c.f) + '</b>' + (c.d ? ' · deck ' + c.d : '') + ' &nbsp;' + kbd(c.spec);
+    $('#got').textContent = '';
+    $('#score').textContent = (at + 1) + ' of ' + deck.length;
+    const tr = document.querySelector('tr[data-i="' + c.i + '"]');
+    if (tr) { tr.classList.add('now'); tr.scrollIntoView({ block: 'nearest' }); }
+  }
+  function start() {
+    $('#find').value = ''; q = ''; draw();
+    deck = cards(); at = 0; right = 0;
+    $('#prac').hidden = false; $('#practise').hidden = true;
+    ask();
+  }
+  function stop() {
+    clearTimeout(timer);
+    $('#prac').hidden = true; $('#practise').hidden = false;
+    document.querySelectorAll('tr.now').forEach(t => t.classList.remove('now'));
+  }
+  const next = () => { at++; ask(); };
+  $('#practise').onclick = start;
+  $('#skip').onclick = next;
+  $('#stop').onclick = stop;
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('input, textarea, [contenteditable]')) return;
+    if ($('#prac').hidden) { if (e.key === '?' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); start(); } return; }
+    if (e.key === 'Escape') return stop();
+    if (['Shift', 'Meta', 'Alt', 'Control'].includes(e.key) || e.repeat) return;
+    const c = deck[at];
+    if (!c) return;
+    e.preventDefault();
+    if (c.ids.includes(K.pressed(e))) {
+      right++;
+      $('#got').textContent = '✓';
+      document.querySelector('tr[data-i="' + c.i + '"]')?.classList.add('done');
+      clearTimeout(timer); timer = setTimeout(next, 350);
+    } else {
+      $('#got').innerHTML = '<span class="miss">' + esc(K.label(keyOf(e))) + '</span>';
+    }
+  });
+  // the key just pressed, written the way keys.js writes them (for "you pressed ⇧W")
+  function keyOf(e) {
+    const k = e.code.replace(/^Key|^Digit/, '').replace(/^Arrow/, '');
+    return [e.ctrlKey && 'Ctrl', e.altKey && 'Opt', e.shiftKey && 'Shift', e.metaKey && 'Cmd', k].filter(Boolean).join('+');
+  }
+  tabs(); draw();
+  if (/[?&]practi[cs]e\b/.test(location.search)) start();
+})();
+</script>
+</body>
+</html>

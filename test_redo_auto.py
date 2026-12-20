@@ -1,0 +1,299 @@
+"""Redo auto cues (app.py redo_count / redo_do / redo_undo, smartedit "redo" / redo_pick, smartcues.find, cues.undo
+only=): the smart cues of all songs, the selected ones or a playlist's are worked out again with today's rules, but
+never on a song with any cue of yours, and Undo puts back the ones they had on those songs alone. Run with the private
+Python:
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_redo_auto
+
+Libraries are in memory (test_smartcues.Fake) and the data folder is a temp folder: nothing of yours is read or
+written."""
+import json, os, unittest
+from unittest import mock
+
+import app, cues, smartcues, smartedit
+import test_cue_redo
+from test_cue_redo import at
+
+
+HIS_PAD = {"ms": int(at(33) * 1000), "name": "vocal", "color": "#ffffff"}
+
+
+class Songs(unittest.TestCase):
+    """mix.mp3 and pure.mp3: The Crate's cues alone. his.mp3: one of them renamed by you on the page. pad.mp3: a pad of yours
+    beside The Crate's. off.mp3: smart cues taken off. (test_cue_redo.Redo's setting up, not its tests.)"""
+    tearDown, sync, placed, by_name = (test_cue_redo.Redo.tearDown, test_cue_redo.Redo.sync,
+                                       test_cue_redo.Redo.placed, test_cue_redo.Redo.by_name)
+
+    def setUp(self):
+        test_cue_redo.Redo.setUp(self)
+        self.rels = self.rels + ["pad.mp3", "off.mp3"]
+        for n in ("pad.mp3", "off.mp3"):
+            open(os.path.join(self.src, n), "wb").close()
+
+    def mixed(self):
+        mac, usb = self.placed()
+        drop = next(p["id"] for p in smartcues.load(self.dir)["songs"]["his.mp3"]["points"] if p["label"] == "Drop")
+        smartedit.queue(self.dir, {"op": "rename", "f": "his.mp3", "id": drop, "name": "my drop"})  # (his() now)
+        mac.have["pad.mp3"]["cues"]["hot:E"] = dict(HIS_PAD)
+        smartedit.queue(self.dir, {"op": "remove", "files": ["off.mp3"]})
+        self.sync([mac, usb])  # (your edits come in, the off song's cues go)
+        return mac, usb
+
+    def decks(self, places, rels=None):
+        return {p.name: {r: {k: dict(v) for k, v in p.cues(r).items() if v} for r in rels or self.rels}
+                for p in places}
+
+    def seen(self):
+        try:
+            with open(os.path.join(self.dir, "cues-seen.json")) as f:
+                return json.load(f)
+        except OSError:
+            return {}
+
+    def pick(self, rels=None):
+        return smartedit.redo_pick(smartedit.view(self.dir), rels or self.rels, self.seen())
+
+
+class RedoAuto(Songs):
+    def test_a_song_with_any_cue_of_his_is_skipped_and_never_changed(self):
+        mac, usb = self.mixed()
+        todo, mine = self.pick()
+        self.assertEqual(todo, ["mix.mp3", "pure.mp3"])
+        self.assertEqual(mine, ["his.mp3", "pad.mp3"])  # (off.mp3: in neither)
+        before = self.decks([mac, usb])
+        data = smartcues.load(self.dir)["songs"]
+        his_song = json.dumps(data["his.mp3"], sort_keys=True)
+        # every song asked for, as a selection might: the ones with his cues are left even so
+        smartedit.queue(self.dir, {"op": "redo", "files": list(self.rels)})
+        marked = smartedit.view(self.dir)["songs"]
+        self.assertNotIn("again", marked["his.mp3"])  # (a cue of his on the page: never marked)
+        self.assertNotIn("again", marked["off.mp3"])
+        self.sync([mac, usb])
+        after = self.decks([mac, usb])
+        for p in (mac, usb):
+            for r in ("his.mp3", "pad.mp3", "off.mp3"):
+                self.assertEqual(after[p.name][r], before[p.name][r], (p.name, r))
+            for r in todo:
+                self.assertIn("Build-up (9.1)", self.by_name(p, r))
+                self.assertNotIn("Build-up (13.1)", self.by_name(p, r))
+        data = smartcues.load(self.dir)["songs"]
+        self.assertEqual(json.dumps(data["his.mp3"], sort_keys=True), his_song)
+        self.assertEqual(data["pad.mp3"].get("again"), "mine")  # (his pad, seen on the deck as it ran)
+        self.assertNotIn("again", data["mix.mp3"])
+        self.assertNotIn("again", data["pure.mp3"])
+        for _ in range(2):  # the next runs leave every song as it is now
+            self.sync([mac, usb])
+            self.assertEqual(self.decks([mac, usb]), after)
+
+    def test_his_own_cue_seen_on_a_deck_counts_it_skipped(self):
+        mac, usb = self.mixed()
+        self.assertIn("pad.mp3", self.seen())  # (his pad, as the page knows it)
+        self.assertEqual(self.pick(["pad.mp3"]), ([], ["pad.mp3"]))
+        # and a lone start cue of his is no cue of his (none_own)
+        start = smartedit.redo_pick(smartedit.view(self.dir), ["pure.mp3"], {"pure.mp3": [[at(1), "1.1 Bars", ""]]})
+        self.assertEqual(start, (["pure.mp3"], []))
+
+    def test_the_count_matches_what_the_redo_does(self):
+        mac, usb = self.mixed()
+        todo, mine = self.pick()
+        before = self.decks([mac, usb])
+        smartedit.queue(self.dir, {"op": "redo", "files": todo})
+        self.sync([mac, usb])
+        after = self.decks([mac, usb])
+        changed = [r for r in self.rels if any(after[n][r] != before[n][r] for n in after)]
+        self.assertEqual(changed, todo)
+        songs = smartcues.load(self.dir)["songs"]
+        self.assertEqual([r for r in todo if songs[r].get("again")], [])  # (every one done, none left over)
+        self.assertEqual(len(self.rels) - len(todo) - len(mine), 1)  # (off.mp3)
+
+    def test_undo_puts_back_the_old_auto_cues_on_those_songs_alone(self):
+        mac, usb = self.mixed()
+        todo, _ = self.pick()
+        before = self.decks([mac, usb])
+        old_points = {r: smartcues.load(self.dir)["songs"][r]["points"] for r in todo}
+        smartedit.queue(self.dir, {"op": "redo", "files": todo})
+        self.sync([mac, usb])
+        redone = self.decks([mac, usb])
+        # he adds a pad of his to a song after the redo, then presses Undo on pure.mp3 alone
+        mac.have["his.mp3"]["cues"]["hot:F"] = dict(HIS_PAD)
+        self.sync([mac, usb])
+        his_now = self.decks([mac, usb], ["his.mp3", "pad.mp3"])
+        cues.undo(self.dir, self.src, "", is_open=lambda: False, only=["pure.mp3"])
+        back = self.decks([mac, usb])
+        for n in back:
+            self.assertEqual(back[n]["pure.mp3"], before[n]["pure.mp3"])
+            self.assertEqual(back[n]["mix.mp3"], redone[n]["mix.mp3"])  # (not asked: stays redone)
+        self.assertEqual(self.decks([mac, usb], ["his.mp3", "pad.mp3"]), his_now)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False, only=["mix.mp3"])
+        back = self.decks([mac, usb])
+        for n in back:
+            self.assertEqual(back[n]["mix.mp3"], before[n]["mix.mp3"])
+        songs = smartcues.load(self.dir)["songs"]
+        for r in todo:
+            self.assertEqual([(p["s"], p["label"]) for p in songs[r]["points"]],
+                             [(p["s"], p["label"]) for p in old_points[r]])
+            self.assertFalse(smartedit.due(songs[r]))
+        self.assertEqual(self.decks([mac, usb], ["his.mp3", "pad.mp3"]), his_now)
+        for _ in range(2):  # undone sticks: not redone again
+            self.sync([mac, usb])
+            self.assertEqual(self.decks([mac, usb]), back)
+        self.assertEqual(cues.undo(self.dir, self.src, "", is_open=lambda: False, only=["mix.mp3"]),
+                         "nothing to undo")
+
+
+class Gone(Songs):
+    """A marked song whose file or deck copy is gone is dropped from the redo, counted as skipped, so it finishes."""
+    def test_a_song_gone_is_skipped_and_the_redo_finishes(self):
+        mac, usb = self.mixed()
+        smartedit.queue(self.dir, {"op": "redo", "files": ["pure.mp3", "mix.mp3"]})
+        os.remove(os.path.join(self.src, "pure.mp3"))  # (its file gone from the Mac)
+        for p in (mac, usb):  # (and mix.mp3 off every deck, nothing of it kept in step)
+            p.have.pop("mix.mp3")
+        path = os.path.join(self.dir, "cues-state.json")
+        with open(path) as f:
+            state = json.load(f)
+        state["tracks"].pop("mix.mp3", None)
+        with open(path, "w") as f:
+            json.dump(state, f)
+        self.sync([mac, usb])
+        songs = smartcues.load(self.dir)["songs"]
+        self.assertEqual((songs["pure.mp3"].get("again"), songs["mix.mp3"].get("again")), ("gone", "gone"))
+        self.assertFalse(smartedit.due(songs["pure.mp3"]) or smartedit.due(songs["mix.mp3"]))
+        with open(os.path.join(self.dir, "lib", "pure.mp3"), "wb"):  # (back again: a later Redo takes it)
+            pass
+        smartedit.queue(self.dir, {"op": "redo", "files": ["pure.mp3"]})
+        self.assertIs(smartedit.view(self.dir)["songs"]["pure.mp3"].get("again"), True)
+
+
+class Scopes(Songs):
+    """app.py: the three scopes, the count the confirm shows, the redo's record, and Undo before it has run."""
+    def setUp(self):
+        super().setUp()
+        lib = [{"rel": r} for r in self.rels]
+        lists = [{"name": "All songs", "files": list(self.rels)},
+                 {"name": "Dubstep", "files": ["pure.mp3", "his.mp3", "off.mp3", "pure.mp3", "gone.mp3"]}]
+        self.patches = [mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.dj, "library", return_value=lib),
+                        mock.patch.object(app, "deck_lists", return_value=lists),
+                        mock.patch.object(app, "dj_run"), mock.patch.object(app.autodecks, "mark")]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        Songs.tearDown(self)
+
+    def undo(self):
+        """app.redo_undo with its dj.py --cues-back-only run in this process (cues.undo, as cues_back passes it)."""
+        def run(cmd, input=None, **k):
+            job = json.loads(input)
+            self.ran.append(job)
+            cues.undo(self.dir, self.src, "", is_open=lambda: False, only=job["files"], since=job["since"])
+            return mock.Mock(stderr="", returncode=0)
+        self.ran = []
+        with mock.patch.object(app.subprocess, "run", side_effect=run):
+            return app.redo_undo()
+
+    def count(self, body):
+        got = app.redo_count(body)
+        return got and (got["files"], got["n"], got["skipped"])
+
+    def test_each_scope_picks_exactly_its_songs(self):
+        self.mixed()
+        self.assertEqual(self.count({"scope": "all"}), (["mix.mp3", "pure.mp3"], 2, 2))
+        self.assertEqual(self.count({"scope": "files", "files": ["pure.mp3", "off.mp3", "his.mp3", "pure.mp3",
+                                                                 "nope.mp3", 7]}), (["pure.mp3"], 1, 1))
+        self.assertEqual(self.count({"scope": "files", "files": ["mix.mp3", "pad.mp3"]}), (["mix.mp3"], 1, 1))
+        self.assertEqual(self.count({"scope": "list", "list": "Dubstep"}), (["pure.mp3"], 1, 1))
+        self.assertEqual(self.count({"scope": "list", "list": "All songs"}), self.count({"scope": "all"}))
+        self.assertIsNone(self.count({"scope": "list", "list": "No such list"}))
+        self.assertIsNone(self.count({"scope": "files"}))
+        self.assertIsNone(self.count({}))
+
+    def test_the_redo_marks_the_counted_songs_and_undo_before_it_runs_unmarks_them(self):
+        mac, usb = self.mixed()
+        self.assertIsNone(app.redo_do({"scope": "list", "list": "Dubstep"}))
+        with open(os.path.join(self.dir, app.REDO)) as f:
+            rec = json.load(f)
+        self.assertEqual((rec["files"], rec["skipped"]), (["pure.mp3"], 1))
+        self.assertEqual([o["files"] for o in smartedit.pending(self.dir) if o["op"] == "redo"], [["pure.mp3"]])
+        app.dj_run.assert_called_once_with(0)
+        state = app.redo_state(smartedit.view(self.dir))
+        self.assertEqual({k: state[k] for k in ("n", "left", "mine", "skipped", "undone")},
+                         {"n": 1, "left": 1, "mine": 0, "skipped": 1, "undone": False})
+        before = self.decks([mac, usb])
+        self.assertIsNone(self.undo())  # (the USB still out: nothing redone yet, so nothing on a deck to put back)
+        self.assertTrue(app.redo_state(smartedit.view(self.dir))["undone"])
+        self.sync([mac, usb])
+        self.assertEqual(self.decks([mac, usb]), before)
+        self.assertEqual(app.redo_undo(), "Nothing to undo.")
+
+    def test_undo_leaves_an_older_redo_and_a_song_he_cued_after_the_count(self):
+        mac, usb = self.mixed()
+        self.assertIsNone(app.redo_do({"scope": "files", "files": ["pure.mp3", "mix.mp3"]}))
+        self.sync([mac, usb])
+        first = self.decks([mac, usb])
+        with open(os.path.join(self.dir, "cues-history.json")) as f:  # (that redo was yesterday)
+            runs = json.load(f)
+        for run in runs:
+            run["time"] = "2020-01-01 00:00:00"
+        with open(os.path.join(self.dir, "cues-history.json"), "w") as f:
+            json.dump(runs, f)
+        self.new[3] = {"s": at(49), "label": "Breakdown"}  # (today's rules put it elsewhere)
+        self.assertIsNone(app.redo_do({"scope": "files", "files": ["pure.mp3", "mix.mp3"]}))
+        mac.have["mix.mp3"]["cues"]["hot:F"] = dict(HIS_PAD)  # (his pad on a deck after the count was shown)
+        self.sync([mac, usb])
+        second = self.decks([mac, usb])
+        self.assertEqual(smartcues.load(self.dir)["songs"]["mix.mp3"].get("again"), "mine")
+        for n in second:
+            self.assertNotEqual(second[n]["pure.mp3"], first[n]["pure.mp3"])  # (redone again)
+            self.assertEqual({k: v for k, v in second[n]["mix.mp3"].items() if k != "hot:F"},
+                             first[n]["mix.mp3"])  # (his: The Crate's left as they were)
+        self.assertIsNone(self.undo())
+        self.assertEqual([j["files"] for j in self.ran], [["pure.mp3"]])  # (mix.mp3, his now: not asked)
+        back = self.decks([mac, usb])
+        for n in back:
+            self.assertEqual(back[n]["pure.mp3"], first[n]["pure.mp3"])  # (as after the older redo, not before it)
+            self.assertEqual(back[n]["mix.mp3"], second[n]["mix.mp3"])
+        self.assertTrue(app.redo_state(smartedit.view(self.dir))["undone"])
+
+    def test_the_result_stays_for_the_page_with_songs_gone_skipped(self):
+        mac, usb = self.mixed()
+        self.assertIsNone(app.redo_do({"scope": "all"}))  # (mix.mp3 and pure.mp3; his.mp3 and pad.mp3 skipped)
+        self.sync([mac, usb])
+        for _ in range(2):  # (the page opened again later, the USB out: the same result, with its Undo)
+            state = app.redo_state(smartedit.view(self.dir), set(self.rels))
+            self.assertEqual({k: state[k] for k in ("n", "left", "done", "gone", "skipped", "undone")},
+                             {"n": 2, "left": 0, "done": 2, "gone": 0, "skipped": 2, "undone": False})
+        state = app.redo_state(smartedit.view(self.dir), set(self.rels) - {"mix.mp3"})  # (taken out of the library)
+        self.assertEqual((state["done"], state["gone"], state["skipped"]), (1, 1, 3))
+        self.assertIsNone(self.undo())
+        self.assertTrue(app.redo_state(smartedit.view(self.dir), set(self.rels))["undone"])
+
+    def test_the_page_shows_waiting_progress_and_the_kept_result(self):
+        html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
+        draw = html[html.index("function drawSmart()"):html.index("const more = songMenu('smart-cues'")]
+        for words in ("Waiting for rekordbox to close", "S.rbOpen", "Redo waits for your USB", "Redoing cues",
+                      "'Cues redone on ' + songs(R.done)", "textContent: 'Undo', onclick: redoUndo"):
+            self.assertIn(words, draw)
+        self.assertLess(draw.index("S.rbOpen"), draw.index("Redoing cues"))  # (rekordbox open: no x of N)
+
+    def test_nothing_to_redo_says_why(self):
+        self.mixed()
+        self.assertEqual(app.redo_do({"scope": "files", "files": ["his.mp3", "pad.mp3"]}),
+                         "No songs to redo: every one has cues of yours.")
+        self.assertEqual(app.redo_do({"scope": "files", "files": ["off.mp3"]}), "No songs with auto cues there.")
+        self.assertEqual(app.redo_do({"scope": "nope"}), "Pick the songs first.")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, app.REDO)))
+        app.dj_run.assert_not_called()
+
+    def test_the_count_and_redo_are_guarded_like_every_dj_post(self):
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"), encoding="utf-8").read()
+        post = src[src.index("    def do_POST(self):"):]
+        guard = post.index("Origin")
+        self.assertLess(guard, post.index('"/api/dj/redo-count"'))
+        self.assertLess(guard, post.index('self.path.startswith("/api/dj/")'))
+
+
+if __name__ == "__main__":
+    unittest.main()

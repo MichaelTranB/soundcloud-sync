@@ -192,6 +192,7 @@ def apply(data, ops):
                 p["name"] = new
                 p["was"] = was
                 p["you"] = True  # (yours now: a redo never moves or renames it, redo_due())
+                p.pop("crate", None)
             elif kind == "move":
                 s = snap(song, float(op.get("s") or 0))
                 if abs(s - p["s"]) < 0.0005:
@@ -199,6 +200,7 @@ def apply(data, ops):
                 p["s"] = s
                 p["was"] = was
                 p["you"] = True
+                p.pop("crate", None)
             else:
                 song["gone"] = song.get("gone", []) + gone_names(song, p)
                 song["cut"] = song.get("cut", []) + [[p["s"], p["label"]]]  # (you took it off: no redo puts it back)
@@ -221,6 +223,18 @@ def apply(data, ops):
         elif kind == "since":  # "New songs only" picked: songs from now on
             data["since"] = op.get("t", time.time())
             n += 1
+        elif kind == "redo":  # Redo auto cues: worked out again at the next run with the USB in, as after a new
+            # VERSION (redo_due), only songs whose cues are all still The Crate's (redo_ok)
+            for rel in files:
+                song = songs.get(rel)
+                if song and redo_ok(song) and song.get("again") is not True:
+                    song["again"] = True
+                    n += 1
+        elif kind == "unredo":  # its Undo, for the songs not redone yet
+            for rel in files:
+                if (songs.get(rel) or {}).get("again") is True:
+                    songs[rel].pop("again")
+                    n += 1
         elif kind == "add":
             for rel in files:
                 song = songs.setdefault(rel, {})
@@ -286,6 +300,12 @@ def load(dir):
 def view(dir):
     """smart-cues.json with the edits still waiting already in: what the page shows."""
     data = load(dir)
+    if not data.get("settled"):  # (as the next run will have it: settle())
+        try:
+            with open(os.path.join(dir, "cues-history.json")) as f:
+                settle(data, json.load(f))
+        except (OSError, ValueError):
+            pass
     apply(data, pending(dir))
     return data
 
@@ -379,15 +399,97 @@ VERSION = 6  # smartcues.VERSION (kept here: dj.py and app.py read it without nu
 
 
 def his(song, p):
-    """True when a smart point The Crate put is yours now, from the data alone: renamed or moved on the page ("you",
-    or "name" before "you" was noted), or, from before then, moved with no work-out since (rev past "moved": only a
-    remap sets "moved" to "rev"; the page's edits and a name switch count on). Cues renamed or moved on a deck are
-    told there (cues.smart_lock)."""
-    if p.get("you") or p.get("name"):
+    """True when a smart point The Crate put is yours now, from the data alone: renamed on the page ("name"), or
+    moved there ("you", with where it was before the move in "was"), or, from before "you" was noted, moved with no
+    work-out since (rev past "moved": only a remap sets "moved" to "rev"; the page's edits and a name switch count
+    on). A point never moved from where The Crate had it is not yours by the data: the page can't move a cue onto
+    its own place, and a rename sets "name". A deck's word is "deck" (smartcues.rerun, from cues.smart_lock): yours.
+    "you" alone on a point never moved is from a redo before that (Dec 17), when a deck's word took The Crate's own
+    changes for yours (its start cue under your "1.1Bars", a memory cue Engine can't hold, a colour from a part it
+    marked before): the decks tell it again at the redo (cues.smart_lock), and one you changed there leaves the
+    song as it is ("again": "mine"). So does one moved, where the song before that redo proves the move The
+    Crate's ("crate", settle()), and, from before "you", the one count past "moved" that is The Crate's (cleared())."""
+    if p.get("name") or p.get("deck"):
         return True
-    if "re" in song or not p.get("was"):
+    if not moved(p):
         return False
-    return not song.get("moved") or int(song.get("rev") or 0) > int(song["moved"])
+    if p.get("you"):
+        return not crate(p)
+    if "re" in song:
+        return False
+    return not song.get("moved") or (int(song.get("rev") or 0) > int(song["moved"]) and not cleared(song))
+
+
+def cleared(song):
+    """The one count past "moved" is The Crate's own (cues.smart_clear, right after the move onto the downbeats: a
+    smart cue it moved next to one of yours came off, "gone", and its settings with it, "pst"), not an edit of
+    yours: one of those counts on too and leaves "pst" (a take-off on the page leaves "cut")."""
+    return (song.get("moved") and int(song.get("rev") or 0) == int(song["moved"]) + 1 and "pst" not in song
+            and bool(song.get("gone")) and not song.get("cut"))
+
+
+def crate(p):
+    """A point noted "you" by a redo before Dec 19 (a deck's word then, often The Crate's own change), proved
+    The Crate's by how the song was before that redo (settle()): where it still is ("crate": its time then)."""
+    return isinstance(p.get("crate"), (int, float)) and abs(p["crate"] - p["s"]) < 0.0005
+
+
+def settle(data, runs):
+    """Once (data["settled"]): the points a redo before Dec 19 kept as yours ("you") only for a deck's word, where
+    the song as it was before that redo (cues-history.json "redone", runs: oldest first) shows the move was The
+    Crate's: moved by the one-time move onto the downbeats with no edit of yours since (rev at "moved", or one past
+    it from cues.smart_clear, cleared()), the point there and then with no "you" or name of yours, and the same
+    now. Those are noted "crate" (crate()): a redo works them out again, the decks telling again any you changed
+    there (cues.smart_lock). Returns how many were noted."""
+    if data.get("settled") or not isinstance(runs, list) or not runs:
+        return 0
+    before = {}
+    for run in runs:
+        for rel, was in ((run.get("redone") or {}) if isinstance(run, dict) else {}).items():
+            if isinstance(was, dict):
+                before.setdefault(rel, was)  # (the oldest: as it was before its first redo)
+    n = 0
+    for rel, song in (data.get("songs") or {}).items():
+        b = before.get(rel)
+        if not isinstance(song, dict) or "re" not in song or not isinstance(b, dict) or "re" in b or \
+                not b.get("moved") or not (int(b.get("rev") or 0) == int(b["moved"]) or cleared(b)):
+            continue
+        then = {q.get("id"): q for q in b.get("points") or [] if isinstance(q, dict)}
+        for p in ids(song):
+            q = then.get(p["id"])
+            if p.get("you") and not p.get("name") and not p.get("deck") and moved(p) and q and \
+                    not q.get("you") and not q.get("name") and isinstance(q.get("s"), (int, float)) and \
+                    abs(q["s"] - p["s"]) < 0.0005 and q.get("was") == p.get("was"):
+                p["crate"] = p["s"]
+                n += 1
+    data["settled"] = 1
+    return n
+
+
+def labels(song, p):
+    """Every part a point has marked (its "label" now, and the ones its earlier names in "was" say, under any of
+    your phrase names, the bar left off): a work-out may have made a Drop Hit a Build-up, its cue keeping the colour
+    The Crate gave it then."""
+    import re
+    looks = [song.get("look")] + list(song.get("looks") or []) + [None]
+    out = {p["label"]}
+    for w in p.get("was") or []:
+        nm = re.sub(r" \(\d+\.\d+\)$", "", str(w[1]) if isinstance(w, (list, tuple)) and len(w) > 1 else "")
+        if nm == START:
+            out.add("Start")
+            continue
+        for lk in looks:
+            for head in COLORS:
+                shown = ((lk or {}).get(head) or {}).get("name") or head
+                if nm == shown or nm.startswith(shown + " "):
+                    out.add(head + nm[len(shown):])
+    return out
+
+
+def moved(p):
+    """The point was somewhere else before (its "was"): moved by a work-out or on the page."""
+    return any(isinstance(w, (list, tuple)) and w and isinstance(w[0], (int, float)) and abs(w[0] - p["s"]) > 0.0005
+               for w in p.get("was") or [])
 
 
 def redo_due(song):
@@ -395,10 +497,40 @@ def redo_due(song):
     one still as The Crate put it (his()): the next run with the USB in works it out once more, as upgrade() does,
     and only those follow. Not one taken off, nor one given up on ("old"), nor one still before FIX (upgrade())."""
     if not (bool(song.get("placed") or song.get("put") or song.get("done")) and song.get("points")) or \
-            song.get("off") or song.get("old") or int(song.get("re") or 0) >= VERSION or upgrade(song):
+            song.get("off") or song.get("old") or upgrade(song) or \
+            (int(song.get("re") or 0) >= VERSION and song.get("again") is not True):  # (again: Redo auto cues)
         return False
     mine = placed(song)
     return any(p["id"] in mine and not his(song, p) for p in ids(song))
+
+
+def redo_ok(song):
+    """A song Redo auto cues works out again: its smart cues are on a deck and every one is still as The Crate put
+    it (none renamed, moved or taken off on the page, his()), nor seen with cues of yours on a deck ("again":
+    "mine", smartcues.find). Not one taken off ("off") nor given up on ("old")."""
+    if not (bool(song.get("placed") or song.get("put") or song.get("done")) and song.get("points")) or \
+            song.get("off") or song.get("old") or song.get("own") or song.get("cut") or song.get("again") == "mine":
+        return False
+    return not any(his(song, p) for p in ids(song))
+
+
+def redo_pick(data, rels, seen=None):
+    """Redo auto cues on these songs: (the ones it works out again, the ones left as they are as they have cues of
+    yours). seen: cues-seen.json, {rel: [[seconds, name, colour]]}, your own cues on the decks at the last run (one
+    where the song starts counts as none, none_own). Songs with no smart cues on a deck, or with them off, are in
+    neither."""
+    todo, mine = [], []
+    for rel in rels:
+        song = (data.get("songs") or {}).get(rel)
+        if not isinstance(song, dict) or not (song.get("placed") or song.get("put") or song.get("done")) or \
+                not song.get("points") or song.get("off") or song.get("old"):
+            continue
+        own = [c[0] for c in (seen or {}).get(rel) or [] if isinstance(c, list) and c and isinstance(c[0], (int, float))]
+        if redo_ok(song) and none_own(own, song["points"], song.get("down")):
+            todo.append(rel)
+        else:
+            mine.append(rel)
+    return todo, mine
 
 
 def due(song):

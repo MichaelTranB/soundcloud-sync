@@ -95,6 +95,102 @@ const fire = ms => timers.filter(x => x.ms === ms).forEach(x => x.f());
 """
 
 
+OPEN = r"""
+const assert = require('assert');
+const fs = require('fs');
+let els = {}, timers = [], now = 1000, on = {};
+Date.now = () => now;
+const cls = () => { const s = new Set(); return { add: c => s.add(c), remove: c => s.delete(c), contains: c => s.has(c) }; };
+const el = tag => ({ tag, children: [], attrs: {}, classList: cls(), parent: null,
+  append(...c) { this.children.push(...c); c.forEach(x => { x.parent = this; if (x.id) els[x.id] = x; }); },
+  setAttribute(k, v) { this.attrs[k] = v; },
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); if (els[this.id] === this) delete els[this.id]; } });
+const run = (meta) => {
+  els = {}; timers = []; on = {};
+  globalThis.document = { createElement: el, getElementById: id => els[id] || null, head: el('head'), body: el('body'),
+    documentElement: el('html'), querySelector: q => meta && q === 'meta[name="crate-loading"]' ? {} : null,
+    addEventListener(ev, f) { (on[ev] = on[ev] || []).push(f); } };
+  globalThis.location = { href: 'http://localhost:4780/', origin: 'http://localhost:4780', hostname: 'localhost', reload() {} };
+  globalThis.setTimeout = (f, ms) => { timers.push({ f, ms }); return timers.length; };
+  globalThis.clearTimeout = n => { if (timers[n - 1]) timers[n - 1].f = () => {}; };
+  globalThis.fetch = async () => ({ ok: true, headers: { get: () => null }, json: async () => ({}) });
+  globalThis.window = globalThis;
+  eval(fs.readFileSync(process.argv[process.argv.length - 1], 'utf8'));
+};
+const fire = ms => timers.filter(x => x.ms === ms).forEach(x => x.f());
+const hidden = () => document.documentElement.classList.contains('crateHold');
+(async () => {
+  run(true);  // a quick open: the page stays hidden a moment, no screen ever shows
+  assert.ok(hidden(), 'hidden until the first data is in');
+  await crateLoading.until(Promise.resolve(1), 'Reading your library…');
+  assert.ok(!hidden());
+  fire(300);
+  assert.strictEqual(els.crateWait, undefined, 'never flashes the screen');
+
+  run(true);  // a slow open: the screen after 300 ms, words only past 3 s, then it fades away
+  let done; const p = crateLoading.until(new Promise(r => { done = r; }), 'Reading your library…');
+  now += 300; fire(300);
+  const d = els.crateWait, line = d.children[0].children[3];
+  assert.strictEqual(line.textContent, '', 'a quick wait says nothing');
+  now += 2700; fire(2700);
+  assert.strictEqual(line.textContent, 'Reading your library…');
+  now += 12000; fire(14700);
+  assert.strictEqual(line.textContent, 'Taking a bit longer than usual. Please wait.');
+  done(); await p;
+  assert.ok(!hidden() && d.classList.contains('cwGone'), 'fades out');
+  fire(260);
+  assert.strictEqual(els.crateWait, undefined, 'then gone');
+
+  run(true);  // The Crate restarts while the page opens: the restart's screen stays
+  const q = crateLoading.until(new Promise(r => { done = r; }));
+  now += 300; fire(300); window.crateWait();
+  done(); await q;
+  assert.ok(els.crateWait && !els.crateWait.classList.contains('cwGone'), 'kept for the reload');
+
+  run(true);  // a first load that fails: the page shows (its own catch says nothing)
+  await crateLoading.until(Promise.reject(new Error('500'))).catch(() => {});
+  assert.ok(!hidden(), 'a failed load shows the page');
+
+  run(true);  // a first load that never answers (a hung request): the page shows after 20 s, never hidden for good
+  crateLoading.until(new Promise(() => {}));
+  now += 300; fire(300);
+  assert.ok(hidden() && els.crateWait);
+  fire(20000);
+  assert.ok(!hidden() && els.crateWait.classList.contains('cwGone'), 'shown after 20 s');
+
+  run(true);  // a script error before the page asked: shown once the page is read
+  on.DOMContentLoaded.forEach(f => f());
+  assert.ok(!hidden(), 'a page that broke before asking shows');
+
+  run(false);  // a page that never asked: nothing hidden, until just passes the answer on
+  assert.ok(!hidden());
+  assert.strictEqual(await crateLoading.until(Promise.resolve(5)), 5);
+  console.log('ok');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node not on this Mac")
+class Opening(unittest.TestCase):
+    def test_screen_until_the_first_data_only_when_slow(self):
+        r = subprocess.run(["node", "-e", OPEN, "--", os.path.join(HERE, "alive.js")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(r.stdout.strip(), "ok")
+
+    def test_both_pages_ask_for_it(self):
+        for page, words in (("index.html", "Reading your library…"), ("dj.html", "Preparing your decks…")):
+            with open(os.path.join(HERE, page)) as f:
+                html = f.read()
+            self.assertIn('<meta name="crate-loading">\n<script src="/alive.js"></script>', html)
+            self.assertIn(f"crateLoading.until(firstLoad, '{words}')", html)
+        with open(os.path.join(HERE, "dj.html")) as f:
+            dj = f.read()  # the first load runs in a background tab too, so switching to it never shows gray bars
+        self.assertIn("const firstLoad = load(true);", dj)
+        self.assertIn("if ((document.hidden && first !== true) || saving) return;", dj)
+        with open(os.path.join(HERE, "index.html")) as f:
+            self.assertNotIn('class="skel"', f.read())  # no gray bars on opening: the loading screen instead
+
 @unittest.skipUnless(shutil.which("node"), "node not on this Mac")
 class Line(unittest.TestCase):
     def test_words_only_when_slow_and_only_what_is_true(self):

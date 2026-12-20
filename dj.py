@@ -1423,13 +1423,15 @@ def rebase(dir, uid, mount, tag):
         return moved
 
 
-def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False):
+def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False, only=None,
+         since=None):
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
     in rekordbox on this Mac or on a club's decks reach the other two. Nothing is ever deleted; undo puts the last
     run's replaced ones back. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
         return "The DJ tools aren't set up on this Mac yet." if undo else None
-    job = {"dir": dir, "src": src, "usb": stick, **({"undo": True} if undo else {"rels": rels, "smart": smart,
+    job = {"dir": dir, "src": src, "usb": stick, **({"undo": True, **({"only": only, "since": since} if only is not None else {})}
+                                                    if undo else {"rels": rels, "smart": smart,
                                                                                    "keep": keep, "bars": bars,
                                                                                    "look": look or {}}),
            # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
@@ -1455,8 +1457,9 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     return None
 
 
-def cues_back(dir, src, volumes):
-    """The page's Undo for cues: the last run's replaced cues go back. Waits for a run in flight to finish first."""
+def cues_back(dir, src, volumes, only=None, since=None):
+    """The page's Undo for cues: the last run's replaced cues go back (only: Undo of Redo auto cues, those songs'
+    redo alone, from the runs since that Redo, cues.undo). Waits for a run in flight to finish first."""
     usb = usbroles.main_name(dir, volumes)
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
     uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
@@ -1468,7 +1471,7 @@ def cues_back(dir, src, volumes):
             with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Putting the cues back"):
                 if stick and not usbroles.allowed(dir, stick, volumes, "main"):  # (still that one, after the wait)
                     stick = ""
-                return cues(dir, src, stick, usb, undo=True)
+                return cues(dir, src, stick, usb, undo=True, only=only, since=since)
         except decklock.Busy as e:
             return f"Putting the cues back couldn't start: {e.why}"
 
@@ -1588,6 +1591,9 @@ if __name__ == "__main__":
         json.dump(library(d, s), sys.stdout, ensure_ascii=False)
     elif "--cues-back" in sys.argv:
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes"))
+    elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)
+        job = json.load(sys.stdin)
+        sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", only=job["files"], since=job.get("since")))
     else:
         # (75: it waited its whole time for another run and gave up: usb.sh then doesn't eject under that run)
         sys.exit(75 if run(d, s, os.environ.get("VOLUMES") or "/Volumes", "--wait" in sys.argv) is False else 0)
