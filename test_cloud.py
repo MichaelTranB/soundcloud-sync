@@ -529,6 +529,32 @@ class Cloud(unittest.TestCase):
             self.assertEqual(sorted(made), ["song.aiff", "two.aiff"])
             self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
 
+    def test_a_song_up_keeps_its_sound_when_the_mac_cant_be_sure(self):
+        self.connect()
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()  # (an older cloud: all songs up)
+        for i, choice in enumerate([None, {"lists": ["Gone"]}]):  # (no choice yet; a chosen playlist renamed)
+            self.fake.choice = choice
+            p = os.path.join(self.dir, "two.aiff")
+            with open(p, "wb") as f:
+                f.write(b"a changed file %d" % i)
+            os.utime(p, (time.time() + 5 + i, time.time() + 5 + i))
+            run()
+            self.assertTrue(self.fake.songs["two.aiff"]["aac"], choice)
+            self.assertTrue(self.fake.songs["song.aiff"]["aac"], choice)
+        log = open(os.path.join(self.dir, "cloud.log")).read()
+        self.assertEqual(log.count("CLOUD PROBLEM"), 1, log)  # (said once, for the missing playlist only)
+        run()
+        self.assertEqual(open(os.path.join(self.dir, "cloud.log")).read().count("CLOUD PROBLEM"), 1)
+
+    def test_how_far_counts_only_the_chosen_songs(self):
+        self.connect()
+        self.fake.choice = {"lists": ["JL"]}
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        self.assertEqual(self.fake.progress[-1], {"n": 1, "N": 1, "sending": False})
+
     def test_a_playlist_no_longer_chosen_takes_its_sound_out_of_the_cloud_only(self):
         self.connect()
         self.fake.choice = {"all": True}

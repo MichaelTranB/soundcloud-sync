@@ -368,12 +368,16 @@ function pickNames() {
   const pl = songs.filter(s => s.pl).map(s => s.pl), ls = (lists || []).map(l => l.name).filter(n => !/^all songs$/i.test(n));
   return [...new Set([...pl, ...ls])];
 }
+let pickLoose = false;  // (Save failed, or no signal: the first ask can be closed too, and comes back next time)
 async function openPick() {
   if (!lists) await loadLists().catch(() => {});
-  const c = choice || null, on = new Set(c && c.lists || []);
-  $('#pickX').hidden = !c;
+  const c = choice || null, on = new Set(c && c.lists || []), names = pickNames();
+  pickLoose = pickLoose || !isOn; $('#pickX').hidden = !c && !pickLoose;
   for (const r of document.querySelectorAll('#pick [name=pick]')) r.checked = c ? (r.value === 'all') === !!c.all : false;
-  $('#pickLists').innerHTML = pickNames().map(n => `<label><input type="checkbox" value="${esc(n)}"${on.has(n) ? ' checked' : ''}> ${esc(n)}</label>`).join('');
+  // (a chosen playlist gone or renamed on the Mac: shown greyed, unticked, to pick again)
+  const gone = [...on].filter(n => !names.includes(n));
+  $('#pickLists').innerHTML = names.map(n => `<label><input type="checkbox" value="${esc(n)}"${on.has(n) ? ' checked' : ''}> ${esc(n)}</label>`).join('')
+    + gone.map(n => `<label class="dim"><input type="checkbox" value="${esc(n)}"> ${esc(n)} (missing)</label>`).join('');
   pickState();
   if (!$('#pick').open) $('#pick').showModal();
 }
@@ -389,7 +393,7 @@ async function pickAsk(m) {
   if (choice === null && !$('#pick').open) openPick();
 }
 $('#pick').oninput = pickState;
-$('#pick').oncancel = e => { if (!choice) e.preventDefault(); };  // (the first time: answered, never just closed)
+$('#pick').oncancel = e => { if (!choice && !pickLoose && isOn) e.preventDefault(); };  // (the first time: answered, never just closed)
 $('#acctSongs').onclick = () => { $('#acct').close(); openPick(); };
 $('#pickSave').onclick = async () => {
   const b = $('#pickSave'), all = $('#pick [value=all]').checked;
@@ -399,7 +403,10 @@ $('#pickSave').onclick = async () => {
     const r = await api('/api/account/songs', body);
     choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
     $('#pick').close(); fill();
-  } catch (x) { b.disabled = false; b.textContent = 'Save'; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+  } catch (x) {
+    b.disabled = false; b.textContent = 'Save'; pickLoose = true; $('#pickX').hidden = false;
+    toast(x.status ? x.message : 'That needs the cloud: try again online.');
+  }
 };
 $('#joins').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;

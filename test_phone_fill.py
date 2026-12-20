@@ -376,9 +376,9 @@ const document = {querySelectorAll: sel => sel === '#pick [name=pick]' ? [Object
   : sel.startsWith('#pickLists input') ? boxes.filter(b => !sel.endsWith(':checked') || b.checked) : [],
   querySelector: sel => boxes.find(b => b.checked) || null};
 const esc = s => String(s), put = async (st, v, k) => { kvs[k] = v; }, toast = () => {};
-let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], choice, me = null, filled = 0;
+let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], choice, me = null, filled = 0, isOn = true, broke = false;
 const loadLists = async () => {}, fill = () => { filled++; };
-const api = async (p, b) => { posted.push([p, b]); return {choice: b}; };
+const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push([p, b]); return {choice: b}; };
 """ + fn + r"""
 (async () => {
   const out = {};
@@ -390,8 +390,12 @@ const api = async (p, b) => { posted.push([p, b]); return {choice: b}; };
   let stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }}); out.noEscape = stopped;
   $('#pick [value=lists]').checked = true; boxes = [{value: 'JL 🐉', checked: true}, {value: 'House', checked: false}]; pickState();
   out.ready = $('#pickSave').disabled;
+  broke = true; await $('#pickSave').onclick(); stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }});
+  out.failed = [$('#pickX').hidden, stopped, $('#pick').open];   // (Save failed: it can be closed, asked again next time)
+  broke = false;
   await $('#pickSave').onclick();
   out.saved = [posted, choice, kvs.choice, $('#pick').open, filled];
+  choice = {lists: ['JL 🐉', 'Old name']}; await openPick(); out.missing = $('#pickLists').innerHTML;   // (renamed on the Mac)
   console.log(JSON.stringify(out));
 })();""")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
@@ -403,6 +407,9 @@ const api = async (p, b) => { posted.push([p, b]); return {choice: b}; };
         self.assertEqual(out["again"], 1)
         self.assertTrue(out["noEscape"])
         self.assertFalse(out["ready"])
+        self.assertEqual(out["failed"], [False, False, True])
+        self.assertIn('value="JL 🐉" checked>', out["missing"])
+        self.assertIn('<label class="dim"><input type="checkbox" value="Old name"> Old name (missing)</label>', out["missing"])
         self.assertEqual(out["saved"], [[["/api/account/songs", {"lists": ["JL 🐉"]}]], {"lists": ["JL 🐉"]}, {"lists": ["JL 🐉"]}, False, 1])
 
     def test_the_phone_says_the_mac_is_sending_or_to_open_it(self):

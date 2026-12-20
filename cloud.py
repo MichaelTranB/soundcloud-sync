@@ -880,15 +880,22 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     # playlist not found) or too many would go at once with the choice unchanged (a list half read): logged, kept
     choice = st.get("choice") if "choice" in st else {"all": True}
     want, sure = chosen(choice, rows, decks)
-    aud = lambda rel: audio and (want is None or rel in want)
-    drop = {rel for rel, m in media.items() if m.get("aac") and rel in server and rel in here and not aud(rel)} if audio else set()
-    had = sum(1 for rel, m in media.items() if m.get("aac") and rel in server)
-    if drop and (not sure or (choice == c.get("choice_was") and (len(drop) > GONE_MAX or len(drop) > 2 and len(drop) > GONE_SHARE * had))):
-        _log(dir, f"CLOUD PROBLEM: {len(drop)} songs' sound would leave the cloud ({'a chosen playlist not found' if not sure else 'too many at once'}); "
-                  "kept until the playlists say so again")
+    # (not sure: no choice yet, a chosen playlist missing or renamed, the decks unread: a song with its sound up keeps it,
+    # even sent again for a changed file)
+    up = {rel for rel, m in media.items() if m.get("aac")}
+    aud = lambda rel: audio and (want is None or rel in want or (not sure and rel in up))
+    drop = {rel for rel in up if rel in server and rel in here and not (want is None or rel in want)} if audio else set()
+    had = sum(1 for rel in up if rel in server)
+    if drop and not sure:
+        if choice is not None and choice != c.get("choice_was"):  # (said once a choice, never every run)
+            _log(dir, f"CLOUD PROBLEM: a playlist chosen for the phone is missing here; {len(drop)} songs keep their sound in the cloud")
+        drop = set()
+    elif drop and choice == c.get("choice_was") and (len(drop) > GONE_MAX or len(drop) > 2 and len(drop) > GONE_SHARE * had):
+        _log(dir, f"CLOUD PROBLEM: {len(drop)} songs' sound would leave the cloud (too many at once); kept until the playlists say so again")
         drop = set()
     full, rest, waits, probe = False, "", 0, None
     cant = set()  # (songs that can't go now: unreadable, refused this version, waiting for room; not in how far)
+    goes = lambda: {rel for rel in here if aud(rel)} - cant  # (how far counts only the songs whose sound goes up)
 
     def todo():
         """Each song to send, in order, read only when its turn comes; the one waiting song tried this run last."""
@@ -1037,14 +1044,14 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             if not token(dir):
                 return False
             c2.update(sent=sent, media=media, skip=skip, wait=wait)
-        progress(dir, sent, here - cant, True)
+        progress(dir, sent, goes(), True)
         return True
 
     items, ok = [], False
     try:
         for item in todo():
             if not items and not ok:
-                progress(dir, sent, here - cant, True)  # (sending: only once there's a song to send)
+                progress(dir, sent, goes(), True)  # (sending: only once there's a song to send)
             ok = True
             items.append(item)
             if len(items) >= BATCH:
@@ -1055,7 +1062,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             return changed
     finally:  # (a run that stops part-way never leaves the phone told this Mac is still sending)
         try:
-            progress(dir, sent, here - cant, False)
+            progress(dir, sent, goes(), False)
         except Exception as e:
             _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
@@ -1079,7 +1086,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         if e.status not in (429, 503):
             raise
         _log(dir, f"cloud: tidying waits ({e})")
-    progress(dir, sent, here - cant, False)
+    progress(dir, sent, goes(), False)
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):
