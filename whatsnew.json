@@ -1,0 +1,8 @@
+{
+  "2026-12-19": [
+    "Redo auto cues: for all songs, the ones you tick, or a playlist. Songs you cued yourself stay as they are.",
+    "A loading screen while The Crate opens, so the page never shows half drawn.",
+    "Hypeddit songs have a Get free download button that fetches and files the song for you.",
+    "The Cue Editor knows rekordbox's own keyboard shortcuts, and a new Shortcuts page lists them all."
+  ]
+}

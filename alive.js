@@ -117,6 +117,7 @@
     held = false; clearTimeout(holdTimer);
     document.documentElement.classList.remove('crateHold');
     if (waiting) return;  // The Crate restarted meanwhile: its screen stays until the reload
+    updated();
     doing = '';
     const d = document.getElementById('crateWait');
     if (!d) return;
@@ -131,6 +132,71 @@
     },
   };
   if (typeof document.querySelector === 'function' && document.querySelector('meta[name="crate-loading"]')) hold();
+
+  // After an update (by itself or the Update button), the first page open says so once: "The Crate updated", and
+  // when the update brought new features, a "What's new" button with one line each (app.py /api/whatsnew, from
+  // whatsnew.json). Seen is kept by The Crate, not the browser: closed, opened, or 4 s on screen.
+  const NEW_CSS = `
+  #crateNew { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 2147483000; box-sizing: border-box;
+    width: max-content; max-width: min(26rem, calc(100vw - 2rem)); padding: .625rem .625rem .625rem 1rem;
+    background: #15151d; color: #f0eef8; border: 1px solid #282834; border-radius: .875rem;
+    box-shadow: 0 .5rem 1.75rem rgba(0, 0, 0, .45); font: 600 .875rem/1.4 -apple-system, "Helvetica Neue", sans-serif;
+    animation: cnUp .25s ease-out both; }
+  #crateNew .cnBar { display: flex; align-items: center; gap: .75rem; }
+  #crateNew .cnText { flex: 1; min-width: 0; white-space: nowrap; }
+  #crateNew .cnText::before { content: "✓"; color: #9be36b; margin-right: .5rem; }
+  #crateNew button { font: inherit; margin: 0; cursor: pointer; transform: none; transition: none; }
+  #crateNew .cnMore { flex: none; padding: .3rem .75rem; border-radius: 999px; background: transparent; color: #ff8a9a;
+    border: 1px solid #c8102e; font-weight: 700; font-size: .8125rem; }
+  #crateNew .cnMore:hover, #crateNew .cnMore[aria-expanded="true"] { background: #c8102e; color: #fff; }
+  #crateNew .cnX { flex: none; padding: 0 .375rem; background: none; border: 0; color: #a4a2b6; font-size: 1.125rem;
+    font-weight: 400; line-height: 1; border-radius: .25rem; }
+  #crateNew .cnX:hover { color: #f0eef8; }
+  #crateNew ul { margin: .625rem 0 .25rem; padding: 0 .5rem 0 1.1rem; font-weight: 400; color: #d6d4e2; }
+  #crateNew li + li { margin-top: .375rem; }
+  #crateNew ul[hidden] { display: none; }
+  @media (max-width: 30rem) { #crateNew { left: 1rem; right: 1rem; bottom: 1rem; width: auto; max-width: none; } }
+  @keyframes cnUp { from { opacity: 0; transform: translateY(.5rem); } }
+  @media (prefers-reduced-motion: reduce) { #crateNew { animation: none; } }`;
+  let told = false;
+  function updated() {
+    if (told || !document.body) return;
+    told = true;
+    real('/api/whatsnew', { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).then(j => {
+      if (!j || j.updated !== true || document.getElementById('crateNew')) return;
+      const notes = Array.isArray(j.notes) ? j.notes.filter(t => typeof t === 'string' && t) : [];
+      let marked = false, shown = 0;
+      const mark = () => {
+        if (marked) return;
+        marked = true; clearInterval(timer);
+        real('/api/whatsnew', { method: 'POST', cache: 'no-store', body: JSON.stringify({ version: j.version }),
+          headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+      };
+      const timer = setInterval(() => { if (document.visibilityState === 'visible' && ++shown >= 4) mark(); }, 1000);
+      if (!document.getElementById('crateNewCss')) {
+        const style = document.createElement('style'); style.id = 'crateNewCss'; style.textContent = NEW_CSS;
+        document.head.append(style);
+      }
+      const box = document.createElement('div'); box.id = 'crateNew'; box.setAttribute('role', 'status');
+      const bar = document.createElement('div'); bar.className = 'cnBar';
+      const text = document.createElement('span'); text.className = 'cnText'; text.textContent = 'The Crate updated';
+      bar.append(text);
+      if (notes.length) {
+        const list = document.createElement('ul'); list.id = 'crateNewList'; list.hidden = true;
+        for (const t of notes) { const li = document.createElement('li'); li.textContent = t; list.append(li); }
+        const more = document.createElement('button'); more.type = 'button'; more.className = 'cnMore';
+        more.textContent = "What's new"; more.setAttribute('aria-expanded', 'false');
+        more.setAttribute('aria-controls', 'crateNewList');
+        more.onclick = () => { list.hidden = !list.hidden; more.setAttribute('aria-expanded', String(!list.hidden)); mark(); };
+        bar.append(more); box.append(bar, list);
+      } else box.append(bar);
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'cnX'; x.textContent = '×';
+      x.setAttribute('aria-label', 'Close'); x.title = 'Close';
+      x.onclick = () => { mark(); box.remove(); };
+      bar.append(x);
+      document.body.append(box);
+    }).catch(() => { told = false; });
+  }
 
   function seen(b) {  // every answer says which run of The Crate gave it: another run means it restarted
     if (!b) return;

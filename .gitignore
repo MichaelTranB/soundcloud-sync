@@ -283,3 +283,5 @@ usb-wear.json
 usb-wear.json.tmp
 .usb-in
 .soulseek-busy.lock
+whatsnew-seen.json
+whatsnew-seen.json.*
