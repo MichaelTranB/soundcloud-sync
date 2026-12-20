@@ -1,9 +1,13 @@
 {
   "2026-12-21": [
+    "The Crate now fixes song names, covers, titles and artists by itself, and looks for a better copy of any song below gig quality.",
+    "A song with no genre takes its artist's genre when their other songs agree.",
+    "The to-do chips now show only songs that need you.",
     "Clearer Send to decks button at the top of the Library Manager, with one short status beside it.",
     "Cloud accounts have a name: change it, see your devices and sign one out from Your account on your phone."
   ],
   "2026-12-20": [
+    "Cue Editor: right-click a pad and pick Move here to put it at the playhead. Its name and colour stay, the bar updates.",
     "Each playlist shows its songs as they download, with a progress bar for the one coming in.",
     "File Convert: drop in audio files and get them back as MP3, WAV, AIFF, FLAC, M4A and more, saved in Downloads.",
     "New setting \"Lossless songs become\": 320 MP3, AAC 256 (M4A), AIFF, or left as they are. Your current choice is kept.",

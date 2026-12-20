@@ -268,6 +268,46 @@ def decide(song, g, table=None):
     return [], ""
 
 
+ARTIST = "the artist's other songs"
+_SPLIT = re.compile(r"\s*(?:,|&|\+|\bx\b|\bvs\.?|\bfeat\.?|\bft\.?|\bwith\b|\band\b)\s*", re.I)
+_REMIX = re.compile(r"[(\[]([^)\]]*?)\s+(?:re-?mix|rmx|flip|edit|bootleg|vip|rework|refix)\b[^)\]]*[)\]]", re.I)
+
+
+def makers(song):
+    """Who made it, each as one plain key: the artists, and the remixer in its brackets ("(COSTA RMX)")."""
+    out = set()
+    for p in _SPLIT.split(song.get("artist") or ""):
+        k = re.sub(r"[^a-z0-9]+", "", norm(p))
+        if len(k) >= 2:
+            out.add(k)
+    for m in _REMIX.finditer(song.get("title") or ""):
+        k = re.sub(r"[^a-z0-9]+", "", norm(m.group(1)))
+        if len(k) >= 2:
+            out.add(k)
+    return out
+
+
+def by_artist(songs):
+    """For a song no label places: the genre its makers' other songs have, when at least two of them agree and two in
+    three of all their songs do ({rel: genre}). Only genres from a real source count, never another such guess."""
+    votes = {}
+    for s in songs:
+        if s.get("genres") and s.get("from") and s["from"] != ARTIST:
+            for k in makers(s):
+                votes.setdefault(k, []).append(s["genres"][0])
+    out = {}
+    for s in songs:
+        if s.get("genres") or (s.get("apart") and s.get("guess")):
+            continue
+        said = [g for k in makers(s) for g in votes.get(k, [])]
+        if not said:
+            continue
+        best = max(set(said), key=said.count)
+        if said.count(best) >= 2 and said.count(best) * 3 >= len(said) * 2:
+            out[s["rel"]] = best
+    return out
+
+
 def heard(song):
     """What the labels said that we could not place: shown on the page so the pick is one glance."""
     out = [song.get("tag_genre"), song.get("sc_genre"), *(song.get("mb_genres") or []), *(song.get("sc_tags") or [])]

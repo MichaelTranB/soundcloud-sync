@@ -1,4 +1,4 @@
-/* rekordbox 7's default keyboard shortcuts, from its "Default Keyboard Shortcut Reference" (rekordbox 7.0.5,
+/* rekordbox 7's default keyboard shortcuts (and The Crate's own, OWN), from its "Default Keyboard Shortcut Reference" (rekordbox 7.0.5,
  * cdn.rekordbox.com), Performance 1 and Performance 2, and which of them The Crate's Cue Editor does.
  * Each row: [group, what it does, its key (one for both decks, or [deck 1, deck 2]), what the Cue Editor does with
  * it (none: not in The Crate; a list: one for each key of "a|b")]. A key is written as "Cmd+Shift+Left"; "a|b" is
@@ -10,6 +10,8 @@
   const FIND = mac ? 'Ctrl+F' : 'Opt+F';  // (rekordbox: ⌃F on a Mac, Alt+F on Windows)
   const range = (fn, keys1, keys2, act) => keys1.map((k, i) => [fn(i), keys2 ? [k, keys2[i]] : k, act ? act(i) : undefined]);
   const ABCD = 'ABCD';
+  // The Crate's own, in both sets (no rekordbox key does it): the picked cue to the playhead
+  const OWN = [['Cue Editor', 'Move here: the picked cue to the playhead', 'Ctrl+M', 'here']];
   const P1 = [
     ['Browse', 'Load to deck', ['Shift+Left', 'Shift+Right'], 'load'],
     ['Browse', 'Instant doubles', ['Cmd+Shift+Left', 'Cmd+Shift+Right'], 'double'],
@@ -69,6 +71,7 @@
     ['General', 'Search the collection', FIND, 'find'],
     ['View', 'Toggle the layout', 'Space'],
     ['Playlist', 'New playlist', 'Cmd+N'],
+    ...OWN,
   ];
   const hot = '12345', hot2 = '67890', each = (pre, keys) => keys.split('').map(k => pre + k).join('|');
   const P2 = [
@@ -109,6 +112,7 @@
     ['General', 'Quit', 'Esc'],
     ['General', 'Show in Finder', 'Cmd+R', 'reveal'],
     ['View', 'Toggle the layout', 'Space'],
+    ...OWN,
   ];
   // The keys the browser or the Mac keeps for itself: a page never gets them (Chrome's reserved keys; the Mac's
   // screenshots)

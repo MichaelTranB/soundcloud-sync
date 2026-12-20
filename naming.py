@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Puts a song's name right: its title and artist, as every deck shows them.
 
+    python3 naming.py auto DIR SRC          every name that looks off, checked and fixed when sure (a deck update)
     python3 naming.py fix DIR SRC <songs    the songs on stdin (one a line; none: every song whose name looks off):
                                             each is checked and, when it is sure, fixed
     python3 naming.py one DIR SRC REL       the same for one song; prints {"fixed": true} or {"ask": true}
@@ -118,10 +119,16 @@ def ways(artist, title):
     return out or [{"artist": artist, "title": t}], song_x and len(out) == 1
 
 
+def fold(t):
+    """flat(), or for a name in another script (Japanese, Chinese: flat() keeps only a-z and 0-9) the name itself,
+    in one width and case."""
+    return flat(t) or re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", str(t or "")).casefold()).strip()
+
+
 def related(a, b):
     """Two titles name the same song, give or take its version."""
     def cores(t):
-        return {flat(bare(p)) for p in parts(clean(t)) if not VERSION.search(p) and flat(bare(p))} or {flat(bare(t))}
+        return {fold(bare(p)) for p in parts(clean(t)) if not VERSION.search(p) and fold(bare(p))} or {fold(bare(t))}
     for x in cores(a):
         for y in cores(b):
             if x and y and (x == y or (min(len(x), len(y)) >= 4 and (x in y or y in x))
@@ -509,6 +516,22 @@ def fix(d, src, rels):
     return done
 
 
+AUTO_MAX = 40  # names checked by one deck update: the rest at the next one (each may ask two catalogues)
+
+
+def auto(d, src):
+    """Every name that looks off is checked by itself (with "fill in by itself" on: details.load): a sure one is
+    written, one a catalogue confirms too; the rest wait for your pick. Each song is checked once: one it filed for
+    your pick isn't asked about again, and one whose fix you took back with Undo is yours: never fixed again by itself."""
+    if not details.load(d)["auto"]:
+        return None
+    songs, mine, rec = _songs(d, src), got(d, src), load(d)
+    undone = {r for r in rec["was"] if r not in rec["fixed"]}
+    todo = [r for r in sorted(songs)
+            if r not in undone and (look(songs[r], r in mine, rec) or {}).get("kind") == "fix"]
+    return fix(d, src, todo[:AUTO_MAX]) if todo else None
+
+
 def pick(d, src, rel, n):
     songs, rec = _songs(d, src), load(d)
     l = look(songs[rel], rel in got(d, src), rec) if rel in songs else None
@@ -525,6 +548,9 @@ if __name__ == "__main__":
         if fix(a[1], a[2], rels)["fixed"]:
             details._safe(a[1], a[2])
             aiff.decks(a[1], a[2])
+    elif len(a) == 3 and a[0] == "auto":  # (from the deck update itself, which then copies to the decks: dj.convert)
+        if (auto(a[1], a[2]) or {}).get("fixed"):
+            details._safe(a[1], a[2])
     elif len(a) == 4 and a[0] == "one":
         songs = _songs(a[1], a[2])
         r = one(a[1], a[2], songs[a[3]], got(a[1], a[2])) if a[3] in songs else ""

@@ -207,6 +207,7 @@ def api(dir, method, path, body=None, raw=None, url=None, auth=True, timeout=60)
     if not _address_ok(base):
         raise CloudError(400, "That isn't a cloud address.")
     req = urllib.request.Request(base + path, method=method)
+    req.add_header("User-Agent", "TheCrate-Mac/1")  # (Cloudflare refuses Python's own, error 1010)
     data = raw
     if body is not None:
         data = json.dumps(body).encode()
