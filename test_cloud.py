@@ -25,6 +25,7 @@ class Fake:
         self.style, self.style_at, self.style_posts, self.pool, self.inbox = None, 0, [], {}, []
         self.agents = []  # (each call's User-Agent)
         self.progress, self.posts, self.break_after = [], 0, None
+        self.sent_items = []
         self.choice = "old"  # ("Which songs on this phone?": "old" is a cloud that never asks, so all songs)  # (break_after: /api/mac/songs fails after so many)
 
     def handler(fake):
@@ -93,6 +94,9 @@ class Fake:
                     fake.posts += 1
                     b = json.loads(raw)
                     for s in b["songs"]:
+                        fake.sent_items.append(s)
+                        if "aac" not in s:  # (no aac said: the cloud keeps the one it has, as library.js putSongs)
+                            s = {**s, "aac": (fake.songs.get(s["f"]) or {}).get("aac")}
                         fake.songs[s["f"]] = s
                     fake.ack = b["ack"]
                     return self.reply(200, {"ok": True, "bad": []})
@@ -547,6 +551,52 @@ class Cloud(unittest.TestCase):
         self.assertEqual(log.count("CLOUD PROBLEM"), 1, log)  # (said once, for the missing playlist only)
         run()
         self.assertEqual(open(os.path.join(self.dir, "cloud.log")).read().count("CLOUD PROBLEM"), 1)
+
+    def test_a_fresh_mac_before_a_choice_keeps_the_clouds_sound(self):
+        self.connect()
+        self.run_once()  # (all up)
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+        cloud.save(self.dir, {**cloud.load(self.dir), "media": {}, "sent": {}})  # (connected again, or a new Mac)
+        self.fake.choice, self.fake.sent_items = None, []
+        self.run_once()
+        self.assertTrue(self.fake.sent_items)
+        self.assertTrue(all("aac" not in x for x in self.fake.sent_items), self.fake.sent_items)
+        self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
+
+    def test_an_unsure_run_never_blocks_a_later_choice_and_unread_playlists_say_so(self):
+        self.connect()
+        self.fake.choice = {"all": True}
+        decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]
+        def lists():
+            if decks is None:
+                raise OSError("unreadable")
+            return decks
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lists)
+        run()
+        self.fake.choice = {"lists": ["JL"]}
+        saved = decks
+        decks = None  # (the playlists can't be read: nothing leaves, and it says why)
+        run()
+        self.assertTrue(self.fake.songs["song.aiff"]["aac"])
+        log = open(os.path.join(self.dir, "cloud.log")).read()
+        self.assertIn("the playlists could not be read", log)
+        self.assertNotIn("missing here", log)
+        self.assertEqual(cloud.load(self.dir).get("choice_was"), {"all": True})  # (the unsure run kept nothing)
+        decks = saved
+        with mock.patch.object(cloud, "GONE_MAX", 0):  # (read again: the new choice goes, never "too many at once")
+            run()
+        self.assertFalse(self.fake.songs["song.aiff"]["aac"])
+
+    def test_a_held_mac_counts_only_the_chosen_songs(self):
+        self.connect()
+        self.fake.choice = {"lists": ["JL"]}
+        decks = [{"name": "JL", "files": ["two.aiff"]}]
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        self.fake.limited = True  # (held: the month at its limit)
+        self.fake.progress = []
+        cloud.save(self.dir, {**cloud.load(self.dir), "progress": {}})
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        self.assertEqual(self.fake.progress[-1]["N"], 1)
 
     def test_how_far_counts_only_the_chosen_songs(self):
         self.connect()

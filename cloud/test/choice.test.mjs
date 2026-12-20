@@ -2,7 +2,7 @@
 // (/api/me's choice) and the Mac (/api/mac/state's choice), null until it's chosen; only the account's own.
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
-import {start, signIn, connectMac} from './harness.mjs';
+import {start, signIn, connectMac, sha} from './harness.mjs';
 
 let env;
 before(async () => { env = await start(); });
@@ -29,4 +29,17 @@ test('only the phone chooses, and only all or some playlists by name', async () 
   for (const json of [{}, {all: false}, {lists: []}, {lists: ['']}, {lists: [3]}, {lists: 'JL'}, {lists: Array(201).fill('x')}])
     assert.equal((await web('/api/account/songs', {method: 'POST', json})).status, 400);
   assert.equal((await web('/api/me')).data.choice, null);
+});
+
+test('a song sent again with no aac keeps the sound already up (a new Mac before the choice); only null takes it out', async () => {
+  const web = await signIn(env, 'kit@example.com'), mac = await connectMac(env, web);
+  const data = 'aac-bytes-of-kit', s = await sha(data);
+  await mac(`/api/mac/blob?sha=${s}&kind=aac`, {method: 'PUT', raw: data,
+    headers: {'Content-Type': 'application/octet-stream', 'Content-Length': String(Buffer.byteLength(data))}});
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'K.aiff', hash: 'h1', aac: s}]}});
+  assert.equal((await web('/m/aac?f=K.aiff')).status, 302);
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'K.aiff', hash: 'h2'}]}});
+  assert.equal((await web('/m/aac?f=K.aiff')).status, 302);
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'K.aiff', hash: 'h3', aac: null}]}});
+  assert.equal((await web('/m/aac?f=K.aiff')).status, 404);
 });

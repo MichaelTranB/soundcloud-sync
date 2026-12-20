@@ -375,10 +375,11 @@ export async function putSongs(req, env, user) {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (user_id, f) DO UPDATE SET hash = excluded.hash, meta = excluded.meta, mac = excluded.mac,
             cues = excluded.cues, times = excluded.times, shift = excluded.shift, grid = excluded.grid, smart = excluded.smart,
-            aac = excluded.aac, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated,
+            aac = CASE WHEN ? THEN songs.aac ELSE excluded.aac END, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated,
             ok = CASE WHEN excluded.ok > abs(songs.ok) THEN excluded.ok ELSE songs.ok END`)
         .bind(user.id, x.f, x.hash, meta, JSON.stringify(mac), JSON.stringify(cues), JSON.stringify(times), shift, grid, smart,
-          x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 && Number(x.ok) <= t ? Math.floor(Number(x.ok)) : 0, t).run();  // (a review: the newer one wins)
+          x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 && Number(x.ok) <= t ? Math.floor(Number(x.ok)) : 0, t,
+          'aac' in x ? 0 : 1).run();  // (no aac said: the sound already up stays; only null takes it out)  // (a review: the newer one wins)
       if (!old) added++;
     } catch (err) {
       if (!(err instanceof TypeError || err instanceof RangeError)) throw err;
