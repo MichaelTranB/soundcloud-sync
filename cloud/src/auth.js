@@ -546,16 +546,17 @@ export function page(title, inner, status = 200, headers = {}) {
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · The Crate</title>
 <link rel="icon" href="/icon.svg"><style>
-:root{color-scheme:light dark;--bg:#f6f5f2;--fg:#1d1d1f;--mut:#6e6e73;--card:#fff;--line:#d9d7d2;--acc:#ff5500}
-@media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f2f2f2;--mut:#a1a1a6;--card:#1e1e1e;--line:#333;--acc:#ff7a33}}
+:root{color-scheme:dark;--bg:#0c0c12;--fg:#f0eef8;--mut:#a4a2b6;--card:#15151d;--line:#282834;--acc:#c8102e;--link:#ff4d6a}
+.brand{display:flex;align-items:center;gap:.75rem;margin:0 0 1.5rem}.brand img{width:2.75rem;height:2.75rem;flex:none}
+.brand b{font-size:1.75rem;letter-spacing:-.02em}.brand b span{color:var(--acc)}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,system-ui,sans-serif}
-main{max-width:380px;margin:12vh auto;padding:0 16px}h1{font-size:24px;margin:0 0 20px}
+main{max-width:380px;margin:12vh auto;padding:0 16px}h1{font-size:20px;margin:0 0 16px}
 .btn,button{display:block;width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border-radius:10px;border:1px solid var(--line);
 background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decoration:none;cursor:pointer}
 button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
-.small{color:var(--mut);font-size:13px}.warn{color:var(--acc);font-size:14px}a{color:var(--acc)}h2{font-size:17px;margin:26px 0 4px}
+.small{color:var(--mut);font-size:13px}.warn{color:var(--link);font-size:14px}a{color:var(--link)}h2{font-size:17px;margin:26px 0 4px}
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}
 button:disabled{opacity:.55;cursor:default}.me{display:flex;gap:.75rem;align-items:center}
 .av{flex:none;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:600;font-size:1.1rem}
@@ -564,6 +565,6 @@ button:disabled{opacity:.55;cursor:default}.me{display:flex;gap:.75rem;align-ite
 .dev span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.sm{width:auto;margin:0;padding:.45rem .8rem;flex:none}button.q{background:none;color:var(--mut);border:1px solid var(--line)}
 button.x{width:auto;margin:0;padding:.1rem .5rem;background:none;color:var(--mut);font-size:1.2rem;line-height:1}</style></head>
-<body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
+<body><main><div class="brand"><img src="/icon.svg" alt=""><b>The <span>Crate</span></b></div><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});
 }
