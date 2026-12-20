@@ -4,7 +4,7 @@ it, asked for it exclusive on a second open of the file, so it waited on its own
 run waiting for the lock queued behind it. Temp folders only; never the real app folder or a USB.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_decklock"""
-import fcntl, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
+import fcntl, json, os, shutil, subprocess, sys, tempfile, textwrap, time, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -245,6 +245,135 @@ class Threads(Base):
             t.start()
             t.join()
         self.assertEqual(got, ["waited"])
+        self.assertTrue(other(self.lock, fcntl.LOCK_EX))
+
+
+class Fair(Base):
+    """A writer waiting for the lock exclusive is let in before new readers (decklock.py, fair): the owner's cue Undo
+    gave up after 5 minutes while a backup, a USB tidy and health steps kept .dj.lock shared in turns (Dec 20)."""
+
+    def note(self, pid, at=None, tid=0):
+        with open(self.lock + ".want", "w") as f:
+            json.dump({"pid": pid, "tid": tid, "id": "x", "at": time.time() if at is None else at}, f)
+
+    def test_readers_that_overlap_never_keep_a_writer_out(self):
+        import decklock, threading
+        stop, errors = threading.Event(), []
+
+        def reader(offset):  # (each holds it shared for 0.3 s, then asks again at once: always one holding)
+            time.sleep(offset)
+            while not stop.is_set():
+                try:
+                    with decklock.held(self.lock, wait=5):
+                        time.sleep(0.3)
+                except decklock.Busy as e:
+                    errors.append(e.why)
+        readers = [threading.Thread(target=reader, args=(i * 0.15,), daemon=True) for i in range(2)]
+        for t in readers:
+            t.start()
+        time.sleep(0.5)
+        self.assertFalse(other(self.lock, fcntl.LOCK_EX))  # (the readers keep it between them)
+        start = time.time()
+        try:
+            with decklock.held(self.lock, exclusive=True, wait=4, what="Putting the cues back"):
+                self.assertEqual(decklock.holding(self.lock), "ex")
+                self.assertFalse(other(self.lock, fcntl.LOCK_SH))
+        finally:
+            stop.set()
+            for t in readers:
+                t.join(10)
+        self.assertLess(time.time() - start, 2)
+        self.assertFalse(os.path.exists(self.lock + ".want"))  # (taken back once it got in)
+        self.assertEqual(errors, [])  # (the readers only waited for it, within their own wait)
+        self.assertEqual(self.said(), "")
+
+    def test_a_reader_waits_while_a_writer_waits_and_never_forever(self):
+        import decklock
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        self.note(sleeper.pid)
+        with self.assertRaises(decklock.Busy):
+            decklock.acquire(self.lock, wait=0)
+        start = time.time()
+        with self.assertRaises(decklock.Busy):
+            decklock.acquire(self.lock, wait=0.3)
+        self.assertLess(time.time() - start, 2)
+        self.assertEqual(decklock.holding(self.lock), "")
+
+    def test_a_note_of_a_process_gone_or_too_old_counts_for_nothing(self):
+        import decklock
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        for pid, at in ((gone.pid, None), (os.getpid(), time.time() - decklock.STALE - 1), ("junk", None)):
+            self.note(pid, at, tid=1)
+            with decklock.held(self.lock, wait=0):
+                self.assertEqual(decklock.holding(self.lock), "sh")
+        with open(self.lock + ".want", "w") as f:
+            f.write("not json")
+        with decklock.held(self.lock, wait=0):
+            pass
+
+    def test_a_waiting_writer_renews_its_note_so_an_orphan_soon_counts_for_nothing(self):
+        import decklock
+        reader = self.stuck(fcntl.LOCK_SH)
+        seen = []
+        real = decklock._want
+
+        def spy(want, me):
+            real(want, me)
+            m = decklock._note(want)
+            if m:
+                seen.append(m["at"])
+        with mock.patch.object(decklock, "BEAT", 0.3), mock.patch.object(decklock, "_want", spy):
+            with self.assertRaises(decklock.Busy):
+                decklock.acquire(self.lock, exclusive=True, wait=1.2)
+        self.assertGreater(len(set(seen)), 1)  # (written afresh while it waited: a pid since reused never holds it)
+        self.assertFalse(os.path.exists(self.lock + ".want"))
+        self.note(os.getpid(), time.time() - decklock.STALE - 1, tid=1)  # (a live process's note not renewed)
+        self.assertFalse(decklock._ahead(self.lock + ".want"))
+
+    def test_a_writer_that_gives_up_takes_its_note_back_and_never_anothers(self):
+        import decklock
+        reader = self.stuck(fcntl.LOCK_SH)
+        with self.assertRaises(decklock.Busy):
+            decklock.acquire(self.lock, exclusive=True, wait=0.5)
+        self.assertFalse(os.path.exists(self.lock + ".want"))
+        reader.close()
+        me = {"pid": os.getpid(), "tid": 1, "id": "mine"}
+        decklock._want(self.lock + ".want", me)
+        decklock._drop(self.lock + ".want", dict(me, id="someone else"))
+        self.assertTrue(os.path.exists(self.lock + ".want"))  # (another writer's note is never taken)
+        decklock._drop(self.lock + ".want", me)
+        self.assertFalse(os.path.exists(self.lock + ".want"))
+
+    def test_a_raise_of_this_threads_own_hold_still_gets_in(self):
+        import decklock, threading
+        reader = open(self.lock, "a")  # (a backup reading: shared, lets go in a moment)
+        fcntl.flock(reader, fcntl.LOCK_SH)
+        threading.Timer(0.5, reader.close).start()
+        late = []
+        with decklock.held(self.lock):
+            def newcomer():  # (a new reader while the raise waits: it lets the raise in first)
+                time.sleep(0.25)
+                try:
+                    decklock.release(decklock.acquire(self.lock, wait=0))
+                    late.append("read ahead of the writer")
+                except decklock.Busy:
+                    late.append("waited")
+            t = threading.Thread(target=newcomer)
+            t.start()
+            with decklock.held(self.lock, exclusive=True, wait=3):
+                self.assertEqual(decklock.holding(self.lock), "ex")
+                with decklock.held(self.lock):  # (shared asked under exclusive: the same hold)
+                    self.assertEqual(decklock.holding(self.lock), "ex")
+            t.join(5)
+            self.assertFalse(os.path.exists(self.lock + ".want"))
+            self.assertEqual(decklock.holding(self.lock), "sh")
+            self.note(os.getpid(), tid=1)  # (another writer waits now: a step inside a step still never waits)
+            with decklock.held(self.lock, wait=0):
+                self.assertEqual(decklock.holding(self.lock), "sh")
+        self.assertEqual(late, ["waited"])
         self.assertTrue(other(self.lock, fcntl.LOCK_EX))
 
 

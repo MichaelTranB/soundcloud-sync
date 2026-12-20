@@ -291,3 +291,5 @@ usb-wear.json.tmp
 .tracks.part
 whatsnew-seen.json
 whatsnew-seen.json.*
+*.lock.want
+*.lock.want.*.tmp
