@@ -185,8 +185,8 @@
   const addBar = (name, at, t = barTpl()) => barOn(splitBar(name, t)[0], at, t);
   const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? addBar(name, at) : name; };
   // a cue that moved: the bar at the end of its name moves with it, in the style it's in (only a name that ends in
-  // (17.1) or the picked style; yours stay); moved before bar 1, the bar comes off its name (as a new cue there has none)
-  const renumber = (c, g) => { const [base, was, t] = barHit(c.name, [BAR_STYLES.paren, barTpl()]); if (!was || !g) return c;
+  // (17.1), / 17.1, - 17.1 or the picked style; yours stay); moved before bar 1, the bar comes off its name (as a new cue there has none)
+  const renumber = (c, g) => { const [base, was, t] = barHit(c.name, [...BAR_STRICT, barTpl()]); if (!was || !g) return c;
     const at = barBeat(c.s, g); return at !== was ? { ...c, name: at ? barOn(base, at, t) : base } : c; };
   // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
@@ -205,25 +205,74 @@
     const p = pads.slice(); for (let j = gap; j > at; j--) p[j] = p[j - 1]; p[at] = c; return p; };
   const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')); };
-  // "Move to bar": a bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid. { s, at } or { why }
-  const BEATS = 4;
+  // ---- move to bar: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) -------------------
+  // A bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid: { s, at } or { why }
+  const BAR_BEATS = 4;
   function parseBar(text, g, L) {
-    const t = String(text == null ? '' : text).trim();
+    if (!g) return { why: 'This song has no beat grid yet.' };
+    const t = String(text == null ? '' : text).trim().replace(',', '.');  // (19,1 is 19.1)
     if (!t) return { why: 'Type a bar, like 19.1.' };
     if (/^[-−]/.test(t)) return { why: 'Bars start at 1.' };
     const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(t);
     if (!m) return { why: 'A bar and a beat, like 19.1 or 20.4.' };
     const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
     if (bar < 1) return { why: 'Bars start at 1.' };
-    if (beat < 1 || beat > BEATS) return { why: 'The beat is 1 to ' + BEATS + '.' };
-    if (!g) return { why: 'This song has no beat grid yet.' };
+    if (beat < 1 || beat > BAR_BEATS) return { why: 'The beat is 1 to ' + BAR_BEATS + '.' };
     let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
     if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
     if (s < 0) return { why: 'That’s before the song starts.' };
     if (!L) return { why: 'Still loading this song: try again in a moment.' };
-  if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
+    if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
     return { s, at: bar + '.' + beat };
   }
+  // ---- end of move to bar
+  // ---- part names: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) ----------------------
+  // A cue named Build-up, Drop, Breakdown or Outro, with a number or not and its bar on the end or not, is that part.
+  // After each edit, every part it touched is numbered again in time order (Build-up 1, Build-up 2...): the bar on
+  // each name and every cue's time stay. A lone one has no number unless it had one or the song's other parts do.
+  const PARTS = { 'Build-up': '#c3af04', Drop: '#e62828', Breakdown: '#305aff', Outro: '#b432ff' };
+  const PART_OF = { 'build-up': 'Build-up', buildup: 'Build-up', 'build up': 'Build-up', drop: 'Drop', breakdown: 'Breakdown', outro: 'Outro' };
+  // { kind, word (Build-up as written here; your own name as you wrote it), n, hit, tail: its bar as written, or ''},
+  // or null for any other name.
+  // split(name): [the name without its bar, the bar]; alias: { 'your name for a part' (lower case): its kind }
+  function partOf(name, split, alias) {
+    const [base, tail] = split(name || ''), m = /^(.*?)(?:\s+(\d+))?(\s+hit)?$/is.exec(base.trim());
+    const w = m[1], kind = (alias && alias[w.toLowerCase()]) || PART_OF[w.toLowerCase()];
+    if (!kind || (m[3] && kind !== 'Drop')) return null;
+    return { kind, word: PART_OF[w.toLowerCase()] ? kind : w, n: m[2] ? +m[2] : null, hit: !!m[3], tail };
+  }
+  // the kinds an edit touched: of each cue there before and not after it, or after and not before (same time and name,
+  // its bar aside: a bar added on its end renames nothing)
+  function partsTouched(before, after, split, alias) {
+    const key = c => (+c.s || 0).toFixed(3) + '|' + split(c.name || '')[0], kinds = new Set();
+    const look = (xs, ys) => { const there = new Set(ys.filter(Boolean).map(key));
+      xs.filter(Boolean).forEach(c => { const p = !there.has(key(c)) && partOf(c.name, split, alias); if (p) kinds.add(p.kind); }); };
+    look(before, after); look(after, before);
+    return [...kinds];
+  }
+  // Map(cue => its new name) for each cue of those kinds whose name changes (a Drop's Hit follows its Drop's name; a
+  // memory cue at a pad's time is that pad's part, the same number)
+  function partNames(cues, kinds, split, alias) {
+    const all = cues.filter(Boolean).map(c => ({ c, p: partOf(c.name, split, alias) })).filter(x => x.p).sort((a, b) => a.c.s - b.c.s);
+    const out = new Map(), base = new Map(), put = (x, b) => { const n = b + (x.p.tail ? ' ' + x.p.tail : ''); if (n !== x.c.name) out.set(x.c, n); };
+    for (const kind of new Set(kinds)) {
+      const of = all.filter(x => x.p.kind === kind && !x.p.hit), others = all.some(x => x.p.kind !== kind && x.p.n != null);
+      const at = [], slot = x => { if (!at.length || x.c.s - at[at.length - 1] > 0.05) at.push(x.c.s); return at.length; };
+      const k = new Map(of.map(x => [x, slot(x)])), many = at.length > 1 || of.some(x => x.p.n != null);
+      of.forEach(x => { const b = many || (others && kind !== 'Outro') ? x.p.word + ' ' + k.get(x) : x.p.word;
+        base.set(x, b); put(x, b); });
+      if (kind === 'Drop') all.filter(x => x.p.hit).forEach(x => { const d = of.filter(y => y.c.s <= x.c.s + 0.01).pop();
+        if (d) put(x, base.get(d) + ' Hit'); });
+    }
+    return out;
+  }
+  // ---- end of part names
+  // the part names as the Cue Editor reads bars (any style it ever wrote, and the one picked now) and your own names for
+  // the parts (Options, Customize); a part's name and colour as you set them there
+  const partSplit = name => { const [base, at] = barHit(name, [...BAR_STRICT, barTpl()]); return at ? [base, name.slice(base.length).trim()] : [name, '']; };
+  const partLooks = () => ((typeof S !== 'undefined' && S && S.options) || {}).smartLook || {};
+  const partAlias = () => Object.fromEntries(Object.keys(PARTS).filter(k => (partLooks()[k] || {}).name).map(k => [partLooks()[k].name.toLowerCase(), k]));
+  const partLook = k => { const l = partLooks()[k] || {}; return { word: l.name || k, color: l.color || PARTS[k] }; };
   const now = D => D.scrub != null ? D.scrub : D.audio ? D.audio.currentTime || 0 : 0;  // (scrub: moving by hand)
   const length = D => (D.audio && isFinite(D.audio.duration) && D.audio.duration) || (D.wave && D.wave.secs) || 0;
   const tint = c => c.color || '#28e214';  // a cue saved with no colour shows rekordbox's default green
@@ -597,11 +646,25 @@
     if (i === j || !D.pads[i]) return;
     change(D, () => { const p = D.pads.slice(); const [c] = p.splice(i, 1); p.splice(j, 0, c); D.pads = p; D.sel = j; });
   }
+  // Change to: the cue becomes that part, in its colour, named and numbered as the parts are (change() numbers them)
+  const partNow = c => { const p = partOf(c && c.name, partSplit, partAlias()); return p && !p.hit ? p.kind : null; };
+  // rekordbox's menu colour nearest a colour (as the server picks one, cues.code)
+  const rgb = h => [1, 3, 5].map(k => parseInt(String(h).slice(k, k + 2), 16) || 0);
+  const menuCode = h => { const [r, g, b] = rgb(h); let best = NEW_CODE, d = Infinity;
+    for (const [k, x] of MENU) { const [R, G, B] = rgb(x), e = (r - R) ** 2 + (g - G) ** 2 + (b - B) ** 2; if (e < d) { d = e; best = k; } }
+    return best; };
+  function retype(D, i, kind) {
+    const c = D.pads[i]; if (!c || partNow(c) === kind) return;
+    const { word, color } = partLook(kind), code = menuCode(color);
+    const tail = partSplit(c.name || '')[1], name = barsOn() && D.grid ? withBar(word, c.s, D.grid) : tail ? word + ' ' + tail : word;
+    change(D, () => { const n = { ...c, name, code, color: HEX[code] || color }; delete n.smart; D.pads[i] = n; D.sel = i; });
+    did(D, '✓ ' + LET[i] + ' is now "' + (D.pads[i] ? D.pads[i].name : name) + '".');
+  }
   function recolor(D, code) {
     const i = D.sel; if (i < 0 || !D.pads[i]) return;
     change(D, () => { D.pads[i] = { ...D.pads[i], code, color: HEX[code] }; });
   }
-  // ---- right-click (or hold) a cue, on its pad or its flag: Move to bar…, Rename, Colour, Delete -----------------
+  // ---- right-click (or hold) a cue, on its pad or its flag: Move to bar, Rename, Change to, Colour, Delete ------
   // the ✓ of a menu action, with Undo beside it; said again once the save is through (it would say "Saved" over it)
   const did = (D, text) => { D.did = { text, rev: D.rev }; tick(D); };
   function tick(D, more) {
@@ -668,26 +731,34 @@
     const colours = mk('div', { className: 'ceMenuColors' }); colours.setAttribute('role', 'group'); colours.setAttribute('aria-label', 'Colour');
     MENU.forEach(([code, hex]) => { const b = mk('button', { className: c.code === code ? 'on' : '' }); b.style.background = hex; b.setAttribute('aria-label', 'Colour ' + code);
       b.onclick = () => { if (!still()) return; closeMenu(true); if (c.code === code) return; D.sel = i; recolor(D, code); did(D, '✓ ' + LET[i] + ' has a new colour.'); }; colours.append(b); });
-    const bar = () => {  // Move to bar…: the box, a red line saying what's wrong, Move only once it's right
-      const was = barBeat(c.s, D.grid), inp = mk('input', { className: 'ceBarIn', value: was, maxLength: 9, inputMode: 'decimal', autocomplete: 'off', spellcheck: false });
-      inp.setAttribute('aria-label', 'Bar and beat, like 19.1');
-      const why = mk('div', { className: 'ceBarWhy', role: 'alert' }), go = mk('button', { textContent: 'Move', className: 'on' }), no = mk('button', { textContent: 'Cancel' });
-      const check = () => { const r = parseBar(inp.value, D.grid, length(D)); why.textContent = r.why || ''; go.disabled = !!r.why || Math.abs(r.s - c.s) < 0.0005; return r; };
-      const move = async () => { const r = check(); if (r.why || !still()) return; go.disabled = no.disabled = true; closeMenu(true); await moveToBar(D, i, r); };
-      inp.oninput = check; go.onclick = move; no.onclick = () => closeMenu(true);
+    // Change to: the other parts, each a chip in its colour
+    const types = mk('div', { className: 'ceMenuParts' }, mk('span', { className: 'say', textContent: 'Change to' }));
+    types.setAttribute('role', 'group'); types.setAttribute('aria-label', 'Change to');
+    Object.keys(PARTS).filter(k => k !== partNow(c)).forEach(k => { const { word, color } = partLook(k);
+      const b = item(word, () => { closeMenu(true); retype(D, i, k); }); b.style.setProperty('--c', color); types.append(b); });
+    // Move to bar: the cue's bar in a box; a new one typed (19 is 19.1), Enter or ✓; what's wrong in one red line
+    const barRow = () => {
+      const inp = mk('input', { className: 'ceBarIn', value: D.grid ? barBeat(c.s, D.grid) : '', maxLength: 9, inputMode: 'decimal', autocomplete: 'off', spellcheck: false, placeholder: '19.1' });
+      inp.setAttribute('aria-label', 'Move to bar (bar.beat)');
+      const go = mk('button', { textContent: '✓', className: 'ceBarGo' }); go.setAttribute('aria-label', 'Move to this bar');
+      const why = mk('div', { className: 'ceBarWhy', role: 'alert', hidden: true });
+      const move = async () => { if (!still()) return; const r = parseBar(inp.value, D.grid, length(D));
+        why.textContent = r.why || ''; why.hidden = !r.why; if (r.why) { place(); inp.focus(); return; }
+        closeMenu(true); await moveToBar(D, i, r); };
+      go.onclick = move; inp.oninput = () => { if (!why.hidden) { why.hidden = true; place(); } };
       inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); move(); } if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); } };
-      box.replaceChildren(mk('div', { className: 'say', textContent: 'Move ' + LET[i] + ' to bar (bar.beat, 1 to ' + BEATS + '):' }), inp, why, mk('div', { className: 'row' }, no, go));
-      check(); inp.focus(); inp.select(); place();
+      const row = mk('div', { className: 'ceMenuBar' }, mk('span', { textContent: 'Move to bar' }), inp, go);
+      row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Move to bar');
+      return [row, why];
     };
     const hereBtn = item(hereText(D), () => { closeMenu(true); moveHere(D, i); });
     hereBtn.dataset.here = '1'; hereBtn.title = 'Move ' + LET[i] + ' to the playhead: its name and colour stay' + (hereKey() ? ' (' + hereKey() + ')' : '');
     D.here = [...(D.here || []).filter(([b]) => b.isConnected), [hereBtn, i]]; hereBtn.disabled = onIt(D, c);
     const tagIt = barItem(D, c);
-    box.append(head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
+    box.append(head(), hereBtn, ...barRow(),
       ...(tagIt ? [item(tagIt, () => { closeMenu(true); tagBar(D, i); })] : []),
-      item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
+      item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), types, colours, mk('hr'),
       item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky'));
-    if (!D.grid) box.children[2].disabled = true;
     box.onkeydown = e => {  // ↑ ↓ through it, Esc closes (back on the cue)
       e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || e.target.tagName === 'INPUT') return;
@@ -1032,8 +1103,15 @@
   const snapshot = D => ({ pads: D.pads.map(x => x && { ...x }), mem: D.mem.map(x => ({ ...x })), sel: D.sel });
   function change(D, f) {
     if (!D.ready) return;  // its cues haven't come yet: an edit now would be on empty pads
-    D.undo.push(snapshot(D)); if (D.undo.length > 50) D.undo.shift(); D.rev = (D.rev || 0) + 1;
-    f(); D.dirty = true; drawPads(D); drawTools(D); save(D);
+    const was = snapshot(D); D.undo.push(was); if (D.undo.length > 50) D.undo.shift(); D.rev = (D.rev || 0) + 1;
+    f(); parts(D, was); D.dirty = true; drawPads(D); drawTools(D); save(D);
+  }
+  // the parts an edit touched numbered again in time order (in the same change, so one Undo puts it all back)
+  function parts(D, was) {
+    const alias = partAlias(), kinds = partsTouched([...was.pads, ...was.mem], [...D.pads, ...D.mem], partSplit, alias);
+    const names = kinds.length ? partNames([...D.pads, ...D.mem], kinds, partSplit, alias) : new Map(); if (!names.size) return;
+    const fix = c => { if (!c || !names.has(c)) return c; const x = { ...c, name: names.get(c) }; delete x.smart; return x; };
+    D.pads = D.pads.map(fix); D.mem = D.mem.map(fix);
   }
   // A cue let go after a drag: put back as it was (its own time, rekordbox's ms too) for the undo copy, then moved
   // as a change; so Undo brings it back exactly, never snapped to a beat on the save

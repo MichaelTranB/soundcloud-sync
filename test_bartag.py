@@ -206,8 +206,8 @@ class PageHelpers(unittest.TestCase):
                      " renumber({name: 'Mix 2 (1.1) (17.1)', s: 0.2 + 24 * 1.875}, G).name,"
                      " renumber({name: 'Vox / 17.1', s: 0.2 + 24 * 1.875}, G).name,"
                      " withBar('Build', 0.2 + 16 * 1.875, G)]".replace("G", g), {"barStyle": "dash"})
-        self.assertEqual(got, ["Drop - 25.1", "Drop (25.1)", "Drop (17.1)", "Mix 2 (1.1) (25.1)", "Vox / 17.1",
-                               "Build - 17.1"])  # (a slash of yours, not the picked style: left as you named it)
+        self.assertEqual(got, ["Drop - 25.1", "Drop (25.1)", "Drop (17.1)", "Mix 2 (1.1) (25.1)", "Vox / 25.1",
+                               "Build - 17.1"])  # (a slash too, as the phone does: every bar style follows)
 
     def test_custom_check_matches_for_odd_letters(self):
         vals = ["[{bar}]\x00", "\t{bar}", "{bar}\u2028", "\x85{bar}", "\U0001f525" * 11 + "{bar}",
@@ -266,7 +266,7 @@ undo(D); undo(D); console.log(JSON.stringify([after, D.pads[0].name, D.pads[1].n
     def test_the_menu_has_it_next_to_move_to_bar(self):
         menu = JS[JS.index("  function cueMenu("):JS.index("  function cueAt(")]
         self.assertIn("...(tagIt ? [item(tagIt, () => { closeMenu(true); tagBar(D, i); })] : [])", menu)  # (item: still())
-        self.assertLess(menu.index("Move to bar…"), menu.index("...(tagIt ?"))
+        self.assertLess(menu.index("...barRow()"), menu.index("...(tagIt ?"))
         self.assertLess(menu.index("...(tagIt ?"), menu.index("item('Rename'"))
 
 

@@ -4210,7 +4210,8 @@ class Handler(BaseHTTPRequestHandler):
             if not p:
                 return self.send(404, {"error": "not found"})
             wave = None if q.get("wave") == ["0"] else phone.lite(waveform.get(DIR, p, True))  # (0: cues only)
-            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": wave})
+            return self.send(200, {"f": rel, "cues": pad_cues(rel), "wave": wave,
+                                   "look": dj.options(DIR)["smartLook"]})  # (your part names and colours)
         if path == "/m/aac":
             p = song_path(rel)
             got = p and phone.aac(p)

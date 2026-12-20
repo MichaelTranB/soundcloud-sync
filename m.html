@@ -111,6 +111,17 @@
   .st-warned { color: var(--warn); } .st-limited, .st-paused { color: var(--bad, #ff7a7a); }
   dialog button { width: 100%; margin: 4px 0; }
   .danger { color: #ff6b6b; }
+  .parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; padding: 2px 0; }
+  .parts .dim { flex-basis: 100%; font-size: 12px; padding: 0 2px; }
+  dialog .parts button { width: auto; flex: 1 1 auto; margin: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .parts button::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+  .parts button[hidden] { display: none; }
+  .barrow { display: flex; align-items: center; gap: 8px; margin: 4px 0; padding: 4px 4px 4px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .barrow span { flex: 1; }
+  .barrow input { width: 5.5em; min-height: 44px; padding: 4px 8px; font-size: 16px; text-align: center; }
+  .barrow input:focus { outline: none; border-color: var(--hot); }
+  dialog .barrow button { width: auto; margin: 0; min-height: 44px; padding: 4px 14px; background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
+  .barwhy { color: #ff7a7a; font-size: 13px; padding: 0 6px 4px; }
 </style>
 </head>
 <body>
@@ -179,7 +190,10 @@
   <p><button id="admDelGo" class="danger" disabled>Delete account</button></p></dialog>
 <dialog id="menu"><div class="dim" id="menuTitle" style="padding:6px 8px"></div>
   <div class="nudge"><button data-a="-1" aria-label="One beat earlier">◀ 1 beat</button><button data-a="+1" aria-label="One beat later">1 beat ▶</button></div>
-  <button data-a="here">Move to playhead</button><button data-a="name">Rename</button>
+  <button data-a="here">Move to playhead</button>
+  <form class="barrow" id="menuBar" role="group" aria-label="Move to bar"><span>Move to bar</span><input id="menuBarIn" inputmode="decimal" maxlength="9" autocomplete="off" spellcheck="false" placeholder="19.1" aria-label="Move to bar (bar.beat)"><button aria-label="Move to this bar">✓</button></form><div class="barwhy" id="menuBarWhy" role="alert" hidden></div>
+ <button data-a="name">Rename</button>
+  <div class="parts" id="menuParts" role="group" aria-label="Change to"><span class="dim">Change to</span><button data-a="part" data-k="Build-up" style="--c:#c3af04">Build-up</button><button data-a="part" data-k="Drop" style="--c:#e62828">Drop</button><button data-a="part" data-k="Breakdown" style="--c:#305aff">Breakdown</button><button data-a="part" data-k="Outro" style="--c:#b432ff">Outro</button></div>
   <button data-a="del" class="danger">Delete</button><button data-a="">Cancel</button></dialog>
 
 <script>
@@ -839,6 +853,7 @@ async function openSong(i) {
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
          grid: pack.cues.grid, W: bandWave(pack.wave)};
   if (last) cur.mem = clone(last.mem);
+  if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}
   const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
   const blob = hit && await hit.blob();
   if (cur !== opened) return;  // (closed meanwhile, as another account signed in, or another song opened: left as it is)
@@ -870,6 +885,7 @@ $('#ok').onclick = async () => {
 const per = g => 60 / g.bpm;
 const firstDown = g => { const bar = 4 * per(g); let f = g.t0 + (((1 - g.b0) % 4 + 4) % 4) * per(g);
   if (f - bar >= -0.02) f -= Math.floor((f + 0.02) / bar) * bar; return f; };
+const barAt = (n, g) => g ? firstDown(g) + (n - 1) * 4 * per(g) : null;
 const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000;
   const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
 function barBeat(s, g) {
@@ -879,6 +895,27 @@ function barBeat(s, g) {
 }
 const clock = s => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
 const secs = () => (cur && cur.W && cur.W.secs) || A.duration || 0;
+// ---- move to bar: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) -------------------
+// A bar.beat typed as the labels count it ("19" is 19.1), on the song's own grid: { s, at } or { why }
+const BAR_BEATS = 4;
+function parseBar(text, g, L) {
+  if (!g) return { why: 'This song has no beat grid yet.' };
+  const t = String(text == null ? '' : text).trim().replace(',', '.');  // (19,1 is 19.1)
+  if (!t) return { why: 'Type a bar, like 19.1.' };
+  if (/^[-−]/.test(t)) return { why: 'Bars start at 1.' };
+  const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(t);
+  if (!m) return { why: 'A bar and a beat, like 19.1 or 20.4.' };
+  const bar = +m[1], beat = m[2] == null ? 1 : +m[2];
+  if (bar < 1) return { why: 'Bars start at 1.' };
+  if (beat < 1 || beat > BAR_BEATS) return { why: 'The beat is 1 to ' + BAR_BEATS + '.' };
+  let s = Math.round((barAt(bar, g) + (beat - 1) * per(g)) * 10000) / 10000;
+  if (s < 0 && s > -0.03) s = 0;  // bar 1 a hair before the file starts: its first beat is the start
+  if (s < 0) return { why: 'That’s before the song starts.' };
+  if (!L) return { why: 'Still loading this song: try again in a moment.' };
+  if (s >= L) return { why: 'The song ends at ' + (barBeat(L, g) || clock(L)) + '.' };
+  return { s, at: bar + '.' + beat };
+}
+// ---- end of move to bar
 function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
@@ -902,8 +939,74 @@ async function cloudWhy(src) {  // the cloud's refusal for this address ('' when
 }
 function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
 
+// ---- part names: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) ----------------------
+// A cue named Build-up, Drop, Breakdown or Outro, with a number or not and its bar on the end or not, is that part.
+// After each edit, every part it touched is numbered again in time order (Build-up 1, Build-up 2...): the bar on
+// each name and every cue's time stay. A lone one has no number unless it had one or the song's other parts do.
+const PARTS = { 'Build-up': '#c3af04', Drop: '#e62828', Breakdown: '#305aff', Outro: '#b432ff' };
+const PART_OF = { 'build-up': 'Build-up', buildup: 'Build-up', 'build up': 'Build-up', drop: 'Drop', breakdown: 'Breakdown', outro: 'Outro' };
+// { kind, word (Build-up as written here; your own name as you wrote it), n, hit, tail: its bar as written, or ''},
+// or null for any other name.
+// split(name): [the name without its bar, the bar]; alias: { 'your name for a part' (lower case): its kind }
+function partOf(name, split, alias) {
+  const [base, tail] = split(name || ''), m = /^(.*?)(?:\s+(\d+))?(\s+hit)?$/is.exec(base.trim());
+  const w = m[1], kind = (alias && alias[w.toLowerCase()]) || PART_OF[w.toLowerCase()];
+  if (!kind || (m[3] && kind !== 'Drop')) return null;
+  return { kind, word: PART_OF[w.toLowerCase()] ? kind : w, n: m[2] ? +m[2] : null, hit: !!m[3], tail };
+}
+// the kinds an edit touched: of each cue there before and not after it, or after and not before (same time and name,
+// its bar aside: a bar added on its end renames nothing)
+function partsTouched(before, after, split, alias) {
+  const key = c => (+c.s || 0).toFixed(3) + '|' + split(c.name || '')[0], kinds = new Set();
+  const look = (xs, ys) => { const there = new Set(ys.filter(Boolean).map(key));
+    xs.filter(Boolean).forEach(c => { const p = !there.has(key(c)) && partOf(c.name, split, alias); if (p) kinds.add(p.kind); }); };
+  look(before, after); look(after, before);
+  return [...kinds];
+}
+// Map(cue => its new name) for each cue of those kinds whose name changes (a Drop's Hit follows its Drop's name; a
+// memory cue at a pad's time is that pad's part, the same number)
+function partNames(cues, kinds, split, alias) {
+  const all = cues.filter(Boolean).map(c => ({ c, p: partOf(c.name, split, alias) })).filter(x => x.p).sort((a, b) => a.c.s - b.c.s);
+  const out = new Map(), base = new Map(), put = (x, b) => { const n = b + (x.p.tail ? ' ' + x.p.tail : ''); if (n !== x.c.name) out.set(x.c, n); };
+  for (const kind of new Set(kinds)) {
+    const of = all.filter(x => x.p.kind === kind && !x.p.hit), others = all.some(x => x.p.kind !== kind && x.p.n != null);
+    const at = [], slot = x => { if (!at.length || x.c.s - at[at.length - 1] > 0.05) at.push(x.c.s); return at.length; };
+    const k = new Map(of.map(x => [x, slot(x)])), many = at.length > 1 || of.some(x => x.p.n != null);
+    of.forEach(x => { const b = many || (others && kind !== 'Outro') ? x.p.word + ' ' + k.get(x) : x.p.word;
+      base.set(x, b); put(x, b); });
+    if (kind === 'Drop') all.filter(x => x.p.hit).forEach(x => { const d = of.filter(y => y.c.s <= x.c.s + 0.01).pop();
+      if (d) put(x, base.get(d) + ' Hit'); });
+  }
+  return out;
+}
+// ---- end of part names
+
+// (the phone reads a bar in the styles The Crate writes: (17.1), / 17.1, - 17.1)
+const partSplit = name => { const m = /^(.*?)\s*(\(\s*\d+\.\d+\s*\)|\/\s*\d+\.\d+|-\s*\d+\.\d+)$/s.exec(name); return m ? [m[1], m[2]] : [name, '']; };
+// your own part names and colours (Options), as the Mac sent them with the song (the last ones it sent, when this pack
+// came from the cloud or the phone)
+const lookKey = () => 'crate-look:' + acct;
+function partLooks() {
+  const sent = cur && cur.pack && cur.pack.look; if (sent) return sent;
+  try { return JSON.parse(localStorage.getItem(lookKey()) || '{}') || {}; } catch { return {}; }
+}
+const partAlias = (l = partLooks()) => Object.fromEntries(Object.keys(PARTS).filter(k => (l[k] || {}).name).map(k => [l[k].name.toLowerCase(), k]));
+const partLook = (k, l = partLooks()) => ({ word: (l[k] || {}).name || k, color: (l[k] || {}).color || PARTS[k] });
+const partNow = c => { const p = c && partOf(c.name, partSplit, partAlias()); return p && !p.hit ? p.kind : null; };
+function partsFix(was) {  // (in the same change as the edit, so one Undo on the Mac puts it all back)
+  const alias = partAlias(), kinds = partsTouched([...was.pads, ...was.mem], [...cur.pads, ...cur.mem], partSplit, alias);
+  const names = kinds.length ? partNames([...cur.pads, ...cur.mem], kinds, partSplit, alias) : new Map();
+  for (const [c, n] of names) { c.name = n; delete c.smart; }
+}
+function retype(c, kind) {  // Change to: that part's name (its bar kept, else in the song's other cues' style) and colour
+  const at = cur.grid ? barBeat(c.s, cur.grid) : '', own = partSplit(c.name || '')[1];
+  const like = own || ([...cur.pads, ...cur.mem].map(x => x && partSplit(x.name || '')[1]).find(Boolean) || '');
+  const tail = at ? like && like.replace(/\d+\.\d+/, at) : own, { word, color } = partLook(kind);
+  c.name = word + (tail ? ' ' + tail : ''); c.code = null; c.color = color; delete c.smart;
+}
+
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
-const face = c => CODES[c.code] || c.color || '#28e214';
+const face = c => c.color || CODES[c.code] || '#28e214';  // (its own colour first: rekordbox's code 1 is blue, not this pink)
 const cueName = c => c.name || barBeat(c.s, cur.grid);
 function drawPads() {
   $('#pads').innerHTML = cur.pads.map((c, i) => c
@@ -950,7 +1053,10 @@ function moveTo(c, n) {
 let menuAt = null;  // {pad: its place} or {mem: the memory cue itself (the list re-sorts as one moves)}
 const picked = () => !menuAt || !cur ? null : 'pad' in menuAt ? cur.pads[menuAt.pad] : cur.mem.includes(menuAt.mem) ? menuAt.mem : null;
 function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
-  $('#menuTitle').textContent = `${'pad' in menuAt ? 'Pad ' + LETTERS[menuAt.pad] : 'Memory cue'} · ${cueName(c)}`; }
+  $('#menuTitle').textContent = `${'pad' in menuAt ? 'Pad ' + LETTERS[menuAt.pad] : 'Memory cue'} · ${cueName(c)}`;
+  for (const b of $('#menuParts').querySelectorAll('button')) { const { word, color } = partLook(b.dataset.k);
+    b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); }
+  const at = cur.grid ? barBeat(c.s, cur.grid) : ''; $('#menuBarIn').value = /^\d+\.\d+$/.test(at) ? at : ''; $('#menuBarWhy').hidden = true; }
 function menu(at) { menuAt = at; menuTitle(); if (picked()) $('#menu').showModal(); }
 $('#menu').onclick = e => {
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
@@ -965,11 +1071,30 @@ $('#menu').onclick = e => {
   $('#menu').close(); if (!a || !c) return;
   const gone = () => { if ('pad' in menuAt) cur.pads[menuAt.pad] = null; else cur.mem.splice(cur.mem.indexOf(c), 1); };
   if (a === 'del') change(gone);
+  if (a === 'part' && partNow(c) !== e.target.dataset.k) change(() => retype(c, e.target.dataset.k));
   if (a === 'here') { const n = cueAt(A.currentTime);
     if (!('mem' in menuAt && cur.mem.some(x => x !== c && x.ms === n.ms))) change(() => { moveTo(c, n); sortMem(); }); }
   if (a === 'name') { const n = prompt(('pad' in menuAt ? 'Name for pad ' + LETTERS[menuAt.pad] : 'Name for this memory cue'), c.name || '');
     if (n !== null) change(() => { c.name = n.slice(0, 60); }); }
 };
+
+// Move to bar: the cue's bar in the box; a new one typed (19 is 19.1), Enter or ✓; what's wrong in one red line. Its
+// letter, name and colour stay; the bar on its name follows, and the parts are numbered again (change)
+const barTag = (c, at) => { const [base, tail] = partSplit(c.name || ''); if (tail) c.name = base + ' ' + tail.replace(/\d+\.\d+/, at); };
+function barMove() {
+  const c = picked(), why = $('#menuBarWhy'); if (!c) return $('#menu').close();
+  const r = parseBar($('#menuBarIn').value, cur.grid, secs());
+  const n = r.why ? null : {s: r.s, ms: Math.max(0, Math.round((r.s + (cur.cues.shift || 0)) * 1000))};
+  const no = r.why || ('mem' in menuAt && cur.mem.some(x => x !== c && x.ms === n.ms) ? 'A memory cue is already there.' : '');
+  why.textContent = no; why.hidden = !no; if (no) return;
+  $('#menu').close(); if (Math.abs(c.s - r.s) < 0.0005) return;
+  const other = cur.pads.find(x => x && x !== c && Math.abs(x.s - r.s) < 0.05);  // (a pad there: asked first, as on the Mac)
+  if (other && 'pad' in menuAt && !confirm('Move ' + cueName(c) + ' onto ' + r.at + '? ' + cueName(other) + ' is already there. Both stay, on the same beat.')) return;
+  change(() => { moveTo(c, n); barTag(c, r.at); sortMem(); });
+  if (A.paused) seek(c.s);
+}
+$('#menuBar').onsubmit = e => { e.preventDefault(); barMove(); };
+$('#menuBarIn').oninput = () => { $('#menuBarWhy').hidden = true; };
 
 // ---- the edit queue: kept on the phone until the Mac has it (phone.py sync) ---------------------------------------
 // One entry per change made while the last one was already on its way; each starts from the one before it, so the
@@ -980,7 +1105,7 @@ async function change(fn) {
   if (cur.who && cur.who !== acct) return closeSong();
   const was = {pads: clone(cur.pads), mem: clone(cur.mem)}, song = cur, who = cur.who || acct;
   const own = e => !e.who || e.who === who;  // (its account's queue, whoever signs in while it's written)
-  fn(); drawPads(); draw();
+  fn(); partsFix(was); drawPads(); draw();
   const f = cur.s.f, pads = clone(cur.pads), mem = clone(cur.mem),
     first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
   try {
