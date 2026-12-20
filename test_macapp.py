@@ -164,7 +164,7 @@ class Build(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.home = os.path.join(self.tmp, "crate")
-        self.env = {**os.environ, "CRATE_HOME": self.home, "CRATE_PORT": "4794", "HOME": self.tmp, "CRATE_NO_TOOLS": "1",
+        self.env = {**os.environ, "CRATE_HOME": self.home, "CRATE_PORT": "4794", "HOME": self.tmp, "CRATE_NO_TOOLS": "1", "CRATE_NO_GATE": "1",
                     "REKORDBOX_DB": os.path.join(self.tmp, "none.db"),
                     "REKORDBOX_APP": os.path.join(self.tmp, "none")}
 

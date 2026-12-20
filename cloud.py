@@ -269,27 +269,107 @@ def connect_wait(dir, every=5):
                 return False
             got = {"error": str(e)}
         if got.get("token"):
-            if p.get("url") and p["url"] != _base(dir):  # another address: the old token never goes there
-                _drop_token(dir)
-            with change(dir) as c:  # (the token is kept with the address it came from: nothing found later moves it)
-                c["url"] = p.get("url") or _base(dir)
-            _keep_token(dir, got["token"])
-            try:
-                who = api(dir, "GET", "/api/mac/state").get("email", "")
-            except CloudError:
-                who = None
-            with change(dir) as c:
-                c.pop("pending", None)
-                c.update(on=True, error="")
-                # the same account again keeps where it was in the phone's edits (none taken twice); another starts over
-                if who is None or who != c.get("account"):
-                    if c.get("held"):  # (another account's, or one that can't be told: never put in this one)
-                        _log(dir, f"cloud: {len(c['held'])} phone edits kept for the account before let go")
-                    c.update(sent={}, media={}, seq=0, skip={}, held=[])
-                if who:
-                    c["account"] = who
+            _land(dir, p.get("url"), got["token"])
             return True
         time.sleep(every * (2 if got.get("error") == "slow_down" else 1))
+
+
+def _land(dir, url, tok):
+    """This Mac's new token kept (a code typed in, a password, an approved account): connected, and the phone's edits
+    started over unless it is the same account as before."""
+    if url and url != _base(dir):  # another address: the old token never goes there
+        _drop_token(dir)
+    with change(dir) as c:  # (the token is kept with the address it came from: nothing found later moves it)
+        c["url"] = url or _base(dir)
+    _keep_token(dir, tok)
+    try:
+        st = api(dir, "GET", "/api/mac/state")
+        who = st.get("email", "")
+    except CloudError:
+        st, who = {}, None
+    with change(dir) as c:
+        c.pop("pending", None)
+        c.update(on=True, error="")
+        if "password" in st:
+            c["password"] = bool(st["password"])
+        # the same account again keeps where it was in the phone's edits (none taken twice); another starts over
+        if who is None or who != c.get("account"):
+            if c.get("held"):  # (another account's, or one that can't be told: never put in this one)
+                _log(dir, f"cloud: {len(c['held'])} phone edits kept for the account before let go")
+            c.update(sent={}, media={}, seq=0, skip={}, held=[])
+        if who:
+            c["account"] = who
+
+
+# ---- email and password (the sign-in screen, and Options > Cloud). A password is only ever sent to the cloud, never
+# kept, logged or shown.
+
+PW_MIN = 8
+
+
+def _site(dir, url=None):
+    url = (url or load(dir).get("url") or find(dir) or URL).strip()
+    u = urllib.parse.urlparse(url)
+    url = f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else url.rstrip("/")
+    if not _address_ok(url):
+        raise CloudError(400, "That isn't a cloud address.")
+    return url
+
+
+def password_signin(dir, email, password, url=None, label=None):
+    """Email and password: this Mac connected to that account at once (its own token, no code). CloudError with the
+    cloud's words when they don't match (401), it is waiting for the administrator (403) or too many tries (429)."""
+    url = _site(dir, url)
+    got = api(dir, "POST", "/auth/password", {"email": email, "password": password, "mac": True,
+                                              "label": label or os.uname().nodename[:60]}, url=url, auth=False)
+    if not got.get("token"):
+        raise CloudError(502, "The cloud didn't connect this Mac. Try again.")
+    _land(dir, url, got["token"])
+    return {"email": got.get("email") or email}
+
+
+def create_account(dir, name, email, password, url=None):
+    """Create account: kept for the administrator's Approve (every address, his own too). The ticket the cloud gives is
+    what join_wait collects this Mac's token with; returned, the caller keeps it."""
+    url = _site(dir, url)
+    got = api(dir, "POST", "/join/ask", {"name": name, "email": email, "password": password, "wait": True}, url=url, auth=False)
+    return {"ticket": str(got.get("ticket") or ""), "url": url}
+
+
+def join_wait(dir, ticket, url=None, label=None):
+    """One look: True once the administrator said yes (this Mac then connected), False while waiting; CloudError 403
+    when declined."""
+    url = _site(dir, url)
+    try:
+        got = api(dir, "POST", "/join/wait", {"ticket": ticket, "label": label or os.uname().nodename[:60]}, url=url, auth=False)
+    except CloudError as e:
+        if e.status == 400 and str(e) == "pending":
+            return False
+        raise
+    if not got.get("token"):
+        return False
+    _land(dir, url, got["token"])
+    return True
+
+
+def set_password(dir, password, current=None):
+    """Set the first password for the account this Mac is connected to (the Mac's token is the proof), or change it
+    (current: the password it has now)."""
+    if not isinstance(password, str) or len(password) < PW_MIN:
+        raise CloudError(400, f"Use at least {PW_MIN} characters.")
+    body = {"password": password}
+    if isinstance(current, str) and current:
+        body["current"] = current[:200]
+    api(dir, "POST", "/api/mac/password", body)
+    with change(dir) as c:
+        c["password"] = True
+    return {"ok": True}
+
+
+def admin_reset(dir, id):
+    """The administrator: a one-time link for that account to set a new password (a day). Only shown, never kept."""
+    r = api(dir, "POST", "/api/mac/admin/reset", {"id": id})
+    return {"link": str(r.get("link") or "")}
 
 
 def disconnect(dir):
@@ -321,6 +401,7 @@ def status(dir):
             "cost": c.get("cost"),  # (this month's estimate against the account's limit: {usd, cap, warn, limited, asked})
             "asks": c.get("asks") or [],  # (the administrator only: who asked for more, each with Give $5 more)
             "unread": int(c.get("unread") or 0), "admin": bool(c.get("admin")),  # (the bell; the panel's menu item)
+            "password": c.get("password"),  # (False: the account has none yet, so Set a password; None: not known yet)
             "share": bool(c.get("share_cues")),  # (Options: share my cue style; off unless switched on)
             "last": c.get("last", 0), "busy": _lock.locked(),
             "progress": c.get("progress"),  # ({n, N, sending, at}: "Sending to your phone: 120 of 2,400")
@@ -358,6 +439,16 @@ def _cover(path):
         return None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def phone_code(dir):
+    """Sign in your phone: a code from the cloud for this Mac's account (10 minutes, once), typed on the phone's sign-in
+    page. A Home Screen app keeps its own cookies apart from Safari's, so this Mac is what it asks. {code, url, minutes};
+    the code is only ever shown, never logged or kept."""
+    r = api(dir, "POST", "/api/mac/code", {})
+    if not re.fullmatch(r"[A-Z]{4}-[A-Z]{4}", str(r.get("code") or "")):
+        raise CloudError(502, "The cloud didn't send a code. Try again.")
+    return {"code": r["code"], "url": str(r.get("url") or ""), "minutes": int(r.get("minutes") or 10)}
 
 
 def ask(dir):
@@ -763,6 +854,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             return False
         c.update(email=st.get("email", ""), name=str(st.get("name") or "")[:40], bytes=st.get("bytes", 0), quota=st.get("quota", 0), cost=st.get("cost"),
                  asks=st.get("asks") or [], unread=int(st.get("unread") or 0), admin=bool(st.get("admin")))
+        if "password" in st:  # (no password yet: Options > Cloud and the sign-in screen offer Set a password)
+            c["password"] = bool(st["password"])
         if st.get("email"):
             c["account"] = st["email"]
     if st.get("asks"):

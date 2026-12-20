@@ -12,6 +12,7 @@ import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools,
 import slskshare
 import searchname
 import download_status, file_convert
+import signin_first
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser("~/Music/SoundCloud Sync")
@@ -3952,7 +3953,9 @@ def main():
     except Exception as e:
         dj.log(DIR, f"DECKS PROBLEM: the waiting changes weren't looked at ({e!r})"[:300])
     threading.Thread(target=cloud_loop, daemon=True).start()  # (does nothing until a Mac is connected)
-    if cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
+    if signin_first.keeping(DIR):  # (a Sign in on the sign-in screen, still waiting: its code is kept good)
+        signin_first.keep(DIR, _cloud_now.set)
+    elif cloud.waiting(DIR):  # (a Connect started before a restart: its code is still good, so its wait goes on)
         threading.Thread(target=lambda: cloud.connect_wait(DIR) and _cloud_now.set(), daemon=True).start()
     # Soulseek files kept before the right-song check existed are looked at once (the page marks the odd ones).
     threading.Thread(target=soulseek.check_all, args=(DIR, SLSK), daemon=True).start()
@@ -4018,6 +4021,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.phone_get()
         if self.starting() is not False:
             return
+        if self.page() in ("/", "/dj") and signin_first.needed(DIR):  # no account yet: the sign-in screen first
+            with open(os.path.join(DIR, "signin.html"), "rb") as f:
+                return self.send(200, no_dl(f.read()), "text/html; charset=utf-8")
+        if self.path == "/api/signin-first":
+            return self.send(200, signin_first.state(DIR))
         if self.page() == "/":
             with open(os.path.join(DIR, "index.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
@@ -4326,6 +4334,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": bad}) if bad else self.send(200, {})
         if self.path == "/api/cloud/call":
             return self.send(*cloud_call(body))
+        if self.path == "/api/signin-first":  # the sign-in screen: Sign in, Open sign-in page, Use offline for now
+            bad = signin_first_post(body if isinstance(body, dict) else {})
+            return self.send(400, {"error": bad}) if bad else self.send(200, signin_first.state(DIR))
         if self.path == "/api/dj/redo-count":  # Redo auto cues' confirm: how many songs, how many left as they are
             got = redo_count(body) if isinstance(body, dict) else None
             return self.send(200, {k: got[k] for k in ("n", "yours", "kept", "skipped", "files", "yours_files",
@@ -5063,6 +5074,36 @@ def cloud_post(body):
     return None
 
 
+def signin_first_post(body):
+    """The sign-in screen (signin_first.py): {op: signin, email, password} | {op: create, name, email, password} |
+    {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Other ways: the code) | {op: open} |
+    {op: later}. None, or what went wrong. A password is passed on to the cloud only, never kept or logged."""
+    op = body.get("op")
+    s = lambda k, n: str(body.get(k) or "")[:n]
+    if op == "signin":
+        return signin_first.signin(DIR, s("email", signin_first.EMAIL_MAX), s("password", signin_first.PW_MAX + 1),
+                                   on_connected=_cloud_now.set)
+    if op == "create":
+        return signin_first.create(DIR, s("name", 80), s("email", signin_first.EMAIL_MAX),
+                                   s("password", signin_first.PW_MAX + 1), on_connected=_cloud_now.set)
+    if op == "setpw":
+        return signin_first.set_password(DIR, s("password", signin_first.PW_MAX + 1))
+    if op == "pwlater":
+        signin_first.password_later(DIR)
+        return None
+    if op == "back":
+        signin_first.back(DIR)
+        return None
+    if op == "start":
+        return signin_first.start(DIR, s("email", signin_first.EMAIL_MAX), on_connected=_cloud_now.set)
+    if op == "open":
+        return signin_first.reopen(DIR)
+    if op == "later":
+        signin_first.later(DIR)
+        return None
+    return "bad request"
+
+
 CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, through this Mac's cloud token
     "inbox": lambda b: cloud.inbox(DIR),
     "read": lambda b: cloud.read(DIR, b.get("id") if b.get("id") is not None else None),
@@ -5070,6 +5111,9 @@ CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, thr
     "user": lambda b: cloud.admin_user(DIR, str(b.get("id") or "")),
     "act": lambda b: cloud.admin_act(DIR, b),
     "styles": lambda b: cloud.admin_styles(DIR),
+    "phone": lambda b: cloud.phone_code(DIR),  # Sign in your phone: a code shown on the page, never logged
+    "password": lambda b: cloud.set_password(DIR, str(b.get("password") or "")[:200], str(b.get("current") or "")[:200]),  # Options > Cloud: never logged
+    "reset": lambda b: cloud.admin_reset(DIR, str(b.get("id") or "")),  # the panel: a one-time link to set a new one
 }
 
 

@@ -824,7 +824,7 @@ class Cloud(unittest.TestCase):
             self.assertEqual(app.cloud_call({"call": "inbox"}), (200, {"unread": 1, "messages": self.fake.inbox}))
             code, got = app.cloud_call({"call": "users"})
             self.assertEqual((code, got["error"]), (403, "Only the administrator can do that."))
-        self.assertEqual(set(app.CLOUD_CALLS), {"inbox", "read", "users", "user", "act", "styles"})
+        self.assertEqual(set(app.CLOUD_CALLS), {"inbox", "read", "users", "user", "act", "styles", "phone", "password", "reset"})
 
     def test_the_learnt_style_goes_with_the_account_and_a_fresh_install_takes_it(self):
         self.connect()

@@ -16,9 +16,9 @@ export const PAUSED_TEXT = 'Michael paused your cloud for now.';
 export const RESUMED_TEXT = 'Your cloud is back on.';
 export const gave = v => `Michael gave you ${money(v)} more.`;
 
-/** ok, warned (80% of its limit), limited (at it), paused. */
+/** ok, warned (80% of its limit), limited (at it), paused. `cap` null: no limit (the administrator's own account). */
 export function status(r, cap, usd) {
-  return r.paused ? 'paused' : usd + PRICE.b > cap ? 'limited' : usd >= WARN * cap ? 'warned' : 'ok';
+  return r.paused ? 'paused' : cap == null ? 'ok' : usd + PRICE.b > cap ? 'limited' : usd >= WARN * cap ? 'warned' : 'ok';
 }
 
 /** The panel's numbers: {month: {usd, ceiling, users, bytes}, styles: {n, genres}, users: [{id, name, email, last, songs, bytes, usd, cap, status}]}. */
@@ -41,7 +41,7 @@ async function table(env, at = new Date()) {
       ceiling: L.usd, users: t.n, bytes: t.bytes},
     styles: await counts(env),  // cue styles shared (Options' switch), by genre group: on file, used by nothing
     users: rows.results.map(r => {
-      const usd = cost({peak: Math.max(r.peak || 0, r.bytes), a: r.a || 0, b: r.b || 0}, at), cap = r.cap_usd ?? L.perUser;
+      const usd = cost({peak: Math.max(r.peak || 0, r.bytes), a: r.a || 0, b: r.b || 0}, at), cap = isAdmin(env, r) ? null : r.cap_usd ?? L.perUser;
       return {id: r.id, name: adminName(r), email: r.email || '', last: r.seen || r.created, songs: r.songs,
         bytes: r.bytes, usd: Math.round(usd * 100) / 100, cap, status: status(r, cap, usd)};
     }),

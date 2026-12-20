@@ -1,10 +1,11 @@
-// Signing in: an invite link, a code from another signed-in device, an email link, Google, Apple; a cookie session on
-// the phone, a token for the Mac. No passwords. Invite-only unless INVITE_ONLY is "0": a new account needs an invite
+// Signing in: email and password first (password.js), then an invite link, a code from another signed-in device, an
+// email link, Google, Apple; a cookie session on the phone, a token for the Mac. Invite-only unless INVITE_ONLY is "0": a new account needs an invite
 // link (deploy.sh invite) or an address in INVITES.
 // Only SHA-256 hashes of tokens are kept; every session names its user and nothing else.
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
 import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
+import {form as pwForm, signupLine, hasPw, PW_MIN, PW_MAX} from './password.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10;
 export const INVITE_DAYS = 14;
@@ -29,7 +30,7 @@ export async function who(req, env) {
   return {id: row.user_id, email: row.email, bytes_used: row.bytes_used, liked: row.liked, kind, hash};
 }
 
-async function newSession(env, user, kind, label = null) {
+export async function newSession(env, user, kind, label = null) {
   const token = random(32), t = now(), days = kind === 'mac' ? MAC_DAYS : WEB_DAYS;
   await env.DB.prepare('INSERT INTO sessions (hash, user_id, kind, label, created, expires, seen) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(await sha256(token), user, kind, label, t, t + days * 86400, t).run();
@@ -37,7 +38,7 @@ async function newSession(env, user, kind, label = null) {
 }
 
 /** Signed in on this browser: a new session (the old one on this browser ends), then on to next. */
-async function signedIn(req, env, user, next) {
+export async function signedIn(req, env, user, next) {
   const old = cookies(req)['__Host-crate'];
   if (old && old.length <= 128) await env.DB.prepare("DELETE FROM sessions WHERE hash = ? AND kind = 'web'").bind(await sha256(old)).run();
   const token = await newSession(env, user, 'web', deviceName(req.headers.get('User-Agent')));
@@ -334,15 +335,32 @@ export async function joinUse(req, env) {
   return signedIn(req, env, user, '/link');
 }
 
-/** A signed-in browser asks for a code to sign in another device (the phone): 10 minutes, once. */
-export async function codeNew(req, env, user) {
-  if (!user || user.kind !== 'web') return page('Sign in your phone', '<p>Sign in first.</p>', 401);
-  if (await tries(env, `code-new:${user.id}`, true) > 20) return page('Sign in your phone', '<p>Too many codes. Try again in an hour.</p>', 429);
+/** A code that signs another device (the phone) into this account: 10 minutes, once; the account's newest only, and
+ * 20 an hour (one count for its browser and its Mac). null: too many. */
+async function signinCode(env, user) {
+  if (await tries(env, `code-new:${user.id}`, true) > 20) return null;
   const code = userCode(), t = now();
   await env.DB.batch([
     env.DB.prepare('DELETE FROM signin_codes WHERE user_id = ? OR expires < ?').bind(user.id, t),
     env.DB.prepare('INSERT INTO signin_codes (hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
       .bind(await sha256('signin|' + code), user.id, t, t + CODE_MIN * 60)]);
+  return code;
+}
+
+/** POST /api/mac/code: the Mac's "Sign in your phone" (a Home Screen app keeps its own cookies, apart from Safari's,
+ * so it has no signed-in browser to ask). Only a connected Mac's token: {code, url, minutes}. */
+export async function macCode(req, env, user) {
+  if (!user || user.kind !== 'mac') return fail(401, 'This Mac isn\'t connected.');
+  const code = await signinCode(env, user);
+  if (!code) return fail(429, 'Too many codes. Try again in an hour.');
+  return json({code, url: `${new URL(req.url).origin}/m/`, minutes: CODE_MIN});
+}
+
+/** A signed-in browser asks for a code to sign in another device (the phone): 10 minutes, once. */
+export async function codeNew(req, env, user) {
+  if (!user || user.kind !== 'web') return page('Sign in your phone', '<p>Sign in first.</p>', 401);
+  const code = await signinCode(env, user);
+  if (!code) return page('Sign in your phone', '<p>Too many codes. Try again in an hour.</p>', 429);
   const origin = new URL(req.url).origin;
   return page('Sign in your phone', `<p>On your phone, open <b>${esc(origin)}/m/</b> and type this code:</p>
     <p class="code">${esc(code)}</p><p class="small">It works once, for ${CODE_MIN} minutes. Never give it to anyone: it opens your crate.</p>
@@ -407,24 +425,42 @@ export async function deviceToken(req, env) {
   return json({token: await newSession(env, got.user_id, 'mac', got.label)});
 }
 
-// The code is typed, never filled in from the link: a link someone sends can't connect their computer to your account.
+/** The Mac waiting to be connected that this browser may approve with one tap: a code asked for from this same
+ * network (the same address, a home's IPv6 /64) in the last 10 minutes and not yet used. With ?code= (the Mac opened
+ * this page itself) only that code; without one, the only such code (two or more: none, it's typed). A code from
+ * anywhere else is typed, never filled in from a link: a link someone sends can't connect their computer to your
+ * account. {code, label} or null. */
+async function nearby(req, env) {
+  const asked = normCode(new URL(req.url).searchParams.get('code')), ip = await clientIp(req);
+  const {results} = await env.DB.prepare(`SELECT user_code, label FROM device_codes WHERE ip = ? AND user_id IS NULL
+      AND expires > ? ORDER BY created DESC LIMIT 3`).bind(ip, now()).all();
+  const mine = asked ? results.filter(r => r.user_code === asked) : results;
+  return mine.length === 1 ? {code: mine[0].user_code, label: mine[0].label || 'Mac'} : null;
+}
+
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 // joins: the administrator's waiting requests to join (signup.js), each with Approve and Decline; else null.
 export async function linkPage(req, env, user, joins = null) {
-  if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
+  if (!user || user.kind !== 'web') {
+    const asked = normCode(new URL(req.url).searchParams.get('code'));  // (kept through sign-in: safeNext allows it)
+    return new Response(null, {status: 302, headers: {Location: '/signin?next=' + encodeURIComponent(asked ? `/link?code=${asked}` : '/link')}});
+  }
+  const near = await nearby(req, env);
   const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
   const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
-  const name = await nameOf(env, user.id), devs = await deviceRows(env, user);
-  return page('Your account', `<div class="me"><span class="av" id="av" aria-hidden="true">${esc(initial(name))}</span>
+  const name = await nameOf(env, user.id), devs = await deviceRows(env, user), pw = await hasPw(env, user.id);
+  return page(near ? 'Connect your Mac' : 'Your account', `${near ? `<form method="post" action="/link" class="near">
+    <input type="hidden" name="code" value="${esc(near.code)}"><p>Connect <b>${esc(near.label)}</b> to your account?</p>
+    <button>Connect this Mac</button><p class="small">Code ${esc(near.code)}</p></form>` : ''}<div class="me"><span class="av" id="av" aria-hidden="true">${esc(initial(name))}</span>
     <form class="row" id="nameF"><input id="name" maxlength="${NAME_MAX}" autocomplete="name" value="${esc(name)}"
       placeholder="Your name" aria-label="Name" required><button id="save" disabled>Save</button></form></div>
     ${user.email ? `<p class="small">${esc(user.email)}</p>` : ''}
     <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>
-    <button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>
+    ${m.unlimited ? '' : `<button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>`}
     ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
       <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
     ${joins && joins.length ? `<h2>Asking to join</h2>${joins.map(j => `<div class="dev"><span>${esc(j.name)}
-      <span class="small">${esc(j.email)}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
+      <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
@@ -433,6 +469,10 @@ export async function linkPage(req, env, user, joins = null) {
     <button>Connect this Mac</button></form>
     <p class="small">Only connect a Mac you're using right now. Someone who sends you a code is asking for your music.</p>
     <h2>Sign in your phone</h2><form method="post" action="/auth/code/new"><button class="btn">Show a code for my phone</button></form>
+    <h2>${pw ? 'Change password' : 'Set a password'}</h2><form id="pwF">
+    ${pw ? `<label>Current password<br><input type="password" id="pwCur" maxlength="${PW_MAX}" autocomplete="current-password" required></label>` : ''}
+    <label>New password<br><input type="password" id="pwNew" minlength="${PW_MIN}" maxlength="${PW_MAX}" autocomplete="new-password" required></label>
+    <button id="pwGo">Save password</button></form>
     <h2>Devices</h2>${devs.map(d => `<div class="dev"><span>${esc(d.label)}</span>
       <span class="small">${d.here ? 'This device' : esc(ago(d.seen || d.created))}</span>${d.here ? '' :
       `<button class="x" type="button" data-rev="${esc(d.id)}" aria-label="Sign out ${esc(d.label)}">×</button>`}</div>`).join('')}
@@ -449,7 +489,13 @@ export async function linkPage(req, env, user, joins = null) {
       if (r.ok) { was = ni.value = r.name; sv.textContent = 'Saved'; $('av').textContent = [...r.name][0].toUpperCase(); }
       else { sv.textContent = 'Try again'; sv.disabled = false; }
     };
-    $('ask').onclick = async e => {
+    $('pwF').onsubmit = async e => {
+      e.preventDefault(); const g = $('pwGo'), c = $('pwCur'); g.disabled = true; g.textContent = 'Saving…';
+      const r = await post('/api/account/password', {current: c ? c.value : '', password: $('pwNew').value});
+      g.disabled = false; g.textContent = r.ok ? 'Saved' : (r.error || 'Try again');
+      if (r.ok) { $('pwNew').value = ''; if (c) c.value = ''; }
+    };
+    if ($('ask')) $('ask').onclick = async e => {  // (none for the administrator: no limit to ask past)
       const b = e.target, r = await post('/api/ask');
       if (r.ok) { b.textContent = r.text; b.disabled = true; }
     };
@@ -464,6 +510,8 @@ export async function linkPage(req, env, user, joins = null) {
       if (!r.ok) { row.firstChild.textContent = r.error || 'Try again.'; for (const x of row.querySelectorAll('button')) x.disabled = false; return; }
       if (b.dataset.join === 'decline') return row.remove();
       row.textContent = '';
+      if (r.account) { row.textContent = r.name + ' · can sign in now'; return; }
+      if (r.existing) { row.textContent = r.name + ' · existing account: send them a reset link'; return; }
       const s = document.createElement('span'), send = document.createElement('button');
       s.textContent = r.name + (r.mailed ? ' · emailed' : ''); send.className = 'sm'; send.type = 'button'; send.textContent = 'Send link';
       send.onclick = async () => {
@@ -533,13 +581,15 @@ export function signinPage(req, env) {
   const mail = mailOn(env) ? `<p class="or">or</p><form method="post" action="/auth/email"><input type="hidden" name="next" value="${esc(next)}">
     <label>Email<br><input type="email" name="email" autocomplete="email" required></label>
     <button>Email me a sign-in link</button></form>` : '';
-  return page('Sign in', `${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
-    ${on.length ? '<p class="or">or</p>' : ''}
+  return page('Sign in', `${pwForm(next)}${signupLine}
+    <details class="more"><summary>Other ways</summary>
+    ${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
     <form method="post" action="/auth/code"><input type="hidden" name="next" value="${esc(next)}">
-    <label>A code from a device you're signed in on (its "Show a code for my phone")<br>
+    <label>A code from The Crate on your Mac (Sign in your phone)<br>
     <input name="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
-    <button>Sign in</button></form>${mail}
-    <p class="small">No password. New here? <a href="/">Ask to join</a>. Your music stays in your own private space.</p>`);
+    <button>Sign in with the code</button></form>${mail}</details>
+    <script>{const m=/[#&]email=([^&]*)/.exec(location.hash),f=document.querySelector('input[type=email]');
+    if(m&&f){f.value=decodeURIComponent(m[1]).slice(0,254);f.form.scrollIntoView({block:'center'})}}</script>`);
 }
 
 export function page(title, inner, status = 200, headers = {}) {
@@ -558,8 +608,9 @@ border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
 .small{color:var(--mut);font-size:13px}.warn{color:var(--link);font-size:14px}a{color:var(--link)}h2{font-size:17px;margin:26px 0 4px}
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}
-button:disabled{opacity:.55;cursor:default}.me{display:flex;gap:.75rem;align-items:center}
+button:disabled{opacity:.55;cursor:default}.near{margin:0 0 1.5rem}.near p{margin:0 0 .5rem}.me{display:flex;gap:.75rem;align-items:center}
 .av{flex:none;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:600;font-size:1.1rem}
+.more{margin:1.5rem 0 0}.more summary{color:var(--mut);font-size:14px;cursor:pointer}
 .row{display:flex;gap:.5rem;align-items:center;flex:1;min-width:0;margin:0}.row input{margin:0;min-width:0}.row button{width:auto;margin:0;padding:.7rem .9rem;flex:none}
 .dev{display:flex;gap:.5rem;align-items:center;padding:.4rem 0;border-top:1px solid var(--line)}
 .dev span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
