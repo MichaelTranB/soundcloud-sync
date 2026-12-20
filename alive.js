@@ -152,7 +152,8 @@
   #crateNew .cnX { flex: none; padding: 0 .375rem; background: none; border: 0; color: #a4a2b6; font-size: 1.125rem;
     font-weight: 400; line-height: 1; border-radius: .25rem; }
   #crateNew .cnX:hover { color: #f0eef8; }
-  #crateNew ul { margin: .625rem 0 .25rem; padding: 0 .5rem 0 1.1rem; font-weight: 400; color: #d6d4e2; }
+  #crateNew ul { margin: .625rem 0 .25rem; padding: 0 .5rem 0 1.1rem; border: 0; list-style: disc; font-weight: 400; color: #d6d4e2; }
+  #crateNew li { display: list-item; margin: 0; padding: 0; border: 0; }
   #crateNew li + li { margin-top: .375rem; }
   #crateNew ul[hidden] { display: none; }
   @media (max-width: 30rem) { #crateNew { left: 1rem; right: 1rem; bottom: 1rem; width: auto; max-width: none; } }
