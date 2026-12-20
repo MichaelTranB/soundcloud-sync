@@ -161,7 +161,9 @@ class AskFirst(unittest.TestCase):
         self.assertNotIn("confirm(", self.html)  # (one small confirm style, not the browser's)
 
     def test_no_pick_starts_anything(self):
-        self.assertIn("m.onchange = () => { go.disabled = m.value === ''; };", self.js)
+        self.assertIn("m.onchange = mode; mode();", self.js)  # (picking a letter only turns Move here into Move)
+        mode = self.js[self.js.index("    const mode = () =>"):self.js.index("    m.onchange = mode;")]
+        self.assertNotIn("moveTo(", mode)
         self.assertNotIn("moveTo(D, D.sel, +m.value)", self.js)
 
     def test_every_action_shows_it_is_going_then_done_or_why_not(self):
@@ -590,6 +592,73 @@ class MoveToBar(unittest.TestCase):
         self.assertIn("did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.')", js)
         self.assertIn("el.addEventListener('contextmenu'", js)
         self.assertIn("e.pointerType !== 'touch'", js)  # a finger held on a cue opens it too
+
+
+@unittest.skipUnless(NODE, "needs node")
+class MoveHere(unittest.TestCase):
+    """Michael, Dec 20: B "Build-up 1 (22.1)", the waveform moved to 17.1: right-click B (or Move here, ⌃M) and it is
+    B "Build-up 1 (17.1)", same colour, on the beat as a new cue lands; Undo puts it back."""
+    G = {"bpm": 120, "t0": 0.25, "b0": 1}  # a bar: 2 s, bar 1 at 0.25
+
+    def run_js(self, body, answer=True):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  const per = g =>"):js.index("  const tint =")] + \
+            js[js.index("  const FULL ="):js.index("  let menu = null;")] + \
+            js[js.index("  const snapshot = D =>"):js.index("  // One save at a time per deck")]
+        code = """
+let S = null, quant = true; const LET = 'ABCDEFGH', HEX = {}, NEW_CODE = 22, asked = [], saved = [], said = [];
+const $ = () => null; function drawPads() {} function drawTools() {} function save(D) { saved.push(D.pads.map(c => c && { ...c })); }
+function say(D, t) { said.push(t); } const askFirst = o => { asked.push(o.text); return Promise.resolve(%s); };
+%s
+const pad = (s, name) => ({ s, name, code: 38, color: '#e0641b' });
+const D = { song: { file: 'a.mp3' }, ready: true, grid: %s, mem: [], undo: [], sel: 1,
+  pads: [pad(0.25, 'Intro (1.1)'), pad(42.25, 'Build-up 1 (22.1)'), pad(60.25, 'My drop'), null, null, null, null, null] };
+(async () => { %s })();
+""" % ("true" if answer else "false", part, json.dumps(self.G), body)
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        return json.loads(r.stdout)
+
+    def test_it_moves_to_the_playheads_beat_and_the_bar_in_its_name_follows(self):
+        out = self.run_js("""D.scrub = 32.4; const label = hereText(D); await moveHere(D);
+D.sel = 2; await moveHere(D); console.log(JSON.stringify([label, D.pads.slice(0, 3), said, saved.length]));""")
+        label, pads, said, saves = out
+        self.assertEqual(label, "Move here (17.1)")
+        self.assertEqual(pads[1], {"s": 32.25, "name": "Build-up 1 (17.1)", "code": 38, "color": "#e0641b"})  # B stays B
+        self.assertEqual(pads[2], {"s": 32.25, "name": "My drop", "code": 38, "color": "#e0641b"})  # a name of yours stays
+        self.assertEqual(pads[0]["name"], "Intro (1.1)")
+        self.assertEqual(said[0], "✓ Moved B to 17.1.")
+        self.assertEqual(saves, 2)  # the same save as every edit: rekordbox, the USB, Engine and Serato get it
+
+    def test_undo_puts_it_back(self):
+        out = self.run_js("""D.scrub = 32.4; await moveHere(D); undo(D); console.log(JSON.stringify([D.pads[1], D.sel, saved.length]));""")
+        self.assertEqual(out, [{"s": 42.25, "name": "Build-up 1 (22.1)", "code": 38, "color": "#e0641b"}, 1, 2])
+
+    def test_on_another_cues_beat_it_asks_first_and_no_leaves_it(self):
+        out = self.run_js("""D.scrub = 0.3; await moveHere(D); console.log(JSON.stringify([D.pads[1].s, asked, saved.length]));""", answer=False)
+        self.assertEqual(out[0], 42.25)
+        self.assertEqual(out[1], ['A "Intro (1.1)" is already there. Both stay, on the same beat.'])
+        self.assertEqual(out[2], 0)
+
+    def test_off_while_the_playhead_is_on_it_and_with_no_pad_picked(self):
+        out = self.run_js("""const b = { dataset: { here: '1' }, textContent: '', disabled: false };
+D.scrub = 42.3; paint(D, b, 1); const on = [b.textContent, b.disabled];
+D.scrub = 50.1; paint(D, b, 1); const off = [b.textContent, b.disabled];
+paint(D, b, 5); const none = [b.textContent, b.disabled];
+D.sel = -1; await moveHere(D);
+console.log(JSON.stringify([on, off, none, said, saved.length]));""")
+        self.assertEqual(out[:3], [["Move here (22.1)", True], ["Move here (26.1)", False], ["Move here", True]])
+        self.assertEqual(out[3:], [["Pick a pad first."], 0])
+
+    def test_the_menu_row_and_key_all_use_it(self):
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        menu = js[js.index("  function cueMenu(D"):js.index("  // the cue under the pointer")]
+        self.assertIn("box.append(head(), hereBtn, item(", menu)  # its first item
+        self.assertIn("if (m.value === '') return moveHere(D);", js)  # the row's Move, no letter picked
+        self.assertIn("    here: D => moveHere(D),", js)
+        self.assertIn("live(D); D.dirty = false;", js)  # the label follows the playhead
+        keys = open(os.path.join(HERE, "keys.js"), encoding="utf-8").read()
+        self.assertEqual(keys.count("...OWN,"), 2)  # Performance 1 and 2
 
 
 class DecksFold(unittest.TestCase):

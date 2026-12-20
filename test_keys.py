@@ -65,7 +65,7 @@ console.log(JSON.stringify([b, K.act('P1', r('Master tempo'), 'Shift+5'), K.act(
     def test_how_many_work(self):
         out = run("""const K = window.crateKeys;
 console.log(JSON.stringify(['P1', 'P2'].map(s => [K[s].length, K[s].filter(r => [].concat(r.k).some(k => k.split('|').some(o => K.act(s, r, o)))).length])));""")
-        self.assertEqual(out, [[67, 54], [37, 29]])
+        self.assertEqual(out, [[68, 55], [38, 30]])
 
     def test_michaels_keys(self):
         """⇧→ loads deck 2, Z plays deck 1, A is deck 1's cue, Q its beat sync, H and Y deck 2's cue and sync."""
