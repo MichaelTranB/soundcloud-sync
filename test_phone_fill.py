@@ -347,14 +347,63 @@ class PhoneFill(unittest.TestCase):
     def test_the_synced_playlist_is_saved_first_after_the_played_ones(self):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
             html = f.read()
-        i = html.index("async function ranks(")
-        fn = html[i:html.index("\n}\n", i) + 3]
+        i = html.index("let choice;")
+        fn = html[i:html.index("\n}\n", html.index("async function ranks(", i)) + 3]
         js = ("const store = {played: {g: 2}};\nconst kv = async (k, d) => k in store ? store[k] : d;\n"
               "let songs = 'abcdefg'.split('').map(f => ({f, pl: 'ce'.includes(f) ? 'JL' : ''}));\n"
               "let lists = [{name: 'All songs', files: ['a', 'b']}, {name: 'Newest', files: ['f', 'b']}, {name: 'JL', files: ['e', 'c']}];\n" + fn +
-              "(async () => { const at = await ranks(); console.log(JSON.stringify([...at.keys()])); })();")
+              "(async () => { const out = [[...(await ranks()).keys()]];\n"
+              "  choice = {all: true}; out.push([...(await ranks()).keys()]);\n"
+              "  choice = {lists: ['JL']}; out.push([...(await ranks()).keys()]);\n"  # (only the chosen songs: the played one not chosen too)
+              "  choice = {lists: ['Newest', 'JL']}; out.push([...(await ranks()).entries()]);\n"
+              "  console.log(JSON.stringify(out)); })();")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
-        self.assertEqual(json.loads(r.stdout), list("gecfbad"), r.stderr)
+        self.assertEqual(json.loads(r.stdout), [list("gecfbad"), list("gecfbad"), list("ec"), [["e", 0], ["c", 1], ["f", 2], ["b", 3]]], r.stderr)
+
+    def test_which_songs_is_asked_once_and_saved_in_the_cloud(self):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('<b>Which songs on this phone?</b>', html)
+        i = html.index("function pickNames(")
+        fn = html[i:html.index("$('#joins').onclick", i)]
+        js = (r"""
+const els = {}, posted = [], kvs = {};
+const mk = (sel, extra) => (els[sel] = els[sel] || Object.assign({hidden: false, open: false, checked: false, disabled: false, textContent: '', innerHTML: '',
+  showModal() { this.open = true; shows++; }, close() { this.open = false; }}, extra || {}));
+let shows = 0, boxes = [];
+const $ = sel => mk(sel);
+const document = {querySelectorAll: sel => sel === '#pick [name=pick]' ? [Object.assign($('#pick [value=all]'), {value: 'all'}), Object.assign($('#pick [value=lists]'), {value: 'lists'})]
+  : sel.startsWith('#pickLists input') ? boxes.filter(b => !sel.endsWith(':checked') || b.checked) : [],
+  querySelector: sel => boxes.find(b => b.checked) || null};
+const esc = s => String(s), put = async (st, v, k) => { kvs[k] = v; }, toast = () => {};
+let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], choice, me = null, filled = 0;
+const loadLists = async () => {}, fill = () => { filled++; };
+const api = async (p, b) => { posted.push([p, b]); return {choice: b}; };
+""" + fn + r"""
+(async () => {
+  const out = {};
+  await pickAsk({name: 'Pat'}); out.old = [shows, choice === undefined];   // (a cloud that never asks)
+  await pickAsk({name: 'Pat', choice: {all: true}}); out.chosen = [shows, kvs.choice];
+  choice = undefined;
+  await pickAsk({name: 'Pat', choice: null}); out.first = [shows, $('#pick').open, $('#pickX').hidden, $('#pickSave').disabled, pickNames()];
+  await pickAsk({name: 'Pat', choice: null}); out.again = shows;   // (already open: once)
+  let stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }}); out.noEscape = stopped;
+  $('#pick [value=lists]').checked = true; boxes = [{value: 'JL 🐉', checked: true}, {value: 'House', checked: false}]; pickState();
+  out.ready = $('#pickSave').disabled;
+  await $('#pickSave').onclick();
+  out.saved = [posted, choice, kvs.choice, $('#pick').open, filled];
+  console.log(JSON.stringify(out));
+})();""")
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        out = json.loads(r.stdout or "null")
+        self.assertIsNotNone(out, r.stderr)
+        self.assertEqual(out["old"], [0, True])
+        self.assertEqual(out["chosen"], [0, {"all": True}])
+        self.assertEqual(out["first"], [1, True, True, True, ["JL 🐉", "House"]])
+        self.assertEqual(out["again"], 1)
+        self.assertTrue(out["noEscape"])
+        self.assertFalse(out["ready"])
+        self.assertEqual(out["saved"], [[["/api/account/songs", {"lists": ["JL 🐉"]}]], {"lists": ["JL 🐉"]}, {"lists": ["JL 🐉"]}, False, 1])
 
     def test_the_phone_says_the_mac_is_sending_or_to_open_it(self):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:

@@ -100,6 +100,8 @@
   /* Your account (the cloud only): its initial in the header opens it */
   #meOpen { width: 30px; height: 30px; min-height: 0; padding: 0; border-radius: 50%; background: var(--hot); color: #fff; border: 0; font-weight: 700; font-size: 14px; line-height: 30px; }
   .arow { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; } .arow input { flex: 1; min-width: 0; }
+  .arow input[type=radio], .picks input { flex: none; width: auto; margin: 0; }
+  .picks { margin: 0 0 4px 24px; max-height: 40vh; overflow: auto; } .picks label { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
   .dev { display: flex; gap: 8px; align-items: center; padding: 7px 2px; border-top: 1px solid var(--line); font-size: 14px; }
   .dev span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   dialog.sheet button.x { background: none; border: 0; color: var(--dim); font-size: 17px; padding: 0 6px; min-height: 28px; }
@@ -158,7 +160,12 @@
 <dialog id="acct" class="sheet" aria-label="Your account"><div class="top"><b>Your account</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
+  <p><button id="acctSongs">Songs on this phone</button></p>
   <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctOut">Sign out</button></p></dialog>
+<dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close id="pickX" aria-label="Close">✕</button></div>
+  <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
+  <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
+  <div id="pickLists" class="picks"></div><p><button id="pickSave" disabled>Save</button></p></dialog>
 <dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
   <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
 <dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
@@ -283,7 +290,7 @@ async function loadSongs() {
   taken = await kv('taken', {});
   const me = d && d.cloud ? costNote() : null;
   await takeSongs(d);
-  if (me) me.then(macLine).catch(() => {});  // (once the list says it's the cloud)
+  if (me) me.then(m => { macLine(m); pickAsk(m); }).catch(() => {});  // (once the list says it's the cloud)
   loadLists();
 }
 async function takeSongs(d) {
@@ -355,6 +362,45 @@ async function macCheck() {  // (only while the Mac sends or is away, online, th
   const me = await api('/api/me').catch(() => null);
   if (me) macLine(me);
 }
+// "Which songs on this phone?": asked once, the first time a signed-in phone opens with no answer in the cloud (All
+// songs, or only some playlists); changed later from Your account. Only those are saved here (and sent by the Mac).
+function pickNames() {
+  const pl = songs.filter(s => s.pl).map(s => s.pl), ls = (lists || []).map(l => l.name).filter(n => !/^all songs$/i.test(n));
+  return [...new Set([...pl, ...ls])];
+}
+async function openPick() {
+  if (!lists) await loadLists().catch(() => {});
+  const c = choice || null, on = new Set(c && c.lists || []);
+  $('#pickX').hidden = !c;
+  for (const r of document.querySelectorAll('#pick [name=pick]')) r.checked = c ? (r.value === 'all') === !!c.all : false;
+  $('#pickLists').innerHTML = pickNames().map(n => `<label><input type="checkbox" value="${esc(n)}"${on.has(n) ? ' checked' : ''}> ${esc(n)}</label>`).join('');
+  pickState();
+  if (!$('#pick').open) $('#pick').showModal();
+}
+function pickState() {
+  const all = $('#pick [value=all]').checked, some = $('#pick [value=lists]').checked;
+  for (const b of document.querySelectorAll('#pickLists input')) b.disabled = !some;
+  $('#pickSave').disabled = !(all || (some && document.querySelector('#pickLists input:checked')));
+  $('#pickSave').textContent = 'Save';
+}
+async function pickAsk(m) {
+  if (!m || !('choice' in m)) return;  // (a cloud that doesn't ask: all songs)
+  choice = m.choice; await put('kv', choice, 'choice').catch(() => {});
+  if (choice === null && !$('#pick').open) openPick();
+}
+$('#pick').oninput = pickState;
+$('#pick').oncancel = e => { if (!choice) e.preventDefault(); };  // (the first time: answered, never just closed)
+$('#acctSongs').onclick = () => { $('#acct').close(); openPick(); };
+$('#pickSave').onclick = async () => {
+  const b = $('#pickSave'), all = $('#pick [value=all]').checked;
+  const body = all ? {all: true} : {lists: [...document.querySelectorAll('#pickLists input:checked')].map(x => x.value)};
+  b.disabled = true; b.textContent = 'Saving…';
+  try {
+    const r = await api('/api/account/songs', body);
+    choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
+    $('#pick').close(); fill();
+  } catch (x) { b.disabled = false; b.textContent = 'Save'; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+};
 $('#joins').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   const row = b.closest('.note');
@@ -423,7 +469,7 @@ async function signOut() {
   const b = $('#acctOut'); b.disabled = true;
   try { await api('/auth/signout', {}); }
   catch (x) { b.disabled = false; return toast(x.status ? x.message : 'Signing out needs the cloud: try again online.'); }
-  await Promise.all(['songs', 'lists'].map(k => del('kv', k).catch(() => {})));
+  await Promise.all(['songs', 'lists', 'choice'].map(k => del('kv', k).catch(() => {})));
   location.href = API + '/signin?next=/m/';
 }
 $('#acctOut').onclick = signOut;
@@ -612,7 +658,20 @@ async function space() {
 }
 // saving on (true) or off (false); null: not asked yet (only where the phone can't tell Wi-Fi: elsewhere it's on)
 const fillOn = async () => { const v = await kv('fill', null); return v === null ? (knowsNet() ? true : null) : v; };
-// every song's place in line (0 first): played lately, the synced playlist, then the decks' playlists, then the rest
+// "Which songs on this phone?" (the cloud's answer, kept for offline): undefined where it's never asked (the Mac's own
+// page, an older cloud: all songs), null before it's answered (nothing saved yet), {all: true} or {lists: [names]}
+let choice;
+const askedChoice = async () => { if (choice === undefined) choice = await kv('choice', undefined); return choice; };
+// the songs chosen, by their playlists (the decks' lists, or the synced playlist by name); null: all of them
+function chosenSongs(c) {
+  if (!c || c.all) return null;
+  const names = new Set(c.lists || []), want = new Set();
+  for (const l of lists || []) if (names.has(l.name)) (l.files || []).forEach(f => want.add(f));
+  for (const s of songs) if (names.has(s.pl)) want.add(s.f);
+  return want;
+}
+// every song's place in line (0 first): played lately, the synced playlist, then the decks' playlists, then the rest;
+// only the songs chosen for this phone
 async function ranks() {
   const played = await kv('played', {}), at = new Map(), have = new Set(songs.map(s => s.f));
   const add = f => { if (have.has(f) && !at.has(f)) at.set(f, at.size); };
@@ -624,7 +683,11 @@ async function ranks() {
   for (const l of lists || []) if (!/^all songs$/i.test(l.name)) (l.files || []).forEach(add);
   for (const s of songs) if (s.pl || (s.lists || []).length) add(s.f);
   for (const s of songs) add(s.f);
-  return at;
+  const want = chosenSongs(await askedChoice());
+  if (!want) return at;
+  const only = new Map();
+  for (const f of at.keys()) if (want.has(f)) only.set(f, only.size);
+  return only;
 }
 // Songs gone from the library let their saved sound go, but never many in one fill: a list that came back short (the
 // Mac's music drive away, a list half read) would otherwise empty the phone at once. More than GONE_MAX, or a fifth of
@@ -716,7 +779,7 @@ function fill() {
 }
 async function saveSongs(gen) {
   if (gen !== fillGen || !isOn || document.hidden || !songs.length || !onWifi()) return;
-  if ((await fillOn()) !== true) return storeLine();
+  if ((await fillOn()) !== true || (await askedChoice()) === null) return storeLine();  // (nothing saved before it's chosen)
   if (gen !== fillGen) return;
   filling = true; fillWhy = ''; persist(); storeLine();
   const was = Object.keys(taken).sort().join('\n');
