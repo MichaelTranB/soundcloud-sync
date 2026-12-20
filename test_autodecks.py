@@ -199,6 +199,7 @@ class Failure(Folders):
         self.assertIn('class="ghost go" id="run"', page)  # (the main page's red, at the header's size)
         self.assertIn('<a class="ghost lib" href="/">&larr; The Crate</a>', page)  # (milk, as Library Manager)
         self.assertNotIn('a.ghost.lib { background: transparent', page)  # (never turned back to a quiet one)
+        self.assertIn('<a class="ghost" href="https://acoustid.org/new-application"', page)  # (set-up's link stays quiet)
         self.assertNotIn('id="sDecks"', page)  # (the decks' state has one home, the chip: no second line to disagree)
         self.assertIn(": btn('Fix damaged songs', () => $('run').click())]", page)  # (the alert's button names its fix)
 
