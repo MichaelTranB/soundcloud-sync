@@ -6,7 +6,8 @@ import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, co
 import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
 
-const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10, INVITE_DAYS = 14;
+const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10;
+export const INVITE_DAYS = 14;
 const enc = new TextEncoder();
 
 // ---- sessions ------------------------------------------------------------------------------------------------------
@@ -82,9 +83,9 @@ async function account(env, provider, subject, email) {
 
 // ---- email link ----------------------------------------------------------------------------------------------------
 
-const EMAIL = /^[^\s@<>()",;:\\]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$/;
+export const EMAIL = /^[^\s@<>()",;:\\]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$/;
 
-async function clientIp(req) {
+export async function clientIp(req) {
   let ip = req.headers.get('CF-Connecting-IP') || 'local';
   if (ip.includes(':')) {  // IPv6: one home network is a /64, so its first four groups count as one address
     const [l, r = ''] = ip.split('::'), L = l ? l.split(':') : [], R = r ? r.split(':') : [];
@@ -95,7 +96,7 @@ async function clientIp(req) {
 }
 
 export const mailOn = env => env.DEV === '1' || (env.MAIL_MODE === 'resend' && !!env.RESEND_KEY && !!env.MAIL_FROM);
-const NOT_INVITED = '<p>The Crate is invite-only. Ask the person who runs it for an invite link, or sign in with a code from a device you\'re already signed in on.</p><p><a href="/signin">Back</a></p>';
+const NOT_INVITED = '<p>The Crate is invite-only. <a href="/">Ask to join</a>, or sign in with a code from a device you\'re already signed in on.</p><p><a href="/signin">Back</a></p>';
 
 export async function emailStart(req, env, ctx) {
   if (!mailOn(env)) return fail(404, 'not set up');
@@ -124,12 +125,13 @@ export async function emailStart(req, env, ctx) {
   return form ? page('Check your email', `<p>If <b>${esc(email)}</b> can sign in here, a sign-in link is on its way. It works once, for ${LINK_MIN} minutes.</p>`) : json({ok: true});
 }
 
-async function sendMail(env, email, link) {
+/** One email with one link (a sign-in link unless told otherwise); in DEV, kept in the outbox table instead. */
+export async function sendMail(env, email, link, subject = 'Sign in to The Crate',
+  text = `Sign in to The Crate:\n\n${link}\n\nThe link works once, for ${LINK_MIN} minutes. If you didn't ask for it, ignore this email.`) {
   if (env.MAIL_MODE === 'resend' && env.RESEND_KEY && env.MAIL_FROM) {
     const r = await fetch('https://api.resend.com/emails', {method: 'POST',
       headers: {Authorization: `Bearer ${env.RESEND_KEY}`, 'Content-Type': 'application/json'},
-      body: JSON.stringify({from: env.MAIL_FROM, to: [email], subject: 'Sign in to The Crate',
-        text: `Sign in to The Crate:\n\n${link}\n\nThe link works once, for ${LINK_MIN} minutes. If you didn't ask for it, ignore this email.`})});
+      body: JSON.stringify({from: env.MAIL_FROM, to: [email], subject, text})});
     if (!r.ok) throw new Error(`mail not sent (${r.status})`);
   } else if (env.DEV === '1') {
     await env.DB.prepare('INSERT INTO outbox (email, link, created) VALUES (?, ?, ?)').bind(email, link, now()).run();
@@ -283,7 +285,7 @@ export async function verifyIdToken(token, {jwks, iss, aud, nonce}) {
 // ---- an invite link, and a code from a device already signed in ------------------------------------------------------
 
 /** Wrong tries (codes) under key in the last hour; one more counted when add. */
-async function tries(env, key, add = false) {
+export async function tries(env, key, add = false) {
   const t = now();
   if (add) await env.DB.prepare('INSERT INTO throttle (key, created) VALUES (?, ?)').bind(key, t).run();
   if (Math.random() < 0.05) await env.DB.prepare('DELETE FROM throttle WHERE created < ?').bind(t - 7200).run();
@@ -407,7 +409,8 @@ export async function deviceToken(req, env) {
 
 // The code is typed, never filled in from the link: a link someone sends can't connect their computer to your account.
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
-export async function linkPage(req, env, user) {
+// joins: the administrator's waiting requests to join (signup.js), each with Approve and Decline; else null.
+export async function linkPage(req, env, user, joins = null) {
   if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
   const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
   const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
@@ -420,6 +423,9 @@ export async function linkPage(req, env, user) {
     <button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>
     ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
       <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
+    ${joins && joins.length ? `<h2>Asking to join</h2>${joins.map(j => `<div class="dev"><span>${esc(j.name)}
+      <span class="small">${esc(j.email)}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
+      <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
@@ -450,6 +456,22 @@ export async function linkPage(req, env, user) {
     for (const b of document.querySelectorAll('[data-give]')) b.onclick = async () => {
       const r = await post('/api/admin/give', {id: b.dataset.give});
       b.parentNode.textContent = r.ok ? 'Given: $' + r.cap + ' a month now.' : (r.error || 'Try again.');
+    };
+    // (Approve: the one-use join link, shown this once, to send them: the share sheet, else copied)
+    for (const b of document.querySelectorAll('[data-join]')) b.onclick = async () => {
+      const row = b.parentNode; for (const x of row.querySelectorAll('button')) x.disabled = true;
+      const r = await post('/api/admin/request', {op: b.dataset.join, id: b.dataset.id});
+      if (!r.ok) { row.firstChild.textContent = r.error || 'Try again.'; for (const x of row.querySelectorAll('button')) x.disabled = false; return; }
+      if (b.dataset.join === 'decline') return row.remove();
+      row.textContent = '';
+      const s = document.createElement('span'), send = document.createElement('button');
+      s.textContent = r.name + (r.mailed ? ' · emailed' : ''); send.className = 'sm'; send.type = 'button'; send.textContent = 'Send link';
+      send.onclick = async () => {
+        const text = 'Your link to join The Crate (it works once): ' + r.link;
+        if (navigator.share) { try { return await navigator.share({text}); } catch (x) { if (x.name === 'AbortError') return; } }
+        try { await navigator.clipboard.writeText(r.link); send.textContent = 'Copied'; } catch (x) { prompt('Copy the link', r.link); }
+      };
+      row.append(s, send);
     };
     for (const b of document.querySelectorAll('[data-rev]')) b.onclick = async () => {
       b.disabled = true;
@@ -517,7 +539,7 @@ export function signinPage(req, env) {
     <label>A code from a device you're signed in on (its "Show a code for my phone")<br>
     <input name="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
     <button>Sign in</button></form>${mail}
-    <p class="small">No password. New here? You need an invite link. Your music stays in your own private space.</p>`);
+    <p class="small">No password. New here? <a href="/">Ask to join</a>. Your music stays in your own private space.</p>`);
 }
 
 export function page(title, inner, status = 200, headers = {}) {
@@ -540,6 +562,7 @@ button:disabled{opacity:.55;cursor:default}.me{display:flex;gap:.75rem;align-ite
 .row{display:flex;gap:.5rem;align-items:center;flex:1;min-width:0;margin:0}.row input{margin:0;min-width:0}.row button{width:auto;margin:0;padding:.7rem .9rem;flex:none}
 .dev{display:flex;gap:.5rem;align-items:center;padding:.4rem 0;border-top:1px solid var(--line)}
 .dev span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.sm{width:auto;margin:0;padding:.45rem .8rem;flex:none}button.q{background:none;color:var(--mut);border:1px solid var(--line)}
 button.x{width:auto;margin:0;padding:.1rem .5rem;background:none;color:var(--mut);font-size:1.2rem;line-height:1}</style></head>
 <body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`,
   {status, headers: {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers}});
