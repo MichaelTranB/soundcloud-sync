@@ -1297,13 +1297,15 @@ def smart_lock(rel, song, places, truth, more=()):
             return any(k.startswith("hot:") for k in ks)
         return kind != "engine" or any(smart_want(song, pts[pid], kind, k, rel, lead) is not None for k in ks)
 
-    def start(kind, cues, pid):  # (your start cue on The Crate's, on the first downbeat: it was never changed)
+    def start(kind, cues, pid):  # (your start cue on The Crate's, on the first downbeat: it was never changed; a
+        # cue of yours there is smartedit.none_own's, by where it sits; The Crate's renamed is a change of yours)
         p = pts.get(pid)
-        if p is None or p["label"] not in ("Intro", "Start") or abs(p["s"] - first) > smartedit.START_S:
+        tol = smartedit.start_tol(song.get("bar"))
+        if p is None or p["label"] not in ("Intro", "Start") or abs(p["s"] - first) > tol:
             return False
         at = smart_clock(kind, rel, lead)(p["s"])
-        return any(v and re.search(r"1\.1\s*bars", (v.get("name") or "").lower()) and
-                   abs(v["ms"] - at) <= smartedit.START_S * 1000 for v in cues.values())
+        return any(v and re.search(r"1\.1\s*bars?\b", (v.get("name") or "").lower()) and
+                   abs(v["ms"] - at) <= tol * 1000 for v in cues.values())
     given = smart_names(song)
     seen, lock = set(), set()
     for name, kind, cues, ours in found:
@@ -1403,7 +1405,7 @@ def smart_place(rel, song, places, truth, writes, marks, keep, more=lambda: ()):
                 (p.cues(rel) is not None or rel in getattr(p, "mp3", {}))]
     if not todo:
         return
-    if not song.get("asked") and not smartedit.none_own(smart_own(rel, song, places, truth, more()), pts, song.get("down")):
+    if not song.get("asked") and not smartedit.none_own(smart_own(rel, song, places, truth, more()), pts, song.get("down"), song.get("bar")):
         song["own"] = True  # yours are there: smart cues stay out of it
         return
     song.pop("own", None)
@@ -1456,7 +1458,7 @@ def smart_refill(rel, song, places, truth, writes, marks, keep, more=lambda: ())
         return  # (every place here has had them: nothing to look at, Serato's tags included)
     every = smartedit.ids(song)
     if not song.get("asked") and not smartedit.none_own(smart_own(rel, song, places, truth, more()), every,
-                                                        song.get("down")):
+                                                        song.get("down"), song.get("bar")):
         song.pop("fill")  # (yours are there: the new ones stay off, as for a new song)
         return
     named = lambda p: smartedit.shown(song, p)  # noqa: E731
@@ -1580,7 +1582,7 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
                 put, add, left = [], {}, 0
                 fill = set(song.get("fill") or []) if refill and name not in (song.get("filled") or []) else set()
                 if fill and (song.get("asked") or smartedit.none_own(mine(rel, [("serato", pads)]), song["points"],
-                                                                     song.get("down"))):  # (a redo's new points)
+                                                                     song.get("down"), song.get("bar"))):  # (a redo's new points)
                     now = {**pads, **{f"hot:{LETTERS[i]}": v for i, v in fix.items()}}
                     add, left = smart_fill([p for p in smartedit.ids(song) if p["id"] in fill],
                                            [(k, v) for k, v in now.items() if v],
@@ -1604,7 +1606,7 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
                     problems.append(f"Serato's cues on {rel} couldn't be changed: no room in its tag")
                 continue
             if not song.get("asked") and not smartedit.none_own(mine(rel, [("serato", pads)]), song["points"],
-                                                                       song.get("down")):
+                                                                       song.get("down"), song.get("bar")):
                 song["own"] = True
                 continue
             put = []
@@ -2322,7 +2324,8 @@ def smart_both(data, rel, song, places, truth):
     cues = [("mac", truth)] + [(p.kind, p.cues(rel)) for p in places]
     if not any(c and smart_ours(song, k, rel, c) for k, c in cues):
         return False
-    return not smartedit.none_own(smart_own(rel, song, places, truth), song["points"], song.get("down"))
+    return not smartedit.none_own(smart_own(rel, song, places, truth), song["points"], song.get("down"),
+                                 song.get("bar"))
 
 
 def serato_reader(dir, usb, rels):

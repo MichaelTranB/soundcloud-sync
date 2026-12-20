@@ -566,7 +566,7 @@ def redo_groups(data, rels, seen=None, now=None):
         if not on_deck(song) and (song.get("own") or not song.get("v")):  # (cues of his own, or not worked out yet)
             continue
         own = [c[0] for c in (seen or {}).get(rel) or [] if isinstance(c, list) and c and isinstance(c[0], (int, float))]
-        if not none_own(own, song["points"], song.get("down")) or not redo_ok(song, True):
+        if not none_own(own, song["points"], song.get("down"), song.get("bar")) or not redo_ok(song, True):
             kept.append(rel)
         elif redo_ok(song) and (REDO_ON_DECK or unused(song, now)):
             todo.append(rel)
@@ -587,13 +587,26 @@ def due(song):
     return upgrade(song) or redo_due(song)
 
 
-def none_own(own, points, first=None):
+def start_tol(bar=None):
+    """How far after the first downbeat a cue of yours still sits on bar 1.1 (seconds): half a beat (an eighth of a
+    bar), START_S at least."""
+    try:
+        b = float(bar or 0)
+    except (TypeError, ValueError):
+        b = 0.0
+    return max(START_S, b / 8) if b > 0 else START_S
+
+
+def none_own(own, points, first=None, bar=None):
     """Your own cues (seconds) are none: no cue, or one where the song starts: at or just after its first downbeat
-    (first: the song's "down"; else its first part), whatever its name ("1.1 Bars", rekordbox's own start cue)."""
+    (first: the song's "down"; else its first part), within half a beat (bar: the song's, start_tol()), whatever its
+    name ("1.1 Bars", rekordbox's own start cue, any other: Michael, Dec 20, it's judged by where it sits). A song
+    whose only own cue is on 1.1 counts as untouched: its auto cues are worked out and fixed as any other's (that
+    cue itself is never moved or renamed); any other own cue keeps the song yours."""
     at = spots(own)
     if not at:
         return True
     if len(at) > 1 or not points:
         return False
     start = first if isinstance(first, (int, float)) else min(p["s"] for p in points)
-    return at[0] <= start + START_S
+    return at[0] <= start + start_tol(bar)
