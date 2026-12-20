@@ -678,9 +678,10 @@
     hereBtn.dataset.here = '1'; hereBtn.title = 'Move ' + LET[i] + ' to the playhead: its name and colour stay' + (hereKey() ? ' (' + hereKey() + ')' : '');
     D.here = [...(D.here || []).filter(([b]) => b.isConnected), [hereBtn, i]]; hereBtn.disabled = onIt(D, c);
     const tagIt = barItem(D, c);
-    box.append(...[head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
-      tagIt && item(tagIt, () => { if (!still()) return; closeMenu(true); tagBar(D, i); }), item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
-      item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky')].filter(Boolean));
+    box.append(head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
+      ...(tagIt ? [item(tagIt, () => { closeMenu(true); tagBar(D, i); })] : []),
+      item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
+      item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky'));
     if (!D.grid) box.children[2].disabled = true;
     box.onkeydown = e => {  // ↑ ↓ through it, Esc closes (back on the cue)
       e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
