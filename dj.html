@@ -371,7 +371,6 @@
   .decksFold > summary:hover { border-color: var(--dim); }
   .decksFold > summary .stat b { font-size: 18px; }
   .decksFold > summary .stat small, .decksFold > summary .stat .word { font-size: 14px; }
-  .decksFold > summary .deckSay { flex: 1 1 18em; min-width: 0; flex-wrap: wrap; gap: 2px 8px; }
   .decksFold > summary::after { content: '\203A'; margin-left: auto; color: var(--dim); font-size: 20px; line-height: 1; transition: transform .15s; }
   .decksFold[open] > summary::after { transform: rotate(90deg); }
   .decksFold[open] .decksIn { margin-bottom: 8px; }
@@ -721,7 +720,6 @@
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
     <div class="stat"><b class="skel" id="sSorted">&nbsp;</b><small>in genres</small></div>
     <div class="stat"><b class="skel" id="sNone">&nbsp;</b><small>no genre</small></div>
-    <div class="stat deckSay"><b class="word" id="sDecks">&nbsp;</b><small id="sDecksNote">&nbsp;</small></div>
   </summary>
   <div class="decksIn">
   <details class="deckList" id="deckList" open>
@@ -983,7 +981,7 @@ function usbAlert(H) {
     const said = P.worn ? 'This USB\'s memory is wearing out. Use a new USB.' : left.length ? 'Your USB has ' + hurtN(left.length) + '.'
       : 'Damaged songs keep turning up on this USB.';
     kids = [left.length ? el('details', {}, el('summary', { textContent: said }), songList(left, H.labels)) : el('span', { textContent: said }),
-      P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn('Send to decks', () => $('run').click())];
+      P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn('Fix damaged songs', () => $('run').click())];
   }
   const N = !kids && (S.newUsb || [])[0];  // a USB with no role yet: never written until you say (usbroles.py)
   if (N) {
@@ -1785,16 +1783,7 @@ function draw() {
   if (window.crateRbWait) crateRbWait(S.rbWait);
   const songs = S.songs, none = songs.filter(s => !s.genres.length && !s.apart).length, liked = songs.filter(s => s.liked).length;
   $('sAll').textContent = songs.length; $('sSorted').textContent = songs.filter(s => s.genres.length).length; $('sNone').textContent = none;
-  // where the decks stand
-  const d = $('sDecks'), dn = $('sDecksNote');
-  d.textContent = '';
-  if (S.busy) { d.append(el('span', { className: 'spin' }), 'Updating your decks'); dn.textContent = 'a minute or two when there are new songs'; }
-  else if (S.waiting || saving) { d.append(el('span', { className: 'spin' }), 'Saved'); dn.textContent = 'your decks update in a few seconds'; }
-  else {
-    // the slim line: how the decks stand, then only what's worth knowing (rekordbox waiting, the USB away)
-    d.append(el('span', { className: 'dot ' + (S.problem ? 'warn' : 'ok') }), S.problem ? 'Needs a look' : 'Decks up to date');
-    dn.textContent = [S.rbOpen ? 'rekordbox waits until it\'s closed' : '', S.usb && !S.usbIn ? 'USB not plugged in' : ''].filter(Boolean).join(' · ');
-  }
+  // (where the decks stand has one home: the chip beside Send to decks, never a second line that could disagree)
   $('run').disabled = S.busy;
   const K = S.decks || {}, main = (S.sticks || []).find(x => x.role === 'main');
   // the one chip beside Send to decks: how the decks stand, in a word or three (autodecks.status); more on hover

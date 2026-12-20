@@ -197,6 +197,8 @@ class Failure(Folders):
         self.assertIn('>Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span>', page)
         self.assertNotIn('Update now', page)  # (one name for it everywhere)
         self.assertNotIn('class="go" id="run"', page)  # (the app's normal quiet button, never the big red one)
+        self.assertNotIn('id="sDecks"', page)  # (the decks' state has one home, the chip: no second line to disagree)
+        self.assertIn(": btn('Fix damaged songs', () => $('run').click())]", page)  # (the alert's button names its fix)
 
 
 class Roles(Folders):
