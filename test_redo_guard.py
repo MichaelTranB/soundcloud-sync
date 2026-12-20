@@ -98,6 +98,26 @@ class OnDeck(test_redo_auto.Songs):
         self.assertEqual({s.get("again") for s in songs.values()}, {"mine"})
         self.assertFalse(any(smartedit.due(s) for s in songs.values()))
 
+    def test_undo_of_a_redo_run_before_the_fix_still_puts_every_song_back(self):
+        """Dec 20: last night's Redo ran under the old rules; its Undo runs after this fix, a sync in between."""
+        mac, usb = self.placed()
+        self.age()
+        before = self.decks([mac, usb])
+        smartedit.REDO_ON_DECK = True  # (the old rules, as last night)
+        self.assertIsNone(app.redo_do({"scope": "all"}))
+        self.sync([mac, usb])
+        redone = self.decks([mac, usb])
+        self.assertNotEqual(redone, before)
+        smartedit.REDO_ON_DECK = False  # (this fix in, then one more sync before Undo is pressed)
+        self.sync([mac, usb])
+        self.assertEqual(self.decks([mac, usb]), redone)
+        self.undo = test_redo_auto.Scopes.undo.__get__(self)
+        self.assertIsNone(self.undo())
+        self.assertEqual(sorted(self.ran[0]["files"]), sorted(json.load(open(os.path.join(self.dir, app.REDO)))["files"]))
+        self.assertEqual(self.decks([mac, usb]), before)
+        self.sync([mac, usb])
+        self.assertEqual(self.decks([mac, usb]), before)  # (undone sticks)
+
     def test_a_new_version_or_fix_reworks_no_song_on_a_deck(self):
         mac, usb = self.placed()
         before = self.decks([mac, usb])
