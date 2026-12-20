@@ -5,7 +5,7 @@
 // Per address: 5 tries an hour; the whole cloud: 30 an hour and 50 waiting at most. The answer is the same whether the
 // address has an account, has asked already or is new, so the form never tells which addresses are here.
 import {now, random, sha256, newId, json, fail, esc, body} from './util.js';
-import {who, page, tries, clientIp, EMAIL, mailOn, sendMail, INVITE_DAYS} from './auth.js';
+import {who, page, tries, clientIp, EMAIL, mailOn, sendMail, INVITE_DAYS, listed} from './auth.js';
 import {isAdmin} from './spend.js';
 import {cleanName, NAME_MAX} from './profile.js';
 
@@ -47,7 +47,10 @@ export async function ask(req, env) {
   const t = now();
   if ((await env.DB.prepare("SELECT count(*) n FROM join_requests WHERE status = 'open'").first()).n >= MAX_OPEN)
     return say(429, 'Too many people are waiting. Try again tomorrow.');
-  await env.DB.batch([
+  // (an address that can sign in already, an account or one in INVITES: nothing kept, so a Mac's sign-in screen can
+  // ask for everyone and only the new ones wait for the administrator; the same answer either way)
+  const known = listed(env, email) || await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first();
+  if (!known) await env.DB.batch([
     env.DB.prepare("DELETE FROM join_requests WHERE status <> 'open' AND decided < ?").bind(t - KEEP_DAYS * 86400),
     // (asked again while one is open: nothing new kept, the same answer)
     env.DB.prepare('INSERT OR IGNORE INTO join_requests (id, name, email, created) VALUES (?, ?, ?, ?)').bind(newId(), name, email, t)]);

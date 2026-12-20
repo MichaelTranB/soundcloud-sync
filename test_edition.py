@@ -212,7 +212,7 @@ class Page(unittest.TestCase):
                 f.write("#!/bin/sh\n" + body + "\n")
             os.chmod(path, 0o755)
         env = {**os.environ, "HOME": home, "CRATE_PORT": port, "PATH": bin_ + ":" + os.environ["PATH"],
-               "CRATE_NO_TOOLS": "1", "CRATE_APP": os.path.join(tmp, "Applications", "The Crate.app"),
+               "CRATE_NO_TOOLS": "1", "CRATE_NO_GATE": "1", "CRATE_APP": os.path.join(tmp, "Applications", "The Crate.app"),
                "REKORDBOX_DB": os.path.join(tmp, "none.db"), "REKORDBOX_APP": os.path.join(tmp, "none")}
         p = subprocess.Popen([sys.executable, os.path.join(d, "app.py")], env=env, cwd=d,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

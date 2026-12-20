@@ -359,6 +359,16 @@ def _cover(path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def phone_code(dir):
+    """Sign in your phone: a code from the cloud for this Mac's account (10 minutes, once), typed on the phone's sign-in
+    page. A Home Screen app keeps its own cookies apart from Safari's, so this Mac is what it asks. {code, url, minutes};
+    the code is only ever shown, never logged or kept."""
+    r = api(dir, "POST", "/api/mac/code", {})
+    if not re.fullmatch(r"[A-Z]{4}-[A-Z]{4}", str(r.get("code") or "")):
+        raise CloudError(502, "The cloud didn't send a code. Try again.")
+    return {"code": r["code"], "url": str(r.get("url") or ""), "minutes": int(r.get("minutes") or 10)}
+
+
 def ask(dir):
     """Ask for more: one press keeps the request in the cloud for its administrator (one a day). Its words back."""
     r = api(dir, "POST", "/api/mac/ask", {})

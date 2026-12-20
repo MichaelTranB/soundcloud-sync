@@ -334,15 +334,32 @@ export async function joinUse(req, env) {
   return signedIn(req, env, user, '/link');
 }
 
-/** A signed-in browser asks for a code to sign in another device (the phone): 10 minutes, once. */
-export async function codeNew(req, env, user) {
-  if (!user || user.kind !== 'web') return page('Sign in your phone', '<p>Sign in first.</p>', 401);
-  if (await tries(env, `code-new:${user.id}`, true) > 20) return page('Sign in your phone', '<p>Too many codes. Try again in an hour.</p>', 429);
+/** A code that signs another device (the phone) into this account: 10 minutes, once; the account's newest only, and
+ * 20 an hour (one count for its browser and its Mac). null: too many. */
+async function signinCode(env, user) {
+  if (await tries(env, `code-new:${user.id}`, true) > 20) return null;
   const code = userCode(), t = now();
   await env.DB.batch([
     env.DB.prepare('DELETE FROM signin_codes WHERE user_id = ? OR expires < ?').bind(user.id, t),
     env.DB.prepare('INSERT INTO signin_codes (hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
       .bind(await sha256('signin|' + code), user.id, t, t + CODE_MIN * 60)]);
+  return code;
+}
+
+/** POST /api/mac/code: the Mac's "Sign in your phone" (a Home Screen app keeps its own cookies, apart from Safari's,
+ * so it has no signed-in browser to ask). Only a connected Mac's token: {code, url, minutes}. */
+export async function macCode(req, env, user) {
+  if (!user || user.kind !== 'mac') return fail(401, 'This Mac isn\'t connected.');
+  const code = await signinCode(env, user);
+  if (!code) return fail(429, 'Too many codes. Try again in an hour.');
+  return json({code, url: `${new URL(req.url).origin}/m/`, minutes: CODE_MIN});
+}
+
+/** A signed-in browser asks for a code to sign in another device (the phone): 10 minutes, once. */
+export async function codeNew(req, env, user) {
+  if (!user || user.kind !== 'web') return page('Sign in your phone', '<p>Sign in first.</p>', 401);
+  const code = await signinCode(env, user);
+  if (!code) return page('Sign in your phone', '<p>Too many codes. Try again in an hour.</p>', 429);
   const origin = new URL(req.url).origin;
   return page('Sign in your phone', `<p>On your phone, open <b>${esc(origin)}/m/</b> and type this code:</p>
     <p class="code">${esc(code)}</p><p class="small">It works once, for ${CODE_MIN} minutes. Never give it to anyone: it opens your crate.</p>
@@ -407,15 +424,33 @@ export async function deviceToken(req, env) {
   return json({token: await newSession(env, got.user_id, 'mac', got.label)});
 }
 
-// The code is typed, never filled in from the link: a link someone sends can't connect their computer to your account.
+/** The Mac waiting to be connected that this browser may approve with one tap: a code asked for from this same
+ * network (the same address, a home's IPv6 /64) in the last 10 minutes and not yet used. With ?code= (the Mac opened
+ * this page itself) only that code; without one, the only such code (two or more: none, it's typed). A code from
+ * anywhere else is typed, never filled in from a link: a link someone sends can't connect their computer to your
+ * account. {code, label} or null. */
+async function nearby(req, env) {
+  const asked = normCode(new URL(req.url).searchParams.get('code')), ip = await clientIp(req);
+  const {results} = await env.DB.prepare(`SELECT user_code, label FROM device_codes WHERE ip = ? AND user_id IS NULL
+      AND expires > ? ORDER BY created DESC LIMIT 3`).bind(ip, now()).all();
+  const mine = asked ? results.filter(r => r.user_code === asked) : results;
+  return mine.length === 1 ? {code: mine[0].user_code, label: mine[0].label || 'Mac'} : null;
+}
+
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 // joins: the administrator's waiting requests to join (signup.js), each with Approve and Decline; else null.
 export async function linkPage(req, env, user, joins = null) {
-  if (!user || user.kind !== 'web') return new Response(null, {status: 302, headers: {Location: '/signin?next=/link'}});
+  if (!user || user.kind !== 'web') {
+    const asked = normCode(new URL(req.url).searchParams.get('code'));  // (kept through sign-in: safeNext allows it)
+    return new Response(null, {status: 302, headers: {Location: '/signin?next=' + encodeURIComponent(asked ? `/link?code=${asked}` : '/link')}});
+  }
+  const near = await nearby(req, env);
   const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
   const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
   const name = await nameOf(env, user.id), devs = await deviceRows(env, user);
-  return page('Your account', `<div class="me"><span class="av" id="av" aria-hidden="true">${esc(initial(name))}</span>
+  return page(near ? 'Connect your Mac' : 'Your account', `${near ? `<form method="post" action="/link" class="near">
+    <input type="hidden" name="code" value="${esc(near.code)}"><p>Connect <b>${esc(near.label)}</b> to your account?</p>
+    <button>Connect this Mac</button><p class="small">Code ${esc(near.code)}</p></form>` : ''}<div class="me"><span class="av" id="av" aria-hidden="true">${esc(initial(name))}</span>
     <form class="row" id="nameF"><input id="name" maxlength="${NAME_MAX}" autocomplete="name" value="${esc(name)}"
       placeholder="Your name" aria-label="Name" required><button id="save" disabled>Save</button></form></div>
     ${user.email ? `<p class="small">${esc(user.email)}</p>` : ''}
@@ -536,10 +571,12 @@ export function signinPage(req, env) {
   return page('Sign in', `${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
     ${on.length ? '<p class="or">or</p>' : ''}
     <form method="post" action="/auth/code"><input type="hidden" name="next" value="${esc(next)}">
-    <label>A code from a device you're signed in on (its "Show a code for my phone")<br>
+    <label>A code from The Crate on your Mac (Sign in your phone)<br>
     <input name="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
     <button>Sign in</button></form>${mail}
-    <p class="small">No password. New here? <a href="/">Ask to join</a>. Your music stays in your own private space.</p>`);
+    <p class="small">No password. New here? <a href="/">Ask to join</a>. Your music stays in your own private space.</p>
+    <script>{const m=/[#&]email=([^&]*)/.exec(location.hash),f=document.querySelector('input[type=email]');
+    if(m&&f){f.value=decodeURIComponent(m[1]).slice(0,254);f.form.scrollIntoView({block:'center'})}}</script>`);
 }
 
 export function page(title, inner, status = 200, headers = {}) {
@@ -558,7 +595,7 @@ border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
 .small{color:var(--mut);font-size:13px}.warn{color:var(--link);font-size:14px}a{color:var(--link)}h2{font-size:17px;margin:26px 0 4px}
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}
-button:disabled{opacity:.55;cursor:default}.me{display:flex;gap:.75rem;align-items:center}
+button:disabled{opacity:.55;cursor:default}.near{margin:0 0 1.5rem}.near p{margin:0 0 .5rem}.me{display:flex;gap:.75rem;align-items:center}
 .av{flex:none;width:2.5rem;height:2.5rem;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:600;font-size:1.1rem}
 .row{display:flex;gap:.5rem;align-items:center;flex:1;min-width:0;margin:0}.row input{margin:0;min-width:0}.row button{width:auto;margin:0;padding:.7rem .9rem;flex:none}
 .dev{display:flex;gap:.5rem;align-items:center;padding:.4rem 0;border-top:1px solid var(--line)}

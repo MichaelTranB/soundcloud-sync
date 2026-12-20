@@ -156,7 +156,7 @@
 <dialog id="acct" class="sheet" aria-label="Your account"><div class="top"><b>Your account</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
-  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctOut">Sign out</button></p></dialog>
+  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button></p><p><button id="acctOut">Sign out</button></p></dialog>
 <dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
   <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
 <dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
@@ -404,6 +404,7 @@ async function signOut() {
   location.href = API + '/signin?next=/m/';
 }
 $('#acctOut').onclick = signOut;
+$('#acctPhone').onclick = () => { location.href = '/link'; };
 async function openInbox() {
   const box = $('#msgs'); if (!$('#inbox').open) $('#inbox').showModal();
   let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }

@@ -61,6 +61,8 @@ test('the same answer whether the address has an account, asked already or is ne
   assert.equal(a.data, b.data);
   assert.equal(b.data, c.data);
   assert.equal((await rows()).filter(r => r.email === 'pat-new@example.com').length, 1);
+  // an address that can sign in already (an account, or one in INVITES) waits for no one: nothing is kept
+  assert.equal((await rows()).filter(r => r.email === 'jo@example.com').length, 0);
   // JSON too: only {ok}
   const j = await env.client()('/join/ask', {method: 'POST', json: {name: 'Pat', email: 'boss@example.com'}, headers: {'CF-Connecting-IP': '198.51.100.7'}});
   assert.deepEqual(j.data, {ok: true});
@@ -165,7 +167,11 @@ test('Approve: a one-use invite (the same /join as deploy.sh invite), emailed wh
 
 test("Approve for an address that has an account: a new account, never a way into that one", async () => {
   await env.db.prepare("DELETE FROM join_requests WHERE email = 'jo@example.com'").run();
+  // (asking with an account's address keeps nothing now; a request made before that account existed still can be open)
   await askAs({name: 'Not Jo', email: 'jo@example.com'});
+  assert.equal(await open('jo@example.com'), null);
+  await env.db.prepare("INSERT INTO join_requests (id, name, email, created) VALUES ('0123456789abcdef0123456789abcdef', 'Not Jo', 'jo@example.com', ?)")
+    .bind(Math.floor(Date.now() / 1000)).run();
   const r = await answer(boss, 'approve', (await open('jo@example.com')).id);
   const c = env.client(), code = new URL(r.data.link).searchParams.get('c');
   assert.equal((await c('/join', {method: 'POST', form: {c: code}})).status, 303);
