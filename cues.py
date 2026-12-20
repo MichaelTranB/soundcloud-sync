@@ -2190,7 +2190,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     unread: rekordbox's library on this Mac, or the USB's Engine or rekordbox library, is there but couldn't be
     read (the redo waits, as with it open). A kept stick's run (FOLLOW) never does the redo: your main USB's cues
     can't be seen in it, so the move waits for it, as with the USB away."""
-    import smartcues, smartedit
+    import bartag, smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
     if not data.get("settled"):  # (once: the points an earlier redo kept as yours that were The Crate's own moves)
@@ -2211,11 +2211,18 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         for song in data["songs"].values():
             if isinstance(song, dict):
                 song["rev"] = song.get("rev", 0) + 1
+    barfmt = bartag.chosen(dir)
+
     def stamp(data):  # each song carries the options (its name and colour are worked out from them)
         for song in data["songs"].values():
             if isinstance(song, dict):
                 song["bars"] = data.get("bars", False)
                 song["look"], song["looks"] = data.get("look", {}), data.get("looks") or []
+                if "barfmt" not in song:  # the bar's style it was first cued with stays: a new pick in Options is for
+                    # songs cued from then on (one cued before the pick existed, or already on a deck without a style
+                    # of its own: "(17.1)", as it was named)
+                    song["barfmt"] = barfmt if data.get("barfmts") and not smartcues.cued(song) else bartag.DEFAULT
+        data["barfmts"] = 1
         return data
     stamp(data)
     if "since" not in data:  # a new install: every song it brings is new; one that had smart cues: from now on

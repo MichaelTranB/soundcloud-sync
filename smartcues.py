@@ -834,7 +834,7 @@ def remap(have, got):
     if "down" not in got:  # (bar numbers as its cues were named)
         got["bar"] = have.get("bar", got["bar"])
     near = 1.5 * float(got.get("bar") or have.get("bar") or 2.0)  # (another part only where the old one was)
-    new = {**{k: have[k] for k in ("bars", "look") if k in have}, **got}  # (the names its cues get now)
+    new = {**{k: have[k] for k in ("bars", "look", "barfmt") if k in have}, **got}  # (the names its cues get now)
     hit = lambda p: p["label"].endswith("Hit")  # noqa: E731  (a Drop Hit takes an old pad only once the parts have theirs)
     pairs = sorted(((hit(a), head(a) != head(b) or hit(a) != hit(b), abs(a["s"] - b["s"]), i, j)
                     for i, a in enumerate(got["points"]) for j, b in enumerate(old)
@@ -1079,7 +1079,7 @@ def rerun(have, got, lock=(), step=None, his=()):
     return out
 
 
-KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev")  # what stays when a song is worked out again
+KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 

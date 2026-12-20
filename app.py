@@ -2563,6 +2563,7 @@ def smart_for(rel):
         return {"error": "The Crate couldn't find this song's parts."}
     o = dj.options(DIR)
     song["bars"], song["look"] = o["smartBars"], o["smartLook"]
+    song["barfmt"] = dj.bartag.template(o["barStyle"], o["barCustom"])  # (named now: the bar's style picked now)
     shift = song.get("lead", 0) if os.path.splitext(rel)[1].lower() in (".mp3", ".m4a") else 0
     pts = sorted(song["points"], key=lambda p: p["s"])[:8]
     out = []
