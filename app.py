@@ -5,7 +5,7 @@ Listens on 127.0.0.1 only. Every write checks the Host and Origin headers, so an
 in the browser cannot press the buttons.
 """
 import contextlib, fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
-import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour
+import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour, whatsnew
 import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
@@ -736,9 +736,14 @@ VERSION = version()
 cloud.VERSION = VERSION  # (carried by a shared cue style)
 
 
+# Where the newest version comes from: The Crate's own GitHub, whatever this copy was cloned from (the tests: their own)
+UPSTREAM = lambda: os.environ.get("CRATE_UPSTREAM") or "https://github.com/MichaelTranB/soundcloud-sync.git"
+
+
 def update_check():
-    """How many steps The Crate is behind GitHub's main, looked up at most once an hour while the page is open (in
-    the background: the page never waits on it). 0 when this copy isn't on main or can't step forward cleanly."""
+    """How many of the newest version's steps (MichaelTranB's main, even for a copy cloned from a fork) this copy
+    lacks, looked up at most once an hour while the page is open (in the background: the page never waits on it).
+    A copy's own commits don't count: Update shows only when there's something new to take. 0 when not on main."""
     if EDITION["app"] or _upd["busy"] or time.time() - _upd["at"] < 3600:  # (the app: Sparkle looks)
         return
     _upd.update(busy=True, at=time.time())
@@ -747,9 +752,8 @@ def update_check():
         g = lambda *a: subprocess.run(["git", "-C", DIR, *a], capture_output=True, text=True, timeout=60)
         try:
             if g("symbolic-ref", "-q", "--short", "HEAD").stdout.strip() == "main" and \
-                    g("fetch", "-q", "origin", "main").returncode == 0 and \
-                    g("merge-base", "--is-ancestor", "HEAD", "origin/main").returncode == 0:
-                _upd["behind"] = int(g("rev-list", "--count", "HEAD..origin/main").stdout.strip() or 0)
+                    g("fetch", "-q", UPSTREAM(), "+main:refs/crate/upstream").returncode == 0:  # (as update.sh)
+                _upd["behind"] = int(g("rev-list", "--count", "HEAD..refs/crate/upstream").stdout.strip() or 0)
             else:
                 _upd["behind"] = 0
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -3970,6 +3974,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, searchname.status(DIR))
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
+        if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
+            return self.send(200, whatsnew.state(DIR, DIR, VERSION))
         if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
@@ -4212,6 +4218,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             OPEN.beat(body["page"], gone=bool(body.get("gone")))
             return self.send(200, {})
+        if self.path == "/api/whatsnew":  # the update notice was seen: never again for this version
+            if isinstance(body, dict) and body.get("version") == VERSION:
+                whatsnew.mark(DIR, DIR, VERSION)
+            return self.send(200, {"ok": True})
         if self.path == "/api/tour":  # the tour on one page was finished or skipped
             if not isinstance(body, dict) or not tour.mark(DIR, str(body.get("page", "")), *tour_facts()):
                 return self.send(400, {"error": "bad request"})

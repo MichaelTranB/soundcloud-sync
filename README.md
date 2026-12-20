@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/g
 4. Wait while it sets everything up by itself (the music downloaders and a free virus scanner). No password needed.
 5. The Crate opens in your browser. Its **Get started** list walks you through the rest, one button per step.
 
-It updates itself daily; when a new version is out, an **Update** button shows at the top of the page. The Crate is also in your **Applications** folder.
+It updates itself daily; when a new version is out, an **Update** button shows at the top of the page. After an update, a small note says so, with **What's new** when there are new features. The Crate is also in your **Applications** folder.
 
 ## Get started (on the page)
 
