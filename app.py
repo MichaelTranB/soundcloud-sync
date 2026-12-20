@@ -4036,8 +4036,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/file-convert/formats":
             return self.send(200, {"formats": file_convert.formats()})
         if self.path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
-            svg = self.path == "/icon.svg"
-            with open(os.path.join(DIR, "icon.svg" if svg else "icon.png"), "rb") as f:
+            svg = self.path == "/icon.svg"  # (the home screen icon: the logo on solid red, iOS rounds it itself)
+            name = "icon.svg" if svg else "apple-touch-icon.png" if self.path == "/apple-touch-icon.png" else "icon.png"
+            with open(os.path.join(DIR, name), "rb") as f:
                 return self.send(200, f.read(), "image/svg+xml" if svg else "image/png")
         if self.path == "/api/state":
             return self.send(200, state())
