@@ -17,8 +17,9 @@
            shared afresh (not one that holds it already on this thread) waits while that note is live, within its
            own bounded wait, so readers that overlap one another never keep a writer out for good (Dec 20: backup.py,
            usb_tidy.py, recognise.py and health steps kept .dj.lock shared in turns; Undo gave up after 5 minutes).
-           The writer takes its note back however its wait ends, and only while it is still its own; a note whose
-           process is gone, or 10 minutes old, counts for nothing. A raise of this thread's own shared hold leaves a
+           The writer takes its note back however its wait ends, and only while it is still its own; it writes the
+           note afresh every few seconds while it waits, so a note whose process is gone, or not renewed for 30
+           seconds (a writer killed outright, its pid since reused, a note it failed to take back), counts for nothing. A raise of this thread's own shared hold leaves a
            note too and never waits on it: only new shared takers do.
 
   handoff  a deck run that gave up on its wait leaves .dj-handoff (what it was asked to run) beside .dj-again; whoever
@@ -38,7 +39,8 @@ except ValueError:
 TRY = 0.2
 LIBRARY = "another run held the library"
 HANDOFF, AGAIN = ".dj-handoff", ".dj-again"
-WANT, STALE = ".want", 600  # a waiting writer's note beside the lock (<lock>.want), live for STALE seconds at most
+WANT, STALE, BEAT = ".want", 30, 3  # a waiting writer's note beside the lock (<lock>.want): renewed every BEAT
+# seconds while it waits, live for STALE seconds after its last renewal at most
 _held = threading.local()  # .mine, this thread's: real path: {"file": the open file, "ex": held exclusive, "depth": holds open}
 
 
@@ -102,12 +104,12 @@ def _note(want):
 
 
 def _live(m):
-    """The note's writer is still waiting: its process is there and the note is under STALE seconds old."""
+    """The note's writer is still waiting: its process is there and the note was renewed under STALE seconds ago."""
     try:
         pid, age = int(m["pid"]), time.time() - float(m["at"])
     except (KeyError, TypeError, ValueError):
         return False
-    if not -60 < age < STALE or pid <= 0:
+    if not -STALE < age < STALE or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
@@ -125,9 +127,10 @@ def _ahead(want):
 
 
 def _want(want, me):
-    """Leaves this writer's note, unless a live one (its own or another writer's) is there already."""
+    """Leaves this writer's note, unless another writer's live one is there already; its own is renewed every BEAT
+    seconds (a note not renewed for STALE seconds counts for nothing)."""
     m = _note(want)
-    if m and _live(m):
+    if m and _live(m) and (m.get("id") != me["id"] or 0 <= time.time() - float(m["at"]) < BEAT):
         return
     tmp = f"{want}.{me['pid']}.{me['tid']}.tmp"
     try:

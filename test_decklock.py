@@ -314,6 +314,25 @@ class Fair(Base):
         with decklock.held(self.lock, wait=0):
             pass
 
+    def test_a_waiting_writer_renews_its_note_so_an_orphan_soon_counts_for_nothing(self):
+        import decklock
+        reader = self.stuck(fcntl.LOCK_SH)
+        seen = []
+        real = decklock._want
+
+        def spy(want, me):
+            real(want, me)
+            m = decklock._note(want)
+            if m:
+                seen.append(m["at"])
+        with mock.patch.object(decklock, "BEAT", 0.3), mock.patch.object(decklock, "_want", spy):
+            with self.assertRaises(decklock.Busy):
+                decklock.acquire(self.lock, exclusive=True, wait=1.2)
+        self.assertGreater(len(set(seen)), 1)  # (written afresh while it waited: a pid since reused never holds it)
+        self.assertFalse(os.path.exists(self.lock + ".want"))
+        self.note(os.getpid(), time.time() - decklock.STALE - 1, tid=1)  # (a live process's note not renewed)
+        self.assertFalse(decklock._ahead(self.lock + ".want"))
+
     def test_a_writer_that_gives_up_takes_its_note_back_and_never_anothers(self):
         import decklock
         reader = self.stuck(fcntl.LOCK_SH)
