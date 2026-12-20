@@ -1,10 +1,10 @@
 // Email and password (src/password.js): only a PBKDF2 hash kept, the same answer for an unknown address and a wrong
-// password, the throttle, Create account waiting for Approve (the administrator's own address let in at once), the
+// password, the throttle, Create account waiting for Approve (every address), never setting an existing account's, the
 // Mac signing in and waiting with its ticket, setting and changing the password, the administrator's reset link.
 import {test, before, after, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {start, signIn, connectMac} from './harness.mjs';
-import {hashPw, checkPw, ITER, PER_EMAIL, WRONG} from '../src/password.js';
+import {hashPw, checkPw, ITER, PER_EMAIL, WRONG, signIn as pwSignIn} from '../src/password.js';
 
 let env, boss, bossMac;
 before(async () => {
@@ -71,6 +71,36 @@ test('Create account waits for Approve; then email and password sign in and the 
   assert.equal((await c('/m/api/songs')).status, 200);
 });
 
+test('exactly one PBKDF2 each sign-in try, whatever the address and password', async () => {
+  const good = await hashPw('right-pass-1');
+  // (a stand-in D1: the throttle is empty; users and open requests as each case says)
+  const fake = (user, request) => ({DB: {prepare: sql => ({bind() { return this; },
+    first: async () => /count\(\*\)/.test(sql) ? {n: 0} : /FROM users/.test(sql) ? user : /FROM join_requests/.test(sql) ? request : null,
+    run: async () => ({meta: {changes: 1}})})}});
+  const subtle = globalThis.crypto.subtle, real = subtle.deriveBits;
+  let n = 0;
+  subtle.deriveBits = function (...a) { n++; return real.apply(this, a); };
+  try {
+    const cases = [
+      [null, null, 'a@example.com', 'right-pass-1', 401],
+      [null, {pw: good}, 'a@example.com', 'right-pass-1', 403],
+      [null, {pw: good}, 'a@example.com', 'wrong-pass-1', 401],
+      [{id: 'u', pw: good, blocked: 0}, null, 'a@example.com', 'wrong-pass-1', 401],
+      [{id: 'u', pw: null, blocked: 0}, null, 'a@example.com', 'right-pass-1', 401],
+      [{id: 'u', pw: good, blocked: 1}, null, 'a@example.com', 'right-pass-1', 401],
+      [null, null, 'not-an-address', 'right-pass-1', 400],
+      [null, null, 'a@example.com', '', 400],
+    ];
+    for (const [user, request, email, password, status] of cases) {
+      n = 0;
+      const req = new Request('https://crate.test/auth/password', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({email, password})});
+      const r = await pwSignIn(req, fake(user, request));
+      assert.deepEqual([r.status, n], [status, 1], JSON.stringify({user, request, email}));
+    }
+  } finally { subtle.deriveBits = real; }
+});
+
 test('a wrong password and an unknown address get the same answer', async () => {
   await mac('/join/ask', {name: 'Kim', email: 'kim@example.com', password: 'kim-secret-1'});
   await approve('kim@example.com');
@@ -109,51 +139,94 @@ test('the Mac signs in with email and password and gets its own token, no code',
   assert.equal(r.headers.get('Set-Cookie'), null);
 });
 
-test('the administrator\'s own address is let in at once; a blocked account can\'t sign in', async () => {
-  const t = await mac('/join/ask', {name: 'Boss2', email: 'boss2@example.com', password: 'boss2-secret', wait: true});
-  assert.equal((await mac('/join/wait', {ticket: t.data.ticket})).data.error, 'pending');  // (not the admin: waits)
-  const env2 = await start({INVITE_ONLY: '1', ADMIN_EMAIL: 'chief@example.com'});
+test('every address waits for Approve, the administrator\'s own and INVITES too, with the same answer; a blocked account can\'t sign in', async () => {
+  const env2 = await start({INVITE_ONLY: '1', ADMIN_EMAIL: 'chief@example.com', INVITES: 'pal@example.com'});
   try {
-    const c = env2.client(), h = {'CF-Connecting-IP': '198.51.100.7'};
-    const a = await c('/join/ask', {method: 'POST', json: {name: 'Chief', email: 'chief@example.com', password: 'chief-secret', wait: true}, headers: h});
-    const w = await c('/join/wait', {method: 'POST', json: {ticket: a.data.ticket}, headers: h});
-    assert.match(w.data.token, /^[A-Za-z0-9_-]{43}$/);
-    assert.equal((await c('/auth/password', {method: 'POST', json: {email: 'chief@example.com', password: 'chief-secret'}, headers: h})).status, 200);
-    await env2.db.prepare("UPDATE users SET blocked = 1 WHERE email = 'chief@example.com'").run();
-    assert.equal((await c('/auth/password', {method: 'POST', json: {email: 'chief@example.com', password: 'chief-secret'}, headers: h})).status, 401);
+    const c = env2.client(), h = n => ({'CF-Connecting-IP': `198.51.100.${n}`});
+    const said = [];
+    for (const [i, email] of ['chief@example.com', 'pal@example.com', 'new@example.com'].entries()) {
+      const a = await c('/join/ask', {method: 'POST', json: {name: 'Pat', email, password: 'pat-secret-1', wait: true}, headers: h(i + 1)});
+      said.push([a.status, Object.keys(a.data).sort()]);
+      assert.equal((await c('/join/wait', {method: 'POST', json: {ticket: a.data.ticket}, headers: h(9)})).data.error, 'pending');
+      assert.equal((await env2.db.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()), null);
+      const form = await c('/join/ask', {method: 'POST', form: {name: 'Pat', email, password: 'pat-secret-1'}, headers: h(i + 4)});
+      said.push([form.status, form.data.replace(email, '')]);
+    }
+    assert.deepEqual(said[0], said[2]); assert.deepEqual(said[2], said[4]);
+    assert.deepEqual(said[1], said[3]); assert.deepEqual(said[3], said[5]);
+    assert.match(said[1][1], /Michael will let you in soon/);
+    assert.equal((await env2.db.prepare("SELECT count(*) n FROM join_requests WHERE status = 'open'").first()).n, 3);
+    await env2.db.prepare("INSERT INTO users (id, email, pw, created, blocked) SELECT '0123456789abcdef0123456789abcde1', email, pw, 1, 1 FROM join_requests WHERE email = 'pal@example.com'").run();
+    assert.equal((await c('/auth/password', {method: 'POST', json: {email: 'pal@example.com', password: 'pat-secret-1'}, headers: h(8)})).status, 401);
   } finally { await env2.stop(); }
 });
 
-test('Create account never changes a password already set; an account without one gets it on Approve', async () => {
+test('Approve never sets a password on an account that exists: shown as an existing account, nothing changed, no Mac connected', async () => {
   const before = await pwOf('lee@example.com');
   await mac('/join/ask', {name: 'Mallory', email: 'lee@example.com', password: 'mallory-pass'});
   assert.equal(await pwOf('lee@example.com'), before);
   assert.equal(await env.db.prepare("SELECT 1 FROM join_requests WHERE email = 'lee@example.com' AND status = 'open'").first(), null);
-  // the administrator's own address (no password yet) is never set from the form
-  await mac('/join/ask', {name: 'Mallory', email: 'boss@example.com', password: 'mallory-pass'});
-  assert.equal(await pwOf('boss@example.com'), null);
-  assert.equal(await env.db.prepare("SELECT 1 FROM join_requests WHERE email = 'boss@example.com' AND status = 'open'").first(), null);
-  // an account made earlier by an invite, no password: its request waits, Approve sets it
-  await env.db.prepare("INSERT INTO users (id, email, created) VALUES ('0123456789abcdef0123456789abcdee', 'old@example.com', 1)").run();
-  await mac('/join/ask', {name: 'Old', email: 'old@example.com', password: 'old-secret-1'});
-  assert.equal(await pwOf('old@example.com'), null);
-  assert.equal((await approve('old@example.com')).data.account, true);
-  assert.equal((await mac('/auth/password', {email: 'old@example.com', password: 'old-secret-1', mac: true})).status, 200);
+  // an account made earlier with no password (the administrator's own, or an invite's): someone else's Create account
+  // waits, is shown as an existing account, and Approve leaves the account as it was
+  for (const email of ['boss@example.com', 'old@example.com']) {
+    if (email === 'old@example.com')
+      await env.db.prepare("INSERT INTO users (id, email, created) VALUES ('0123456789abcdef0123456789abcdee', 'old@example.com', 1)").run();
+    const t = await mac('/join/ask', {name: 'Mallory', email, password: 'mallory-pass', wait: true});
+    assert.match(t.data.ticket, /^[A-Za-z0-9_-]{43}$/);
+    const list = (await boss('/api/admin/requests')).data.requests;
+    assert.equal(list.find(r => r.email === email).existing, true);
+    assert.match((await boss('/link')).data, /existing account/);
+    const ok = await approve(email);
+    assert.deepEqual([ok.data.existing, ok.data.account, ok.data.link], [true, undefined, null]);
+    assert.equal(await pwOf(email), null);
+    assert.equal((await mac('/auth/password', {email, password: 'mallory-pass', mac: true})).status, 401);
+    const w = await mac('/join/wait', {ticket: t.data.ticket});
+    assert.deepEqual([w.status, w.data.error], [400, 'pending']);
+    assert.equal(await env.db.prepare('SELECT ticket FROM join_requests WHERE email = ? AND ticket IS NOT NULL').bind(email).first(), null);
+  }
+  assert.equal((await env.client()('/join/wait', {method: 'POST', json: {ticket: 'x'.repeat(43)}, headers: ip()})).data.error, 'pending');
 });
 
-test('the connected Mac sets the password (no current one asked); Your account changes it with the current one', async () => {
+test('asked again while one is open: the first request is kept as it was, its password and its Mac', async () => {
+  const first = await mac('/join/ask', {name: 'Sam', email: 'sam@example.com', password: 'sam-secret-1', wait: true});
+  const row = await env.db.prepare("SELECT pw, ticket, name FROM join_requests WHERE email = 'sam@example.com'").first();
+  const again = await mac('/join/ask', {name: 'Eve', email: 'sam@example.com', password: 'eve-secret-1', wait: true});
+  assert.deepEqual(Object.keys(again.data).sort(), Object.keys(first.data).sort());
+  assert.deepEqual({...(await env.db.prepare("SELECT pw, ticket, name FROM join_requests WHERE email = 'sam@example.com'").first())}, {...row});
+  assert.equal((await approve('sam@example.com')).data.account, true);
+  const eve = await mac('/join/wait', {ticket: again.data.ticket});
+  assert.deepEqual([eve.status, eve.data.error], [400, 'pending']);
+  assert.equal((await mac('/auth/password', {email: 'sam@example.com', password: 'eve-secret-1', mac: true})).status, 401);
+  assert.match((await mac('/join/wait', {ticket: first.data.ticket})).data.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal((await mac('/auth/password', {email: 'sam@example.com', password: 'sam-secret-1', mac: true})).status, 200);
+});
+
+test('the connected Mac sets the first password with no current one, then changes it only with it; Your account the same', async () => {
   assert.equal((await bossMac('/api/mac/state')).data.password, false);
   assert.equal((await bossMac('/api/mac/password', {method: 'POST', json: {password: 'short'}})).status, 400);
   assert.equal((await bossMac('/api/mac/password', {method: 'POST', json: {password: 'boss-secret-1'}})).data.ok, true);
   assert.equal((await bossMac('/api/mac/state')).data.password, true);
   assert.equal((await boss('/api/mac/password', {method: 'POST', json: {password: 'boss-secret-2'}})).status, 401);  // (a browser can't)
+  // once set, the Mac's token alone can't change it
+  assert.equal((await bossMac('/api/mac/password', {method: 'POST', json: {password: 'boss-secret-x'}})).status, 403);
+  assert.equal((await bossMac('/api/mac/password', {method: 'POST', json: {password: 'boss-secret-x', current: 'nope-nope'}})).status, 403);
+  assert.equal((await signInPw(env.client(), 'boss@example.com', 'boss-secret-1')).status, 303);
+  const other = env.client(); assert.equal((await signInPw(other, 'boss@example.com', 'boss-secret-1')).status, 303);
+  assert.equal((await bossMac('/api/mac/password', {method: 'POST', json: {password: 'boss-secret-1b', current: 'boss-secret-1'}})).data.ok, true);
+  // a change signs the account's browsers out, never its Macs
+  assert.equal((await other('/m/api/songs')).status, 401);
+  assert.equal((await bossMac('/api/mac/state')).status, 200);
   const c = env.client();
-  assert.equal((await signInPw(c, 'boss@example.com', 'boss-secret-1')).status, 303);
+  assert.equal((await signInPw(c, 'boss@example.com', 'boss-secret-1b')).status, 303);
   const page = await c('/link');
   assert.match(page.data, /Change password/);
   assert.match(page.data, /id="pwCur"/);
   assert.equal((await c('/api/account/password', {method: 'POST', json: {current: 'nope', password: 'boss-secret-2'}})).status, 403);
-  assert.equal((await c('/api/account/password', {method: 'POST', json: {current: 'boss-secret-1', password: 'boss-secret-2'}})).data.ok, true);
+  const elsewhere = env.client(); await signInPw(elsewhere, 'boss@example.com', 'boss-secret-1b');
+  assert.equal((await c('/api/account/password', {method: 'POST', json: {current: 'boss-secret-1b', password: 'boss-secret-2'}})).data.ok, true);
+  assert.equal((await c('/m/api/songs')).status, 200);  // (this browser stays signed in)
+  assert.equal((await elsewhere('/m/api/songs')).status, 401);
+  assert.equal((await bossMac('/api/mac/state')).status, 200);
   assert.equal((await signInPw(env.client(), 'boss@example.com', 'boss-secret-2')).status, 303);
   // with none set yet, Your account sets one with no current password
   const kim = await signInPw(env.client(), 'kim@example.com', 'kim-secret-1');

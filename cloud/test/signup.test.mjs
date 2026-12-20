@@ -62,7 +62,7 @@ test('the same answer whether the address has an account, asked already or is ne
   assert.equal(a.data, b.data);
   assert.equal(b.data, c.data);
   assert.equal((await rows()).filter(r => r.email === 'pat-new@example.com').length, 1);
-  // an address that can sign in already (an account, or one in INVITES) waits for no one: nothing is kept
+  // an account that can sign in already waits for no one: nothing is kept
   assert.equal((await rows()).filter(r => r.email === 'jo@example.com').length, 0);
   // JSON too: only {ok}
   const j = await env.client()('/join/ask', {method: 'POST', json: {name: 'Pat', email: 'boss@example.com'}, headers: {'CF-Connecting-IP': '198.51.100.7'}});

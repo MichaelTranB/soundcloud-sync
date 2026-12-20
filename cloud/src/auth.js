@@ -460,7 +460,7 @@ export async function linkPage(req, env, user, joins = null) {
     ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
       <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
     ${joins && joins.length ? `<h2>Asking to join</h2>${joins.map(j => `<div class="dev"><span>${esc(j.name)}
-      <span class="small">${esc(j.email)}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
+      <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
@@ -511,6 +511,7 @@ export async function linkPage(req, env, user, joins = null) {
       if (b.dataset.join === 'decline') return row.remove();
       row.textContent = '';
       if (r.account) { row.textContent = r.name + ' · can sign in now'; return; }
+      if (r.existing) { row.textContent = r.name + ' · existing account: send them a reset link'; return; }
       const s = document.createElement('span'), send = document.createElement('button');
       s.textContent = r.name + (r.mailed ? ' · emailed' : ''); send.className = 'sm'; send.type = 'button'; send.textContent = 'Send link';
       send.onclick = async () => {

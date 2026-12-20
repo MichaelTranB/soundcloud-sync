@@ -4,7 +4,7 @@ next open after the update).
 
 Sign in: email and password, sent to the cloud, which gives this Mac its own token at once (cloud.password_signin):
 connected, no code, no browser. Create account: name, email and password; the cloud keeps it for Michael's Approve
-(his own address: at once) and gives a ticket this Mac waits with (cloud.join_wait, up to WAIT_DAYS), so his yes
+(every address, his own too) and gives a ticket this Mac waits with (cloud.join_wait, up to WAIT_DAYS), so his yes
 connects it by itself. "Use offline for now" always opens the app (for LATER_DAYS), so the app is never locked.
 A connected Mac whose account has no password yet (made before passwords) is asked once for one: "Set a password"
 (cloud.set_password), or "Not now" (for LATER_DAYS); it is also in Options > Cloud.

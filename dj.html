@@ -733,6 +733,7 @@
     <div class="faqTop"><h2 id="pwSetHead">Set a password</h2><button class="ghost" id="pwSetClose" aria-label="Close">&times;</button></div>
     <form id="pwSetF">
       <input id="pwSetUser" type="email" autocomplete="username" hidden>
+      <input class="confirm" id="pwSetCur" type="password" autocomplete="current-password" maxlength="200" placeholder="Current password" aria-label="Current password" hidden>
       <input class="confirm" id="pwSetIn" type="password" autocomplete="new-password" minlength="8" maxlength="200" required placeholder="New password" aria-label="New password">
       <button class="mini" id="pwSetGo">Save password</button>
       <p class="dim" id="pwSetNote" role="alert" hidden></p>
@@ -2649,18 +2650,19 @@ async function phoneIn() {
 function pwSet(first, email) {
   $('pwSetHead').textContent = first ? 'Set a password' : 'Change password';
   $('pwSetUser').value = email; $('pwSetIn').value = ''; $('pwSetNote').hidden = true; $('pwSetGo').disabled = false;
-  $('pwSetGo').textContent = 'Save password'; $('pwSet').showModal(); $('pwSetIn').focus();
+  const cur = $('pwSetCur'); cur.value = ''; cur.hidden = first; cur.required = !first;
+  $('pwSetGo').textContent = 'Save password'; $('pwSet').showModal(); (first ? $('pwSetIn') : cur).focus();
 }
 $('pwSetF').onsubmit = async e => {
   e.preventDefault(); const go = $('pwSetGo'), note = $('pwSetNote');
   go.disabled = true; go.textContent = 'Saving…'; note.hidden = true;
   try {
-    await cloudCall({ call: 'password', password: $('pwSetIn').value });
-    $('pwSetIn').value = ''; $('pwSet').close(); toast('Password saved. Sign in with it on your phone and any Mac.');
+    await cloudCall({ call: 'password', password: $('pwSetIn').value, current: $('pwSetCur').value });
+    $('pwSetIn').value = ''; $('pwSetCur').value = ''; $('pwSet').close(); toast('Password saved. Sign in with it on your phone and any Mac.');
     if (typeof load === 'function') try { load(); } catch (_) {}
   } catch (x) { note.textContent = x.message; note.hidden = false; go.disabled = false; go.textContent = 'Save password'; }
 };
-$('pwSetClose').onclick = () => { $('pwSet').close(); $('pwSetIn').value = ''; };
+$('pwSetClose').onclick = () => { $('pwSet').close(); $('pwSetIn').value = ''; $('pwSetCur').value = ''; };
 $('phoneInClose').onclick = () => { $('phoneIn').close(); $('phoneInCode').textContent = ''; };
 $('inbox').onclick = e => { if (e.target === $('inbox')) $('inbox').close(); };
 $('inboxAll').onclick = async () => { try { setUnread((await cloudCall({ call: 'read' })).unread); openInbox(); } catch (e) { toast(e.message, true); } };

@@ -329,7 +329,7 @@ def password_signin(dir, email, password, url=None, label=None):
 
 
 def create_account(dir, name, email, password, url=None):
-    """Create account: kept for the administrator's Approve (his own address: at once). The ticket the cloud gives is
+    """Create account: kept for the administrator's Approve (every address, his own too). The ticket the cloud gives is
     what join_wait collects this Mac's token with; returned, the caller keeps it."""
     url = _site(dir, url)
     got = api(dir, "POST", "/join/ask", {"name": name, "email": email, "password": password, "wait": True}, url=url, auth=False)
@@ -352,11 +352,15 @@ def join_wait(dir, ticket, url=None, label=None):
     return True
 
 
-def set_password(dir, password):
-    """Set a password, or change it, for the account this Mac is connected to (the Mac's token is the proof)."""
+def set_password(dir, password, current=None):
+    """Set the first password for the account this Mac is connected to (the Mac's token is the proof), or change it
+    (current: the password it has now)."""
     if not isinstance(password, str) or len(password) < PW_MIN:
         raise CloudError(400, f"Use at least {PW_MIN} characters.")
-    api(dir, "POST", "/api/mac/password", {"password": password})
+    body = {"password": password}
+    if isinstance(current, str) and current:
+        body["current"] = current[:200]
+    api(dir, "POST", "/api/mac/password", body)
     with change(dir) as c:
         c["password"] = True
     return {"ok": True}

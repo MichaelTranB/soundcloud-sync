@@ -5112,7 +5112,7 @@ CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, thr
     "act": lambda b: cloud.admin_act(DIR, b),
     "styles": lambda b: cloud.admin_styles(DIR),
     "phone": lambda b: cloud.phone_code(DIR),  # Sign in your phone: a code shown on the page, never logged
-    "password": lambda b: cloud.set_password(DIR, str(b.get("password") or "")[:200]),  # Options > Cloud: never logged
+    "password": lambda b: cloud.set_password(DIR, str(b.get("password") or "")[:200], str(b.get("current") or "")[:200]),  # Options > Cloud: never logged
     "reset": lambda b: cloud.admin_reset(DIR, str(b.get("id") or "")),  # the panel: a one-time link to set a new one
 }
 

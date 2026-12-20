@@ -250,6 +250,17 @@ class Passwords(unittest.TestCase):
         self.assertFalse(sf.needs_password(self.dir))
         self.assertNotIn("a long password", self.kept())
 
+    def test_changing_it_sends_the_current_one(self):
+        self.tok[0] = "T" * 43
+        cloud.save(self.dir, {"url": "https://crate.test", "account": "m@b.co", "password": True})
+        cloud.set_password(self.dir, "a new password", "the old one")
+        self.assertEqual(self.calls[-1][:2], ("/api/mac/password", {"password": "a new password", "current": "the old one"}))
+        import app
+        with mock.patch.object(cloud, "set_password", return_value={"ok": True}) as sp, mock.patch.object(cloud, "token", return_value="T"):
+            self.assertEqual(app.cloud_call({"call": "password", "password": "p" * 9, "current": "c" * 9}), (200, {"ok": True}))
+        self.assertEqual(sp.call_args[0][1:], ("p" * 9, "c" * 9))
+        self.assertNotIn("the old one", self.kept())
+
     def test_admin_reset_link_is_only_passed_on(self):
         self.answers["/api/mac/admin/reset"] = {"ok": True, "link": "https://crate.test/reset?c=abc"}
         self.assertEqual(cloud.admin_reset(self.dir, "u1"), {"link": "https://crate.test/reset?c=abc"})
