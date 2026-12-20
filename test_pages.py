@@ -623,6 +623,44 @@ class DecksFold(unittest.TestCase):
         self.assertIn("if (fold) { e.preventDefault(); if (!fold.open) { fold.open = true;", self.page)
 
 
+@unittest.skipUnless(NODE, "needs node")
+class DeckChip(unittest.TestCase):
+    """The one chip beside Send to decks (dj.html) says how the decks stand: a run in flight is Sending…, whoever
+    started it (the run itself, or the copy to your main USB before it), never "Up to date" with a spinner."""
+    page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+
+    def chip(self, S, K):
+        part = self.page[self.page.index("  const sending = "):self.page.index("  // One short plain line")]
+        code = """
+const els = {}; const $ = id => els[id] || (els[id] = { kids: [], dataset: {}, hidden: true, className: '', title: '',
+  replaceChildren(...k) { this.kids = k; } });
+const el = (tag, o) => ({ tag, ...(o || {}) });
+const S = %s, K = %s, main = { label: 'Lexar' };
+%s
+const c = $('decksSay'); console.log(JSON.stringify([c.hidden, c.className, c.kids, c.title])); process.exit(0);""" % (
+            json.dumps(S), json.dumps(K), part)
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return json.loads(r.stdout)
+
+    def test_each_state(self):
+        up = {"say": "Up to date", "busy": False, "fail": "", "tip": ""}
+        self.assertEqual(self.chip({}, up), [False, "deckChip", [{"tag": "span", "className": "dot ok"}, "Up to date"], "Lexar"])
+        wait = {"say": "1 change waits for Lexar", "busy": False, "fail": "", "tip": "They go on the next time you plug it in"}
+        self.assertEqual(self.chip({}, wait), [False, "deckChip", [{"tag": "span", "className": "dot warn"}, "1 change waits for Lexar"],
+                                               "They go on the next time you plug it in\nLexar"])
+        fail = {"say": "", "busy": False, "fail": "Couldn't update your decks: Engine DJ on your USB wasn't brought up to date.", "tip": ""}
+        self.assertEqual(self.chip({}, fail), [False, "deckChip bad", ["Couldn't send"], fail["fail"] + "\nLexar"])
+        self.assertEqual(self.chip({}, {}), [True, "deckChip", [{"tag": "span", "className": "dot warn"}, ""], "Lexar"])
+        spin = [False, "deckChip", [{"tag": "span", "className": "spin"}, "Sending\u2026"], "Lexar"]
+        self.assertEqual(self.chip({}, {"say": "Sending\u2026", "busy": True, "fail": "", "tip": ""}), spin)
+        # a run started elsewhere (a sync, a plug-in, Send to decks' own usb.sh): the page's busy, not autodecks'
+        self.assertEqual(self.chip({"busy": True}, up), spin)
+        self.assertEqual(self.chip({"busy": True}, fail), spin)  # (a new run is trying again)
+        self.assertEqual(self.chip({"usbCopy": {"total": 3, "kept": False}}, up), spin)  # (Main's copy, before the decks' run)
+        self.assertEqual(self.chip({"usbCopy": {"total": 3, "usb": "Lexar 1", "kept": True}}, up)[2][1], "Up to date")  # (a backup's)
+
+
 class UsbButtons(unittest.TestCase):
     """New USB puts a backup on a fresh stick; a damaged stick's own row and alert say Put back the last good backup,
     the button that puts it back on that stick; Send to decks checks and fixes songs. No note names a button that does

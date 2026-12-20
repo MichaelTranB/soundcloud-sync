@@ -1787,12 +1787,14 @@ function draw() {
   $('run').disabled = S.busy;
   const K = S.decks || {}, main = (S.sticks || []).find(x => x.role === 'main');
   // the one chip beside Send to decks: how the decks stand, in a word or three (autodecks.status); more on hover
-  const chip = $('decksSay'), said = K.fail ? 'Couldn\'t send' : K.say || '';
-  const mark = K.fail ? 'bad' : S.busy || K.busy ? 'spin' : /^Up to date/.test(said) ? 'dot ok' : 'dot warn';
+  // (a run in flight is Sending… whoever started it: the decks' run itself, or the copy to your main USB before it)
+  const sending = S.busy || K.busy || !!(S.usbCopy && !S.usbCopy.kept), bad = !sending && !!K.fail;
+  const chip = $('decksSay'), said = sending ? 'Sending\u2026' : bad ? 'Couldn\'t send' : K.say || '';
+  const mark = bad ? 'bad' : sending ? 'spin' : /^Up to date/.test(said) ? 'dot ok' : 'dot warn';
   chip.hidden = !said;
   if (chip.dataset.s !== mark + said) chip.dataset.s = mark + said, chip.replaceChildren(...(mark === 'bad' ? [] : [el('span', { className: mark })]), said);
-  chip.className = 'deckChip' + (K.fail ? ' bad' : '');
-  chip.title = [K.fail || K.tip || '', main ? main.label : ''].filter(Boolean).join('\n');
+  chip.className = 'deckChip' + (bad ? ' bad' : '');
+  chip.title = [bad ? K.fail : sending ? '' : K.tip || '', main ? main.label : ''].filter(Boolean).join('\n');
   // One short plain line (app.plain: a song by its name, never a path or the log's own words) and one button that
   // opens the card where it's put right. The log line itself is on hover.
   const a = $('alert'), pl = plainOf(S.problem);
