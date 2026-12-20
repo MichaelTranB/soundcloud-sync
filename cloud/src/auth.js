@@ -456,7 +456,7 @@ export async function linkPage(req, env, user, joins = null) {
       placeholder="Your name" aria-label="Name" required><button id="save" disabled>Save</button></form></div>
     ${user.email ? `<p class="small">${esc(user.email)}</p>` : ''}
     <p class="${m.warn ? 'warn' : 'small'}" id="cost">${esc(meterWords(m))}</p>
-    <button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>
+    ${m.unlimited ? '' : `<button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>`}
     ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
       <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
     ${joins && joins.length ? `<h2>Asking to join</h2>${joins.map(j => `<div class="dev"><span>${esc(j.name)}
@@ -495,7 +495,7 @@ export async function linkPage(req, env, user, joins = null) {
       g.disabled = false; g.textContent = r.ok ? 'Saved' : (r.error || 'Try again');
       if (r.ok) { $('pwNew').value = ''; if (c) c.value = ''; }
     };
-    $('ask').onclick = async e => {
+    if ($('ask')) $('ask').onclick = async e => {  // (none for the administrator: no limit to ask past)
       const b = e.target, r = await post('/api/ask');
       if (r.ok) { b.textContent = r.text; b.disabled = true; }
     };

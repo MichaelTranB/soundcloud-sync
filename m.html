@@ -322,7 +322,7 @@ const money = v => '$' + (Number.isInteger(v) ? v : v.toFixed(2));
 async function costNote(me) {
   me = me || await api('/api/me').catch(() => ({}));
   const c = me.cost;
-  if (c && c.limited) toast(c.text, 'Ask for more', askMore, true);
+  if (c && c.limited && !c.unlimited) toast(c.text, 'Ask for more', askMore, true);
   else if (c && c.warn) toast(`You've used ${money(c.usd)} of your ${money(c.cap)} this month.`, 'Ask for more', askMore);
   asks(me.asks);
   joins(me.joins);
@@ -389,7 +389,7 @@ async function openAcct() {
   const m = me || {}, c = m.cost;
   $('#acctIn').value = m.name || ''; $('#acctSave').disabled = true; $('#acctSave').textContent = 'Save';
   $('#acctMail').textContent = m.email || ''; $('#acctMail').hidden = !m.email;
-  $('#acctUse').textContent = c && c.cap != null ? `${money(c.usd || 0)} of ${money(c.cap)} this month` : '';
+  $('#acctUse').textContent = !c ? '' : c.cap != null ? `${money(c.usd || 0)} of ${money(c.cap)} this month` : c.unlimited ? `${money(c.usd || 0)} this month` : '';
   const box = $('#acctDevs');
   let got; try { got = await api('/api/devices'); } catch (e) { box.innerHTML = `<div class="dev dim">${esc(e.status ? e.message : 'Devices need the cloud: try again online.')}</div>`; return; }
   box.innerHTML = got.devices.map(d => `<div class="dev"><span>${esc(d.label)}</span><small class="dim">${d.here ? 'This device' : esc(ago(d.seen || d.created))}</small>${d.here ? ''
@@ -469,7 +469,7 @@ function drawAdmin(P) {
   $('#styleExport').disabled = !st.n;
   $('#admRows').innerHTML = '<tr><th>Account</th><th>Last</th><th>Songs</th><th>GB</th><th>Month</th><th>Limit</th><th></th></tr>' + P.users.map(u => `
     <tr class="u"><td class="who">${esc(u.name)}${u.email && u.email !== u.name ? `<br><span class="dim">${esc(u.email)}</span>` : ''}</td>
-      <td>${ago(u.last)}</td><td>${u.songs}</td><td>${gb(u.bytes)}</td><td>${money(u.usd)}</td><td>${money(u.cap)}</td><td class="st-${esc(u.status)}">${esc(u.status)}</td></tr>
+      <td>${ago(u.last)}</td><td>${u.songs}</td><td>${gb(u.bytes)}</td><td>${money(u.usd)}</td><td>${u.cap == null ? 'None' : money(u.cap)}</td><td class="st-${esc(u.status)}">${esc(u.status)}</td></tr>
     <tr class="acts"><td colspan="7" data-u="${esc(u.id)}"><button data-op="give">Give $5</button><button data-op="limit">Limit</button>
       <button data-op="${u.status === 'paused' ? 'resume' : 'pause'}">${u.status === 'paused' ? 'Resume' : 'Pause'}</button><button data-op="reset">Reset password</button><button data-op="delete" class="danger">Delete account</button></td></tr>`).join('');
 }
@@ -484,7 +484,7 @@ $('#admRows').onclick = async e => {
   if (op === 'reset') return resetPw(u, b);
   const body = {op, id};
   if (op === 'limit') {
-    const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap); if (v === null || v.trim() === '') return;
+    const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap ?? ''); if (v === null || v.trim() === '') return;
     const t = v.trim().replace(/^\$\s*/, ''); if (!/^\d+(\.\d+)?$/.test(t)) return toast('A limit in dollars, like 5 or 2.50.');
     body.usd = Number(t);
   }

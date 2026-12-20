@@ -209,7 +209,7 @@ export async function macState(env, user) {
 
 /** No room for `n` more bytes: the account's month at its limit (its words, with the button), else its space or the cloud's. */
 async function full(env, user, at, n) {
-  const ok = await env.DB.prepare(`SELECT ${withinLimit(env, at, '?1', 'bytes_used + ?2', 1)} AS ok FROM users WHERE id = ?1`)
+  const ok = await env.DB.prepare(`SELECT ${withinLimit(env, at, '?1', 'bytes_used + ?2', 1, 0, user)} AS ok FROM users WHERE id = ?1`)
     .bind(user.id, n).first();
   return ok && !ok.ok ? limited(env, at) : fail(413, 'Your cloud space is full.');
 }
@@ -245,7 +245,7 @@ export async function blob(req, env, user) {
   // (reserved before the put, so uploads at the same moment can't pass the ceilings together; refunded if it fails)
   // (and the account's month, with this file kept and its put, within its limit)
   const at = new Date(), room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used + ?1 WHERE id = ?2
-      AND bytes_used + ?1 <= ?3 AND ${withinLimit(env, at, '?2', 'bytes_used + ?1', 1)}
+      AND bytes_used + ?1 <= ?3 AND ${withinLimit(env, at, '?2', 'bytes_used + ?1', 1, 0, user)}
       AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) + ?1 <= ?4`)
     .bind(n, user.id, L.bytes, L.total).run();
   if (room.meta.changes !== 1) return full(env, user, at, n);
@@ -388,7 +388,7 @@ export async function putLists(req, env, user) {
     room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
         lists_bytes = max(lists_bytes, ?1), lists_busy = ?5 + 120 WHERE id = ?2 AND lists_busy <= ?5 AND lists_bytes = ?6
         AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
-          AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1)}
+          AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1, 0, user)}
           AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) - lists_bytes + ?1 <= ?4))`)
       .bind(n, user.id, L.bytes, L.total, t, old).run();
     if (!room.meta.changes && await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_bytes = ?').bind(user.id, old).first()) break;
