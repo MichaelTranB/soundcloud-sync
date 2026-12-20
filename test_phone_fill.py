@@ -361,17 +361,17 @@ class PhoneFill(unittest.TestCase):
             html = f.read()
         i = html.index("let macBusy = ")
         fn = html[i:html.index("\n}\n", html.index("function macLine(", i)) + 3]
-        js = ("const els = {};\nconst $ = id => (els[id] = els[id] || {});\nlet HOME = 'the cloud', songs = [], listAt = 0, fresh = 0;\n"
+        js = ("const els = {};\nconst $ = id => (els[id] = els[id] || {});\nlet HOME = 'the cloud', songs = [], listAt = 0, fresh = 0, isOn = true;\n"
               "const freshList = async () => { fresh++; };\n" + fn +
               "const say = me => { macLine(me); return $('#macLine').hidden ? '' : $('#macLine').textContent; };\n"
               "const out = [say({mac: {n: 120, N: 2400, sending: true, ago: 5}}), say({mac: {n: 130, N: 2400, sending: true, ago: 5}}), fresh,\n"
-              "  say({mac: {n: 130, N: 2400, sending: true, ago: 4000}}), say({mac: {n: 2400, N: 2400, sending: false, ago: 9000}}),\n"
+              "  say({mac: {n: 130, N: 2400, sending: true, ago: 4000}}), say({mac: {n: 2400, N: 2400, sending: false, ago: 9000}}), say({mac: {n: 2400, N: 2400, sending: true, ago: 9000}}),\n"
               "  say({mac: null}), (songs = [{f: 'a'}], say({mac: null})), say({}), (HOME = 'the Mac', say({mac: {n: 1, N: 2, sending: true, ago: 1}}))];\n"
               "console.log(JSON.stringify(out));")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [
             "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 1,
-            "Open The Crate on your Mac to send your songs", "",  # (finished: the phone works with the Mac off)
+            "Open The Crate on your Mac to send your songs", "", "",  # (all up: the phone works with the Mac off)
             "Open The Crate on your Mac to send your songs", "", "", ""], r.stderr)
 
     def test_an_iphone_is_asked_once(self):

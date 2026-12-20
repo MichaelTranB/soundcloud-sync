@@ -242,6 +242,7 @@ class Cloud(unittest.TestCase):
         self.assertEqual(len(self.fake.songs), 2)
         self.assertEqual(cloud.status(self.dir)["songs"], 2)  # (what went up before the stop is kept)
         self.assertIn("broke", cloud.status(self.dir)["error"])
+        self.assertEqual(self.fake.progress[-1], {"n": 2, "N": 4, "sending": False})  # (stopped: never left "sending")
         up = set(self.fake.songs)
         self.fake.break_after = None
         calls = len(self.fake.calls)
@@ -279,11 +280,32 @@ class Cloud(unittest.TestCase):
         self.connect()
         with mock.patch.object(cloud, "BATCH", 1):
             self.run_once()
-        self.assertEqual(self.fake.progress[0], {"n": 0, "N": 2, "sending": True})
-        self.assertIn({"n": 1, "N": 2, "sending": True}, self.fake.progress)
-        self.assertEqual(self.fake.progress[-1], {"n": 2, "N": 2, "sending": False})
+        # (sending told once, then at most once a minute: a batch a few seconds later isn't told)
+        self.assertEqual(self.fake.progress, [{"n": 0, "N": 2, "sending": True}, {"n": 2, "N": 2, "sending": False}])
         p = cloud.status(self.dir)["progress"]
         self.assertEqual((p["n"], p["N"], p["sending"]), (2, 2, False))
+        self.run_once()  # (nothing new: nothing written, nothing told, and never "sending" with nothing to send)
+        self.assertEqual(len(self.fake.progress), 2)
+        self.assertEqual(cloud.status(self.dir)["progress"]["at"], p["at"])
+
+    def test_a_long_send_is_told_about_once_a_minute(self):
+        self.connect()
+        now = [1000.0]
+        with mock.patch.object(cloud, "BATCH", 1), mock.patch.object(cloud.time, "time", lambda: now[0]):
+            extra = self.extra
+            def later(rel):
+                now[0] += 61  # (each song a minute on)
+                return extra(rel)
+            cloud.run(self.dir, self.listing, self.current, keyed, later)
+        # (the first batch goes up right after "sending" was told: held back; the next, a minute on, told)
+        self.assertEqual(self.fake.progress, [{"n": 0, "N": 2, "sending": True}, {"n": 2, "N": 2, "sending": True},
+                                              {"n": 2, "N": 2, "sending": False}])
+
+    def test_how_far_counts_only_songs_that_can_go(self):
+        self.fake.max = 1  # (the account holds one song: the other waits for room, not counted)
+        self.connect()
+        self.run_once()
+        self.assertEqual(self.fake.progress[-1], {"n": 1, "N": 1, "sending": False})
 
     def test_an_invite_link_pasted_whole_connects_to_its_site(self):
         cloud.connect_start(self.dir, self.url + "/join?c=" + "x" * 32)

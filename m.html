@@ -338,19 +338,19 @@ $('#asks').onclick = async e => {
 };
 // The Mac sending the songs up (cloud.py): one line while it is, or, when the cloud hasn't heard from it for half an
 // hour and it hadn't finished, to open it. While it sends, the list comes fresh as songs arrive, so saving takes them.
-let macBusy = false, macN = -1, macAt = 0;
+let macBusy = false, macAway = false, macN = -1, macAt = 0;
 const many = n => Number(n || 0).toLocaleString('en-US');
 function macLine(me) {
   const m = me && me.mac, el = $('#macLine');
   if (!me || HOME !== 'the cloud' || !('mac' in me)) return;
-  const away = m ? m.ago > 1800 && (m.sending || !m.n) : !songs.length;
+  const away = macAway = m ? m.ago > 1800 && (m.sending || !m.n) && m.n < m.N : !songs.length;
   macBusy = !!(m && m.sending && !away && m.n < m.N);
   el.textContent = away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
   el.hidden = !el.textContent;
   if (m && m.n !== macN) { if (macN >= 0) { listAt = 0; freshList(); } macN = m.n; }
 }
-async function macCheck() {  // (every half minute; the cloud asked at most once a minute)
-  if (HOME !== 'the cloud' || Date.now() - macAt < 60e3) return;
+async function macCheck() {  // (only while the Mac sends or is away, online, the cloud asked at most once a minute)
+  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway) || Date.now() - macAt < 60e3) return;
   macAt = Date.now();
   const me = await api('/api/me').catch(() => null);
   if (me) macLine(me);
@@ -1159,7 +1159,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { fl
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
   if (!isOn) await ping();
-  keepCues(); await macCheck(); fill(); }, 30000);
+  keepCues(); macCheck(); fill(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
   skew = await kv('skew', 0);

@@ -705,6 +705,10 @@ def progress(dir, sent, here, sending):
     """How far this Mac is: n of its N songs in the cloud, kept here (the app's cloud line) and told to the cloud (the
     phone's line: "Your Mac is sending your songs", or, when it hasn't heard from this Mac for a while, to open it)."""
     p = {"n": sum(1 for f in here if f in sent), "N": len(here), "sending": bool(sending), "at": int(time.time())}
+    was = load(dir).get("progress") or {}
+    if was.get("sending") == p["sending"] and (p["sending"] and p["at"] - int(was.get("at") or 0) < 60
+                                                or not p["sending"] and (was.get("n"), was.get("N")) == (p["n"], p["N"])):
+        return  # (nothing new, or a send told less than a minute ago: neither written nor told)
     with change(dir) as c:
         if not token(dir):
             return
@@ -795,8 +799,9 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     # still goes (songs gone from this Mac, files no song needs: never counted, never refused), so a full cloud can
     # empty out and open again by itself.
     if st.get("hold"):
+        listing = listing or songs()
         try:
-            gone = _gone(dir, st.get("songs") or {}, {r["f"] for r in (songs().get("songs") or [])})
+            gone = _gone(dir, st.get("songs") or {}, {r["f"] for r in (listing.get("songs") or [])})
             if gone:
                 api(dir, "POST", "/api/mac/remove", {"files": gone})
                 with change(dir) as c:
@@ -811,7 +816,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             if token(dir):
                 c["error"] = st["hold"]
         try:  # (a held Mac still checks in, so the phone knows it's on: nothing being sent meanwhile)
-            progress(dir, load(dir).get("sent") or {}, [r["f"] for r in (songs().get("songs") or [])], False)
+            progress(dir, load(dir).get("sent") or {}, [r["f"] for r in (listing.get("songs") or [])], False)
         except CloudError as e:
             if e.status == 401:
                 raise
@@ -848,7 +853,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
     room = int(st["maxSongs"]) - len(server) if st.get("maxSongs") else None
     audio = st.get("audio") is not False  # (songs off: the sound and covers stay on the Mac, never sent)
     full, rest, waits, probe = False, "", 0, None
-    progress(dir, sent, here, True)
+    cant = set()  # (songs that can't go now: unreadable, refused this version, waiting for room; not in how far)
 
     def todo():
         """Each song to send, in order, read only when its turn comes; the one waiting song tried this run last."""
@@ -858,6 +863,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             try:
                 x = extra(rel)
                 if not x:
+                    cant.add(rel)
                     continue
                 meta = {k: v for k, v in row.items() if k not in ("f", "ok")}
                 body = {"f": rel, "meta": meta, "cues": current(rel) or {}, "shift": x.get("shift") or 0,
@@ -867,19 +873,23 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                 h = _sha(json.dumps([body, sig], sort_keys=True).encode())
             except Exception as e:  # one song that can't be read never stops the others
                 _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")
+                cant.add(rel)
                 continue
             if sent.get(rel) == h and server.get(rel) == h and not m.get("stale") and not m.get("wave_due") \
                     and all(v in have for k, v in m.items() if k in ("aac", "wave", "cover")) and (m.get("aac") or m.get("big") == sig or not audio):
                 continue
             k = skip.get(rel) or []
             if len(k) == 2 and k[0] == h and time.time() < k[1]:
+                cant.add(rel)
                 continue  # refused for this very version a little while ago
             if was_full and wait.get(rel) == h and server.get(rel) == h:
                 probes.append((rel, x, body, sig, h))
+                cant.add(rel)
                 continue
             if rel not in server and room is not None:
                 if room <= 0:
                     waits += 1
+                    cant.add(rel)
                     continue  # (over the account's songs: not even encoded)
                 room -= 1
             yield (rel, x, body, sig, h)
@@ -889,6 +899,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             at, last = {r["f"]: i for i, r in enumerate(rows)}, c.get("probe")
             after = [p for p in probes if last in at and at[p[0]] > at[last]]
             probe = (after or probes)[0]
+            cant.discard(probe[0])
             yield probe
 
     def send(items):
@@ -986,18 +997,27 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             if not token(dir):
                 return False
             c2.update(sent=sent, media=media, skip=skip, wait=wait)
-        progress(dir, sent, here, True)
+        progress(dir, sent, here - cant, True)
         return True
 
-    items = []
-    for item in todo():
-        items.append(item)
-        if len(items) >= BATCH:
-            if not send(items):
-                return changed
-            items = []
-    if items and not send(items):
-        return changed
+    items, ok = [], False
+    try:
+        for item in todo():
+            if not items and not ok:
+                progress(dir, sent, here - cant, True)  # (sending: only once there's a song to send)
+            ok = True
+            items.append(item)
+            if len(items) >= BATCH:
+                if not send(items):
+                    return changed
+                items = []
+        if items and not send(items):
+            return changed
+    finally:  # (a run that stops part-way never leaves the phone told this Mac is still sending)
+        try:
+            progress(dir, sent, here - cant, False)
+        except Exception as e:
+            _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
     # 3. the decks' playlists (the phone's filter), when they changed
     if decks is not None and not rest:
@@ -1019,7 +1039,7 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         if e.status not in (429, 503):
             raise
         _log(dir, f"cloud: tidying waits ({e})")
-    progress(dir, sent, here, False)
+    progress(dir, sent, here - cant, False)
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):
