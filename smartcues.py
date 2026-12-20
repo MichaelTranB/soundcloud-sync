@@ -37,10 +37,11 @@ MIDLOW = {1: "Intro", 10: "Outro"}
 # the eight that matter most when there are more), "free" where each part starts (the setter before Dec 15); full:
 # dB under the song's full bass an 8-bar block still counts as a drop; nine: an Intro cue on 9.1 when the intro runs on
 # past it (Michael, Dec 15: "the intro would start at 9.1, so we can mark it at 9.1"; Learn's style keeps it, never
-# turns it off). cuelearn.py learns them from songs you cued.
+# turns it off); up: bars from each Drop back to its Build-up (8, or 16 when your cues put it there: Learn's style,
+# cuelearn.shape()'s "build_to_drop"). cuelearn.py learns them from songs you cued.
 STEP = {"bass": 4.0, "loud": 4.0, "high": 4.0, "on8": 0.7, "on4": 1.3, "drop_bass": 3.0, "drop_loud": 2.5,
         "on16": 0.7, "gap": 4, "kick_drop": 99.0, "names": "ends", "cuts": "rb", "intro": "first", "outro": 0,
-        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0, "nine": True}
+        "snap": 0.0, "number": False, "grid": "phrase", "full": 3.0, "nine": True, "up": 8}
 # which cues get the 8 hot cue pads when a song has more (the rest are left off): Michael's order; a cue with no
 # number counts as the first ("Drop" as "Drop 1"). 1.1 Bars is always there (his ask, Dec 14), whatever the Learn
 # style "start" says: that style is for the free grid
@@ -181,6 +182,41 @@ def phase(F, parts, a0=0.0, full=3.0):
     return 4 if sc[1] > 1.25 * sc[0] else 0
 
 
+def _rise(F, x):
+    """How much the sound builds at bar x: the loudness and highs (dB), the 8 bars after against the 8 before (their
+    medians; 2 bars or more each side), each only where it goes up (a riser coming in; a drop ending is no build-up),
+    0 at the song's ends."""
+    n, i = len(F), int(round(x))
+    a, b = F[max(0, i - 8):i], F[i:min(n, i + 8)]
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    return float(sum(max(0.0, np.median(b[:, j]) - np.median(a[:, j])) for j in (0, 2)))
+
+
+def lead(F, parts, d, lo, base=8):
+    """Bars from a Drop on bar d back to where its build-up really starts: 8 or 16 (Michael, Dec 19: "it hsoudl be
+    either 8 or 16 bars really jsut depedns on what actauly makes sens for the sogn given teh wave form"). 16 when it
+    fits (on lo or after: the run before the drop) and the sound builds there clearly more than 8 bars before the
+    drop (a 16-bar riser out of a quiet intro: _rise()), or rekordbox starts a Build-up phrase there (after another
+    part), none 8 bars before, and the sound builds there some too (rekordbox's alone: 8, "Whethan"'s 57.1); otherwise base (8, or 16 when your cues put yours there and the
+    waveform doesn't say 8)."""
+    if d - 16 < lo - 0.01:  # (no room; lo: the run's first bar, 8 bars or more after 1.1 before the first drop)
+        return 8
+    c16, c8 = _rise(F, d - 16), _rise(F, d - 8)
+    names = sorted(((float(x), name) for x, name in parts), key=lambda q: q[0])
+
+    def rb(x):  # (a rekordbox Build-up phrase starts on bar x, after a part that isn't one)
+        i = next((i for i, (y, name) in enumerate(names) if abs(y - x) < 0.5 and name == "Build-up"), None)
+        return i is not None and (i == 0 or names[i - 1][1] != "Build-up")
+    if c16 >= 3 and c16 > c8 + 1.5:
+        return 16
+    if c8 >= 3 and c8 > c16 + 1.5:
+        return 8
+    if rb(d - 16) and not rb(d - 8) and c16 >= 1.5 and c16 >= c8:  # (rekordbox's, with the waveform building there)
+        return 16
+    return 16 if base == 16 else 8
+
+
 def blocks(F, a0, r, full=3.0, ends=()):
     """The song in 8-bar blocks from the line a0 + r: [{"L": bar it starts (0 = 1.1), "full": the bass is in (within
     full dB of the song's own), "hit": the bar a late drop really hits (the first bars of the block hold back), "dead":
@@ -254,10 +290,11 @@ def relit(F, bl, parts, a0, full=3.0):
 def phrased(song, step=None):
     """The cues on the 8-bar lines counted from the song's real drops (phase(), Dec 19), as Michael cues his songs:
     1.1 Bars on the song's start; each Drop where the bass
-    comes in on a line, a late hit kept exactly as "Drop 1 Hit"; the Build-up the 8 bars before it (none before the
-    first drop when the intro is only 8 bars); between drops a Breakdown, and its Build-up when it's 16 bars or more;
-    the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number yours; the
-    eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
+    comes in on a line, a late hit kept exactly as "Drop 1 Hit"; every Drop's Build-up the 8 bars before it (up;
+    none before the first drop when the intro is only 8 bars: 1.1 Bars is there; Michael, Dec 19: "it makes no
+    sense to have just a drop queue without a build-up queue before"); between drops a Breakdown first when it's 16
+    bars or more; the Outro where the full sound ends for the mix out. Numbered (Drop 1, Build-up 1) when you number
+    yours; the eight that matter most (FIRST) when there are more, in time order. [{"s", "label"}]."""
     st = {**STEP, **(step or {})}
     F, at, parts = song["F"], [float(a) for a in song["at"]], song.get("parts") or []
     n = len(F)
@@ -277,6 +314,9 @@ def phrased(song, step=None):
         else:
             runs.append((b["full"], [b]))
     count = {}
+    up = lambda run: run[-1]["L"] + 8 - lead(F, parts, run[-1]["L"] + 8, max(run[0]["L"], a0 + 8), st["up"])  # noqa
+    # (its Drop comes 8 bars after the run's last block: its Build-up 8 or 16 bars before that, where the waveform
+    # says, inside the run and 8 bars or more after 1.1: 1.1 Bars is there)
 
     def nm(kind):
         count[kind] = count.get(kind, 0) + 1
@@ -303,14 +343,15 @@ def phrased(song, step=None):
                 pts.append((run[0]["L"], "Outro"))
         elif not drops:
             if len(run) >= 2 or run[0]["L"] - a0 >= 8:
-                pts.append((run[-1]["L"], "Build-up"))
-            if st["nine"] and k == 0 and len(run) >= 3:  # (the intro's next phrase, 9.1, when the Build-up is later)
+                pts.append((up(run), "Build-up"))
+            if st["nine"] and k == 0 and len(run) >= 3 and up(run) != run[1]["L"]:  # (the intro's next phrase, 9.1,
+                # when the Build-up is later)
                 pts.append((run[1]["L"], "Intro"))
-        elif len(run) >= 2:
+        elif len(run) >= 2 and up(run) > run[0]["L"]:
             pts.append((run[0]["L"], nm("Breakdown")))
-            pts.append((run[-1]["L"], "Build-up"))
-        else:
-            pts.append((run[0]["L"], nm("Breakdown")))
+            pts.append((up(run), "Build-up"))
+        else:  # (8 bars between two drops: the next one's Build-up, Dec 19)
+            pts.append((run[0]["L"], "Build-up"))
     pts.sort(key=lambda p: p[0])
     out, ups = [], 0
     for x, label in pts:  # (each Build-up takes the number of the Drop after it)
@@ -641,6 +682,8 @@ def learnt(dir, rel=None):
         st["start"] = True
     if style.get("nine"):  # an Intro on 9.1 (on by default too: STEP)
         st["nine"] = True
+    if style.get("up") == 16:  # (your Build-ups 16 bars before their Drops; 8, STEP's, adds nothing to the tag)
+        st["up"] = 16
     return st
 
 
@@ -713,9 +756,10 @@ def remap(have, got):
 def ruled(have, got, step=None):
     """Michael's rule (Dec 15) on a song's smart cues as they are, for a song a fresh look would hear worse (it
     would lose a drop): each Drop (and its Hit) stays where it is; the Build-up before it moves to the 8 bars
-    before it; the Intro goes on 9.1 when the first drop is 24 bars in or more (1.1 then the Start); a Breakdown
+    before it (8 or 16 bars: where the fresh look hears it start, Dec 19), and one goes there when it has none, all
+    numbered in song order (renumber()); the Intro goes on 9.1 when the first drop is 24 bars in or more (1.1 then the Start); a Breakdown
     from got (the fresh look) is added between two drops only where got hears both drops there too (within 2 bars).
-    Only the cues The Crate put; no cue is taken off and names stay; points an older look left waiting for a Fill
+    Only the cues The Crate put; no cue is taken off; points an older look left waiting for a Fill
     (never on a deck) go, as in a redo. Returns points for remap(), as points() would
     (new ones wait for a Fill), or None."""
     import smartedit
@@ -723,6 +767,8 @@ def ruled(have, got, step=None):
     size = float(have.get("bar") or 0)
     mine = smartedit.placed(have)
     pts = [{k: v for k, v in p.items() if k in ("s", "label", "name")} for p in smartedit.ids(have) if p["id"] in mine]
+    others = [p for p in smartedit.ids(have) if p["id"] not in mine]  # (yours: no Build-up added on one, nor where
+    # one of yours leads to that drop)
     if size <= 0 or not pts:
         return None
     first = smartedit.down(have)
@@ -764,13 +810,32 @@ def ruled(have, got, step=None):
             hits.append({"s": p["s"], "label": hit})
         p["s"] = round(first + on * size, 3)
     near = lambda b, but=None: any(abs(x(q) - b) < 1 and q is not but for q in pts)  # noqa: E731
-    for i, d in enumerate(drops):
+    told = {}  # (how far the fresh look, which reads the waveform, puts each drop's Build-up: 8 or 16 bars)
+    for p in got.get("points") or []:
+        if head(p) == "Drop" and not p["label"].endswith("Hit"):
+            bu = [q["s"] for q in got["points"] if head(q) == "Build-up" and 0 < p["s"] - q["s"] < 16.5 * size]
+            if bu and round((p["s"] - max(bu)) / size) in (8, 16):
+                told[round((p["s"] - first) / size)] = round((p["s"] - max(bu)) / size)
+    for i, d in enumerate(drops):  # (Dec 19: every Drop has its Build-up, 8 or 16 bars before it, where there's room)
         lo = x(drops[i - 1]) if i else -1.0
+        gap = next((g for b, g in told.items() if abs(b - x(d)) <= 1), st["up"])
+        if x(d) - gap <= lo + 0.5 or x(d) - gap < 7.5:
+            gap = 8  # (no room for 16)
+        at = x(d) - gap
+        if at <= lo + 0.5 or at < 0.5:  # (the drop before, or the song's start, is there)
+            continue
         ups = [p for p in pts if head(p) == "Build-up" and lo + 0.5 < x(p) < x(d) - 0.5]
-        if ups and x(d) - 8 > lo + 0.5:
+        if ups:
             b = max(ups, key=x)
-            if not near(x(d) - 8, b):
-                b["s"] = round(d["s"] - 8 * size, 3)
+            if not near(at, b):
+                b["s"] = round(d["s"] - gap * size, 3)
+            continue
+        down = next((q for q in pts if head(q) == "Breakdown" and abs(x(q) - at) < 0.05), None)
+        if down is not None:  # (8 bars between two drops: the next one's Build-up)
+            down["label"] = "Build-up"
+        elif not near(at) and not any(abs(x(q) - at) < 1 or head(q) == "Build-up" and lo + 0.5 < x(q) < x(d) - 0.5
+                                      for q in others):  # (new: waits for a free pad, ahead of the others when it's Drop 1's, cues.importance)
+            pts.append({"s": round(d["s"] - gap * size, 3), "label": "Build-up"})
     new = []
     if drops and st["nine"] and not off and x(drops[0]) >= 23.5 and not near(8):
         one = next((p for p in pts if abs(x(p)) < 0.5 and head(p) in ("Intro", "Start")), None)
@@ -798,6 +863,7 @@ def ruled(have, got, step=None):
     nine = [q for q in new if q["label"] in ("Start", "Intro")]  # (always: a Fill puts what has no pad on a memory cue)
     new = nine + [q for q in new if q not in nine][:max(PADS - len(pts) - len(nine), 0)]
     every = pts + new + hits
+    renumber(every, st["number"])
     kept = lines([(x(q), q["label"]) for q in every], end, cut=False)
     out = [next(q for q in every if q["label"] == lab and abs(x(q) - b) < 0.01) if any(
         q["label"] == lab and abs(x(q) - b) < 0.01 for q in every) else {"s": round(first + b * size, 3), "label": lab}
@@ -805,6 +871,33 @@ def ruled(have, got, step=None):
     out = {"points": sorted(out, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
     out.update({k: have[k] for k in ("down", "from") if k in have})
     return out
+
+
+def renumber(pts, number=False):
+    """Michael's numbering, in song order (Dec 19: "it gave me build up 1 after drop 1 that make no sense"): the
+    Drops 1, 2, 3...; each Build-up the number of the Drop it leads to (the last one before it; another keeps its
+    name); a Drop hit its Drop's; the Breakdowns in turn. A first one has no number unless you number yours
+    (number) or that kind's first is numbered already ("Drop 1"). In place."""
+    pts = sorted(pts, key=lambda p: p["s"])
+    head = lambda p: p["label"].split(" ")[0]  # noqa: E731
+    ones = {head(p) for p in pts if p["label"].endswith(" 1") or p["label"].endswith(" 1 Hit")}
+    name = lambda kind, k: f"{kind} {k}" if number or k > 1 or kind in ones else kind  # noqa: E731
+    drops = [p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")]
+    for k, d in enumerate(drops, 1):
+        d["label"] = name("Drop", k)
+    downs = [p for p in pts if head(p) == "Breakdown"]
+    for k, d in enumerate(downs, 1):
+        d["label"] = name("Breakdown", k)
+    for p in pts:
+        if p["label"].endswith("Hit"):
+            d = [q for q in drops if q["s"] <= p["s"] + 0.01]
+            if d:
+                p["label"] = (d[-1]["label"] if " " in d[-1]["label"] else "Drop 1") + " Hit"
+    ups = [p for p in pts if head(p) == "Build-up"]
+    for k, d in enumerate(drops, 1):
+        lead = [u for u in ups if u["s"] < d["s"] and (k == 1 or u["s"] > drops[k - 2]["s"])]
+        if lead:
+            lead[-1]["label"] = name("Build-up", k)
 
 
 def rerun(have, got, lock=(), step=None, his=()):
@@ -847,8 +940,11 @@ def rerun(have, got, lock=(), step=None, his=()):
     was = {str(w[1]).split(" ")[0] for w in have.get("gone") or []}  # (parts taken off before: by you on the page
     # before "cut" was kept, or by an earlier redo; the two can't be told apart: not put back, on any deck, now or
     # when one is plugged in later)
-    out["points"] = sorted([p for p in out["points"] if not (p["id"] in new and head(p) in was)] + keep,
-                           key=lambda p: p["s"])
+    own = lambda p: head(p) == "Build-up" and any(  # noqa: E731 (a Drop's own Build-up, Dec 19: always, as phrased)
+        head(q) == "Drop" and not q["label"].endswith("Hit") and abs(q["s"] - p["s"] - k * size) < 0.1 * size
+        for q in out["points"] for k in (8, 16))
+    out["points"] = sorted([p for p in out["points"] if not (p["id"] in new and head(p) in was and not own(p))] +
+                           keep, key=lambda p: p["s"])
     out["put"] = sorted(set(out["put"]) | locked)
     start = smartedit.down(have)  # (a cue of yours on the song's start, as "1.1Bars", is no cue of yours for the
     # empty pads (smartedit.none_own()): "Capochino - Tipsy"'s redo left its Drop 2 Hit off with 3 pads free, Dec 19)

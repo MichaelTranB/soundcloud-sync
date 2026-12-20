@@ -641,11 +641,14 @@ class Phrased(unittest.TestCase):
                  (28, "Build-up"), (32, "Drop"), (48, "Drop"), (56, "Build-up"), (64, "Drop"), (80, "Drop"),
                  (88, "Build-up"), (96, "Build-up"), (100, "Drop"), (104, "Drop"), (120, "Outro")]
         got = self.labels(self.take_it_off(parts))
-        self.assertIn((25.0, "Build-up 1"), got)
+        self.assertIn((17.0, "Build-up 1"), got)  # (the highs step up 16 bars before the drop: its build-up, Dec 19)
         self.assertIn((33.0, "Drop 1"), got)
         self.assertIn((65.0, "Drop 2"), got)
-        self.assertGreaterEqual(len([l for _, l in got if l.startswith("Drop")]), 3, got)
         self.assertTrue(all((b - 1) % 8 == 0 for b, _ in got), got)
+        from unittest import mock
+        with mock.patch.object(smartcues, "PADS", 16):  # (every drop with its Build-up takes more than 8 pads: the
+            more = self.labels(self.take_it_off(parts))  # eight that matter most go on, FIRST)
+        self.assertGreaterEqual(len([l for _, l in more if l.startswith("Drop")]), 3, more)
 
     def test_flat_bass_without_phrases_goes_by_the_highs(self):
         """No rekordbox phrases: the highs and loudness find the drops, still on the 8-bar lines."""
@@ -757,7 +760,7 @@ class Ruled(unittest.TestCase):
                           (65, "Drop 2"), (73, "Outro")])
         got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
         self.assertEqual([(b, l) for b, l, _ in self.bars(got)],
-                         [(1.0, "Start"), (9.0, "Intro"), (17.0, "Build-up 1"), (25.0, "Drop 1"), (49.0, "Breakdown"),
+                         [(1.0, "Start"), (9.0, "Intro"), (17.0, "Build-up 1"), (25.0, "Drop 1"), (49.0, "Breakdown 1"),
                           (57.0, "Build-up 2"), (65.0, "Drop 2"), (73.0, "Outro")])
         ids = {l: i for _, l, i in self.bars(got)}
         self.assertEqual((ids["Intro"], ids["Build-up 1"], ids["Build-up 2"]), ("0", "1", "4"))  # (the cues move)
@@ -770,7 +773,8 @@ class Ruled(unittest.TestCase):
                           (51, "Drop 2")])
         got = smartcues.remap(dict(have), smartcues.ruled(have, {"points": []}, {"number": True}))
         b = {l: x for x, l, _ in self.bars(got)}
-        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"], b["Breakdown"]),
+        self.assertEqual((b["Drop 1"], b["Drop 2"], b["Build-up 1"], b["Build-up 2"], b["Breakdown 1"]),  # (numbered
+        # as you number yours, Dec 19)
                          (17.0, 49.0, 9.0, 41.0, 25.0))
         self.assertEqual((b["Drop 1 Hit"], b["Drop 2 Hit"]), (18.0, 51.0))
         self.assertNotIn("Start", b)  # (first drop under 24 bars in: no 9.1 Intro)
