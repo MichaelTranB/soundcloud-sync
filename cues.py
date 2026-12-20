@@ -2219,8 +2219,9 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
                 song["bars"] = data.get("bars", False)
                 song["look"], song["looks"] = data.get("look", {}), data.get("looks") or []
                 if "barfmt" not in song:  # the bar's style it was first cued with stays: a new pick in Options is for
-                    # songs cued from then on (one cued before the pick existed: "(17.1)", as it was named)
-                    song["barfmt"] = barfmt if data.get("barfmts") else bartag.DEFAULT
+                    # songs cued from then on (one cued before the pick existed, or already on a deck without a style
+                    # of its own: "(17.1)", as it was named)
+                    song["barfmt"] = barfmt if data.get("barfmts") and not smartcues.cued(song) else bartag.DEFAULT
         data["barfmts"] = 1
         return data
     stamp(data)

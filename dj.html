@@ -2296,7 +2296,7 @@ function barOpt(line, o) {
     const body = { barStyle: pick.value, ...(pick.value === 'custom' ? { barCustom: own.value } : {}), ...(on ? {} : { smartBars: true }) };
     setOpt(body, on ? 'New bar numbers look like ' + barEg({ ...o, ...body }, phrase('Drop').name) + '.' : 'Smart cues get their bar number at the next update.');
   };
-  pick.onchange = () => { own.hidden = pick.value !== 'custom'; if (pick.value === 'custom') { own.focus(); own.select(); } else save(); };
+  pick.onchange = () => { own.hidden = pick.value !== 'custom'; save(); if (pick.value === 'custom') { own.focus(); own.select(); } };
   own.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
   own.onchange = save;
   line('Bar number in cue names', on ? barEg(o, phrase('Drop').name) + ' · Cues already named stay as they are.' : 'Off',

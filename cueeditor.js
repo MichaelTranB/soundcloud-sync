@@ -167,24 +167,27 @@
   // always read back as a bar (a new style never adds a second one); 25.1 alone and your own only while picked
   const BAR_STYLES = { paren: '({bar})', slash: '/ {bar}', dash: '- {bar}', space: '{bar}' };
   const BAR_STRICT = [BAR_STYLES.paren, BAR_STYLES.slash, BAR_STYLES.dash];
-  const barCustom = v => { v = typeof v === 'string' ? v.split(/\s+/).filter(Boolean).join(' ') : '';
-    return v.split('{bar}').length === 2 && v.length <= 16 && !/[{}]/.test(v.replace('{bar}', '')) ? v : null; };
+  const barCustom = v => { if (typeof v !== 'string') return null; v = v.split(' ').filter(Boolean).join(' ');
+    return v.split('{bar}').length === 2 && [...v].length <= 16 && !/[{}\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(v.replace('{bar}', '')) ? v : null; };
   const barTpl = (o = (typeof S !== 'undefined' && S && S.options) || {}) =>
     o.barStyle === 'custom' ? barCustom(o.barCustom) || BAR_STYLES.paren : BAR_STYLES[o.barStyle] || BAR_STYLES.paren;
   const reEsc = t => t.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
   const barRe = t => { const [pre, post] = t.split('{bar}').map(x => x.trim());
-    return new RegExp('^' + (pre ? '(?:(.*?)\\s*)?' + reEsc(pre) + '\\s*' : '(?:(.*?)\\s+)?') + '(\\d+\\.\\d+)' + (post ? '\\s*' + reEsc(post) : '') + '$'); };
+    return new RegExp('^' + (pre ? '(?:(.*?)\\s*)?' + reEsc(pre) + '\\s*' : '(?:(.*?)\\s+)?') + '([0-9]+\\.[0-9]+)' + (post ? '\\s*' + reEsc(post) : '') + '$', 's'); };
+  // [the name without its bar, the bar.beat, the style it's in] of a name ending in one of styles ts; else [name, '', null]
+  const barHit = (name, ts) => { name = name || '';
+    for (const x of new Set(ts)) { const m = barRe(x).exec(name); if (m) return [(m[1] || '').trimEnd(), m[2], x]; }
+    return [name, '', null]; };
   // [the name without its bar, the bar.beat] of a name ending in one; else [name, '']
-  const splitBar = (name, t = barTpl()) => { name = name || '';
-    for (const x of new Set([...BAR_STRICT, t])) { const m = barRe(x).exec(name); if (m) return [(m[1] || '').trimEnd(), m[2]]; }
-    return [name, '']; };
+  const splitBar = (name, t = barTpl()) => barHit(name, [...BAR_STRICT, t]).slice(0, 2);
+  const barOn = (base, at, t) => { const tag = t.replace('{bar}', at); return base ? base + ' ' + tag : tag; };
   // the name with bar.beat at on its end in the picked style, any bar it ended in replaced
-  const addBar = (name, at, t = barTpl()) => { const base = splitBar(name, t)[0], tag = t.replace('{bar}', at); return base ? base + ' ' + tag : tag; };
+  const addBar = (name, at, t = barTpl()) => barOn(splitBar(name, t)[0], at, t);
   const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? addBar(name, at) : name; };
-  // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay);
-  // moved before bar 1, the bar comes off its name (as a new cue there has none)
-  const renumber = (c, g) => { const [base, was] = splitBar(c.name); if (!was || !g) return c;
-    const at = barBeat(c.s, g); return at !== was ? { ...c, name: at ? addBar(base, at) : base } : c; };
+  // a cue that moved: the bar at the end of its name moves with it, in the style it's in (only a name that ends in
+  // (17.1) or the picked style; yours stay); moved before bar 1, the bar comes off its name (as a new cue there has none)
+  const renumber = (c, g) => { const [base, was, t] = barHit(c.name, [BAR_STYLES.paren, barTpl()]); if (!was || !g) return c;
+    const at = barBeat(c.s, g); return at !== was ? { ...c, name: at ? barOn(base, at, t) : base } : c; };
   // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
@@ -637,12 +640,14 @@
   }
   const live = D => (D.here || []).forEach(([b, i]) => { if (b.isConnected) paint(D, b, i); });
   // Add bar (25.1): the cue's own bar on the end of its name, in the style picked in Settings; a name already ending
-  // in a bar gets the right one instead (Update bar). Saved as your own rename. Null when there's nothing to do.
+  // in a bar gets the right one instead, in the style it has (Update bar). Saved as your own rename. Null when there's
+  // nothing to do.
   const barItem = (D, c) => { const at = D.grid ? barBeat(c.s, D.grid) : '', had = splitBar(c.name)[1];
     return at && had !== at ? (had ? 'Update bar (' : 'Add bar (') + at + ')' : null; };
   function tagBar(D, i) {
     const c = D.pads[i], at = c && D.grid ? barBeat(c.s, D.grid) : ''; if (!at) return;
-    const name = addBar(c.name || '', at); if (name === (c.name || '')) return;
+    const [base, had, t] = barHit(c.name, [...BAR_STRICT, barTpl()]), name = had ? barOn(base, at, t) : addBar(c.name || '', at);
+    if (name === (c.name || '')) return;
     change(D, () => { D.pads[i] = { ...c, name }; delete D.pads[i].smart; D.sel = i; });
     did(D, '✓ ' + LET[i] + ' is now "' + name + '".');
   }
@@ -951,7 +956,7 @@
     if (!D.song) return;
     const had = D.pads.map((c, i) => c && [LET[i], c.name || '', barBeat(c.s, D.grid)]).filter(Boolean);
     const list = mk('ul', { className: 'ceAskList' });
-    had.forEach(([l, n, b]) => list.append(mk('li', {}, mk('b', { textContent: l }), ' ' + (n || 'No name'), b && !(n || '').endsWith('(' + b + ')') ? mk('span', { textContent: '  bar ' + b }) : null)));
+    had.forEach(([l, n, b]) => list.append(mk('li', {}, mk('b', { textContent: l }), ' ' + (n || 'No name'), b && splitBar(n)[1] !== b ? mk('span', { textContent: '  bar ' + b }) : null)));
     return ask({ title: 'Replace all ' + (had.length ? had.length + ' cues' : 'cues') + ' on this song?',
       text: had.length ? 'These go, and The Crate\'s smart cues take their pads:' : 'It has no cues yet: The Crate\'s smart cues go on pads A to H.',
       list: had.length ? list : null, note: 'Memory cues stay. Undo (↶) brings your cues back.', yes: 'Replace', working: 'Working out its parts…', go: () => replace(D) });

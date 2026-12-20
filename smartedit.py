@@ -110,13 +110,13 @@ def shown(song, p, bars=None):
     there), the bar it starts on after it ("Drop (17.1)"). One you renamed keeps your name as you wrote it."""
     at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") and p.get("label") != "Start" else ""
     nm = name(p, song.get("look"))
-    return bartag.add(nm, at, song.get("barfmt")) if at else nm
+    return bartag.tag(nm, at, song.get("barfmt")) if at else nm
 
 
 def forms(song, s, nm):
     """The names a cue The Crate put at s may have on a deck: with and without the bar (the switch may have been
     flipped since)."""
-    return bartag.forms(nm, bar(song, s), song.get("barfmt"))  # (in every style: the pick may have changed too)
+    return bartag.forms(nm, bar(song, s), song.get("barfmt"))  # (its own style, kept from its first run, and (17.1))
 
 
 def ids(song):
@@ -470,7 +470,7 @@ def labels(song, p):
     looks = [song.get("look")] + list(song.get("looks") or []) + [None]
     out = {p["label"]}
     for w in p.get("was") or []:
-        nm = bartag.strip(str(w[1]) if isinstance(w, (list, tuple)) and len(w) > 1 else "", song.get("barfmt"))
+        nm = bartag.unbar(str(w[1]) if isinstance(w, (list, tuple)) and len(w) > 1 else "", song.get("barfmt"))
         if nm == START:
             out.add("Start")
             continue

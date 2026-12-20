@@ -18,8 +18,8 @@ def custom(v):
     """A style of your own, tidied (one line, {bar} once, nothing else in braces), or None when it can't be one."""
     if not isinstance(v, str):
         return None
-    v = " ".join(v.split())
-    if v.count("{bar}") != 1 or len(v) > MAX or re.search(r"[{}]", v.replace("{bar}", "")):
+    v = " ".join(x for x in v.split(" ") if x)
+    if v.count("{bar}") != 1 or len(v) > MAX or re.search(r"[{}\x00-\x1f\x7f-\x9f\u2028\u2029]", v.replace("{bar}", "")):
         return None
     return v
 
@@ -46,7 +46,7 @@ def _pattern(tpl):
     pre, _, post = tpl.partition("{bar}")
     pre, post = pre.strip(), post.strip()
     lead = r"(?:(.*?)\s*)?" + re.escape(pre) + r"\s*" if pre else r"(?:(.*?)\s+)?"
-    return re.compile("^" + lead + r"(\d+\.\d+)" + (r"\s*" + re.escape(post) if post else "") + "$")
+    return re.compile("(?s)^" + lead + r"([0-9]+\.[0-9]+)" + (r"\s*" + re.escape(post) if post else "") + r"\Z")
 
 
 def split(name, tpl=None):
@@ -71,10 +71,30 @@ def add(name, at, tpl=None):
     return f"{base} {tag}" if base else tag
 
 
+def tag(nm, at, tpl=None):
+    """The name The Crate gives a cue: nm, a space, then bar.beat at in the style tpl ("Drop (17.1)"); nm itself is
+    never read, so it's what it was before the style could be picked, byte for byte."""
+    return f"{nm} {(tpl or DEFAULT).replace('{bar}', at)}"
+
+
+def unbar(name, tpl=None):
+    """name without the bar tag() put on its end, in the song's own style or (25.1) (only exactly that tag: a name of
+    yours that merely ends in a number or a dash stays whole)."""
+    for t in dict.fromkeys((DEFAULT, tpl or DEFAULT)):
+        pre, _, post = t.partition("{bar}")
+        m = re.search(" " + re.escape(pre) + r"[0-9]+\.[0-9]+" + re.escape(post) + r"\Z", name)
+        if m:
+            return name[:m.start()]
+    return name
+
+
 def forms(name, at, tpl=None):
-    """Every name a cue named name at bar at may have on a deck: without the bar, and with it in each style."""
-    base = strip(name, tpl)
-    out = {name, base} if base else {name}
+    """Every name a cue named name at bar at may have on a deck: with and without the bar (the switch may have been
+    flipped since), in the song's own style tpl and in (25.1). With the default style, exactly the names known
+    before the style could be picked."""
+    out = {name}
     if at:
-        out |= {add(base, at, t) for t in dict.fromkeys(STRICT + ((tpl,) if tpl else ()))}
+        for t in dict.fromkeys((DEFAULT, tpl or DEFAULT)):
+            suf = " " + t.replace("{bar}", at)
+            out.add(name[:-len(suf)] if name.endswith(suf) else name + suf)
     return out

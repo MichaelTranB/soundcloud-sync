@@ -42,9 +42,53 @@ class Styles(unittest.TestCase):
         for bad in ("[bar]", "{bar}{bar}", "{x} {bar}", "x" * 20 + "{bar}", None, 5):
             self.assertIsNone(bartag.custom(bad), bad)
 
-    def test_forms_know_every_style(self):
-        f = bartag.forms("Drop (17.1)", "17.1", "[{bar}]")
-        self.assertTrue({"Drop", "Drop (17.1)", "Drop / 17.1", "Drop - 17.1", "Drop [17.1]"} <= f)
+    def test_forms_know_the_song_s_own_style_and_parentheses_only(self):
+        self.assertEqual(bartag.forms("Drop (17.1)", "17.1", "[{bar}]"),
+                         {"Drop", "Drop (17.1)", "Drop (17.1) [17.1]"})
+        self.assertEqual(bartag.forms("Drop [17.1]", "17.1", "[{bar}]"), {"Drop", "Drop [17.1]", "Drop [17.1] (17.1)"})
+        self.assertNotIn("Drop - 17.1", bartag.forms("Drop", "17.1", "/ {bar}"))  # (a dash of yours is never The Crate's)
+
+    def test_your_own_style_refuses_control_characters_and_counts_like_the_page(self):
+        for bad in ("[{bar}]\x00", "\t{bar}", "{bar}\u2028", "\x85{bar}"):
+            self.assertIsNone(bartag.custom(bad), repr(bad))
+        self.assertEqual(bartag.custom("\U0001f525" * 11 + "{bar}"), "\U0001f525" * 11 + "{bar}")  # (16 letters)
+        self.assertIsNone(bartag.custom("\U0001f525" * 12 + "{bar}"))
+
+
+class Unchanged(unittest.TestCase):
+    """With the default style every name The Crate gives or knows is the same, byte for byte, as before the style
+    could be picked (origin/main's smartedit.shown, forms and labels), names of yours with slashes, dashes,
+    numbers or their own (17.1) included: nothing on a deck is renamed or moved at the next run."""
+    NAMES = ["Drop", "", "Drop (17.1)", "Drop (12.1)", "Intro - 2.1", "A/B 17.1", "Vox / 3.1", "Mix 2 (1.1) (17.1)",
+             "Drop(17.1)", "Drop  (17.1)", "Drop (17.1) edit", "Drop - 17.1", "Drop / 17.1", "17.1", "(17.1)"]
+
+    @staticmethod
+    def old_forms(nm, at):
+        out = {nm}
+        if at:
+            out.add(nm[:-len(f" ({at})")] if nm.endswith(f" ({at})") else f"{nm} ({at})")
+        return out
+
+    def test_names_given(self):
+        for nm in self.NAMES:
+            for fmt in (None, "({bar})"):
+                self.assertEqual(bartag.tag(nm, "17.1", fmt), f"{nm} (17.1)", nm)
+
+    def test_names_known(self):
+        for nm in self.NAMES:
+            for at in ("17.1", "2.1", ""):
+                for fmt in (None, "({bar})"):
+                    self.assertEqual(bartag.forms(nm, at, fmt), self.old_forms(nm, at), (nm, at))
+
+    def test_shown_and_labels(self):
+        import re
+        song = {"points": [{"s": 0.25, "label": "Intro"}, {"s": 32.25, "label": "Drop"}], "bar": 2.0, "down": 0.25,
+                "bars": True, "look": {"Drop": {"name": "Big - 2.1"}}}
+        p = song["points"][1]
+        self.assertEqual(smartedit.shown(song, p), "Big - 2.1 (17.1)")
+        self.assertEqual(smartedit.shown({**song, "barfmt": "({bar})"}, p), "Big - 2.1 (17.1)")
+        for nm in self.NAMES:
+            self.assertEqual(bartag.unbar(nm), re.sub(r" \(\d+\.\d+\)$", "", nm), nm)
 
 
 class SmartCueNames(unittest.TestCase):
@@ -56,11 +100,18 @@ class SmartCueNames(unittest.TestCase):
         self.assertEqual(smartedit.shown({**self.SONG, "barfmt": "/ {bar}"}, p), "Drop / 17.1")
         self.assertEqual(smartedit.shown({**self.SONG, "bars": False, "barfmt": "/ {bar}"}, p), "Drop")
 
-    def test_a_deck_cue_in_another_style_is_still_known(self):
+    def test_a_deck_cue_in_its_own_style_is_known(self):
         song = {**self.SONG, "barfmt": "- {bar}"}
-        f = smartedit.forms(song, 32.25, "Drop")
-        self.assertTrue({"Drop", "Drop (17.1)", "Drop - 17.1", "Drop / 17.1"} <= f)
-        self.assertIn("Drop", smartedit.labels(song, {"label": "Intro", "was": [[32.25, "Drop / 17.1"]]}))
+        self.assertEqual(smartedit.forms(song, 32.25, "Drop"), {"Drop", "Drop (17.1)", "Drop - 17.1"})
+        self.assertIn("Drop", smartedit.labels(song, {"label": "Intro", "was": [[32.25, "Drop - 17.1"]]}))
+        self.assertIn("Drop / 17.1", smartedit.labels(song, {"label": "Intro", "was": [[32.25, "Drop / 17.1"]]}))
+
+    def test_worked_out_again_its_names_are_the_same(self):
+        import smartcues
+        have = {**self.SONG, "barfmt": "/ {bar}", "done": True, "points": [{**p, "id": str(i)} for i, p in enumerate(self.SONG["points"])]}
+        got = {"points": [dict(p) for p in self.SONG["points"]], "bar": 2.0, "down": 0.25, "lead": 0}
+        out = smartcues.remap(have, got)
+        self.assertFalse([p for p in out["points"] if p.get("was")])  # (nothing to rename: its style stays)
 
 
 class Setting(unittest.TestCase):
@@ -101,7 +152,8 @@ class Stamp(unittest.TestCase):
     def test_songs_cued_before_keep_their_style(self):
         src = open(os.path.join(HERE, "cues.py"), encoding="utf-8").read()
         part = src[src.index("    def stamp(data):"):src.index("    stamp(data)\n")]
-        ns = {"bartag": bartag}
+        import smartcues
+        ns = {"bartag": bartag, "smartcues": smartcues}
         exec("def make(barfmt):\n" + part + "    return stamp\n", ns)
         stamp = ns["make"]("/ {bar}")
         data = {"songs": {"old.mp3": {"v": 1}}}
@@ -111,6 +163,9 @@ class Stamp(unittest.TestCase):
         stamp(data)
         self.assertEqual(data["songs"]["new.mp3"]["barfmt"], "/ {bar}")
         self.assertEqual(data["songs"]["old.mp3"]["barfmt"], "({bar})")
+        data["songs"]["cued.mp3"] = {"v": 1, "done": True}  # (on a deck already, named (17.1) then)
+        stamp(data)
+        self.assertEqual(data["songs"]["cued.mp3"]["barfmt"], "({bar})")
         import smartcues
         self.assertIn("barfmt", smartcues.KEEP)  # (worked out again: the style stays)
 
@@ -143,12 +198,26 @@ class PageHelpers(unittest.TestCase):
         vals = ["  [ {bar} ] ", "[bar]", "{bar}{bar}", "{x} {bar}", "x" * 20 + "{bar}"]
         self.assertEqual(cue_js("%s.map(barCustom)" % json.dumps(vals)), [bartag.custom(v) for v in vals])
 
-    def test_a_moved_cue_takes_the_picked_style_and_a_named_bar_is_never_doubled(self):
+    def test_a_moved_cue_keeps_its_style_and_the_rest_of_its_name(self):
         g = json.dumps({"bpm": 128, "t0": 0.2, "b0": 1})
-        got = cue_js("[renumber({name: 'Drop / 17.1', s: 0.2 + 24 * 1.875}, G).name,"
+        got = cue_js("[renumber({name: 'Drop - 17.1', s: 0.2 + 24 * 1.875}, G).name,"
+                     " renumber({name: 'Drop (17.1)', s: 0.2 + 24 * 1.875}, G).name,"
                      " renumber({name: 'Drop (17.1)', s: 0.2 + 16 * 1.875}, G).name,"
+                     " renumber({name: 'Mix 2 (1.1) (17.1)', s: 0.2 + 24 * 1.875}, G).name,"
+                     " renumber({name: 'Vox / 17.1', s: 0.2 + 24 * 1.875}, G).name,"
                      " withBar('Build', 0.2 + 16 * 1.875, G)]".replace("G", g), {"barStyle": "dash"})
-        self.assertEqual(got, ["Drop - 25.1", "Drop (17.1)", "Build - 17.1"])  # (the same bar: left as named)
+        self.assertEqual(got, ["Drop - 25.1", "Drop (25.1)", "Drop (17.1)", "Mix 2 (1.1) (25.1)", "Vox / 17.1",
+                               "Build - 17.1"])  # (a slash of yours, not the picked style: left as you named it)
+
+    def test_custom_check_matches_for_odd_letters(self):
+        vals = ["[{bar}]\x00", "\t{bar}", "{bar}\u2028", "\x85{bar}", "\U0001f525" * 11 + "{bar}",
+                "\U0001f525" * 12 + "{bar}", "a\u00a0{bar}"]
+        self.assertEqual(cue_js("%s.map(barCustom)" % json.dumps(vals)), [bartag.custom(v) for v in vals])
+
+    def test_odd_names_split_the_same(self):
+        names = ["Dr\rop (17.1)", "Drop (17.1)\n", "Drop (\u0661\u0667.\u0661)", "x\n- 3.1", "\u00a0(2.1)"]
+        got = cue_js("%s.map(n => splitBar(n))" % json.dumps(names))
+        self.assertEqual([tuple(x) for x in got], [bartag.split(n) for n in names])
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -192,7 +261,7 @@ undo(D); undo(D); console.log(JSON.stringify([after, D.pads[0].name, D.pads[1].n
     def test_it_uses_the_picked_style(self):
         out = self.run_js("tagBar(D, 0); tagBar(D, 1); console.log(JSON.stringify([D.pads[0].name, D.pads[1].name, barItem(D, D.pads[1])]));",
                           {"barStyle": "custom", "barCustom": "[{bar}]"})
-        self.assertEqual(out, ["Drop [25.1]", "Build-up 1 [22.1]", None])
+        self.assertEqual(out, ["Drop [25.1]", "Build-up 1 (22.1)", None])  # (Update keeps the style it has)
 
     def test_the_menu_has_it_next_to_move_to_bar(self):
         menu = JS[JS.index("  function cueMenu("):JS.index("  function cueAt(")]
