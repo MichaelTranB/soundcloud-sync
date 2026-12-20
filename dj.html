@@ -480,6 +480,7 @@
   #cueEditor .ceTool { padding: 6px 11px; font-size: 13px; font-weight: 600; background: #23232e; color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
   #cueEditor .ceTool:hover:not(:disabled), #cueEditor .ceMini:hover:not(:disabled), #cueEditor .ceBig:hover:not(:disabled) { background: #2e2e3c; border-color: var(--dim); }
   #cueEditor .ceTool:active:not(:disabled) { background: #383848; }
+  #cueEditor .ceTool.ceHere { min-width: 9.6em; font-variant-numeric: tabular-nums; white-space: nowrap; }  /* (Move here (117.3) and Move: the row never jumps) */
   /* Smart cues: their own row under the cue edits, with their own label */
   .ceSmartRow { flex: 1 1 100%; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--line); }
   .ceSmartRow > b { font-size: 12px; color: var(--dim); font-weight: 600; margin-right: 2px; }

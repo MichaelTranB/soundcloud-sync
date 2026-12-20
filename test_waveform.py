@@ -236,7 +236,7 @@ class Frames(unittest.TestCase):
         # start a second chain of frames (it doubled every frame: 1024 draws a frame after a flick, and the lag)
         code = """let raf = 0, tab = 'cues', drawn = 0; const q = [];
 const requestAnimationFrame = f => { q.push(f); return q.length; }, cancelAnimationFrame = id => { q[id - 1] = null; }, setTimeout = () => 0, clearTimeout = () => {}; let idle = 0;
-const D = { audio: null, dirty: false }, decks = [D], drawClose = () => drawn++, drawOver = () => {}, drawTrans = () => {}, advance = () => {};
+const D = { audio: null, dirty: false }, decks = [D], drawClose = () => drawn++, drawOver = () => {}, drawTrans = () => {}, live = () => {}, advance = () => {};
 let left = 20; const glide = () => { loop(); return --left > 0; };
 loop(); const per = [];
 for (let i = 0; i < 25; i++) { const now = q.splice(0).filter(Boolean); per.push(now.length); now.forEach(f => f(i * 16)); }

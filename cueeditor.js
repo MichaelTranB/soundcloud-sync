@@ -164,9 +164,10 @@
   // "Bar number in cue names" (Settings, on unless switched off): a cue's name ends in the bar it starts on, "Drop (17.1)"
   const barsOn = () => ((typeof S !== 'undefined' && S && S.options) || {}).smartBars !== false;
   const withBar = (name, s, g) => { const at = barBeat(s, g); return at ? (name ? name + ' (' + at + ')' : '(' + at + ')') : name; };
-  // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay)
-  const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m) return c;
-    const at = barBeat(c.s, g); return at && at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
+  // a cue that moved: the bar at the end of its name moves with it (only a name that ends in one; yours stay);
+  // moved before bar 1, the bar comes off its name (as a new cue there has none)
+  const renumber = (c, g) => { const m = /^(.*?) ?\((\d+\.\d)\)$/.exec(c.name || ''); if (!m || !g) return c;
+    const at = barBeat(c.s, g); return at !== m[2] ? { ...c, name: withBar(m[1], c.s, g) } : c; };
   // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
   const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
@@ -213,7 +214,7 @@
     const root = $('cueEditor');
     const qb = mk('button', { id: 'ceQuant', className: 'ceTog', textContent: 'Quantize' });
     qb.setAttribute('aria-pressed', 'true');
-    qb.onclick = () => { quant = !quant; qb.setAttribute('aria-pressed', quant); };
+    qb.onclick = () => { quant = !quant; qb.setAttribute('aria-pressed', quant); decks.forEach(D => { D.dirty = true; }); };  // (Move here's beat follows)
     const top = mk('div', { className: 'ceTop' }, qb, mk('div', { id: 'ceSmart' }), mk('span', { id: 'ceBusy', className: 'ceBusy' }), mk('span', { id: 'ceSaid', className: 'ceSaid', role: 'status' }),
       mk('button', { className: 'ceMini ceKeysBtn', textContent: 'Shortcuts', title: 'rekordbox\'s keyboard shortcuts (?)', onclick: () => openKeys() }));
     const waves = mk('div', { className: 'ceWaves' });
@@ -602,6 +603,22 @@
     did(D, '✓ Moved ' + LET[i] + ' to ' + r.at + '.');
     return true;
   }
+  // Move here: the cue to the playhead, on the beat as a new cue lands; its letter, name and colour stay and the bar
+  // in its name follows (Move to bar's own move). The cue menu's first item, the edit row's Move, ⌃M. Each label
+  // shows the playhead's bar as it plays or is dragged (live()), off while the playhead is on that cue.
+  const hereAt = D => { const s = here(D); return { s, at: where(s, D) }; };
+  const onIt = (D, c) => !c || Math.abs(c.s - here(D)) < 0.05;
+  const hereText = D => 'Move here (' + hereAt(D).at + ')';
+  function moveHere(D, i = D.sel) {
+    if (!D.song || !D.ready) return;
+    if (!D.pads[i]) return say(D, 'Pick a pad first.', true);
+    return moveToBar(D, i, hereAt(D));
+  }
+  function paint(D, b, i) {  // (only what changed is touched: this runs every frame while it plays)
+    if (!b.dataset.here) return; const c = D.pads[i], t = c ? hereText(D) : 'Move here', off = onIt(D, c);
+    if (b.textContent !== t) b.textContent = t; if (b.disabled !== off) b.disabled = off;
+  }
+  const live = D => (D.here || []).forEach(([b, i]) => { if (b.isConnected) paint(D, b, i); });
   let menu = null;  // the open cue menu: { box, out, back }
   function closeMenu(focus) {
     if (!menu) return; const m = menu; menu = null; m.box.remove();
@@ -630,10 +647,13 @@
       box.replaceChildren(mk('div', { className: 'say', textContent: 'Move ' + LET[i] + ' to bar (bar.beat, 1 to ' + BEATS + '):' }), inp, why, mk('div', { className: 'row' }, no, go));
       check(); inp.focus(); inp.select(); place();
     };
-    box.append(head(), item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
+    const hereBtn = item(hereText(D), () => { closeMenu(true); moveHere(D, i); });
+    hereBtn.dataset.here = '1'; hereBtn.title = 'Move ' + LET[i] + ' to the playhead: its name and colour stay' + (hereKey() ? ' (' + hereKey() + ')' : '');
+    D.here = [...(D.here || []).filter(([b]) => b.isConnected), [hereBtn, i]]; hereBtn.disabled = onIt(D, c);
+    box.append(head(), hereBtn, item(D.grid ? 'Move to bar…' : 'Move to bar… (no beat grid yet)', () => { if (D.grid) bar(); }),
       item('Rename', () => { closeMenu(); D.sel = D.naming = i; drawPads(D); drawTools(D); }), colours, mk('hr'),
       item('Delete', () => { closeMenu(); D.sel = i; del(D); }, 'risky'));
-    if (!D.grid) box.children[1].disabled = true;
+    if (!D.grid) box.children[2].disabled = true;
     box.onkeydown = e => {  // ↑ ↓ through it, Esc closes (back on the cue)
       e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); return; }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' || e.target.tagName === 'INPUT') return;
@@ -923,13 +943,21 @@
     m.append(mk('option', { value: '', textContent: 'Move to' }));
     const last = D.pads.reduce((n, x, k) => x ? k : n, -1);
     for (let k = 0; k <= last; k++) if (k !== D.sel) m.append(mk('option', { value: k, textContent: LET[k] }));
+    // the button: Move here (17.1) until a letter is picked, then Move (to that letter)
     const go = btn('Move', async () => {
-      const i = D.sel, j = +m.value, was = D.pads[i]; if (m.value === '' || !was) return;
+      if (m.value === '') return moveHere(D);
+      const i = D.sel, j = +m.value, was = D.pads[i]; if (!was) return;
       if (D.pads[j] && !await ask({ title: 'Move ' + cueName(D, i) + ' to ' + LET[j] + '?', text: LET[j] + (D.pads[j].name ? ' "' + D.pads[j].name + '"' : '') +
         ' and the cues between move along one letter. Nothing is deleted.', note: 'Undo (↶) puts them back.', yes: 'Move' })) return;
       if (D.pads[i] === was) { moveTo(D, i, j); say(D, '✓ Moved to ' + LET[j] + '.'); }
-    }, true, null, 'Move the picked cue to that letter');
-    m.onchange = () => { go.disabled = m.value === ''; };  // (picking only chooses)
+    }, true);
+    go.classList.add('ceHere');
+    const mode = () => {  // (picking only chooses)
+      if (m.value !== '') { delete go.dataset.here; go.textContent = 'Move'; go.disabled = false; go.title = 'Move the picked cue to that letter'; return; }
+      go.dataset.here = '1'; go.title = c ? 'Move ' + LET[D.sel] + ' to the playhead: its name and colour stay' + (hereKey() ? ' (' + hereKey() + ')' : '') : 'Pick a pad, then move it to the playhead';
+      D.here = [...(D.here || []).filter(([b]) => b.isConnected && b !== go), [go, D.sel]]; paint(D, go, D.sel);
+    };
+    m.onchange = mode; mode();
     return [m, go];
   }
   function say(D, text, bad, spin) {  // (spin: still going, with a spinner, until the next word)
@@ -1244,7 +1272,7 @@
         if (D.looping && D.vt != null && now(D) < D.vt - 0.1) retime(D);  // (a loop went round: drawn from its start)
         advance(D, ms);
         const on = D.audio && !D.audio.paused;
-        if (on || moving || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); D.dirty = false; }
+        if (on || moving || D.dirty) { drawClose(D); drawOver(D); drawTrans(D); live(D); D.dirty = false; }
         more = more || on || moving;
       }
       if (!more && !decks.some(D => D.dirty)) { cancelAnimationFrame(raf); raf = 0; clearTimeout(idle); idle = setTimeout(loop, 250); }  // one idle poll, however often loop() was called
@@ -1288,6 +1316,8 @@
     const go = ACT[act]; if (go) go(D, arg == null ? null : +arg, e, big ? 10 : 1);
     return true;
   }
+  // the Move here key, as the Shortcuts page writes it (⌃M on a Mac)
+  const hereKey = () => { const r = RB && (RB[SET] || []).find(x => x.a === 'here'); return r ? RB.label([].concat(r.k)[0]) : ''; };
   const other = D => decks[1 - D.n];
   const noGrid = D => { say(D, 'This song has no beat grid yet.', true); };
   const ACT = {
@@ -1321,6 +1351,7 @@
     hot: (D, i) => { if (!D.song) return; const c = D.pads[i]; pad(D, i);
       if (c && D.audio && D.audio.paused) { D.audio.play().catch(() => {}); drawTrans(D); } },
     clear: (D, i) => { if (!D.pads[i]) return; D.sel = i; drawPads(D); drawTools(D); del(D); },
+    here: D => moveHere(D),
     mset: D => { if (!D.song || !D.ready) return; const s = here(D);
       if (D.mem.some(m => Math.abs(m.s - s) < 0.05)) return say(D, 'A memory cue is already on ' + where(s, D) + '.');
       change(D, () => { D.mem = [...D.mem, { s, name: '', code: 42, color: HEX[42] }].sort((a, b) => a.s - b.s); });
