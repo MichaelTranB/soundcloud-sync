@@ -196,8 +196,8 @@ const FAQ = [
     a: '<p>It listens to each song and looks it up by its sound. That fills in missing genres and warns you when a Soulseek file is really another song. It needs a free AcoustID key, set up once. Only a sound fingerprint leaves your Mac, never the song.</p>' },
   { t: 'usb', id: 'main-usb', q: 'I have more than one USB. Which one gets updated?', k: 'main backup two usbs same name lexar keep up to date ignore new usb',
     a: '<p>Your main USB, marked Main. A new USB plugged in asks once: Use as main, Also keep up to date (marked Backup) or Ignore. Until you answer, nothing is written to it. Two USBs with the same name are told apart by the stick itself, with its size shown beside the name. Change or forget any of them in Options.</p>' },
-  { t: 'usb', id: 'update-now', q: 'What does Update now do?', k: 'run button refresh write update decks sync fix check damaged rebuild repair usb automatic main usb backup',
-    a: '<p>You don\'t need to press it. A minute after you change a cue, a grid, a genre or a playlist, or new songs come in, The Crate updates your main USB, rekordbox, Engine and Serato by itself. USB not plugged in: it waits and does it the next time you plug it in. rekordbox open: it finishes when you close it. Update now does it right away, then every song is played through and checked. A damaged song is swapped for your Mac\'s good copy when it is the same recording. What is left shows with a Fix button. If damage keeps coming back, Rebuild this USB erases it and puts everything back, after making it all safe on your Mac.</p>' },
+  { t: 'usb', id: 'update-now', q: 'What does Send to decks do?', k: 'send to decks update now run button refresh write update decks sync fix check damaged rebuild repair usb automatic main usb backup',
+    a: '<p>You don\'t need to press it. A minute after you change a cue, a grid, a genre or a playlist, or new songs come in, The Crate updates your main USB, rekordbox, Engine and Serato by itself. USB not plugged in: it waits and does it the next time you plug it in. rekordbox open: it finishes when you close it. Send to decks does it right away, then every song is played through and checked. A damaged song is swapped for your Mac\'s good copy when it is the same recording. What is left shows with a Fix button. If damage keeps coming back, Rebuild this USB erases it and puts everything back, after making it all safe on your Mac.</p>' },
 
   // ---- rekordbox and Engine
   { t: 'decks', id: 'which-decks', q: 'Which decks and apps does it write to?', k: 'denon prime numark engine serato cdj xdj opus omnis pioneer',
@@ -263,10 +263,10 @@ const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const text = html => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent; };
 // The buttons and tabs an answer names, by their label on the page, so each is drawn like it (bold words stay bold).
 const UI = {
-  '': ['Undo', 'Options', 'Add', '✨ Have Claude download them', 'Take the tour', 'Update', 'Wrong or bad file', 'Use this file', 'Mark OK',
+  '': ['Undo', 'Options', 'Add', '✨ Have Claude download them', 'Take the tour', 'Update', 'Send to decks', 'Wrong or bad file', 'Use this file', 'Mark OK',
     'Find a better copy', 'Delete', 'Remove smart cues', 'Add smart cues', 'Redo auto cues', 'Remove all', 'New USB', 'Customize', 'Reset to default',
     'Copy Now', 'Make playlists', 'One folder', 'EDM and Other', 'By genre', 'Best', 'Fast', '⋯', '×'],
-  go: ['Sync Now', 'Go ahead', 'Copy to my library', 'Update now', 'Use as main'],
+  go: ['Sync Now', 'Go ahead', 'Copy to my library', 'Use as main'],
   tool: ['Add before', 'Add after', 'Quantize', 'Rename', 'Fill empty pads', 'Replace all cues…', 'Learn from my cues', 'Off', 'New songs', 'All songs',
     'Grid', '1.1 here', 'Narrow', 'Widen', 'Reset', 'Shortcuts'],
   tab: ['Cue Editor'],

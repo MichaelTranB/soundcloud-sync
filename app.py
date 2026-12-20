@@ -779,7 +779,7 @@ def update_said():
 def usb_copy():
     """The copy to the USB running now (usb.sh writes .usb-copy): its stage ("checking" the files first, then
     "copying"), the tracks copied so far and how many it's copying, and for a USB you keep up to date its name (usb)
-    with kept: True (still a copy running: Update now and a rebuild wait for it). None when no copy runs."""
+    with kept: True (still a copy running: Send to decks and a rebuild wait for it). None when no copy runs."""
     try:
         pid, stage, total, *who = read(".usb-copy").split(None, 4)
         os.kill(int(pid), 0)
@@ -3823,7 +3823,7 @@ def dj_post(path, body):
                 layout.save(DIR, other=rest)
     elif path != "/api/dj/run":
         return "not found"
-    if path == "/api/dj/run":  # Update now
+    if path == "/api/dj/run":  # Send to decks
         sync_fix_usb()
         return None
     genres.save(DIR, g)
@@ -4797,7 +4797,7 @@ def usb_weekly(now=None):
 
 
 def sync_fix_usb():
-    """Update now: with your main USB plugged in, the plug-in run now (usb.sh: the copy, the decks' libraries in step,
+    """Send to decks: with your main USB plugged in, the plug-in run now (usb.sh: the copy, the decks' libraries in step,
     then the full check and its repairs); without it, the decks' libraries on this Mac (dj.py, and its check)."""
     if usb_plugged() and not rebuilding():
         if not usb_copy():
