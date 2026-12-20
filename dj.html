@@ -729,6 +729,15 @@
     <p class="bigCode" id="phoneInCode" aria-live="polite"></p>
     <p class="dim" id="phoneInNote">Works once, for 10 minutes.</p>
   </dialog>
+  <dialog id="pwSet" class="sheet" aria-labelledby="pwSetHead">
+    <div class="faqTop"><h2 id="pwSetHead">Set a password</h2><button class="ghost" id="pwSetClose" aria-label="Close">&times;</button></div>
+    <form id="pwSetF">
+      <input id="pwSetUser" type="email" autocomplete="username" hidden>
+      <input class="confirm" id="pwSetIn" type="password" autocomplete="new-password" minlength="8" maxlength="200" required placeholder="New password" aria-label="New password">
+      <button class="mini" id="pwSetGo">Save password</button>
+      <p class="dim" id="pwSetNote" role="alert" hidden></p>
+    </form>
+  </dialog>
 
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
@@ -2426,6 +2435,9 @@ function drawOpts() {
     b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', !!C.on); b.setAttribute('aria-label', 'Cloud');
     if (C.on) cb(C.busy ? 'Sending…' : 'Send now', { op: 'now' }, 'Sending what changed.').disabled = !!C.busy;
     const ph = el('button', { className: 'mini', textContent: 'Sign in your phone' }); ph.onclick = phoneIn; cl.append(ph);
+    // (an account from before passwords has none: Set a password, the main button then; else Change password)
+    const pw = el('button', { className: C.password === false ? 'mini' : 'ghost mini', textContent: C.password === false ? 'Set a password' : 'Change password' });
+    pw.onclick = () => pwSet(C.password === false, C.email || ''); cl.append(pw);
     cb('Leave', { op: 'leave' }, 'This Mac left the cloud. Your songs there stay until you delete the account.');
   }
   // (this month's cost against the account's limit: said at 80%; at the limit its words. Its one button: Ask for
@@ -2633,6 +2645,22 @@ async function phoneIn() {
     $('phoneInNote').textContent = 'Works once, for ' + j.minutes + ' minutes.'; $('phoneInNote').hidden = false;
   } catch (e) { $('phoneInHow').hidden = true; code.textContent = ''; $('phoneInNote').textContent = e.message; $('phoneInNote').hidden = false; }
 }
+// Set a password / Change password: this Mac's token is the proof (one field; never kept or logged on the Mac).
+function pwSet(first, email) {
+  $('pwSetHead').textContent = first ? 'Set a password' : 'Change password';
+  $('pwSetUser').value = email; $('pwSetIn').value = ''; $('pwSetNote').hidden = true; $('pwSetGo').disabled = false;
+  $('pwSetGo').textContent = 'Save password'; $('pwSet').showModal(); $('pwSetIn').focus();
+}
+$('pwSetF').onsubmit = async e => {
+  e.preventDefault(); const go = $('pwSetGo'), note = $('pwSetNote');
+  go.disabled = true; go.textContent = 'Saving…'; note.hidden = true;
+  try {
+    await cloudCall({ call: 'password', password: $('pwSetIn').value });
+    $('pwSetIn').value = ''; $('pwSet').close(); toast('Password saved. Sign in with it on your phone and any Mac.');
+    if (typeof load === 'function') try { load(); } catch (_) {}
+  } catch (x) { note.textContent = x.message; note.hidden = false; go.disabled = false; go.textContent = 'Save password'; }
+};
+$('pwSetClose').onclick = () => { $('pwSet').close(); $('pwSetIn').value = ''; };
 $('phoneInClose').onclick = () => { $('phoneIn').close(); $('phoneInCode').textContent = ''; };
 $('inbox').onclick = e => { if (e.target === $('inbox')) $('inbox').close(); };
 $('inboxAll').onclick = async () => { try { setUnread((await cloudCall({ call: 'read' })).unread); openInbox(); } catch (e) { toast(e.message, true); } };
@@ -2658,8 +2686,19 @@ function drawAdmin(P) {
         btn('Give $5', b => act({ op: 'give' }, b)),
         btn('Limit', b => { const v = prompt('Monthly limit in $ for ' + u.name, u.cap); if (v === null || v.trim() === '') return; const usd = dollars(v); if (usd === null) return toast('A limit in dollars, like 5 or 2.50.', true); act({ op: 'limit', usd }, b); }),
         btn(u.status === 'paused' ? 'Resume' : 'Pause', b => act({ op: u.status === 'paused' ? 'resume' : 'pause' }, b)),
+        btn('Reset password', b => resetPw(u, b)),
         btn('Delete account', b => askDelete(u, b)))));
   }
+}
+// Reset password: a one-time link (a day) for that person to set a new one; copied, never kept here.
+async function resetPw(u, b) {
+  b.disabled = true;
+  try {
+    const j = await cloudCall({ call: 'reset', id: u.id });
+    try { await navigator.clipboard.writeText(j.link); toast('Reset link for ' + u.name + ' copied. Send it to them; it works once, for a day.'); }
+    catch (_) { prompt('Reset link for ' + u.name + ' (works once, for a day)', j.link); }
+  } catch (e) { toast(e.message, true); }
+  b.disabled = false;
 }
 async function askDelete(u, b) {
   b.disabled = true;

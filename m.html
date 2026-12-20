@@ -28,6 +28,12 @@
   .grow { flex: 1; min-width: 0; }
   .dim { color: var(--dim); font-size: 13px; }
   .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #signin { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: grid; place-items: center; padding: 16px; }
+  #signin[hidden] { display: none; }
+  #siF { width: 100%; max-width: 340px; display: grid; gap: 10px; }
+  #siF h1 { margin: 0 0 14px; font-size: 28px; } #siF h1 span { color: var(--hot); }
+  .siErr { color: #ff4d6a; font-size: 14px; margin: 0; }
+  .siAlt { display: block; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }
   header h1 { margin: 0; font-size: 20px; }
   header h1 span { color: var(--hot); }
   #net { font-size: 12px; border-radius: 99px; padding: 3px 9px; border: 1px solid var(--line); color: var(--dim); }
@@ -108,6 +114,14 @@
 </style>
 </head>
 <body>
+<section id="signin" hidden><form id="siF">
+  <h1>The <span>Crate</span></h1>
+  <input id="siEmail" type="email" autocomplete="username" maxlength="254" placeholder="Email" aria-label="Email" required>
+  <input id="siPw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" aria-label="Password" required>
+  <button class="go" id="siGo">Sign in</button>
+  <p class="siErr" id="siErr" role="alert" hidden></p>
+  <a class="siAlt" id="siCreate" href="/">Create account</a>
+</form></section>
 <section id="list">
   <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
@@ -226,7 +240,7 @@ async function api(path, body, wait = 20000) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
   try {
     const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
-    if (r.status === 401) location.href = API + '/signin?next=/m/';  // (the cloud: signed out)
+    if (r.status === 401 && !path.startsWith('/auth/')) signedOut();  // (the cloud: signed out, its form here)
     const at = Date.parse(r.headers.get('Date') || '');  // (the phone's clock against the server's: edits are dated by it)
     if (at) { const d = at - Date.now(); skew = Math.abs(d) < 2000 ? 0 : d; put('kv', skew, 'skew').catch(() => {}); }
     if (!r.ok) { const j = await r.json().catch(() => ({})), e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; e.data = j; throw e; }
@@ -402,10 +416,31 @@ async function signOut() {
   try { await api('/auth/signout', {}); }
   catch (x) { b.disabled = false; return toast(x.status ? x.message : 'Signing out needs the cloud: try again online.'); }
   await Promise.all(['songs', 'lists'].map(k => del('kv', k).catch(() => {})));
-  location.href = API + '/signin?next=/m/';
+  signedOut();
 }
 $('#acctOut').onclick = signOut;
 $('#acctPhone').onclick = () => { location.href = '/link'; };
+// Signed out: email and password right here (a Home Screen app keeps its own sign-in apart from Safari's, so it signs
+// in by itself, no page to leave to). The password goes to the cloud only.
+function signedOut() {
+  const v = $('#signin'); if (!v.hidden) return;
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  v.hidden = false; $('#siCreate').href = (API || '') + '/';
+  try { $('#siEmail').value = localStorage.getItem('crate.email') || ''; } catch (_) {}
+  ($('#siEmail').value ? $('#siPw') : $('#siEmail')).focus();
+}
+$('#siF').onsubmit = async e => {
+  e.preventDefault(); const go = $('#siGo'), err = $('#siErr'), email = $('#siEmail').value.trim();
+  go.disabled = true; go.textContent = 'Signing in…'; err.hidden = true;
+  try {
+    await api('/auth/password', {email, password: $('#siPw').value});
+    try { localStorage.setItem('crate.email', email); } catch (_) {}
+    $('#siPw').value = ''; go.textContent = 'Signed in'; location.reload();
+  } catch (x) {
+    err.textContent = x.status ? x.message : 'Signing in needs the cloud: try again online.'; err.hidden = false;
+    go.disabled = false; go.textContent = 'Sign in';
+  }
+};
 async function openInbox() {
   const box = $('#msgs'); if (!$('#inbox').open) $('#inbox').showModal();
   let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }
@@ -435,7 +470,7 @@ function drawAdmin(P) {
     <tr class="u"><td class="who">${esc(u.name)}${u.email && u.email !== u.name ? `<br><span class="dim">${esc(u.email)}</span>` : ''}</td>
       <td>${ago(u.last)}</td><td>${u.songs}</td><td>${gb(u.bytes)}</td><td>${money(u.usd)}</td><td>${money(u.cap)}</td><td class="st-${esc(u.status)}">${esc(u.status)}</td></tr>
     <tr class="acts"><td colspan="7" data-u="${esc(u.id)}"><button data-op="give">Give $5</button><button data-op="limit">Limit</button>
-      <button data-op="${u.status === 'paused' ? 'resume' : 'pause'}">${u.status === 'paused' ? 'Resume' : 'Pause'}</button><button data-op="delete" class="danger">Delete account</button></td></tr>`).join('');
+      <button data-op="${u.status === 'paused' ? 'resume' : 'pause'}">${u.status === 'paused' ? 'Resume' : 'Pause'}</button><button data-op="reset">Reset password</button><button data-op="delete" class="danger">Delete account</button></td></tr>`).join('');
 }
 $('#adminOpen').onclick = async () => {
   $('#admin').showModal();
@@ -445,6 +480,7 @@ $('#admRows').onclick = async e => {
   const b = e.target.closest('[data-op]'); if (!b) return;
   const id = b.parentNode.dataset.u, u = panel.users.find(x => x.id === id), op = b.dataset.op;
   if (op === 'delete') return askDelete(u, b);
+  if (op === 'reset') return resetPw(u, b);
   const body = {op, id};
   if (op === 'limit') {
     const v = prompt(`Monthly limit in $ for ${u.name}`, u.cap); if (v === null || v.trim() === '') return;
@@ -454,6 +490,16 @@ $('#admRows').onclick = async e => {
   b.disabled = true;
   try { drawAdmin(await api('/api/admin/act', body)); } catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
+// Reset password: a one-time link (a day) for that person; shared or copied from here, never kept.
+async function resetPw(u, b) {
+  b.disabled = true;
+  try {
+    const {link} = await api('/api/admin/reset', {id: u.id});
+    try { if (navigator.share) await navigator.share({title: 'The Crate', url: link}); else { await navigator.clipboard.writeText(link); toast(`Reset link for ${u.name} copied.`); } }
+    catch (_) { prompt(`Reset link for ${u.name} (works once, for a day)`, link); }
+  } catch (x) { toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+  b.disabled = false;
+}
 async function askDelete(u, b) {
   let p; b.disabled = true;
   try { p = await api('/api/admin/user?id=' + enc(u.id)); } catch (e) { b.disabled = false; return toast(e.status ? e.message : 'That needs the cloud: try again online.'); }
