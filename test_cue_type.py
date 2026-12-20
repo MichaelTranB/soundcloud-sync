@@ -156,6 +156,7 @@ console.log(JSON.stringify([cur.pads.map(c => c.name), cur.pads[2].color, cur.pa
     def test_each_menu_offers_the_other_three(self):
         self.assertIn("Object.keys(PARTS).filter(k => k !== partNow(c))", JS)
         self.assertIn("b.hidden = b.dataset.k === partNow(c)", PHONE)
+        self.assertIn(".parts button[hidden] { display: none; }", PHONE)  # (its inline-flex would show it anyway)
         for k in ("Build-up", "Drop", "Breakdown", "Outro"):
             self.assertIn('data-a="part" data-k="%s"' % k, PHONE)
 
