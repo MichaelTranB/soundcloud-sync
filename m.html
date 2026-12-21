@@ -32,7 +32,7 @@
   #signin[hidden] { display: none; }
   #siF { width: 100%; max-width: 340px; display: grid; gap: 10px; }
   #siF h1 { margin: 0 0 14px; font-size: 28px; } #siF h1 span { color: var(--hot); }
-  .siErr { color: #ff4d6a; font-size: 14px; margin: 0; }
+  .siErr { color: #ff4d6a; font-size: 14px; margin: 0; } #siF input[hidden] { display: none; }
   .siAlt { display: block; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }
   header h1 { margin: 0; font-size: 20px; }
   header h1 span { color: var(--hot); }
@@ -135,6 +135,7 @@
   <h1>The <span>Crate</span></h1>
   <input id="siEmail" type="email" autocomplete="username" maxlength="254" placeholder="Email" aria-label="Email" required>
   <input id="siPw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" aria-label="Password" required>
+  <input id="siPw2" type="password" autocomplete="new-password" maxlength="200" placeholder="Type it again" aria-label="Type it again" hidden>
   <button class="go" id="siGo">Sign in</button>
   <p class="siErr" id="siErr" role="alert" hidden></p>
   <a class="siAlt" id="siCreate" href="/">Create account</a>
@@ -448,19 +449,12 @@ $('#pickSave').onclick = async () => {
 $('#joins').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   const row = b.closest('.note');
-  if (b.dataset.link) {
-    const link = b.dataset.link;
-    if (navigator.share) { try { return await navigator.share({text: 'Your link to join The Crate (it works once): ' + link}); } catch (x) { if (x.name === 'AbortError') return; } }
-    try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (x) { prompt('Copy the link', link); }
-    return;
-  }
   for (const x of row.querySelectorAll('button')) x.disabled = true;
   try {
     const r = await api('/api/admin/request', {op: b.dataset.join, id: b.dataset.id});
     if (b.dataset.join === 'decline') return row.remove();
-    row.innerHTML = r.account ? `<span class="grow">${esc(r.name)} · can sign in now</span>` :
-      r.existing ? `<span class="grow">${esc(r.name)} · existing account: send them a reset link</span>` :
-      `<span class="grow">${esc(r.name)}${r.mailed ? ' · emailed' : ''}</span><button data-link="${esc(r.link)}">Send link</button>`;
+    // (let in: they sign in on the usual page; emailed too, with a mail service)
+    row.innerHTML = `<span class="grow">${esc(r.name)} · ${r.existing ? 'has an account' : 'let in'}${r.mailed ? ' · emailed' : ''}</span>`;
   } catch (x) { for (const y of row.querySelectorAll('button')) y.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
 // ---- the bell and the administrator's panel (the cloud only: its messages for this account, kept in D1) ----------
@@ -530,15 +524,29 @@ function signedOut() {
   ($('#siEmail').value ? $('#siPw') : $('#siEmail')).focus();
 }
 $('#siF').onsubmit = async e => {
-  e.preventDefault(); const go = $('#siGo'), err = $('#siErr'), email = $('#siEmail').value.trim();
-  go.disabled = true; go.textContent = 'Signing in…'; err.hidden = true;
+  // (an address Michael let in before the form asked for a password: its first sign-in creates one, typed twice)
+  const siCreate = !!$('#siF').create;
+  e.preventDefault(); const go = $('#siGo'), err = $('#siErr'), email = $('#siEmail').value.trim(), label = siCreate ? 'Create password' : 'Sign in';
+  go.disabled = true; go.textContent = siCreate ? 'Saving…' : 'Signing in…'; err.hidden = true;
   try {
-    await api('/auth/password', {email, password: $('#siPw').value});
+    await api('/auth/password', {email, password: $('#siPw').value, ...(siCreate ? {create: true, confirm: $('#siPw2').value} : {})});
     try { localStorage.setItem('crate.email', email); } catch (_) {}
-    $('#siPw').value = ''; go.textContent = 'Signed in'; location.reload();
+    $('#siPw').value = $('#siPw2').value = ''; go.textContent = 'Signed in'; location.reload();
   } catch (x) {
+    if (x.data && x.data.create && !siCreate) {
+      $('#siF').create = true; const p = $('#siPw'), p2 = $('#siPw2');
+      p.value = ''; p.placeholder = 'New password'; p.autocomplete = 'new-password'; p.minLength = 8;
+      p2.hidden = false; p2.required = true; p2.minLength = 8; $('#siEmail').readOnly = true;
+      go.disabled = false; go.textContent = 'Create password'; err.textContent = x.message; err.hidden = false; p.focus();
+      return;
+    }
+    if (siCreate && x.status === 401) {  // (claimed meanwhile: back to the usual sign-in)
+      $('#siF').create = false; const p = $('#siPw'), p2 = $('#siPw2');
+      p.value = p2.value = ''; p.placeholder = 'Password'; p.autocomplete = 'current-password'; p.minLength = 0;
+      p2.hidden = true; p2.required = false; $('#siEmail').readOnly = false;
+    }
     err.textContent = x.status ? x.message : 'Signing in needs the cloud: try again online.'; err.hidden = false;
-    go.disabled = false; go.textContent = 'Sign in';
+    go.disabled = false; go.textContent = siCreate && x.status === 401 ? 'Sign in' : label;
   }
 };
 async function openInbox() {

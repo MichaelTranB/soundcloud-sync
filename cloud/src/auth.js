@@ -96,7 +96,10 @@ export async function clientIp(req) {
   return sha256('ip|' + ip);
 }
 
-export const mailOn = env => env.DEV === '1' || (env.MAIL_MODE === 'resend' && !!env.RESEND_KEY && !!env.MAIL_FROM);
+// (a mail service: MAIL_MODE brevo (free, 300 a day, from one verified address, no domain needed: BREVO_KEY) or resend
+// (needs a domain: RESEND_KEY), and MAIL_FROM; none set up, nothing is emailed)
+const mailKey = env => env.MAIL_MODE === 'brevo' ? env.BREVO_KEY : env.MAIL_MODE === 'resend' ? env.RESEND_KEY : '';
+export const mailOn = env => env.DEV === '1' || (!!mailKey(env) && !!env.MAIL_FROM);
 const NOT_INVITED = '<p>The Crate is invite-only. <a href="/">Ask to join</a>, or sign in with a code from a device you\'re already signed in on.</p><p><a href="/signin">Back</a></p>';
 
 export async function emailStart(req, env, ctx) {
@@ -129,7 +132,12 @@ export async function emailStart(req, env, ctx) {
 /** One email with one link (a sign-in link unless told otherwise); in DEV, kept in the outbox table instead. */
 export async function sendMail(env, email, link, subject = 'Sign in to The Crate',
   text = `Sign in to The Crate:\n\n${link}\n\nThe link works once, for ${LINK_MIN} minutes. If you didn't ask for it, ignore this email.`) {
-  if (env.MAIL_MODE === 'resend' && env.RESEND_KEY && env.MAIL_FROM) {
+  if (env.MAIL_MODE === 'brevo' && env.BREVO_KEY && env.MAIL_FROM) {
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {method: 'POST',
+      headers: {'api-key': env.BREVO_KEY, 'Content-Type': 'application/json', Accept: 'application/json'},
+      body: JSON.stringify({sender: {name: 'The Crate', email: env.MAIL_FROM}, to: [{email}], subject, textContent: text})});
+    if (!r.ok) throw new Error(`mail not sent (${r.status})`);
+  } else if (env.MAIL_MODE === 'resend' && env.RESEND_KEY && env.MAIL_FROM) {
     const r = await fetch('https://api.resend.com/emails', {method: 'POST',
       headers: {Authorization: `Bearer ${env.RESEND_KEY}`, 'Content-Type': 'application/json'},
       body: JSON.stringify({from: env.MAIL_FROM, to: [email], subject, text})});
@@ -137,7 +145,7 @@ export async function sendMail(env, email, link, subject = 'Sign in to The Crate
   } else if (env.DEV === '1') {
     await env.DB.prepare('INSERT INTO outbox (email, link, created) VALUES (?, ?, ?)').bind(email, link, now()).run();
   } else {
-    throw new Error('no mail service is set up (MAIL_MODE=resend, RESEND_KEY, MAIL_FROM)');
+    throw new Error('no mail service is set up (MAIL_MODE=brevo with BREVO_KEY, or resend with RESEND_KEY; and MAIL_FROM)');
   }
 }
 
@@ -503,23 +511,13 @@ export async function linkPage(req, env, user, joins = null) {
       const r = await post('/api/admin/give', {id: b.dataset.give});
       b.parentNode.textContent = r.ok ? 'Given: $' + r.cap + ' a month now.' : (r.error || 'Try again.');
     };
-    // (Approve: the one-use join link, shown this once, to send them: the share sheet, else copied)
+    // (Approve lets them in: they sign in on the usual page; emailed too, with a mail service)
     for (const b of document.querySelectorAll('[data-join]')) b.onclick = async () => {
       const row = b.parentNode; for (const x of row.querySelectorAll('button')) x.disabled = true;
       const r = await post('/api/admin/request', {op: b.dataset.join, id: b.dataset.id});
       if (!r.ok) { row.firstChild.textContent = r.error || 'Try again.'; for (const x of row.querySelectorAll('button')) x.disabled = false; return; }
       if (b.dataset.join === 'decline') return row.remove();
-      row.textContent = '';
-      if (r.account) { row.textContent = r.name + ' · can sign in now'; return; }
-      if (r.existing) { row.textContent = r.name + ' · existing account: send them a reset link'; return; }
-      const s = document.createElement('span'), send = document.createElement('button');
-      s.textContent = r.name + (r.mailed ? ' · emailed' : ''); send.className = 'sm'; send.type = 'button'; send.textContent = 'Send link';
-      send.onclick = async () => {
-        const text = 'Your link to join The Crate (it works once): ' + r.link;
-        if (navigator.share) { try { return await navigator.share({text}); } catch (x) { if (x.name === 'AbortError') return; } }
-        try { await navigator.clipboard.writeText(r.link); send.textContent = 'Copied'; } catch (x) { prompt('Copy the link', r.link); }
-      };
-      row.append(s, send);
+      row.textContent = r.name + (r.existing ? ' · has an account' : ' · let in') + (r.mailed ? ' · emailed' : '');
     };
     for (const b of document.querySelectorAll('[data-rev]')) b.onclick = async () => {
       b.disabled = true;
