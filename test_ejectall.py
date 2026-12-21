@@ -24,7 +24,7 @@ class Fake:
     def __call__(self, cmd, timeout=60):
         self.calls.append(cmd)
         if cmd[0] == ejectall.TOOL and cmd[1] == "info":
-            d = self.info.get(os.path.basename(cmd[-1]))
+            d = self.info.get(cmd[-1] if cmd[-1] == "/" else os.path.basename(cmd[-1]))  # ("/": the startup disk)
             return (0, ejectall.plistlib.dumps(d)) if d is not None else (1, b"")
         if cmd[0] == ejectall.TOOL and cmd[1:] == ["apfs", "list", "-plist"]:
             return 0, ejectall.plistlib.dumps(self.apfs)
@@ -109,8 +109,8 @@ class WhichVolumes(Base):
         self.assertFalse([c for c in self.fake.calls if c[0] == ejectall.TOOL and c[1] == "eject" and "force" in c])
 
     def test_two_volumes_on_one_drive(self):
-        self.stick("Music", "A")
-        self.stick("Photos", "B")
+        self.stick("Music", "A", DeviceIdentifier="disk4s2", ParentWholeDisk="disk4")
+        self.stick("Photos", "B", DeviceIdentifier="disk4s3", ParentWholeDisk="disk4")
         real = self.fake.__call__
 
         def both(cmd, timeout=60):  # (ejecting one volume ejects the whole drive: the other goes too)
@@ -197,7 +197,51 @@ class WhichVolumes(Base):
     def test_time_machine_unreadable_still_ejects_the_rest(self):
         self.stick("Lexar", "A")
         self.fake.tm, self.fake.apfs = None, "not a list"
-        self.assertEqual(ejectall.time_machine(), {"mounts": set(), "devs": set()})
+        tm = ejectall.time_machine()
+        self.assertEqual((tm["mounts"], tm["devs"], tm["apfs"], tm["drives"]), (set(), set(), {}, set()))
+        self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
+
+    def split(self, mounted=True):
+        """A split SSD, disk4: "Music" (exFAT, disk4s2) and a Time Machine backup (APFS, its container disk5 on
+        disk4s3). Plus Lexar, a stick of its own."""
+        self.stick("Music", "A", DeviceIdentifier="disk4s2", ParentWholeDisk="disk4", FilesystemType="exfat")
+        if mounted:
+            self.stick("TM Backup", "B", DeviceIdentifier="disk5s1", ParentWholeDisk="disk5",
+                       APFSContainerReference="disk5", APFSPhysicalStores=[{"APFSPhysicalStore": "disk4s3"}])
+        self.stick("Lexar", "C", DeviceIdentifier="disk6s1", ParentWholeDisk="disk6")
+        self.fake.apfs = {"Containers": [
+            {"ContainerReference": "disk5", "DesignatedPhysicalStore": "disk4s3",
+             "PhysicalStores": [{"DeviceIdentifier": "disk4s3"}],
+             "Volumes": [{"DeviceIdentifier": "disk5s1", "Roles": ["Backup"]}]},
+            {"ContainerReference": "disk7", "PhysicalStores": [{"DeviceIdentifier": "disk6s2"}],
+             "Volumes": [{"DeviceIdentifier": "disk7s1", "Roles": ["Data"]}]}]}
+
+    def test_never_a_volume_on_a_backup_disks_drive(self):  # (an eject takes the whole drive, backup and all)
+        self.split()
+        self.assertEqual(ejectall.drives_of(self.fake.info["TM Backup"]), {"disk4", "disk5"})
+        self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
+        self.run_it()
+        self.assertEqual(self.fake.ejected, ["Lexar"])
+
+    def test_nor_when_the_backup_half_isnt_mounted(self):  # (Time Machine mounts it only while it backs up)
+        self.split(mounted=False)
+        self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
+
+    def test_nor_beside_a_backup_tmutil_names_or_an_older_macs(self):
+        self.stick("Music", "A", DeviceIdentifier="disk4s2", ParentWholeDisk="disk4")
+        self.stick("Named", "B", DeviceIdentifier="disk4s3", ParentWholeDisk="disk4", FilesystemType="hfs")
+        self.stick("Mixes", "C", DeviceIdentifier="disk8s2", ParentWholeDisk="disk8")
+        old = self.stick("Old", "D", DeviceIdentifier="disk8s3", ParentWholeDisk="disk8")
+        os.makedirs(os.path.join(old, "Backups.backupdb"))
+        self.stick("Lexar", "E", DeviceIdentifier="disk6s1", ParentWholeDisk="disk6")
+        self.fake.tm = {"Destinations": [{"MountPoint": os.path.join(self.vol, "Named")}]}  # (not APFS: no roles)
+        self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
+
+    def test_nor_beside_an_external_startup_disk(self):  # (the Mac started from an external SSD)
+        self.fake.info["/"] = {"Internal": False, "MountPoint": "/", "DeviceIdentifier": "disk9s1s1",
+                               "ParentWholeDisk": "disk9", "APFSPhysicalStores": [{"APFSPhysicalStore": "disk8s2"}]}
+        self.stick("Spare", "A", DeviceIdentifier="disk8s3", ParentWholeDisk="disk8")
+        self.stick("Lexar", "B", DeviceIdentifier="disk6s1", ParentWholeDisk="disk6")
         self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
 
 
@@ -233,9 +277,9 @@ class NeverMidSync(Base):
         with open(os.path.join(self.dir, ".running"), "w") as f:
             f.write("999999")  # (left by a sync that was stopped: not running)
         self.assertEqual(ejectall.busy(self.dir), "")
-        with open(os.path.join(self.dir, ".backup-songs-Lexar"), "w") as f:
-            f.write(me + "\t/Volumes/Lexar")
-        self.assertEqual(ejectall.busy(self.dir), "the backup")
+        with open(os.path.join(self.dir, ".backup-songs-Lexar"), "w") as f:  # (a backup's songs going up, between
+            f.write(me + "\t/Volumes/Lexar")  # turns: it can wait a day like this, and stops for an eject instead)
+        self.assertEqual(ejectall.busy(self.dir), "")
         os.replace(os.path.join(self.dir, ".backup-songs-Lexar"), os.path.join(self.dir, "gone"))
         open(os.path.join(self.dir, ".usb-again"), "w").close()
         self.assertEqual(ejectall.busy(self.dir), "the copy")
@@ -394,6 +438,19 @@ class OneAtATime(Base):
         self.assertEqual(self.fake.ejected, ["Lexar"])
         self.assertFalse(ejectall._taken(os.path.join(self.dir, ejectall.LOCK)))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS: a look at a flock that never takes it")
+    def test_looking_at_a_lock_never_takes_it(self):  # (usb_mp3.py and the USB check try their lock once)
+        p = os.path.join(self.dir, ".usb-mp3.lock")
+        took = mock.patch.object(ejectall.fcntl, "flock", side_effect=AssertionError("took the lock to look"))
+        with open(p, "w") as f:
+            with took:
+                self.assertFalse(ejectall._taken(p))
+            for how in (fcntl.LOCK_EX, fcntl.LOCK_SH):
+                fcntl.flock(f, how | fcntl.LOCK_NB)
+                with took:
+                    self.assertTrue(ejectall._taken(p))
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def test_ejecting_names_the_usbs_on_their_way_out(self):
         fd = ejectall._lock(self.dir)
         self.addCleanup(os.close, fd)
@@ -411,6 +468,26 @@ class OneAtATime(Base):
             return subprocess.run([sys.executable, ejectall.__file__, "ejecting", self.dir, *a],
                                   capture_output=True, timeout=30).returncode
         self.assertEqual((cli("Lexar"), cli("Other"), cli()), (0, 1, 0))
+
+
+class Pending(Base):
+    def test_on_its_way_waiting_included_until_done_or_stopped(self):  # (long work stops at its next turn for it)
+        fd = ejectall._lock(self.dir)
+        try:
+            s = {"pid": os.getpid(), "phase": "waiting", "at": time.time(),
+                 "sticks": [{"name": "Lexar", "state": "waiting"}, {"name": "Spare", "state": "ejected"}]}
+            for phase in ("waiting", "quitting", "ejecting"):
+                ejectall._save(self.dir, {**s, "phase": phase})
+                self.assertTrue(ejectall.pending(self.dir, "Lexar"))
+                self.assertTrue(ejectall.pending(self.dir))
+                self.assertFalse(ejectall.pending(self.dir, "Spare"))  # (gone already)
+                self.assertFalse(ejectall.pending(self.dir, "Other"))  # (plugged in since: not one of its own)
+            ejectall._save(self.dir, {**s, "phase": "done"})
+            self.assertFalse(ejectall.pending(self.dir, "Lexar"))
+            ejectall._save(self.dir, s)
+        finally:
+            os.close(fd)
+        self.assertFalse(ejectall.pending(self.dir, "Lexar"))  # (its run stopped: nothing waits on it for good)
 
 
 class Press(Base):

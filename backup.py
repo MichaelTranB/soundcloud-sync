@@ -782,6 +782,16 @@ def ejecting(dir, usb):
     return ejectall.ejecting(dir, os.path.basename(os.path.normpath(usb)))
 
 
+def eject_due(dir, usb):
+    """Eject all USBs is on its way for this USB, still waiting included (ejectall.pending): the songs going up stop
+    at their next turn, so the eject never waits a day for them. They carry on at the next plug-in."""
+    try:
+        import ejectall
+    except ImportError:
+        return False
+    return ejectall.pending(dir, os.path.basename(os.path.normpath(usb)))
+
+
 EJECTING = "Eject all USBs is ejecting it"
 
 
@@ -1080,19 +1090,24 @@ def songs(dir, usb, src=""):
         except OSError:
             return False
     try:
-        if ejecting(dir, usb):  # (it carries on at the next plug-in)
+        if eject_due(dir, usb):  # (it carries on at the next plug-in)
             return
         idle, skip, start = 0, set(), ((snaps(dir, name) or [{}])[0]).get("waiting")
         with open(os.path.join(dir, ".backup.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if eject_due(dir, usb):  # (asked once the lock is had: the eject marks itself, then looks at it)
+                return
             up = cloud() if load(dir)["place"] == "icloud" else ""
             if up:
                 heal(dir, up, name)  # (a backup an older version left out of iCloud goes up now)
         why = ""
-        while idle < 2880:
+        while idle < 2880:  # (unheld between turns: an eject on its way is seen at the next one, and it stops)
             with open(os.path.join(dir, ".backup.lock"), "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if not mine():  # taken over by a pass for this USB under its new name
+                    return
+                if eject_due(dir, usb):
+                    log(dir, f'backup: "{name}": its songs stopped going up for Eject all USBs; they carry on at the next plug-in.')
                     return
                 moved, left = _songs(dir, usb, name, skip)
             why = (note(dir, name).get("up") or {}).get("why")

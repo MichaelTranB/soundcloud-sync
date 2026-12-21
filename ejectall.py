@@ -7,7 +7,8 @@ one (busy()), the eject waits, and only goes once all of it has been quiet for a
 the libraries' update after rekordbox quits start up to a minute later). It runs on its own (`ejectall.py run DIR`),
 so a page restart never stops it halfway; .eject-all.json says how it's going (status(): the page's ejectAll).
 
-Not a Time Machine backup disk either (its APFS Backup role, or a backup disk tmutil names): it is left alone.
+Not a Time Machine backup disk either (its APFS Backup role, or a backup disk tmutil names), nor any volume on the
+same physical drive as one or as the startup disk (an eject takes the whole drive): those are left alone.
 
 rekordbox: a stick it has files open on (lsof) is never ejected from under it. The page asks first; "Quit and eject"
 quits rekordbox the way its own Quit does (it saves), never a forced kill, then waits until it has gone and let go of
@@ -17,11 +18,15 @@ Nothing here writes to a USB or to a decks' library: it only ejects. Each eject 
 One at a time: .eject-all.lock is held for the whole run (start() takes it, the run carries it), so two presses, two
 tabs or a page restart never start a second one. Once it is ejecting (phase "ejecting" in .eject-all.json, written
 before it looks at what's busy), usb.sh and backup.py look (ejecting()) after marking their own work, and leave that
-USB alone; it looks again before each stick, and goes back to waiting when anything started meanwhile."""
+USB alone; it looks again before each stick, and goes back to waiting when anything started meanwhile. Long work
+that comes back to a USB in turns (a backup's songs going up, its MP3s) stops at its next turn once an eject is on
+its way (pending()) and carries on at the next plug-in."""
 import fcntl
 import json
 import os
 import plistlib
+import re
+import struct
 import subprocess
 import sys
 import time
@@ -76,16 +81,55 @@ def _loads(code, out):
     return d if isinstance(d, dict) else {}
 
 
-def time_machine():
-    """What Time Machine backs up to: {"mounts": its backup disks' mount points (tmutil, real paths), "devs": every
-    APFS volume whose role is Backup (the disk tool's APFS list)}."""
+def _whole(dev):
+    """The whole disk a disk or volume is on ("disk4s2" -> "disk4"), else ""."""
+    m = re.match(r"disk\d+", dev if isinstance(dev, str) else "")
+    return m.group(0) if m else ""
+
+
+def drives_of(d, apfs=None):
+    """The physical drives (whole disks such as "disk4") the volume with the disk tool's info D lives on: for an APFS
+    volume, its container's physical stores (APFS: {container: drives}, time_machine()), else the disk it is a part
+    of. Ejecting any volume takes its whole drive with it, every other volume on it too."""
+    apfs = apfs or {}
+    got = {_whole(x.get("APFSPhysicalStore")) for x in d.get("APFSPhysicalStores") or [] if isinstance(x, dict)}
+    for k in ("ParentWholeDisk", "DeviceIdentifier", "APFSContainerReference"):
+        w = _whole(d.get(k))
+        if w:
+            got |= apfs.get(w) or {w}
+    return got - {""}
+
+
+def time_machine(vols=()):
+    """What must never be ejected, Time Machine's above all: {"mounts": its backup disks' mount points (tmutil, real
+    paths), "devs": every APFS volume whose role is Backup (the disk tool's APFS list, mounted or not), "apfs":
+    {APFS container: the physical drives it is on}, "drives": the physical drives a backup disk or the startup disk
+    is on, "info": the disk tool's info for each of VOLS ([(name, path)]: what's plugged in), asked once}."""
     d = _loads(*_run(["/usr/bin/tmutil", "destinationinfo", "-X"], 20))
     mounts = {os.path.realpath(x["MountPoint"]) for x in d.get("Destinations") or []
               if isinstance(x, dict) and isinstance(x.get("MountPoint"), str)}
     d = _loads(*_run([TOOL, "apfs", "list", "-plist"], 30))
-    devs = {v.get("DeviceIdentifier") for c in d.get("Containers") or [] if isinstance(c, dict)
-            for v in c.get("Volumes") or [] if isinstance(v, dict) and "Backup" in (v.get("Roles") or [])}
-    return {"mounts": mounts, "devs": devs - {None}}
+    apfs, devs, drives = {}, set(), set()
+    for c in d.get("Containers") or []:
+        if not isinstance(c, dict):
+            continue
+        on = {_whole(x.get("DeviceIdentifier")) for x in c.get("PhysicalStores") or [] if isinstance(x, dict)}
+        on = (on | {_whole(c.get("DesignatedPhysicalStore"))}) - {""}
+        if _whole(c.get("ContainerReference")) and on:
+            apfs[_whole(c.get("ContainerReference"))] = on
+        for v in c.get("Volumes") or []:
+            if isinstance(v, dict) and "Backup" in (v.get("Roles") or []):
+                devs.add(v.get("DeviceIdentifier"))
+                drives |= on  # (a Backup volume, even one not mounted: its whole drive stays)
+    tm = {"mounts": mounts, "devs": devs - {None}, "apfs": apfs, "drives": drives, "info": {}}
+    root = _plist("/")
+    if root:  # (the startup disk, an external one too: nothing on its drive is ejected)
+        drives |= drives_of(root, apfs)
+    for _, p in vols:
+        i = tm["info"][p] = _plist(p)
+        if i and (i.get("MountPoint") == "/" or backup_disk(p, i, tm)):
+            drives |= drives_of(i, apfs)
+    return tm
 
 
 def backup_disk(path, d, tm=None):
@@ -97,11 +141,14 @@ def backup_disk(path, d, tm=None):
 
 def removable(path, tm=None):
     """A USB stick or removable drive: external, ejectable, and not a disk image, the Mac's own disk or a Time Machine
-    backup disk (TM: time_machine())."""
-    d = _plist(path)
+    backup disk (TM: time_machine()). Nor any volume on the same physical drive as one of those: an eject takes the
+    whole drive (a split SSD's "Music" never goes while its other half is a Time Machine backup)."""
+    tm = tm or {}
+    info = tm.get("info") or {}
+    d = info[path] if path in info else _plist(path)
     if not d or d.get("Internal") or d.get("BusProtocol") == "Disk Image" or d.get("MountPoint") == "/":
         return False
-    if backup_disk(path, d, tm):
+    if backup_disk(path, d, tm) or drives_of(d, tm.get("apfs")) & tm.get("drives", set()):
         return False
     return bool(d.get("Ejectable") or d.get("Removable") or d.get("RemovableMedia")
                 or d.get("RemovableMediaOrExternalDevice") or d.get("BusProtocol") == "USB")
@@ -109,8 +156,9 @@ def removable(path, tm=None):
 
 def sticks(vol=None):
     """[(name, path)] of every USB stick or removable drive plugged in now."""
-    tm = time_machine()
-    return [(n, p) for n, p in usbroles.plugged(vol) if removable(p, tm)]
+    vols = usbroles.plugged(vol)
+    tm = time_machine(vols)
+    return [(n, p) for n, p in vols if removable(p, tm)]
 
 
 def holders(path):
@@ -159,17 +207,26 @@ def _first(path):
 
 
 def _taken(path):
-    """Someone holds the lock file at PATH (shared or exclusive). A missing file is no one's."""
+    """Someone holds the lock file at PATH (shared or exclusive). A missing file is no one's. Only looked at, never
+    taken, even for a moment: a run that tries its lock once (usb_mp3.py, the USB check) never finds it held by
+    this look and gives up for nothing. (macOS: F_GETLK sees every flock, this process's own too.)"""
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return False
-    except OSError:
-        return True
+        if sys.platform == "darwin":
+            try:
+                got = fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack("qqihh", 0, 0, 0, fcntl.F_WRLCK, 0))
+                return struct.unpack("qqihh", got)[3] != fcntl.F_UNLCK
+            except OSError:
+                pass
+        try:  # (elsewhere flock and F_GETLK don't see each other: a try at it, let go at once)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except OSError:
+            return True
     finally:
         os.close(fd)
 
@@ -195,15 +252,9 @@ def busy(dir, skip=()):
         return "the copy"
     if _due(dir):
         return "the decks' update"
-    for name, what in LOCKS.items():
-        if name not in skip and _taken(os.path.join(dir, name)):
+    for name, what in LOCKS.items():  # (a backup's songs going up hold .backup.lock only while they move: between
+        if name not in skip and _taken(os.path.join(dir, name)):  # turns they wait unheld, and stop for an eject)
             return what
-    try:
-        songs = [n for n in os.listdir(dir) if n.startswith(".backup-songs-")]
-    except OSError:
-        songs = []
-    if any(_alive(_first(os.path.join(dir, n)).split("\t")[0] or "x") for n in songs):
-        return "the backup"
     return ""
 
 
@@ -247,14 +298,25 @@ def running(dir):
     return bool(s) and s.get("phase") != "done" and not _stale(dir, s)
 
 
-def ejecting(dir, name=None):
-    """Eject all USBs is ejecting now (NAME: that USB is one it is ejecting, by its name): nothing new starts on it.
-    usb.sh and backup.py ask after marking their own work, the way the eject marks itself before it looks (busy())."""
+def _going(dir, phases, name):
     s = load(dir)
-    if s.get("phase") != "ejecting" or _stale(dir, s):
+    if s.get("phase") not in phases or _stale(dir, s):
         return False
     return name is None or any(r.get("name") == name and r.get("state") in ("waiting", "ejecting")
                                for r in s.get("sticks") or [])
+
+
+def ejecting(dir, name=None):
+    """Eject all USBs is ejecting now (NAME: that USB is one it is ejecting, by its name): nothing new starts on it.
+    usb.sh and backup.py ask after marking their own work, the way the eject marks itself before it looks (busy())."""
+    return _going(dir, ("ejecting",), name)
+
+
+def pending(dir, name=None):
+    """Eject all USBs is on its way for that USB (NAME), waiting included: long work that comes back to it in turns
+    (a backup's songs going up, the USB's MP3s) stops at its next turn and carries on at the next plug-in, so the
+    eject never waits hours for it. A run that stopped (_stale) is no one's."""
+    return _going(dir, ("waiting", "quitting", "ejecting"), name)
 
 
 def _lock(dir):
