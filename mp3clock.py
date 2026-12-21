@@ -71,14 +71,16 @@ def header(path):
             continue  # (a false sync)
         mono = (h[3] >> 6) == 3
         x = i + 4 + ((17 if mono else 32) if ver == 3 else (9 if mono else 17))
-        trim = 0
+        trim, enc, frames = 0, "", 0
         if d[x:x + 4] in (b"Xing", b"Info"):
             fl, y = struct.unpack(">I", d[x + 4:x + 8])[0], x + 8
+            if fl & 1:
+                frames = struct.unpack(">I", d[y:y + 4])[0]
             y += 4 * bool(fl & 1) + 4 * bool(fl & 2) + 100 * bool(fl & 4) + 4 * bool(fl & 8)
             if d[y:y + 4] in (b"LAME", b"Lavf", b"Lavc"):  # (as ffmpeg's mp3 reader: only these, case and all)
                 dp = d[y + 21:y + 24]
-                trim = ((dp[0] << 4) | (dp[1] >> 4)) + 529
-        return {"rate": rate, "spf": spf, "trim": trim}
+                trim, enc = ((dp[0] << 4) | (dp[1] >> 4)) + 529, d[y:y + 4].decode()
+        return {"rate": rate, "spf": spf, "trim": trim, "enc": enc, "frames": frames}
     return None
 
 
@@ -88,6 +90,24 @@ def starts(head):
     if head["trim"]:
         out |= {head["trim"] + k * head["spf"] for k in range(5)}
     return sorted(out)
+
+
+def expected(head):
+    """The start the file's own header says rekordbox has, against ffmpeg's (d, samples), as benched on 1,157 of
+    1,169 measured songs: a LAME encoder's delay and its tag frame (rekordbox plays both, ffmpeg cuts both), an ffmpeg
+    encoder's delay (Lavf, Lavc), none without a tag. A measurement more than 2 ms from it is measured again on
+    another stretch of the song, and only taken when both agree (rekordbox cuts a few songs its own way)."""
+    if not head["trim"]:
+        return 0
+    return head["trim"] + (head["spf"] if head.get("enc") == "LAME" else 0)
+
+
+def agrees(head, d):
+    return abs(d - expected(head)) <= 0.002 * head["rate"]
+
+
+AGAIN = 60  # (seconds into the song: where the second stretch starts)
+STALE = "rekordbox analysed another copy of this song ({} long; this file is {}): analyse it again in rekordbox"
 
 
 def pwv3(ext):
@@ -108,8 +128,13 @@ def pwv3(ext):
     return None
 
 
-def measure(path, ext, head=None):
-    """(d, res, r): rekordbox's time = Engine's + d samples; res: how far the measurement was from d."""
+def mins(s):
+    return f"{int(s // 60)}:{int(s % 60):02d}"
+
+
+def measure(path, ext, head=None, at=0):
+    """(d, res, r): rekordbox's time = Engine's + d samples; res: how far the measurement was from d. at: where the
+    stretch lined up starts (seconds into the song)."""
     import numpy as np
     head = head or header(path)
     if not head:
@@ -121,10 +146,15 @@ def measure(path, ext, head=None):
     if not ff:
         raise Missing("ffmpeg isn't on this Mac")
     rate = head["rate"]
-    p = subprocess.run([ff, "-v", "error", "-nostdin", "-i", path, "-t", str(SECONDS + 1), "-vn", "-ac", "1",
+    if head.get("frames"):  # (a file changed since rekordbox analysed it: its waveform is of other sound)
+        have, its = len(h) / 150, head["frames"] * head["spf"] / rate
+        if abs(have - its) > 2:
+            raise ValueError(STALE.format(mins(have), mins(its)))
+    p = subprocess.run([ff, "-v", "error", "-nostdin", "-i", path, "-t", str(at + SECONDS + 1), "-vn", "-ac", "1",
                         "-ar", str(rate), "-f", "f32le", "-"], capture_output=True, timeout=120)
-    a = np.abs(np.frombuffer(p.stdout, np.float32).astype(np.float64))
-    if len(a) < rate * 5:
+    a = np.abs(np.frombuffer(p.stdout, np.float32).astype(np.float64))[at * rate:]
+    h = h[at * 150:]
+    if len(a) < rate * 5 or len(h) < 150 * 5:
         raise ValueError("ffmpeg couldn't read it")
     w = rate / 150
     n = min(len(h), int((len(a) + LO) / w) - 1, SECONDS * 150)
@@ -148,6 +178,17 @@ def measure(path, ext, head=None):
     return d, got - d, fine[got]
 
 
+def confirm(path, ext, head, d):
+    """A start the file's header doesn't say: measured again on another stretch; taken only when both agree."""
+    try:
+        d2, res, r = measure(path, ext, head, AGAIN)
+    except ValueError:
+        d2 = None
+    if d2 == d and abs(res) <= TOL and r >= MIN_R:
+        return {"two": 1}
+    return {"why": "its start couldn't be confirmed (the file's header and a second measurement disagree)"}
+
+
 def load(dir):
     try:
         with open(os.path.join(dir, FILE)) as f:
@@ -164,6 +205,7 @@ def save(dir, data):
 
 
 NOT_YET = "not analysed in rekordbox on this Mac yet"
+V = 2  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
 
 
 def audio(path):
@@ -211,7 +253,18 @@ def clocks(dir, src, songs, budget=120.0):
         except OSError:
             continue
         kept = old if same and "off" in old and not old.get("why") else None  # (still this sound's start)
-        if not same or (ext and (old.get("ext") != now["ext"] or old.get("why") == NOT_YET)):
+        again = False
+        if kept and not kept.get("hdr") and not kept.get("two"):  # (checked once against the file's header)
+            try:
+                hd = header(path)
+            except OSError:
+                continue
+            if hd and hd["rate"] == kept.get("rate") and agrees(hd, kept["d"]):
+                kept["hdr"], changed = 1, True
+            else:
+                again = True
+        if not same or again or (ext and (old.get("ext") != now["ext"] or old.get("why") == NOT_YET
+                                          or old.get("why") and old.get("v", 1) < V)):
             if not ext:
                 if not kept:
                     old = dict(now, why=NOT_YET)
@@ -224,15 +277,19 @@ def clocks(dir, src, songs, budget=120.0):
                     now.setdefault("audio", audio(path))
                     head = header(path)
                     d, res, r = measure(path, ext, head)
-                    old = dict(now, d=d, rate=head["rate"], off=d / head["rate"], res=res, r=round(r, 4))
+                    old = dict(now, d=d, rate=head["rate"], off=d / head["rate"], res=res, r=round(r, 4), v=V)
                     if abs(res) > TOL or r < MIN_R:
                         old["why"] = "its start couldn't be matched exactly with rekordbox's"
+                    elif agrees(head, d):
+                        old["hdr"] = 1
+                    else:
+                        old.update(confirm(path, ext, head, d))
                 except (Missing, ImportError, OSError, subprocess.SubprocessError):  # (not this run: kept as it was)
                     if not kept:
                         continue
                     old = kept
                 except Exception as e:  # (an odd file: it stays apart, said by name)
-                    old = dict(now, why=str(e) or type(e).__name__)
+                    old = dict(now, why=str(e) or type(e).__name__, v=V)
                 if old is not kept:
                     data[rel], changed = old, True
         if old.get("why"):

@@ -64,7 +64,8 @@ def main_app(saved=None):
 
 def options(dir):
     try:
-        got = json.load(open(os.path.join(dir, OPTS)))
+        with open(os.path.join(dir, OPTS)) as f:
+            got = json.load(f)
     except (OSError, ValueError):
         got = {}
     got = got if isinstance(got, dict) else {}

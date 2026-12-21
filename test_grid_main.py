@@ -166,15 +166,23 @@ class Main(unittest.TestCase):
         self.assertEqual([l for l in self.go() if "set in" in l or "kept as" in l], [])
         self.assertEqual((T.Run.read(self, self.db), T.Run.read(self, self.song)), (db, song))
         self.assertEqual(self.check()["differ"], [])
-        # every grid it replaced comes back by Undo: Serato's (the newest), then the deck's analysis
+        # Undo: each app gets back its own grid The Crate replaced, and keeps it; rekordbox's (the main app) stays
         self.assertTrue(gridedit.can_undo(self.d, self.rel))
         u = gridedit.undo(self.d, self.rel)
-        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 331.0)), u)
-        self.assertTrue(gridedit.same(u["base"], (120.0, 131.0)))  # (Reset: rekordbox's again)
+        self.assertEqual({k: gridedit.norm(*v) for k, v in u["keep"].items()},
+                         {"serato@USB": (120.0, 331.0), "engine@USB": (120.0, 231.0)})
+        self.assertFalse(gridedit.can_undo(self.d, self.rel))
+        self.assertEqual(gridedit.load(self.d), {})  # (no grid of yours made up)
         self.go()
-        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 331.0)))
-        u = gridedit.undo(self.d, self.rel)
-        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 231.0)), u)
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 231.0)))
+        self.assertEqual(self.mac["written"], [])
+        self.assertEqual(self.mac["have"][self.rel][:2], (120.0, T.ms_of(G)))
+        self.assertEqual(self.check()["differ"], [])  # (kept as you had them: not told again)
+        db, song = T.Run.read(self, self.db), T.Run.read(self, self.song)
+        gridedit.check_put(self.d, match=True)  # (Match them again: still yours, never taken back unasked)
+        self.go()
+        self.assertEqual((T.Run.read(self, self.db), T.Run.read(self, self.song)), (db, song))
 
     def test_the_crates_own_grid_in_serato_is_replaced_unasked(self):
         serato.set_grid(self.song, 120.0, 0.081, same_size=True)  # (what serato.py wrote: The Crate's own grid)
@@ -226,8 +234,19 @@ class Main(unittest.TestCase):
         both = self.check()["both"]
         self.assertEqual([(b["rel"], b["kept"]) for b in both], [(self.rel, "engine@USB")])
         self.assertEqual(sorted(both[0]["places"]), ["engine@USB", "serato@USB"])
-        u = gridedit.undo(self.d, self.rel)  # (the alert's Undo: rekordbox's back)
-        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 131.0)), u)
+        self.assertEqual({k: gridedit.norm(*v) for k, v in both[0]["lost"].items()}, {"serato@USB": (120.0, 431.0)})
+        # the alert's Undo: Serato gets its own move back and keeps it; the deck's stays, never rekordbox's everywhere
+        self.assertTrue(gridedit.keep_lost(self.d, self.rel, both[0]["lost"]))
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 431.0)))
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 281.0)))
+        self.assertTrue(gridedit.same(self.mac["written"][-1][1:], (120.0, 281.0)))
+        self.assertEqual([l for l in self.go() if "set in" in l or "follows" in l], [])  # (it rests)
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 431.0)))
+        self.assertEqual(self.check()["differ"], [])
+        gridedit.put(self.d, self.rel, 120.0, 300.0)  # (a new grid of yours: every app plays it again)
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 300.0)))
 
     def test_the_crates_own_engine_rows_are_left_to_engine_py(self):
         blob = engine.pack(engine.beat_blob(G, 44100, 20 * 44100)[0])
@@ -257,6 +276,48 @@ class Main(unittest.TestCase):
         self.job.pop("main")
         self.assertEqual(self.go(), [])
         self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))
+
+
+class Untimed(unittest.TestCase):
+    """An MP3 whose start in Engine DJ isn't measured yet: measured at the next sync (against the USB's own
+    rekordbox export when rekordbox isn't on this Mac), and counted in the self-check until it is."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        os.makedirs(os.path.join(self.d, "USB"))
+        self.job = {"dir": self.d, "src": self.d, "usb": os.path.join(self.d, "USB"), "is_open": lambda: False,
+                    "main": "rekordbox", "songs": [{"rel": "a.mp3"}, {"rel": "b.wav"}]}
+        have = {"a.mp3": (120.0, 131.0, 0), "b.wav": (120.0, 131.0, 0)}
+        self.places = [gridedit.Place("mac", dict(have), None), gridedit.Place("engine@USB", dict(have), None)]
+
+    def check(self, clock):
+        with mock.patch.object(gridedit, "mac_place", lambda *a: (self.places[0], (mock.Mock(), {}))), \
+                mock.patch.object(gridedit, "usb_place", lambda *a: None), \
+                mock.patch.object(gridedit, "engine_place", lambda *a: self.places[1]), \
+                mock.patch.object(gridedit, "serato_place", lambda *a: None), \
+                mock.patch.object(gridedit, "clocks", lambda *a: clock):
+            said = gridedit.check(dict(self.job))
+        return said, gridedit._read(self.d, gridedit.CHECK)
+
+    def test_counted_until_measured(self):
+        said, c = self.check({})
+        self.assertEqual((c["differ"], c["untimed"]), (["a.mp3"], ["a.mp3"]))
+        self.assertIn("1 not timed for Engine DJ", said)
+        said, c = self.check({"a.mp3": 0.05})
+        self.assertEqual((c["differ"], c["untimed"], said), ([], [], ""))
+
+    def test_measured_against_the_usbs_own_analysis(self):
+        dat = os.path.join(self.d, "USB", "ANLZ0000.DAT")
+        for x in ("DAT", "EXT"):
+            open(dat[:-3] + x, "wb").close()
+        seen = {}
+
+        def measured(dir, src, ext, budget):
+            seen.update(ext=ext, budget=budget)
+            return {}, {}
+        with mock.patch("mp3clock.clocks", measured):
+            gridedit.clocks(self.d, self.d, {"a.mp3": {"anlz": dat}, "c.mp3": {}}, {}, 60.0)
+        self.assertEqual(seen, {"ext": {"a.mp3": dat[:-3] + "EXT", "c.mp3": ""}, "budget": 60.0})
 
 
 class Option(unittest.TestCase):

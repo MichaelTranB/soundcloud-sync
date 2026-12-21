@@ -3742,13 +3742,13 @@ def dj_post(path, body):
         gridedit.check_put(DIR, match=True)
         dj_run(0)
         return None
-    if path == "/api/dj/grid-both":  # the songs moved in two apps: Undo (each back to its grid before) or X (as is)
-        c = gridedit._read(DIR, gridedit.CHECK)
+    if path == "/api/dj/grid-both":  # the songs moved in two apps: Undo (the app that lost gets its own grid back,
+        c = gridedit._read(DIR, gridedit.CHECK)  # and keeps it; the other app's stays) or X (as is)
         if body.get("undo"):
             for b in c.get("both") or []:
                 rel = str(b.get("rel") or "")
-                if rel and gridedit.undo(DIR, rel) is not None:
-                    smart_follow(rel, gridedit.load(DIR).get(rel))
+                if rel:
+                    gridedit.keep_lost(DIR, rel, b.get("lost"))
         gridedit.check_put(DIR, both=[])
         if body.get("undo"):
             dj_change("grid", 8)
