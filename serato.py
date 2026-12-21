@@ -28,7 +28,7 @@ entry stays as it is. (Same source; also github.com/Holzhaus/serato-tags.) Needs
   carry(old, new)             everything of Serato's in one copy's tag into another copy of the song (usb_tidy.swap)
 
     python3 serato.py carry OLD NEW"""
-import base64, json, os, re, struct, sys, unicodedata
+import base64, hashlib, json, os, re, struct, sys, unicodedata
 
 import place
 
@@ -301,28 +301,34 @@ def deck_names(app, at, kept):
 
 
 def seal(folder, files):
-    """What The Crate's own crates for your playlists look like after it wrote them: {file: [size, mtime]}."""
+    """What The Crate last wrote in its own crates for your playlists: {file: hash of its track list}. The tracks
+    only, never the file's bytes or times: Serato re-saves a crate for its columns and sorting, and a FAT32 stick's
+    times move with the time zone, and neither makes a crate any less The Crate's."""
     out = {}
     for f in files:
         try:
-            st = os.stat(os.path.join(folder, f))
+            with open(os.path.join(folder, f), "rb") as fh:
+                paths = tracks(fh.read())
         except OSError:
             continue
-        out[f] = [st.st_size, int(st.st_mtime)]
+        out[f] = hashlib.sha1("\n".join(paths).encode("utf-8")).hexdigest()[:16]
     return out
 
 
-def sealed(folder, rec, tops):
+def sealed(folder, rec, tops, made):
     """Whether the crate named in `rec` as The Crate's own for your playlists is still the one it wrote. A crate is
-    only a name: one you made after deleting ours, with the same name, must never be taken for ours. Ours only when
-    at least one of its files is as The Crate left it (size and time); else it is yours and left as it is. True when
-    there is nothing to check (no crate of ours on record, or none of that name here now). A record from before the
-    seal was kept is taken as ours once and sealed then."""
+    only a name: one you made after deleting ours, with the same name, must never be taken for ours. Ours when any
+    crate in it that The Crate wrote still lists what it last wrote there (one is enough); else it is yours, left
+    as it is. With nothing of ours in it to check, ours only while it holds no crate at all. True when there is
+    nothing to check (no crate of ours on record, or none of that name here now). A record from before the seal was
+    kept is taken as ours once, and sealed then."""
     f = rec.get("folder") or {}
     if f.get("id") is None or f["id"] not in tops or "seal" not in f:
         return True
+    if not f["seal"]:
+        return not [n for n in made if n.endswith(".crate") and n.startswith(f["id"] + "%%")]
     now = seal(folder, f["seal"])
-    return any(now.get(n) == list(v) for n, v in f["seal"].items())
+    return any(now.get(n) == v for n, v in f["seal"].items())
 
 
 def write(usb, songs, lists, app=None, src=None, mine=()):
@@ -427,7 +433,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     rec = lib.setdefault("mine", {}) if mine or ("mine" in lib and mine is not None) else {}
     mine = mine or ()
     tops = {f[:-6].split("%%")[0] for f in made if f.endswith(".crate")}
-    if not sealed(folder, rec, tops):  # (a crate of yours with our old name: yours, and ours is made beside it)
+    if not sealed(folder, rec, tops, made):  # (a crate of yours with our old name: yours, and ours is made beside it)
         rec.pop("folder", None)
         rec["ids"] = {}
     own_top, own_name = ledger.mine_folder(rec, {t: t for t in tops})
@@ -503,7 +509,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         if own and own_name + ".crate" not in made:  # (the crate they sit in)
             wrote += put(own_name + ".crate", [])
     if (rec.get("folder") or {}).get("id") == own_name:  # (what only The Crate wrote: see sealed())
-        rec["folder"]["seal"] = seal(folder, [own_name + ".crate"] + [f for f, _ in own_final])
+        rec["folder"]["seal"] = seal(folder, sorted(set((rec.get("ids") or {}).values())))  # (only what it wrote)
     if app:
         # (a place written before whose song the records still find, its line maybe waiting for it: kept)
         lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},
