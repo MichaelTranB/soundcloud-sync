@@ -10,6 +10,8 @@ MB, GB = 1048576, 1024 ** 3
 STUBS = r"""
 let SIZE = 40 * 1048576, est = null, hooks = {}, gets = {pack: 0, aac: 0};
 let store = {kv: {}, packs: {}, edits: []}, cache = new Map(), els = {};
+let keepSay = '';
+const keepOpen = () => {};  // (the keep-open line lives outside the block under test)
 const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
 const kv = async (k, d) => k in store.kv ? clone(store.kv[k]) : d;
 const put = async (s, v, k) => { if (hooks.put) hooks.put(s, k, v); if (s === 'kv') store.kv[k] = clone(v); else store.packs[v.f] = v; };
