@@ -75,7 +75,7 @@ class Gate(unittest.TestCase):
                 mock.patch.object(sf, "keep") as keep:
             self.assertIsNone(sf.start(self.dir, " Alex@Example.com ", opened.append))
             self.assertEqual(opened, ["https://crate.test/link?code=BCDF-GHJK#email=alex%40example.com"])
-            self.assertEqual(asked, [("/join/ask", "alex@example.com", False)])
+            self.assertEqual(asked, [])  # (never a request to join without a password)
             keep.assert_called_once()
             got = sf.state(self.dir)
             self.assertEqual((got["gate"], got["step"], got["code"]), (True, "start", "BCDF-GHJK"))  # (shown under Other ways)

@@ -212,7 +212,7 @@ def valid_email(email):
 
 
 def start(dir, email, opener=_open, on_connected=None):
-    """Other ways: a code, the request to join, the browser opened at the cloud's page. None, or what went wrong."""
+    """Other ways: a code and the browser opened at the cloud's page. None, or what went wrong."""
     email = (email or "").strip().lower()
     if not valid_email(email):
         return "Type your email address."
@@ -227,10 +227,7 @@ def start(dir, email, opener=_open, on_connected=None):
         _change(dir, error=msg)
         return msg
     _change(dir, email=email, coded=time.time(), later=0, error="", renewed=time.time())
-    try:  # (best effort: an address that can sign in already keeps nothing there, a new one waits for Michael)
-        cloud.api(dir, "POST", "/join/ask", {"name": _name(email), "email": email}, url=url, auth=False, timeout=15)
-    except cloud.CloudError:
-        pass
+    # (no request to join from here: one needs a password, so a new address uses Create account on the page)
     opener(page_link(got["link"].rsplit("/link", 1)[0], got["code"], email))
     keep(dir, on_connected)
     return None

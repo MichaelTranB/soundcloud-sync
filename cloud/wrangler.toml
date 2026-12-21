@@ -1,7 +1,7 @@
 # The Crate cloud. Here: `npm run dev` (wrangler dev --local). Live: ./deploy.sh (see DEPLOY.md), which writes
 # wrangler.deploy.toml (gitignored) from this file with the real database id, workers_dev on and INVITES from invites.txt.
 # Secrets (never in this file; deploy.sh makes the first two): SESSION_KEY, MEDIA_KEY (32+ random characters each),
-# optional GOOGLE_CLIENT_SECRET, APPLE_KEY (.p8 text), RESEND_KEY.
+# optional GOOGLE_CLIENT_SECRET, APPLE_KEY (.p8 text), BREVO_KEY or RESEND_KEY.
 name = "crate-cloud"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
@@ -43,7 +43,8 @@ ACCOUNT_USD = "10"  # the whole Cloudflare account's R2 bill a month, at most 10
 # The R2 budget (src/limits.js, under R2's free 1M Class A and 10M Class B a month; vars can only lower them):
 # OPS_A_MONTH = "800000", OPS_B_MONTH = "8000000" every account together (songs off: 300000 and 3000000);
 # OPS_A_DAY = "25000", OPS_B_DAY = "250000" each account.
-# Optional, all off until set: GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("resend"), MAIL_FROM
+# Optional, all off until set: GOOGLE_CLIENT_ID, APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, MAIL_MODE ("brevo": free,
+# 300 a day, from one verified address, no domain; or "resend", which needs a domain), MAIL_FROM (the sending address)
 
 # Phone syncs per account, beside the server's own cap on waiting edits (library.js MAX_KEPT). Cloudflare's rate
 # limiting binding: no charge and no plan named on its page; counts are per Cloudflare location, so it's a brake, and
