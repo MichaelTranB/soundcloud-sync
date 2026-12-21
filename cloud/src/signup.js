@@ -1,19 +1,20 @@
 // Asking to join (Create account): the front page (/) is a small form, a name, an email and a password (only its
 // hash is kept, password.js). Each request, the administrator's own address too, waits for the administrator
-// (spend.js isAdmin), who approves or declines it with one tap on his phone or Your account. Approve makes the same
-// one-use invite as deploy.sh invite (the invites row, the /join link) for him to send; with mail set up it's emailed
-// too; with a password, Approve makes the account itself (no link needed: they sign in), and the Mac that asked is
-// connected by itself (its ticket, POST /join/wait). Strangers never get an account on their own: each one costs real storage on Workers Free.
+// (spend.js isAdmin), who approves or declines it with one tap on his phone or Your account. Approve lets them in, no
+// link to send: with a password, the account is made with it and the Mac that asked is connected by itself (its ticket,
+// POST /join/wait); a request from before the form asked for one leaves the address approved, and its first sign-in on
+// the usual page sets the password (password.js claim). With mail set up they're emailed "You're in". Strangers never
+// get an account on their own: each one costs real storage on Workers Free.
 // Per address: 5 tries an hour; the whole cloud: 30 an hour and 50 waiting at most. The answer is the same whether the
 // address has an account, has asked already or is new, so the form never tells which addresses are here.
 import {now, random, sha256, newId, json, fail, esc, body} from './util.js';
-import {who, page, tries, clientIp, EMAIL, mailOn, sendMail, INVITE_DAYS} from './auth.js';
+import {who, page, tries, clientIp, EMAIL, mailOn, sendMail} from './auth.js';
 import {isAdmin} from './spend.js';
 import {cleanName, NAME_MAX} from './profile.js';
 import {hashPw, pwProblem, makeAccount, PW_MAX} from './password.js';
 
 export const PER_IP = 5, PER_HOUR = 30, MAX_OPEN = 50, BODY_MAX = 2048;
-const KEEP_DAYS = 30;  // answered requests kept this long, then gone
+export const KEEP_DAYS = 30;  // answered requests kept this long, then gone
 const ID = /^[0-9a-f]{32}$/;
 const NO = () => json({error: 'Only the administrator can do that.'}, 403);
 
@@ -83,26 +84,23 @@ export async function requests(env, user) {
   return isAdmin(env, user) ? json({requests: await openJoins(env)}) : NO();
 }
 
-/** POST /api/admin/request {id, op: approve | decline}. Approve: {ok, name, link, mailed, requests} (a request with a
- * password: {ok, name, link: null, account: true, requests}, the account made; an address with an account already:
- * {ok, name, link: null, existing: true, requests}, nothing changed); the link is shown
- * this once (only its hash is kept, as with deploy.sh invite). Each answer goes in admin_log. */
+/** POST /api/admin/request {id, op: approve | decline}. Approve: {ok, name, in: true, mailed, requests}, and account:
+ * true when the account was made with the request's password, existing: true when the address had one already (nothing
+ * changed on it). No link: they sign in on the usual page. Each answer goes in admin_log. */
 export async function answer(req, env, user) {
   if (!isAdmin(env, user)) return NO();
   const b = (await body(req, 4096)) || {}, id = String(b.id || ''), op = b.op;
   if (!ID.test(id) || (op !== 'approve' && op !== 'decline')) return fail(400, 'bad request');
-  const t = now(), code = random(32), hash = await sha256(code);
+  const t = now();
   const OPEN = 'FROM join_requests WHERE id = ? AND status = \'open\'';
   const log = env.DB.prepare(`INSERT INTO admin_log (at, admin, action, target, detail)
       SELECT ?, ?, ?, id, json_object('name', name, 'email', email) ${OPEN}`).bind(t, user.id, op, id);
-  // (one batch, one transaction: the invite, the log and the answer together, or none; answered twice at once, the
-  // second finds it answered)
+  // (one batch, one transaction: the log and the answer together, or neither; answered twice at once, the second finds
+  // it answered)
   const steps = op === 'approve' ? [
-    env.DB.prepare(`INSERT INTO invites (hash, label, created, expires) SELECT ?, name, ?, ? ${OPEN}`)
-      .bind(hash, t, t + INVITE_DAYS * 86400, id),
     log,
-    env.DB.prepare(`UPDATE join_requests SET status = 'approved', decided = ?, invite = ? WHERE id = ? AND status = 'open'
-      RETURNING name, email`).bind(t, hash, id),
+    env.DB.prepare(`UPDATE join_requests SET status = 'approved', decided = ? WHERE id = ? AND status = 'open'
+      RETURNING name, email`).bind(t, id),
   ] : [
     log,
     env.DB.prepare(`UPDATE join_requests SET status = 'declined', decided = ?, pw = NULL WHERE id = ? AND status = 'open'
@@ -112,19 +110,18 @@ export async function answer(req, env, user) {
   if (!got) return fail(404, 'That one was answered already.');
   if (op === 'decline') return json({ok: true, requests: await openJoins(env)});
   const r = await env.DB.prepare('SELECT name, email, pw FROM join_requests WHERE id = ?').bind(id).first();
-  // (with a password: the account itself, they sign in; the invite made too stays unused, for a request without one)
+  // (with a password: the account itself; without one, the address stays approved and its first sign-in sets one)
   const made = await makeAccount(env, r);
   // (the Mac that asked gets a token only for the account made here: else its ticket goes)
   await env.DB.prepare(`UPDATE join_requests SET pw = NULL${made === 'made' ? '' : ', ticket = NULL'} WHERE id = ?`).bind(id).run();
-  if (made === 'made') return json({ok: true, name: got.name, link: null, account: true, requests: await openJoins(env)});
-  // (an address with an account already: nothing changed on it; they set a password from their Mac or a reset link)
-  if (made === 'existing') return json({ok: true, name: got.name, link: null, existing: true, requests: await openJoins(env)});
-  const link = `${new URL(req.url).origin}/join?c=${code}`;
-  let mailed = false;
-  if (mailOn(env)) {
-    mailed = await sendMail(env, got.email, link, 'Join The Crate',
-      `Michael said yes. Make your account on The Crate here:\n\n${link}\n\nThe link works once, for ${INVITE_DAYS} days.`)
-      .then(() => true, e => { console.error('PROBLEM join mail not sent', e && e.message); return false; });
-  }
-  return json({ok: true, name: got.name, link, mailed, requests: await openJoins(env)});
+  const had = made === 'existing' || (!made && !!(await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(got.email).first()));
+  const site = `${new URL(req.url).origin}/signin`;
+  const text = !made && !had
+    ? `You're in on The Crate. Sign in here with this email; the first time, you pick your password:\n\n${site}`
+    : `You're in on The Crate. Sign in here:\n\n${site}`;
+  // (no mail service: no email, and they're let in all the same)
+  const mailed = mailOn(env) && await sendMail(env, got.email, site, 'You\'re in on The Crate', text)
+    .then(() => true, e => { console.error('PROBLEM approve mail not sent', e && e.message); return false; });
+  return json({ok: true, name: got.name, in: true, mailed: !!mailed, ...(made === 'made' ? {account: true} : {}),
+    ...(had ? {existing: true} : {}), requests: await openJoins(env)});
 }

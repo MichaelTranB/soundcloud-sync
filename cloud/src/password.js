@@ -5,6 +5,8 @@
 // Only a PBKDF2-SHA256 hash is kept (a salt each, ITER rounds: the most Workers' WebCrypto allows); a wrong password and
 // an unknown address get the same answer, after the same work. 10 wrong tries an hour an address, 30 a network.
 // Forgot it: set a new one from the Mac (its token is the proof) or from the administrator's one-time reset link.
+// An address approved without a password (asked before the form had one) and with no account yet: its first sign-in
+// on the usual page shows Create your password, once (claim); asked and not answered yet: Waiting for Michael.
 // Passwords and hashes are never logged or sent back.
 import {now, random, sha256, equal, json, fail, esc, body, b64url, unb64url, newId} from './util.js';
 import {page, tries, clientIp, EMAIL, newSession, signedIn, safeNext} from './auth.js';
@@ -13,6 +15,8 @@ import {isAdmin} from './spend.js';
 export const ITER = 100000, PW_MIN = 8, PW_MAX = 200, PER_EMAIL = 10, PER_IP = 30, RESET_HOURS = 24;
 export const WRONG = 'That email and password don\'t match.';
 const TOO_MANY = 'Too many tries. Try again in an hour.';
+export const WAIT = 'Waiting for Michael to approve you.', CREATE = 'Create your password.';
+const CLAIM_DAYS = 30;  // (an approved address with no password can be claimed this long: signup.js keeps the answer as long)
 const enc = new TextEncoder();
 
 /** 'pbkdf2-sha256$ITER$salt$hash' for a password. */
@@ -47,12 +51,42 @@ export const form = (next = '/m/', email = '', msg = '') => `${msg ? `<p class="
   <label>Password<br><input type="password" name="password" maxlength="${PW_MAX}" autocomplete="current-password" required></label>
   <button>Sign in</button></form>`;
 
+/** Create your password: the sign-in form for an approved address with no account yet (claim). */
+const createForm = (next, email, msg = '') => `${msg ? `<p class="warn" role="alert">${esc(msg)}</p>` : ''}
+  <form method="post" action="/auth/password"><input type="hidden" name="next" value="${esc(next)}"><input type="hidden" name="create" value="1">
+  <label>Email<br><input type="email" name="email" maxlength="254" autocomplete="username" value="${esc(email)}" readonly required></label>
+  <label>New password<br><input type="password" name="password" minlength="${PW_MIN}" maxlength="${PW_MAX}" autocomplete="new-password" required autofocus></label>
+  <label>Type it again<br><input type="password" name="confirm" minlength="${PW_MIN}" maxlength="${PW_MAX}" autocomplete="new-password" required></label>
+  <button>Create password</button></form>`;
+
+/** The approved request an address can still claim (approved without a password, no account for it yet), or null. */
+const claimable = (env, email) => env.DB.prepare(`SELECT id, name, invite FROM join_requests WHERE email = ? AND status = 'approved'
+    AND pw IS NULL AND decided > ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?) ORDER BY decided DESC LIMIT 1`)
+  .bind(email, now() - CLAIM_DAYS * 86400, email).first();
+
+/** The account for an approved address, with this password: once (the users row is made only while none has its
+ * address, and the request is marked joined with it); its old /join invite, if any, stops working. The account's id,
+ * or null when it was claimed meanwhile. */
+async function claim(env, r, email, pw) {
+  const id = newId(), t = now(), hash = await hashPw(pw);
+  const [made] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO users (id, email, name, pw, created) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS
+        (SELECT 1 FROM users WHERE email = ?) AND EXISTS (SELECT 1 FROM join_requests WHERE id = ? AND status = 'approved' AND pw IS NULL)`)
+      .bind(id, email, r.name || null, hash, t, email, r.id),
+    env.DB.prepare("UPDATE join_requests SET status = 'joined' WHERE id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)").bind(r.id, id),
+    env.DB.prepare('UPDATE invites SET expires = ? WHERE hash = ? AND user_id IS NULL AND expires > ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)')
+      .bind(t, r.invite || '', t, id)]);
+  return made.meta.changes > 0 ? id : null;
+}
+
 /** POST /auth/password {email, password, next} (a form or JSON): a web session; with mac: true (the Mac's sign-in
- * screen, JSON) a Mac token for that account instead: {token, email}. */
+ * screen, JSON) a Mac token for that account instead: {token, email}. An approved address with no account yet: 409
+ * {error: CREATE, create: true} (a form: the Create your password form), then {create: true, password, confirm} makes
+ * the account and signs in the same way. */
 export async function signIn(req, env) {
   const b = (await body(req, 4096)) || {}, j = asJson(req);
   const email = String(b.email || '').trim().toLowerCase().slice(0, 254), pw = typeof b.password === 'string' ? b.password : '';
-  const next = safeNext(b.next);
+  const next = safeNext(b.next), create = b.create === true || b.create === '1';
   const no = (status, msg) => j ? fail(status, msg) : page('Sign in', form(next, email, msg) + signupLine, status);
   const ip = await clientIp(req), byEmail = `pw:${await sha256('e|' + email)}`, byIp = `pw-ip:${ip}`;
   if (await tries(env, byEmail) >= PER_EMAIL || await tries(env, byIp) >= PER_IP) return no(429, TOO_MANY);
@@ -61,16 +95,31 @@ export async function signIn(req, env) {
     await tries(env, byIp, true);
     return no(400, WRONG);
   }
-  const u = await env.DB.prepare('SELECT id, pw, blocked FROM users WHERE email = ?').bind(email).first();
-  // (exactly one PBKDF2 each try: the account's hash, else, for an address with no account, its open request's, else
-  // the dummy; the address still waiting is told so only by someone who has its password)
-  const waiting = u ? null : await env.DB.prepare("SELECT pw FROM join_requests WHERE email = ? AND status = 'open' AND pw IS NOT NULL")
-    .bind(email).first();
-  const match = await checkPw(pw, u ? u.pw : waiting?.pw);
-  if (!u || !match || u.blocked) {
-    await tries(env, byEmail, true);
+  let u = await env.DB.prepare('SELECT id, pw, blocked FROM users WHERE email = ?').bind(email).first();
+  const r = !u && await claimable(env, email);
+  if (r) {
+    // (approved, no account yet: the first sign-in sets the password, once; only this address's own request counts)
+    const ask = (status, msg) => j ? json({error: msg, create: true}, status) : page(CREATE.slice(0, -1), createForm(next, email, msg === CREATE ? '' : msg), status);
+    // (the Mac's sign-in screen has no Create your password: it says where)
     await tries(env, byIp, true);
-    return !u && match ? no(403, 'Michael hasn\'t let you in yet.') : no(401, WRONG);
+    if (!create) { await checkPw(pw, null); return ask(409, b.mac === true ? `Create your password at ${new URL(req.url).origin}/signin first.` : CREATE); }
+    const bad = pwProblem(pw) || (b.confirm !== pw ? 'Those passwords don\'t match.' : '');
+    if (bad) return ask(400, bad);
+    const id = await claim(env, r, email, pw);
+    if (!id) return no(401, WRONG);
+    u = {id, blocked: 0};
+  } else {
+    // (exactly one PBKDF2 each try: the account's hash, else, for an address with no account, its open request's, else
+    // the dummy; the address still waiting is told so by someone who has its password, or, for a request from before
+    // the form asked for one, by anyone)
+    const waiting = u ? null : await env.DB.prepare("SELECT pw FROM join_requests WHERE email = ? AND status = 'open'")
+      .bind(email).first();
+    const match = await checkPw(pw, u ? u.pw : waiting?.pw);
+    if (!u || !match || u.blocked) {
+      await tries(env, byEmail, true);
+      await tries(env, byIp, true);
+      return waiting && (match || !waiting.pw) ? no(403, WAIT) : no(401, WRONG);
+    }
   }
   if (b.mac === true) return json({token: await newSession(env, u.id, 'mac', String(b.label || 'Mac').slice(0, 60)), email});
   if (j) {

@@ -7,6 +7,7 @@
 #   ./deploy.sh block <name>    stop an account signing in, by invite name or email (unblock undoes it)
 #   ./deploy.sh status          the Workers plan, who can reach R2, this month's R2 use and bill, each account's cost
 #   ./deploy.sh extend <email> <usd>   raise one account's month limit (PER_USER_USD); "default" puts it back
+#   ./deploy.sh mail            turn on "You're in" emails: a free Brevo key and its verified sender, asked here, kept as secrets
 #   ./deploy.sh stop            the whole cloud rests (no R2 call at all) until ./deploy.sh start
 # Its own wrangler sign-in (~/.config/crate-wrangler), never the Mac's other one; refuses any Almari account.
 set -euo pipefail
@@ -285,8 +286,21 @@ case "${1:-deploy}" in
     write_gen
     sql "DELETE FROM halt WHERE mode = 'stopped' OR why = 'mismatch'" >/dev/null
     echo "Started. (The spending watch still holds it if a budget is past 90%: ./deploy.sh status.)"; exit 0 ;;
+  mail)
+    # (Brevo's free plan, 300 a day, sends from one address it has verified, no domain needed. The key is read unseen
+    # and goes straight to Cloudflare's secrets; nothing is kept here or printed)
+    write_gen
+    read -r -p "Brevo's verified sender address: " from
+    [[ "$from" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "That isn't one email address."
+    read -r -s -p "Brevo API key (it isn't shown): " key; echo
+    [ -n "$key" ] || die "No key."
+    printf '%s' "$key" | W secret put BREVO_KEY -c "$GEN" >/dev/null
+    printf '%s' "$from" | W secret put MAIL_FROM -c "$GEN" >/dev/null
+    printf 'brevo' | W secret put MAIL_MODE -c "$GEN" >/dev/null
+    unset key
+    echo "Mail on: Approve emails \"You're in\", and Sign in offers an emailed link."; exit 0 ;;
   deploy) ;;
-  *) die "Use: ./deploy.sh [invite <name> | users | block <email> | unblock <email> | extend <email> <usd> | status | stop | start]" ;;
+  *) die "Use: ./deploy.sh [invite <name> | users | block <email> | unblock <email> | extend <email> <usd> | status | mail | stop | start]" ;;
 esac
 
 # 3. the database and the file store (made once; found after)
