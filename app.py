@@ -1602,6 +1602,7 @@ def _state():
         # new tracks passed the safety check since the last copy: they go on the next time it's plugged in
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
+        "keepOpen": keep_open(phase, usb_copy(), cloud.load(DIR), bool(cloud.token(DIR))),  # (the line up top)
         "version": VERSION, "update": _upd["behind"], "updating": updating(),
         "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
@@ -5031,6 +5032,22 @@ def cloud_awake(c, connected):
     if not (c.get("on") and connected) or c.get("full") or c.get("error"):
         return False
     return int(p.get("n") or 0) < int(p.get("N") or 0)
+
+
+def keep_open(phase, copy, c, connected):
+    """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, songs' sound
+    still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs. app.py runs on its
+    own (launchd), so closing the page or the menu-bar app stops none of it; the Mac sleeping or turning off does."""
+    p = c.get("progress") or {}
+    if copy:
+        say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "")
+    elif cloud_awake(c, connected):
+        say = f"Sending songs to your phone · {int(p.get('n') or 0):,} of {int(p['N']):,}"
+    elif phase:
+        say = "Getting new songs"
+    else:
+        return ""
+    return say + " · keep your Mac on"
 
 
 _awake = None  # (the one caffeinate this app started: `-w` ends it with the app too)

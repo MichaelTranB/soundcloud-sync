@@ -1125,6 +1125,21 @@ class Automatic(unittest.TestCase):
             self.assertEqual(cloud.find(tempfile.mkdtemp()), "https://crate.example.workers.dev")
         self.assertEqual(calls, [])
 
+    def test_the_main_page_says_keep_your_mac_on_only_while_work_needs_it(self):
+        """One line up top (index.html keepOpen): a USB copy first, then songs going to the phone (exactly while the
+        Mac is kept awake for them), then a sync; "" once nothing runs."""
+        import app
+        go = {"on": True, "progress": {"n": 12, "N": 1080, "sending": True}}
+        copy = {"stage": "copying", "done": 5, "total": 20}
+        self.assertEqual(app.keep_open("", None, go, True), "Sending songs to your phone · 12 of 1,080 · keep your Mac on")
+        self.assertEqual(app.keep_open("soulseek", copy, go, True), "Copying songs to your USB · 5 of 20 · keep your Mac on")
+        self.assertEqual(app.keep_open("soundcloud", None, {}, False), "Getting new songs · keep your Mac on")
+        self.assertEqual(app.keep_open("soundcloud", None, go, True), "Sending songs to your phone · 12 of 1,080 · keep your Mac on")
+        for c, connected in [({**go, "progress": {"n": 1080, "N": 1080}}, True), (go, False), ({**go, "error": "x"}, True),
+                             ({**go, "full": True}, True), ({}, False)]:
+            self.assertEqual(app.keep_open("", None, c, connected), "", c)
+        self.assertIn("Getting new songs", app.keep_open("soundcloud", None, {**go, "on": False}, True))
+
     def test_the_mac_stays_awake_only_while_sound_is_still_to_send(self):
         import app
         go = {"on": True, "progress": {"n": 10, "N": 224}}

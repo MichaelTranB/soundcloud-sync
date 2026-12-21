@@ -742,6 +742,35 @@ const c = $('decksSay'); console.log(JSON.stringify([c.hidden, c.className, c.ki
         self.assertEqual(self.chip({"usbCopy": {"total": 3, "usb": "Lexar 1", "kept": True}}, up)[2][1], "Up to date")  # (a backup's)
 
 
+@unittest.skipUnless(NODE, "needs node")
+class KeepOpen(unittest.TestCase):
+    """The main page's line up top while work needs the Mac on (app.keep_open): shown with its words, gone with none;
+    one line under the name, a red dot, never orange or green."""
+    page = open(os.path.join(HERE, "index.html"), encoding="utf-8").read()
+
+    def line(self, s):
+        part = self.page[self.page.index("function keepOpen(s)"):self.page.index("let version = ''")]
+        code = """const k = { hidden: true, lastElementChild: { textContent: '' } }; const $ = id => id === 'keepOpen' ? k : null;
+%s
+keepOpen(%s); console.log(JSON.stringify([k.hidden, k.lastElementChild.textContent]));""" % (part, json.dumps(s))
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return json.loads(r.stdout)
+
+    def test_each_state(self):
+        say = "Sending songs to your phone · 12 of 80 · keep your Mac on"
+        self.assertEqual(self.line({"keepOpen": say}), [False, say])
+        self.assertEqual(self.line({"keepOpen": ""}), [True, ""])
+        self.assertEqual(self.line({}), [True, ""])
+
+    def test_one_quiet_line_drawn_every_refresh(self):
+        self.assertIn('<div class="keep" id="keepOpen" role="status" hidden><i class="dot live"></i><span></span></div>', self.page)
+        self.assertIn("function render(s) {\n  keepOpen(s);", self.page)
+        css = self.page[self.page.index("  .keep {"):self.page.index("\n", self.page.index("  .keep span"))]
+        self.assertIn("white-space: nowrap", css)
+        self.assertNotRegex(css, "orange|green|--ok|--warn")
+
+
 class UsbButtons(unittest.TestCase):
     """New USB puts a backup on a fresh stick; a damaged stick's own row and alert say Put back the last good backup,
     the button that puts it back on that stick; Send to decks checks and fixes songs. No note names a button that does

@@ -265,6 +265,8 @@
   @keyframes fxIn { from { background: color-mix(in srgb, var(--ok) 30%, transparent); } }
   @media (prefers-reduced-motion: reduce) { #now li.fx.enter { animation: none; } }
   .dot.live { background: var(--hot); animation: pulse 1.4s ease-in-out infinite; }
+  .keep { display: flex; align-items: center; margin-top: 8px; font-size: 14.5px; min-width: 0; } .keep[hidden] { display: none; }
+  .keep span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @keyframes pulse { 50% { opacity: .3; } }
   @media (prefers-reduced-motion: reduce) { .dot.live { animation: none; } }
   .phase { color: var(--dim); font-size: 14.5px; padding: 12px 0; border-bottom: 1px solid var(--line); display: flex; align-items: center; }
@@ -354,6 +356,7 @@
     <div>
       <div class="brand"><img src="/icon.svg" alt=""><h1>The <span>Crate</span></h1></div>
       <div class="sub"><span class="dl-only">SoundCloud, Spotify and Apple Music playlists, straight to your USB.</span><span class="app-only">Your songs, ready for your decks, USB and phone.</span></div>
+      <div class="keep" id="keepOpen" role="status" hidden><i class="dot live"></i><span></span></div>
       <nav class="helplinks" aria-label="Help">
         <button id="update" hidden title="A new version of The Crate is ready">Update</button>
         <button id="startShow" hidden>Setup <span id="startLeft"></span></button>
@@ -695,8 +698,11 @@ function paintSign(s) {
     ...(s.signIn === 'ok' && bad && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
 }
 
+// The one line up top while a USB copy, songs going to the phone or a sync needs the Mac on (app.keep_open)
+function keepOpen(s) { const k = $('keepOpen'); k.hidden = !s.keepOpen; k.lastElementChild.textContent = s.keepOpen || ''; }
 let version = '', updateAsked = false;
 function render(s) {
+  keepOpen(s);
   if (window.crateFetch) s.buy = crateFetch.keepFree(s.buy, freeSeen, s.running);
   if (window.crateRbWait) crateRbWait(s.rbWait);
   $('slskField').hidden = !!s.edition && !s.edition.downloads;  // a paid edition doesn't use Soulseek

@@ -73,6 +73,9 @@
   .wait { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 13px; color: var(--warn); }
   .wait[hidden] { display: none; }
   .wait button { min-height: 34px; padding: 4px 12px; }
+  .keep { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 13px; } .keep[hidden] { display: none; }
+  .keep i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); animation: keep 1.4s ease-in-out infinite; }
+  @keyframes keep { 50% { opacity: .3; } } @media (prefers-reduced-motion: reduce) { .keep i { animation: none; } }
   .nudge { display: flex; gap: 8px; }
   #macLine { padding: 6px 12px; }
   .macRow { display: flex; align-items: center; padding-right: 12px; }
@@ -149,6 +152,7 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="rows"></div>
+  <div class="keep" role="status" hidden><i></i><span class="grow one"></span></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
   <footer class="bar">
@@ -174,6 +178,7 @@
     <button id="next" aria-label="Next song">⏭</button>
   </div>
   <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
+  <div class="keep" role="status" hidden><i></i><span class="grow one"></span></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div id="pads"></div>
   <div id="mems"></div>
@@ -302,6 +307,16 @@ async function refreshNet() {
     w.hidden = !n; w.firstElementChild.textContent = `${n} edit${n > 1 ? 's' : ''} waiting to sync`;
     const b = w.querySelector('button'); b.disabled = !!flushing; b.textContent = flushing ? 'Syncing…' : 'Sync now';
   }
+  keepOpen('edits', !!flushing && n > 0);
+}
+// "Saving songs · 34 of 224 · keep this open", on both screens, while songs are saved for offline (fill) or edits are on
+// their way (flush): closing the page stops either. Gone once all is saved.
+const keepBusy = {songs: null, edits: false};
+function keepOpen(what, v) {
+  keepBusy[what] = v;
+  const s = keepBusy.songs, say = s ? `Saving songs · ${many(s[0])} of ${many(s[1])} · keep this open`
+    : keepBusy.edits ? 'Saving your edits · keep this open' : '';
+  for (const k of document.querySelectorAll('.keep')) { k.hidden = !say; k.lastElementChild.textContent = say; }
 }
 document.addEventListener('click', e => { if (e.target.closest('[data-sync]')) syncNow(); });
 async function syncNow() {
@@ -941,7 +956,7 @@ async function played(f) {  // a song played: first in line to be kept, and kept
 }
 async function storeLine() {  // "X of Y songs on this phone" (Y: those chosen for it), what the saving is doing (or, once, the question)
   const {mine, all: total, kept: n, coming: wait} = await chosenCount(), on = await fillOn();
-  coming = wait; macLine();
+  coming = wait; macLine(); keepOpen('songs', filling && on === true ? [n, total] : null);
   $('#later').hidden = on !== null;
   if (keeping) return;
   if (on === null && songs.length) {
@@ -950,7 +965,7 @@ async function storeLine() {  // "X of Y songs on this phone" (Y: those chosen f
     $('#take').textContent = 'Save'; $('#take').hidden = false;
     return;
   }
-  const why = !on ? '' : filling ? 'saving more' : fillWhy === 'full' ? "this phone's share of space is used" :
+  const why = !on || filling ? '' : fillWhy === 'full' ? "this phone's share of space is used" :
     fillWhy || (!isOn ? '' : !onWifi() ? 'more on Wi-Fi' : '');
   $('#store').textContent = !songs.length ? 'Nothing on this phone yet' : on && !homeApp() ? 'Add to Home Screen to keep songs offline.'
     : `${many(n)} of ${many(total)} songs on this phone` + (why ? ' · ' + why : '');
