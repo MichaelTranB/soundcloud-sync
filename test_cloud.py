@@ -1140,6 +1140,17 @@ class Automatic(unittest.TestCase):
                              ({**go, "full": True}, True), ({}, False)]:
             self.assertEqual(app.keep_open("", None, c, connected), "", c)
         self.assertIn("Getting new songs", app.keep_open("soundcloud", None, {**go, "on": False}, True))
+        # a SoundCloud playlist being brought in, at a sync: read first, then its songs got; nothing once done or idle
+        reading = {"state": "reading", "title": "", "n": 0, "N": 0, "coming": 0}
+        work = {"state": "working", "title": "Bass Night", "n": 30, "N": 1200, "coming": 4}
+        self.assertEqual(app.keep_open("soundcloud", None, {}, False, [work, reading]),
+                         "Reading your SoundCloud playlist · keep your Mac on")
+        self.assertEqual(app.keep_open("soulseek", None, {}, False, [work]),
+                         "Getting songs for Bass Night · 30 of 1,200 · keep your Mac on")
+        done = [{**work, "state": "done"}, {**work, "coming": 0}, {**work, "state": "error"}]
+        self.assertEqual(app.keep_open("soundcloud", None, {}, False, done), "Getting new songs · keep your Mac on")
+        self.assertEqual(app.keep_open("", None, {}, False, [work, reading]), "")
+        self.assertIn("Sending songs to your phone", app.keep_open("soundcloud", None, go, True, [work]))
 
     def test_the_mac_stays_awake_only_while_sound_is_still_to_send(self):
         import app

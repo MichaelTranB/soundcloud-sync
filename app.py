@@ -1573,6 +1573,7 @@ def _state():
     # What a running sync is doing: reading SoundCloud first, then Soulseek (its log is newer than the sync's flag).
     phase = sync_phase()
     running = bool(phase)
+    imports = scimport.status(DIR)  # (the Mac page and the keep-open line both read it)
     prog = soulseek.progress(DIR, phase == "soulseek")
     buy, ls = [], links.load(DIR)
     # "Search with a different name": the name each song is searched by (the form starts from it), and how a search
@@ -1630,13 +1631,13 @@ def _state():
         # new tracks passed the safety check since the last copy: they go on the next time it's plugged in
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
-        "keepOpen": keep_open(phase, usb_copy(), cloud.load(DIR), bool(cloud.token(DIR))),  # (the line up top)
+        "keepOpen": keep_open(phase, usb_copy(), cloud.load(DIR), bool(cloud.token(DIR)), imports),  # (the line up top)
         "version": VERSION, "update": _upd["behind"], "updating": updating(),
         "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "scImports": scimport.status(DIR), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "scImports": imports, "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -5078,7 +5079,7 @@ def cloud_awake(c, connected):
     return int(p.get("n") or 0) < int(p.get("N") or 0)
 
 
-def keep_open(phase, copy, c, connected):
+def keep_open(phase, copy, c, connected, imports=()):
     """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, songs' sound
     still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs. app.py runs on its
     own (launchd), so closing the page or the menu-bar app stops none of it; the Mac sleeping or turning off does."""
@@ -5087,6 +5088,12 @@ def keep_open(phase, copy, c, connected):
         say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "")
     elif cloud_awake(c, connected):
         say = f"Sending songs to your phone · {int(p.get('n') or 0):,} of {int(p['N']):,}"
+    elif phase and (busy := [i for i in imports if i.get("state") == "reading" or i.get("state") == "working" and i.get("coming")]):
+        # a SoundCloud playlist being brought in (scimport.status): its track list read, then its songs got, at a sync
+        i = next((i for i in busy if i["state"] == "reading"), busy[0])
+        name = i.get("title") or "your SoundCloud playlist"
+        say = (f"Reading {name}" if i["state"] == "reading"
+               else f"Getting songs for {name} · {int(i.get('n') or 0):,} of {int(i.get('N') or 0):,}")
     elif phase:
         say = "Getting new songs"
     else:
