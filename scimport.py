@@ -95,8 +95,9 @@ def _id(url):
     return hashlib.sha1(url.lower().encode()).hexdigest()[:10]
 
 
-def add(d, url, now=None):
-    """Keeps a playlist to bring in. Returns (the import, None) or (None, why not)."""
+def add(d, url, now=None, mine=False):
+    """Keeps a playlist to bring in. Returns (the import, None) or (None, why not). `mine`: read only for a playlist
+    of your own made from it (myplaylists.py), never a deck playlist of its own."""
     u = clean_url(url)
     if not u:
         return None, "Paste a SoundCloud playlist link."
@@ -110,11 +111,15 @@ def add(d, url, now=None):
     with _edit(d) as v:
         for i in v["imports"]:
             if i["url"].lower() == u.lower():
+                if not mine:  # (one read only for a playlist of yours, now asked for on the USB too: a deck one)
+                    i.pop("mine", None)
                 return i, None
         if len(v["imports"]) >= MAX:
             return None, f"You have {MAX} playlists added. Remove one first."
         item = {"id": _id(u), "url": u, "title": "", "added": int(now or time.time()), "checked": 0, "error": "",
                 "tracks": []}
+        if mine:
+            item["mine"] = True
         v["imports"].append(item)
         return item, None
 
@@ -337,7 +342,7 @@ def lists(d):
     out = {}
     for i in load(d)["imports"]:
         rels = list(dict.fromkeys(t["rel"] for t in i.get("tracks") or [] if t.get("rel")))
-        if not i.get("title") or not rels:
+        if not i.get("title") or not rels or i.get("mine"):  # (one read for a playlist of yours: that one is its list)
             continue
         name, n = i["title"], 2
         while name.lower() in {k.lower() for k in out}:
@@ -358,6 +363,8 @@ def status(d):
     ask = asking(d)
     out = []
     for i in v["imports"]:
+        if i.get("mine"):  # (shown with your own playlist: myplaylists.view)
+            continue
         tr = i.get("tracks") or []
         n = sum(1 for t in tr if t.get("rel"))
         unsure = sum(1 for t in tr if not t.get("rel") and t["url"] in ask)

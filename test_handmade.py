@@ -763,7 +763,7 @@ class OlderLibraryHand(Base):
                 "tracks": [{"id": i, "path": p} for i, p in enumerate(self.newer[0][1], 2)],
                 "lists": [(9, "JL", [2, 3, 4])]}
         for p in (mock.patch.object(rekordbox_usb, "opened", lambda f: mock.Mock()),
-                  mock.patch.object(rekordbox_usb, "mirror", lambda run, roots: want),
+                  mock.patch.object(rekordbox_usb, "mirror", lambda run, roots, own=None: want),
                   mock.patch.object(rekordbox_pdb, "fitted", lambda w: w)):
             p.start()
             self.addCleanup(p.stop)

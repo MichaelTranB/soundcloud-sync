@@ -106,9 +106,16 @@
   function names() {
     if (document.activeElement === pick) return;  // (its menu may be open: done when it closes)
     const want = lists ? lists.map(l => l.name) : failed ? [ALL] : [...new Set([ALL, name])];  // (didn't load: says All songs, as shown; the pick stays for later)
-    if ([...pick.options].map(o => o.value).join('\n') !== want.join('\n')) {
-      pick.textContent = '';
-      want.forEach(n => pick.append(mk('option', { value: n, textContent: n })));
+    const label = n => { const l = lists && lists.find(x => x.name === n); return l && l.mine ? l.label : n; };
+    const key = want.map(n => n + '\t' + label(n)).join('\n');
+    if (pick.dataset.k !== key) {  // your own playlists (myplaylists.py) under their own heading, by their own names
+      pick.dataset.k = key; pick.textContent = '';
+      let group = null;
+      want.forEach(n => {
+        const l = lists && lists.find(x => x.name === n), o = mk('option', { value: n, textContent: label(n) });
+        if (l && l.mine) { if (!group) pick.append(group = mk('optgroup', { label: 'My playlists' })); group.append(o); }
+        else pick.append(o);
+      });
     }
     if (lists && !want.includes(name)) name = ALL;
     pick.value = !lists && failed ? ALL : name;
@@ -117,6 +124,7 @@
   top.addEventListener('pointerenter', () => ask());  // (a playlist made meanwhile shows, before the menu opens)
   pick.addEventListener('blur', () => names());
 
+  addEventListener('mylists', () => { got = 0; setTimeout(() => ask(true), 600); });  // (one of yours changed: the box has it too)
   async function ask(force) {  // the decks' playlists, now and then: they change with a sync or a genre picked
     if (asking || (!force && lists && Date.now() - got < 30000)) return asking;
     spin.hidden = false;
@@ -188,6 +196,14 @@
     el.style.transform = `translateY(${i * row()}px)`;
     el.dataset.i = i; el.setAttribute('role', 'option');
     el.onclick = () => choose(i, true); el.ondblclick = () => choose(i, true, true);
+    if (window.myLists && window.songMenu && s.only !== 'usb') {  // its ⋯ (and a right-click): Add to playlist ▸
+      const add = () => [window.myLists.menu([s.file], t => window.crateToast && window.crateToast(t))];
+      const dots = window.songMenu('cue-row:' + s.file, s.title || 'Song', add);
+      dots.classList.add('pDots'); dots.title = 'Add to playlist';
+      dots.ondblclick = e => e.stopPropagation();
+      el.append(dots);
+      el.oncontextmenu = e => { e.preventDefault(); window.songMenuOpen('cue-row:' + s.file, s.title || 'Song', add, dots, e.clientX); };
+    }
     el.draggable = true;  // onto a deck: loaded there (cueeditor.js)
     el.ondragstart = e => { e.dataTransfer.setData('application/x-crate-song', s.file); e.dataTransfer.setData('text/plain', s.title || '');
       e.dataTransfer.effectAllowed = 'copy'; window.crateDragSong = s; };

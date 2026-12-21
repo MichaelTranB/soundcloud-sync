@@ -102,6 +102,7 @@
   #bell, #adminOpen { position: relative; min-height: 34px; padding: 4px 10px; line-height: 0; }
   #adminOpen { line-height: 1; font-size: 13px; }
   #bell svg, #scOpen svg { width: 18px; height: 18px; }
+  #mlOpen svg { width: 18px; height: 18px; } #mlOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
   #scOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
   dialog.sheet { width: min(96vw, 560px); max-height: 86vh; overflow: auto; padding: 10px 12px; }
@@ -157,6 +158,14 @@
   .swatches[hidden] { display: none; }
   dialog .swatches button { margin: 0; padding: 0; border: 2px solid transparent; background: var(--c); }
   dialog .swatches button.on { border-color: #fff; }
+  #mlNameF[hidden], #mlF[hidden], #mlNew[hidden] { display: none; }
+  #mlRows .r { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+  #mlRows .r .nm { flex: 1; min-width: 0; text-align: left; background: none; border: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; padding: 4px 0; }
+  #mlRows .st { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  #mlRows .st.on { color: var(--text); border-color: var(--hot, #c8102e); } #mlRows .st.bad { color: #ff7a7a; border-color: #ff7a7a; }
+  #mlRows .in { padding: 0 0 8px 10px; } #mlRows .in .arow { margin: 2px 0 6px; }
+  #mlRows .s { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
+  #mlRows .s span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #mlRows .s.way span { color: var(--dim); }
   #scRows .r { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
   #scRows .r b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
   #scRows .st { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
@@ -174,7 +183,7 @@
   <a class="siAlt" id="siCreate" href="/">Create account</a>
 </form></section>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="mlOpen" aria-label="My playlists" title="My playlists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 12h12M3 18h7"/><circle cx="17" cy="18" r="3"/><path d="M20 18V8"/></svg></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:40%"></select>
@@ -199,6 +208,7 @@
     <button id="undo" aria-label="Undo" disabled>↶</button>
     <button id="quant" aria-label="Quantize" aria-pressed="true">Q</button>
     <button id="gridOn" aria-pressed="false" aria-controls="gridRow">Grid</button>
+    <button id="addTo" aria-label="Add to playlist" title="Add to playlist">+</button>
     <button id="ok" aria-label="Looks good">✓</button>
   </header>
   <canvas id="wave"></canvas>
@@ -237,11 +247,15 @@
 <dialog id="acct" class="sheet" aria-label="Your account"><div class="top"><b>Your account</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
-  <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button></p>
+  <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button> <button id="acctMl">My playlists</button></p>
   <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button></p><p><button id="acctOut">Sign out</button></p></dialog>
 <dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="scF"><input id="scIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud playlist link" aria-label="SoundCloud playlist link" required><button id="scGo">Add</button></form>
   <div class="dim" id="scSay" role="status" aria-live="polite"></div><div id="scRows"></div></dialog>
+<dialog id="mlSheet" class="sheet" aria-label="My playlists"><div class="top"><b id="mlHead">My playlists</b><button id="mlNew" type="button">New</button><button data-close aria-label="Close">✕</button></div>
+  <form class="arow" id="mlNameF" hidden><input id="mlName" maxlength="80" autocomplete="off" placeholder="Playlist name" aria-label="New playlist name" required><button id="mlNameGo">Make</button></form>
+  <form class="arow" id="mlF"><input id="mlIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud, Spotify or Apple Music link" aria-label="Playlist link" required><button id="mlGo">Make playlist</button></form>
+  <div class="dim" id="mlSay" role="status" aria-live="polite"></div><div id="mlRows"></div></dialog>
 <dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close id="pickX" aria-label="Close">✕</button></div>
   <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
   <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
@@ -716,7 +730,8 @@ function fillFilter() {
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
     sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
-      '<optgroup label="Playlists">' + lists.map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>';
+      '<optgroup label="Playlists">' + lists.filter(l => !l.mine).map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>' +
+      (lists.some(l => l.mine) ? '<optgroup label="My playlists">' + lists.filter(l => l.mine).map(l => opt('l:' + l.name, l.label)).join('') + '</optgroup>' : '');
     const old = {all: 'All songs', liked: likedName}[was] || (/^(pl|g):/.test(was) ? was.slice(was.indexOf(':') + 1) : null);
     const want = old ? 'l:' + old : was;  // (a pick from before the decks' lists came)
     sel.value = [...sel.options].some(o => o.value === want) ? want : 'review';
@@ -1869,6 +1884,79 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
       paint(v); timer = setTimeout(load, 15000);
     } catch (err) { $('#scSay').textContent = err.status ? err.message : 'No connection. Try again with signal.'; }
     finally { b.disabled = false; b.textContent = 'Add'; }
+  };
+})();
+</script>
+<script>
+// My playlists (myplaylists.py on the Mac, /m/api/my-playlists): see them, make one (or from a SoundCloud, Spotify or
+// Apple Music link), rename, delete, take songs out; the + on a song puts it in one. Changes go to the decks like the Mac's.
+(() => {
+  let all = [], openId = '', adding = '', timer = 0, sure = '', off = false;  // off: the Mac can't be reached
+  const say = t => { $('#mlSay').textContent = t || ''; };
+  const AWAY = 'Your playlists open when your Mac is reachable.';
+  const why = e => e.status && e.status !== 404 ? e.message : AWAY;
+  const name = f => { const x = songs.find(s => s.f === f); return x ? [x.t || f.split('/').pop(), x.a || ''] : [f.split('/').pop(), '']; };
+  const chip = p => p.state === 'reading' ? ['Reading…', 'on'] : p.state === 'error' ? [p.error || "Couldn't read it", 'bad']
+    : p.coming ? [p.n + ' of ' + p.N + ' in, ' + p.coming + ' on the way', 'on'] : [p.N === 1 ? '1 song' : p.N + ' songs', ''];
+  function paint() {
+    $('#mlHead').textContent = adding ? 'Add to playlist' : 'My playlists';
+    $('#mlF').hidden = !!adding || off; $('#mlNew').hidden = off; if (off) $('#mlNameF').hidden = true;
+    if (off) { $('#mlRows').innerHTML = ''; return say(AWAY); }  // (only that line: nothing to press until it is)
+    if (!all.length) { $('#mlRows').innerHTML = '<div class="dim" style="padding:8px 0">No playlists yet.</div>'; return; }
+    $('#mlRows').innerHTML = all.map(p => {
+      const [w, c] = chip(p), on = !adding && openId === p.id;
+      const head = `<div class="r"><button type="button" class="nm" data-open="${esc(p.id)}" aria-expanded="${on}">${esc(p.name)}</button>` +
+        (adding ? `<button type="button" data-add="${esc(p.id)}">Add</button>` : `<span class="st ${c}">${esc(w)}</span>`) + '</div>';
+      if (!on) return head;
+      const rows = p.items.map(it => { const [t, a] = it.rel ? name(it.rel) : [it.title, it.artist];
+        return `<div class="s${it.rel ? '' : ' way'}"><span>${esc(t)}${a ? ' <small class="dim">· ' + esc(a) + '</small>' : ''}</span><button type="button" class="x" data-out="${esc(it.key)}" aria-label="Take it out">×</button></div>`; }).join('');
+      return head + `<div class="in"><form class="arow" data-rename="${esc(p.id)}"><input value="${esc(p.name)}" maxlength="80" aria-label="Playlist name" required><button>Rename</button>` +
+        `<button type="button" class="${sure === p.id ? 'danger' : ''}" data-del="${esc(p.id)}">${sure === p.id ? 'Delete it' : 'Delete'}</button></form>` +
+        (rows || '<div class="dim">No songs yet. Add one with + on a song.</div>') + '</div>';
+    }).join('');
+  }
+  const got = v => { all = v.lists || []; if (v.problem || off) say(v.problem || ''); off = false; paint(); clearTimeout(timer);
+    if ($('#mlSheet').open && (all.some(p => p.state === 'reading') || (v.busy || []).length)) timer = setTimeout(load, 4000);
+    else if ($('#mlSheet').open && all.some(p => p.coming)) timer = setTimeout(load, 20000); };
+  async function load() { try { got(await api('/m/api/my-playlists')); }
+    catch (e) { if (!e.status || e.status === 404) { off = true; all = []; paint(); } else say(why(e)); } }
+  async function change(body, done) {
+    try { const v = await api('/m/api/my-playlists', body); got(v); if (done) say(done(v)); if (body.op !== 'remove') loadLists && loadLists(); return v; }
+    catch (e) { say(why(e)); return null; }
+  }
+  const open = f => { adding = f || ''; sure = ''; say(''); if ($('#acct').open) $('#acct').close(); $('#mlNameF').hidden = true;
+    if (!$('#mlSheet').open) $('#mlSheet').showModal(); paint(); load(); };
+  $('#mlOpen').onclick = () => open(); $('#acctMl').onclick = () => open();
+  $('#addTo').onclick = () => { if (cur && cur.s) open(cur.s.f); };
+  $('#mlSheet').addEventListener('close', () => { clearTimeout(timer); adding = ''; });
+  $('#mlNew').onclick = () => { $('#mlNameF').hidden = false; $('#mlName').focus(); };
+  $('#mlNameF').onsubmit = async e => { e.preventDefault();
+    const v = $('#mlName').value.trim(), b = $('#mlNameGo'); if (!v) return;
+    b.disabled = true;
+    const r = await change({op: 'create', name: v, keys: adding ? [adding] : []}, r => (adding ? 'Added to ' : 'Made ') + r.name + '.');
+    b.disabled = false;
+    if (r) { $('#mlName').value = ''; $('#mlNameF').hidden = true; if (!adding) { openId = r.made; paint(); } }  // (a failed one keeps what you typed)
+  };
+  $('#mlF').onsubmit = async e => { e.preventDefault();
+    const url = $('#mlIn').value.trim(), b = $('#mlGo'); if (!url) return;
+    b.disabled = true; b.textContent = 'Making…';
+    const r = await change({op: 'import', url}, () => 'Making it. Keep The Crate open on your Mac.');
+    b.disabled = false; b.textContent = 'Make playlist';
+    if (r) { $('#mlIn').value = ''; openId = r.made; paint(); }
+  };
+  $('#mlRows').onsubmit = async e => { e.preventDefault();
+    const f = e.target.closest('form[data-rename]'); if (!f) return;
+    const v = f.querySelector('input').value.trim(); if (!v) return;
+    await change({op: 'rename', id: f.dataset.rename, name: v}, r => 'Renamed to ' + r.name + '.');
+  };
+  $('#mlRows').onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.open) { openId = openId === b.dataset.open ? '' : b.dataset.open; sure = ''; return paint(); }
+    if (b.dataset.add) { b.disabled = true; const p = all.find(x => x.id === b.dataset.add);
+      return change({op: 'add', id: b.dataset.add, keys: [adding]}, r => (r.n ? 'Added to ' : 'Already in ') + (p ? p.name : 'it') + '.'); }
+    if (b.dataset.del) { if (sure !== b.dataset.del) { sure = b.dataset.del; return paint(); }
+      sure = ''; b.disabled = true; return change({op: 'delete', id: b.dataset.del}, () => 'Deleted.'); }
+    if (b.dataset.out) { b.disabled = true; return change({op: 'remove', id: openId, keys: [b.dataset.out]}); }
   };
 })();
 </script>

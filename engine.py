@@ -352,9 +352,10 @@ def chain(rows):
     return out + sorted(set(nxt) - set(out))  # (a broken chain: the rest after, never lost)
 
 
-def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None):
+def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
     """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
-    written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds."""
+    written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds.
+    `plan`: another planner, current -> (final, delete, renames): your own playlists' folder (ledger.mine)."""
     rows = con.execute("SELECT id, nextListId, title FROM Playlist WHERE parentListId=?", (top,)).fetchall()
     title = {i: nfc(t) for i, _, t in rows}
     order = chain([(i, n) for i, n, _ in rows])
@@ -365,7 +366,13 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None):
         tid = {e: t for e, _, t in ents}
         members[lid] = [(e, tid[e]) for e in chain([(e, n) for e, n, _ in ents])]
     current = [(title[i], [t for _, t in members[i]]) for i in order]
-    final, delete = ledger.plan(lib, current, wanted, fresh, hold, forget, swap)
+    if plan:
+        final, delete, renames = plan(current)
+    else:
+        (final, delete), renames = ledger.plan(lib, current, wanted, fresh, hold, forget, swap), []
+    for old, name in renames:  # (a playlist of yours renamed in The Crate: the same list, its new name)
+        con.execute("UPDATE Playlist SET title=?, lastEditTime=? WHERE id=?", (name, now, by_name[old]))
+        by_name[name] = by_name.pop(old)
     for name in delete:  # a list The Crate made that holds nothing of his any more
         con.execute("DELETE FROM Playlist WHERE id=?", (by_name.pop(name),))  # (its rows go with it: the schema's rule)
     for name, keys in final:
@@ -400,7 +407,7 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None):
     return len(final)
 
 
-def write(usb, songs, lists, backups):
+def write(usb, songs, lists, backups, mine=()):
     """Brings the USB's Engine library in step. Returns a short line for the log, or "" when nothing changed or
     the USB has no Engine library (a deck makes one the first time the USB is plugged into it)."""
     db = db_path(usb)
@@ -436,9 +443,9 @@ def write(usb, songs, lists, backups):
         for i, p, a, d in con.execute("SELECT t.id, t.path, t.isAnalyzed, p.beatData FROM Track t "
                                       "LEFT JOIN PerformanceData p ON p.trackId = t.id"):
             if p:
-                mine = bool(a) and print_of(d) in kept
-                have[nfc(p)] = (i, bool(a) and not mine)
-                if mine:
+                by_us = bool(a) and print_of(d) in kept
+                have[nfc(p)] = (i, bool(a) and not by_us)
+                if by_us:
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
@@ -603,6 +610,19 @@ def write(usb, songs, lists, backups):
             top = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (FOLDER, now)).lastrowid
         lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap) if top else 0
+        # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
+        # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
+        rec = lib.setdefault("mine", {}) if mine is not None else {}
+        mine = [(i, nfc(n), [ids[r] for r in rels if r in ids]) for i, n, rels in mine or ()]
+        # (only the folder The Crate made: one of yours called "My playlists" is never touched)
+        own, own_name = ledger.mine_folder(rec, dict(con.execute("SELECT id, title FROM Playlist WHERE parentListId=0")))
+        if own is None and mine:
+            own = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                              "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (own_name, now)).lastrowid
+            ledger.mine_made(rec, own, own_name)
+        if own is not None:
+            lists_in(con, own, uuid, (), lib, fresh, hold, forget, now,
+                     plan=lambda current: ledger.mine(rec, current, mine, hold))
         changed = con.total_changes - before
         if seen_covers != was_covers:
             keep_covers(backups, seen_covers)

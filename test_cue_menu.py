@@ -207,7 +207,9 @@ console.log(JSON.stringify([early, opened_, url, told]));
 class WrongSong(unittest.TestCase):
     def test_the_deck_menu_has_the_wrong_song_throw_back(self):
         # "Wrong or bad file" is the wrong-song action: Trash, never taken again, the right copy looked for
-        self.assertIn("const deckItems = song => song.only === 'usb' ? removeItems(song) : [badItem(song), ...removeItems(song)];", PAGE)
+        deck = PAGE[PAGE.index("const deckItems = song =>"):].split("\n", 1)[0]
+        self.assertIn("song.only === 'usb' ? removeItems(song) :", deck)
+        self.assertIn("badItem(song), ...removeItems(song)];", deck)  # (after Add to playlist ▸, mylists.js)
         self.assertIn("/api/soulseek-bad", PAGE[PAGE.index("async function throwAway"):PAGE.index("async function throwAway") + 600])
 
 

@@ -201,3 +201,76 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
         order += [n for n in names if n not in order]
     lib["order"], lib["made"] = order, sorted(made)
     return [(n, out[n]) for n in order], delete
+
+
+MINE = "My playlists"  # the folder of the playlists you make in The Crate (myplaylists.py), beside "The Crate"
+
+
+def mine_folder(rec, tops):
+    """Which top-level folder on a deck holds your own playlists: only ever the one The Crate made itself (its id is
+    kept in `rec`), never one of the deck's own, even of the same name. `tops`: {id: name} of every top-level list
+    and folder there now. Returns (id, name); id None when it is still to be made, under that name: "My playlists",
+    or "My playlists (The Crate)" beside one of yours of that name. Once made, mine_made() keeps its id."""
+    f = rec.get("folder") or {}
+    if f.get("id") is not None:
+        for i, n in tops.items():
+            if str(i) == str(f["id"]):
+                return i, n
+    names = {str(n).casefold() for n in tops.values()}
+    name, k = MINE, 1
+    while name.casefold() in names:
+        name = f"{MINE} (The Crate)" if k == 1 else f"{MINE} (The Crate {k})"
+        k += 1
+    return None, name
+
+
+def mine_made(rec, id, name):
+    """The folder The Crate just made for your own playlists (mine_folder()): from now on the only one it touches.
+    (A folder made anew holds nothing of The Crate's yet.)"""
+    rec["folder"] = {"id": id if isinstance(id, int) else str(id), "name": name}
+    rec["ids"] = {}
+
+
+def mine(rec, current, wanted, hold=(), alt=None):
+    """Your own playlists, inside The Crate's own folder for them (mine_folder()): The Crate's page is where you
+    change them, so each deck's copy follows it exactly. `rec` is this library's record of them ({"ids": {playlist
+    id: name written}}, updated in place); `current` the lists in that folder now [(name, [keys])]; `wanted`
+    [(id, name, [keys])] in your order. Returns (the lists it should hold, in order: [(name, [keys])], the names to
+    delete, the lists renamed: [(old name, new name)]). A list renamed is renamed there (never deleted and made
+    again); a list you deleted goes from there. Only a list The Crate wrote is ever changed or deleted: one put in
+    that folder by hand stays exactly as it is, and one of yours with its name is written beside it as "Name (2)"
+    (`alt(name, n)`: that name for a deck that needs another shape). `hold`: songs to leave in a list although not
+    wanted (a row kept while its file is missing)."""
+    alt = alt or (lambda name, n: f"{name} ({n})")
+    ids = rec.setdefault("ids", {})
+    was = set(ids.values())
+    now = {n: [str(k) for k in ks] for n, ks in current}
+    hold = {str(k) for k in hold}
+    theirs = [n for n, _ in current if n not in was]  # never The Crate's: never touched
+    used = {n.casefold() for n in theirs}
+    target = {}
+    for i, name, _ in wanted:
+        t, k = name, 2
+        while t.casefold() in used:
+            t, k = alt(name, k), k + 1
+        target[i] = t
+        used.add(t.casefold())
+    delete, renames = [], []
+    for i, n in list(ids.items()):
+        if i not in target:
+            ids.pop(i)
+    for i, _, _ in wanted:
+        old, new = ids.get(i), target[i]
+        if old and old != new and old in now and new not in now:
+            renames.append((old, new))
+            now[new] = now.pop(old)
+        ids[i] = new
+    final = []
+    for i, _, keys in wanted:
+        keys = list(dict.fromkeys(str(k) for k in keys))
+        keys += [k for k in now.get(target[i], []) if k in hold and k not in keys]
+        final.append((target[i], keys))
+    ours = set(target.values())
+    delete = [n for n, _ in current if n in was and n in now and n not in ours]  # The Crate's, no longer wanted
+    final += [(n, now[n]) for n in theirs]
+    return final, delete, renames

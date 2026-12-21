@@ -157,6 +157,8 @@ if [ -n "$DL" ]; then
   python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/.import-buy.tsv" <"$DIR/.import-listing" 2>>"$DIR/last-run.log" &&
     python3 "$DIR/scimport.py" tobuy "$DIR" 2>>"$DIR/last-run.log"
 fi
+# Songs on your own playlists (myplaylists.py: one brought in from Spotify or Apple Music) that you don't have yet.
+python3 "$DIR/myplaylists.py" tobuy "$DIR" 2>>"$DIR/last-run.log"
 # Songs he never wants (ignore.py) come off the to-get list, whichever list wrote them.
 python3 "$DIR/ignore.py" prune "$DIR" >>"$DIR/last-run.log" 2>&1
 python3 "$DIR/ignore.py" sweep "$DIR" "$OUT" >>"$DIR/last-run.log" 2>&1  # the same song under another link

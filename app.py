@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import scimport
+import myplaylists
 import searchname
 import download_status, file_convert
 import signin_first
@@ -1287,6 +1288,97 @@ def sc_import(url):
     if not item.get("checked"):
         start_sync()
     return None
+
+
+_mine_busy = set()  # your playlists being read from their link now (one thread each)
+
+
+def my_import(url):
+    """A playlist of yours made from a SoundCloud, Spotify or Apple Music playlist link (myplaylists.py): made now,
+    its songs put in, in its order, on its own; the ones you don't have go onto the list to get. (it, error)."""
+    url = str(url or "").strip()
+    if myplaylists.from_link(url) == "soundcloud" and not playlists.service(url):
+        if not EDITION["downloads"]:
+            return None, "This version of The Crate doesn't read SoundCloud."
+        if not read("playlist.txt"):
+            return None, "Add your playlist link first."
+    p, err = myplaylists.start(DIR, url)
+    if err:
+        return None, err
+    if p["id"] not in _mine_busy:
+        _mine_busy.add(p["id"])
+        threading.Thread(target=my_bring, args=(p["id"],), daemon=True).start()
+    return p, None
+
+
+def my_bring(id):
+    try:
+        got = myplaylists.bring(DIR, OUT, id, dj.library(DIR, OUT))
+    except Exception as e:  # (bring keeps its own errors on the playlist: this is the unexpected kind)
+        got = None
+        dj.log(DIR, f"LIST PROBLEM: a playlist link couldn't be read ({e!r})"[:300])
+    finally:
+        _mine_busy.discard(id)
+    dj_change("list", 2)
+    if got and (got.get("coming") or got.get("state") == "reading") and not start_sync() and not sync_running():
+        try:  # (no sync can start: the songs already here as another copy are matched now)
+            subprocess.Popen([sys.executable, os.path.join(DIR, "freedl.py"), "have", DIR, OUT], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+
+def my_lists_do(body):
+    """One change to your own playlists, from the Library Manager, the Cue Editor or the phone: (answer, error).
+    Every change goes on to the decks' libraries, noted as waiting for your main USB (dj_change). A playlists file
+    that can't be read is never written over: the change is refused, saying where its copy was kept."""
+    try:
+        return _my_lists_do(body)
+    except myplaylists.Damaged as e:
+        return None, str(e)
+
+
+def _my_lists_do(body):
+    if not isinstance(body, dict):
+        return None, "bad request"
+    op, id = str(body.get("op", "")), str(body.get("id", ""))
+    raw = body.get("keys") if isinstance(body.get("keys"), list) else []
+    keys = [k for k in raw if isinstance(k, str) and k][:myplaylists.MAX_SONGS]
+    if op in ("create", "add"):
+        have = {unicodedata.normalize("NFC", s["rel"]) for s in dj.library(DIR, OUT)}
+        keys = [k for k in keys if unicodedata.normalize("NFC", k) in have]
+    if op == "create":
+        got, err = myplaylists.create(DIR, str(body.get("name", "")), keys)
+        if err:
+            return None, err
+        out = {"made": got["id"], "name": got["name"]}
+    elif op == "rename":
+        name = myplaylists.rename(DIR, id, str(body.get("name", "")))
+        if name is None:
+            return None, "Type a name." if not myplaylists.clean_name(body.get("name")) else "That playlist is gone."
+        out = {"name": name}
+    elif op == "delete":
+        if not myplaylists.delete(DIR, id):
+            return None, "That playlist is gone."
+        out = {}
+    elif op == "order":
+        ids = body.get("ids") if isinstance(body.get("ids"), list) else []
+        myplaylists.order(DIR, [i for i in ids if isinstance(i, str)])
+        out = {}
+    elif op in ("add", "remove", "move"):
+        n = getattr(myplaylists, op)(DIR, id, keys)
+        if n is None:
+            return None, "That playlist is gone."
+        out = {"n": n}
+    elif op == "import":
+        got, err = my_import(body.get("url"))
+        if err:
+            return None, err
+        return {"made": got["id"], "lists": myplaylists.view(DIR)}, None
+    else:
+        return None, "bad request"
+    dj_change("list", 2)
+    return {**out, "lists": myplaylists.view(DIR)}, None
 
 
 def problem():
@@ -4204,7 +4296,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, tour_state())
         if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
             return self.send(200, whatsnew.state(DIR, DIR, VERSION))
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -4262,6 +4354,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
             return self.send(200, {"lists": deck_lists()})
+        if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self.send(403, {"error": "wrong origin"})
+            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -4362,6 +4458,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "wrong origin"})
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
+        if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
+            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/pack":
@@ -4407,6 +4505,9 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self.send(400, {"error": err})
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
+        if self.path == "/m/api/my-playlists":  # make, rename, delete, add to or take from your playlists, at home
+            got, err = my_lists_do(body)
+            return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
@@ -4461,7 +4562,8 @@ class Handler(BaseHTTPRequestHandler):
             # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
             cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review",
                                  "/api/dj/redo", "/api/dj/redo-count") else \
-                200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues") else \
+                200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues",
+                                         "/api/my-playlists", "/m/api/my-playlists") else \
                 2_000_000 if self.path == "/m/api/sync" else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
@@ -4478,6 +4580,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {})
         if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
             return self.phone_post(body)
+        if self.path == "/api/my-playlists":  # your own playlists (my_lists_do)
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            got, err = my_lists_do(body)
+            return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
             if not isinstance(body, dict) or not isinstance(body.get("page"), str) or not body["page"]:
                 return self.send(400, {"error": "bad request"})
@@ -5212,7 +5319,13 @@ def deck_lists():
         lists = keeplists.hold(DIR, OUT, lib, lists, [], dj.SOUNDCLOUD, rows=dj.listing(DIR), save_it=False)[0]
     except Exception:
         pass  # (the decks' run says it loudly in dj.log; the page shows the lists as made)
-    return [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
+    out = [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
+    try:  # then your own (myplaylists.py), as the decks have them: in their own folder, so a name never clashes
+        out += [{"name": f"{myplaylists.MINE_PREFIX}{n}", "label": n, "mine": i, "files": rels}
+                for i, n, rels in myplaylists.deck(DIR)]
+    except Exception:
+        pass
+    return out
 
 
 def cloud_extra(rel):
