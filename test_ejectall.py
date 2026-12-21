@@ -2,9 +2,10 @@
 a disk image or a network volume; never while The Crate is copying or writing one; never from under rekordbox. All
 in temp folders (VOLUMES, CRATE_UUIDS): the disk tool, lsof, pgrep and osascript are stand-ins (ejectall._run), so
 no real disk is ever asked or ejected."""
-import fcntl, os, threading, time, unittest
+import fcntl, io, json, os, subprocess, sys, threading, time, unittest
 from unittest import mock
 
+import decklock
 import ejectall
 from test_autodecks import Folders
 
@@ -18,12 +19,17 @@ class Fake:
     def __init__(self, test):
         self.t, self.info, self.open, self.ejected, self.calls = test, {}, {}, [], []
         self.rb, self.rb_quits, self.refuse = False, True, set()
+        self.tm, self.apfs = {}, {"Containers": []}  # (Time Machine's backup disks: none)
 
     def __call__(self, cmd, timeout=60):
         self.calls.append(cmd)
         if cmd[0] == ejectall.TOOL and cmd[1] == "info":
             d = self.info.get(os.path.basename(cmd[-1]))
             return (0, ejectall.plistlib.dumps(d)) if d is not None else (1, b"")
+        if cmd[0] == ejectall.TOOL and cmd[1:] == ["apfs", "list", "-plist"]:
+            return 0, ejectall.plistlib.dumps(self.apfs)
+        if cmd == ["/usr/bin/tmutil", "destinationinfo", "-X"]:  # (None: tmutil fails, no Full Disk Access)
+            return (0, ejectall.plistlib.dumps(self.tm)) if self.tm is not None else (1, b"")
         if cmd[0] == ejectall.TOOL and cmd[1] == "eject":
             path = cmd[-1]
             name = os.path.basename(path)
@@ -152,10 +158,47 @@ class WhichVolumes(Base):
         self.assertIsNone(ejectall.status(self.dir))
 
     def test_a_run_that_stopped_halfway_is_done(self):
-        ejectall._save(self.dir, {"pid": 999999, "phase": "waiting", "at": time.time(), "sticks": []})
-        st = ejectall.status(self.dir)
-        self.assertEqual(st["phase"], "done")
-        self.assertTrue(st["again"])
+        for pid in (999999, os.getpid()):  # (its pid gone, or used again by another app after a restart)
+            ejectall._save(self.dir, {"pid": pid, "phase": "ejecting", "at": time.time(), "sticks": []})
+            st = ejectall.status(self.dir)
+            self.assertEqual(st["phase"], "done")
+            self.assertTrue(st["again"])
+            self.assertFalse(ejectall.running(self.dir))
+            self.assertFalse(ejectall.ejecting(self.dir))
+
+    def test_one_left_going_for_longer_than_it_ever_waits_is_done(self):
+        fd = ejectall._lock(self.dir)  # (its lock still held: say by a process that took its fd over)
+        self.addCleanup(os.close, fd)
+        s = {"pid": os.getpid(), "phase": "ejecting", "at": time.time(), "sticks": [{"name": "Lexar", "state": "waiting"}]}
+        ejectall._save(self.dir, s)
+        self.assertTrue(ejectall.running(self.dir))
+        self.assertTrue(ejectall.ejecting(self.dir, "Lexar"))
+        s["at"] -= ejectall.QUIT_WAIT + ejectall.LONGEST + decklock.WAIT + ejectall.MARGIN + 5
+        ejectall._save(self.dir, s)
+        self.assertFalse(ejectall.running(self.dir))
+        self.assertFalse(ejectall.ejecting(self.dir, "Lexar"))
+        self.assertIsNone(ejectall.status(self.dir))  # (stopped long ago: nothing on the page)
+
+    def test_never_a_time_machine_backup_disk(self):
+        self.stick("Lexar", "A", DeviceIdentifier="disk4s1")
+        self.stick("Drive", "B", BusProtocol="Thunderbolt", Removable=False, DeviceIdentifier="disk5s1")  # (any other)
+        self.stick("Backup", "C", DeviceIdentifier="disk6s1")  # (its APFS role is Backup)
+        self.stick("Named", "D", DeviceIdentifier="disk7s1")  # (Time Machine's settings name it)
+        old = self.stick("Old", "E", DeviceIdentifier="disk8s2")  # (an older Mac's backups, before APFS)
+        os.makedirs(os.path.join(old, "Backups.backupdb"))
+        self.fake.apfs = {"Containers": [{"Volumes": [{"DeviceIdentifier": "disk4s1", "Roles": []},
+                                                      {"DeviceIdentifier": "disk5s1", "Roles": ["Data"]},
+                                                      {"DeviceIdentifier": "disk6s1", "Roles": ["Backup"]}]}]}
+        self.fake.tm = {"Destinations": [{"MountPoint": os.path.join(self.vol, "Named")}]}
+        self.assertEqual([n for n, _ in ejectall.sticks()], ["Drive", "Lexar"])
+        self.run_it()
+        self.assertEqual(sorted(self.fake.ejected), ["Drive", "Lexar"])
+
+    def test_time_machine_unreadable_still_ejects_the_rest(self):
+        self.stick("Lexar", "A")
+        self.fake.tm, self.fake.apfs = None, "not a list"
+        self.assertEqual(ejectall.time_machine(), {"mounts": set(), "devs": set()})
+        self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
 
 
 class NeverMidSync(Base):
@@ -215,6 +258,257 @@ class NeverMidSync(Base):
         self.assertGreaterEqual(time.time() - t, 0.4)
         self.assertEqual(self.fake.ejected, ["Lexar"])
 
+    def saves(self):
+        said, real = [], ejectall._save
+
+        def note(dir, s):
+            said.append((s.get("phase"), s.get("said"), list(self.fake.ejected)))
+            real(dir, s)
+        p = mock.patch.object(ejectall, "_save", note)
+        p.start()
+        self.addCleanup(p.stop)
+        return said
+
+    def copy_starts(self, ends=0.5):
+        """A copy starts now (this very process stands in for usb.sh) and ends ENDS seconds later."""
+        mark = os.path.join(self.dir, ".usb-copy")
+        with open(mark, "w") as f:
+            f.write(f"{os.getpid()} copying 20 \n")
+        t = threading.Timer(ends, lambda: os.replace(mark, mark + ".over"))
+        t.start()
+        self.addCleanup(t.cancel)
+
+    def ejects_seen(self, after_eject=None):
+        """_run as the Fake, noting at each eject whether a copy was going; AFTER_EJECT(name) runs after one."""
+        seen = []
+
+        def run(cmd, timeout=60):
+            eject = cmd[:2] == [ejectall.TOOL, "eject"]
+            if eject:
+                seen.append((os.path.basename(cmd[-1]), ejectall._alive(ejectall._first(
+                    os.path.join(self.dir, ".usb-copy")) or "x")))
+            got = self.fake(cmd, timeout)
+            if eject and after_eject:
+                after_eject(os.path.basename(cmd[-1]))
+            return got
+        p = mock.patch.object(ejectall, "_run", run)
+        p.start()
+        self.addCleanup(p.stop)
+        return seen
+
+    def test_a_copy_that_starts_while_it_waits_for_the_decks_lock_goes_first(self):
+        self.stick("Lexar", "A")
+        said, seen, real, began = self.saves(), self.ejects_seen(), decklock.acquire, []
+
+        def acquire(*a, **k):  # (that wait can be minutes long: a copy started meanwhile)
+            got = real(*a, **k)
+            if not began:
+                began.append(self.copy_starts())
+            return got
+        with mock.patch.object(decklock, "acquire", acquire):
+            self.run_it()
+        self.assertEqual(seen, [("Lexar", False)])  # (ejected once the copy was done, never during it)
+        marked = said.index(("ejecting", "", []))
+        self.assertIn(("waiting", "Ejecting once the copy is done", []), said[marked:])
+
+    def test_a_copy_that_starts_between_two_sticks_goes_first(self):
+        self.stick("Alpha", "A")
+        self.stick("Beta", "B")
+        said = self.saves()
+        seen = self.ejects_seen(lambda name: name == "Alpha" and self.copy_starts())  # (Beta's copy began as Alpha went)
+        s = self.run_it()
+        self.assertEqual(seen, [("Alpha", False), ("Beta", False)])
+        self.assertIn(("waiting", "Ejecting once the copy is done", ["Alpha"]), said)
+        self.assertEqual([r["state"] for r in s["sticks"]], ["ejected", "ejected"])
+
+    def test_a_decks_update_on_its_way_counts(self):
+        due = os.path.join(self.dir, ejectall.DUE)
+        with open(due, "w") as f:
+            f.write(f"{os.getpid()}\n")  # (the app, while an edit's quiet minute runs: app.dj_run)
+        self.assertEqual(ejectall.busy(self.dir), "the decks' update")
+        old = time.time() - 2 * 3600
+        os.utime(due, (old, old))  # (left by an app that stopped long ago: its pid may be another app's now)
+        self.assertEqual(ejectall.busy(self.dir), "")
+        with open(due, "w") as f:
+            f.write("999999\n")  # (that run has ended)
+        self.assertEqual(ejectall.busy(self.dir), "")
+
+    def test_settle_waits_its_whole_quiet_time(self):  # (the press started a decks' update: app.py)
+        self.stick("Lexar", "A")
+        t = time.time()
+        with mock.patch.object(ejectall, "SETTLE", 0.5):
+            self.assertEqual(ejectall.run(self.dir, settle=True), 0)
+        self.assertGreaterEqual(time.time() - t, 0.5)
+        self.assertEqual(self.fake.ejected, ["Lexar"])
+
+
+class OneAtATime(Base):
+    """Two presses, two tabs or a page restart: one run. start() hands its lock to the run (subprocess.Popen is a
+    stand-in here that holds that lock the way the run would)."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs, self.held, real = [], [], subprocess.Popen
+
+        def popen(cmd, **kw):
+            if "pass_fds" not in kw:  # (anything but start()'s run: as ever)
+                return real(cmd, **kw)
+            self.runs.append((cmd, kw, ejectall.load(self.dir)))
+            self.held.append(os.dup(kw["pass_fds"][0]))  # (the run's copy of the very lock start() took)
+            return mock.Mock(pid=4321)
+        p = mock.patch.object(ejectall.subprocess, "Popen", popen)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(self.run_ends)
+
+    def run_ends(self):
+        while self.held:
+            os.close(self.held.pop())
+
+    def test_start_hands_its_lock_to_the_run_and_a_second_press_starts_none(self):
+        a = self.stick("Lexar", "A")
+        self.assertEqual(ejectall.start(self.dir, [("Lexar", a)], settle=True), 4321)
+        cmd, kw, before = self.runs[0]
+        fd = kw["pass_fds"][0]
+        self.assertEqual(cmd, [sys.executable, os.path.abspath(ejectall.__file__), "run", self.dir, "--lock", str(fd),
+                               "--settle"])
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual((before["phase"], [r["name"] for r in before["sticks"]]), ("waiting", ["Lexar"]))  # (first)
+        self.assertTrue(ejectall.running(self.dir))
+        self.assertEqual(ejectall.status(self.dir)["phase"], "waiting")
+        self.assertIsNone(ejectall.start(self.dir, [("Lexar", a)], quit_rb=True))
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(ejectall.run(self.dir), 1)  # (nor one started by hand)
+        self.assertIn("Eject all USBs: already going", self.usblog())
+        self.assertEqual(self.fake.ejected, [])
+        self.run_ends()  # (the run is over: its lock went with it)
+        self.assertFalse(ejectall.running(self.dir))
+        self.assertEqual(ejectall.start(self.dir, [("Lexar", a)], quit_rb=True), 4321)
+        self.assertIn("--quit-rekordbox", self.runs[1][0])
+        self.assertNotIn("--settle", self.runs[1][0])
+
+    def test_the_run_carries_the_lock_it_was_handed_and_lets_go_at_the_end(self):
+        self.stick("Lexar", "A")
+        fd = ejectall._lock(self.dir)
+        self.assertEqual(ejectall.run(self.dir, fd=fd), 0)
+        self.assertEqual(self.fake.ejected, ["Lexar"])
+        self.assertFalse(ejectall._taken(os.path.join(self.dir, ejectall.LOCK)))
+
+    def test_ejecting_names_the_usbs_on_their_way_out(self):
+        fd = ejectall._lock(self.dir)
+        self.addCleanup(os.close, fd)
+        s = {"pid": os.getpid(), "phase": "waiting", "at": time.time(),
+             "sticks": [{"name": "Lexar", "state": "waiting"}, {"name": "Spare", "state": "ejected"}]}
+        ejectall._save(self.dir, s)
+        self.assertFalse(ejectall.ejecting(self.dir, "Lexar"))  # (still waiting: it waits for a copy that starts)
+        ejectall._save(self.dir, {**s, "phase": "ejecting"})
+        self.assertTrue(ejectall.ejecting(self.dir))
+        self.assertTrue(ejectall.ejecting(self.dir, "Lexar"))
+        self.assertFalse(ejectall.ejecting(self.dir, "Spare"))  # (gone already)
+        self.assertFalse(ejectall.ejecting(self.dir, "Other"))  # (plugged in since: not one of its own)
+
+        def cli(*a):  # (usb.sh asks this way: it only reads the state)
+            return subprocess.run([sys.executable, ejectall.__file__, "ejecting", self.dir, *a],
+                                  capture_output=True, timeout=30).returncode
+        self.assertEqual((cli("Lexar"), cli("Other"), cli()), (0, 1, 0))
+
+
+class Press(Base):
+    """The page's button: app.py's /api/eject-all."""
+
+    def setUp(self):
+        super().setUp()
+        import app
+        self.app, self.a, self.started, self.on = app, self.stick("Lexar", "A"), [], False
+
+        def start(dir, found, quit_rb=False, settle=False):
+            time.sleep(0.3)  # (slow, so two presses overlap)
+            self.started.append({"found": found, "quit_rb": quit_rb, "settle": settle})
+            self.on = True
+            return 4321
+        for p in (mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "state", lambda: {}),
+                  mock.patch.object(ejectall, "start", start),
+                  mock.patch.object(ejectall, "running", lambda dir: self.on),
+                  mock.patch.object(app, "dj_run"), mock.patch.dict(app._dj, {"timer": None})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def post(self, body=None):
+        raw = json.dumps(body or {}).encode()
+        h = self.app.Handler.__new__(self.app.Handler)
+        h.path = "/api/eject-all"
+        h.headers = {"Host": f"localhost:{self.app.PORT}", "Origin": f"http://localhost:{self.app.PORT}",
+                     "Content-Length": str(len(raw))}
+        h.rfile = io.BytesIO(raw)
+        got = {}
+        h.send = lambda code, reply, kind="application/json": got.update(code=code, reply=reply)
+        h.do_POST()
+        return got
+
+    def test_two_presses_at_once_start_one(self):
+        got = []
+        two = [threading.Thread(target=lambda: got.append(self.post())) for _ in range(2)]
+        for t in two:
+            t.start()
+        for t in two:
+            t.join(10)
+        self.assertEqual([g["code"] for g in got], [200, 200])
+        self.assertEqual(len(self.started), 1)
+
+    def test_one_going_already_says_so(self):  # (start() found .eject-all.lock taken: another tab's, say)
+        with mock.patch.object(ejectall, "start", lambda *a, **k: None):
+            got = self.post()
+        self.assertEqual((got["code"], got["reply"]), (409, {"error": "Eject all USBs is already going."}))
+
+    def test_a_decks_update_on_its_way_goes_now_and_the_eject_after(self):
+        self.app._dj["timer"] = mock.Mock()  # (an edit's quiet minute is running)
+        self.assertEqual(self.post()["code"], 200)
+        self.app.dj_run.assert_called_once_with(0)
+        self.assertTrue(self.started[0]["settle"])
+
+    def test_nothing_on_its_way(self):
+        self.assertEqual(self.post()["code"], 200)
+        self.app.dj_run.assert_not_called()
+        self.assertEqual(self.started, [{"found": [("Lexar", self.a)], "quit_rb": False, "settle": False}])
+
+
+class DecksDue(Folders):
+    """app.dj_run marks a decks' update on its way (.decks-due) from the edit until its run ends."""
+
+    def test_marked_from_the_quiet_minute_to_the_runs_end(self):
+        import app
+        ended, runs = threading.Event(), []
+
+        def popen(cmd, **kw):
+            runs.append(cmd)
+            return mock.Mock(pid=424242, wait=lambda: ended.wait(10))
+        for p in (mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.subprocess, "Popen", popen),
+                  mock.patch.dict(app._dj, {"timer": None, "press": False})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(ended.set)
+        due = os.path.join(self.dir, ejectall.DUE)
+
+        def soon(test):
+            for _ in range(300):
+                if test():
+                    return True
+                time.sleep(0.01)
+            return False
+        app.dj_run(60)  # (an edit: its quiet minute)
+        self.addCleanup(lambda: app._dj["timer"] and app._dj["timer"].cancel())
+        self.assertEqual(ejectall._first(due), str(os.getpid()))
+        self.assertEqual(ejectall.busy(self.dir), "the decks' update")
+        app.dj_run(0)  # (Eject all USBs pressed: it goes now)
+        self.assertTrue(soon(lambda: ejectall._first(due) == "424242"))
+        self.assertEqual(len(runs), 1)
+        ended.set()
+        self.assertTrue(soon(lambda: not os.path.exists(due)))
+        with open(due, "w") as f:
+            f.write("555\n")  # (a newer run's: an older one ending never clears it)
+        app.decks_due(None, 424242)
+        self.assertEqual(ejectall._first(due), "555")
+
 
 class Rekordbox(Base):
     def setUp(self):
@@ -227,6 +521,13 @@ class Rekordbox(Base):
     def test_knows_which_it_holds(self):
         self.assertTrue(ejectall.rb_open())
         self.assertEqual(ejectall.rb_holds(ejectall.sticks()), ["Lexar"])
+
+    def test_only_rekordbox_itself_never_its_helpers(self):
+        self.assertTrue(ejectall.rb_app("rekordbox"))
+        for other in ("rekordboxAgent", "rekordbox Helper", "rekordbox2"):
+            self.assertFalse(ejectall.rb_app(other), other)
+        self.fake.open["Lexar"] = [("778", "rekordboxAgent")]
+        self.assertEqual(ejectall.rb_holds(ejectall.sticks()), [])
 
     def test_no_leaves_its_stick_and_says_so(self):
         s = self.run_it()
@@ -275,6 +576,15 @@ class Page(unittest.TestCase):
             faq = f.read()
         self.assertLess(faq.index("id: 'usb-eject'"), faq.index("id: 'usb-eject-all'"))
         self.assertIn("<b>Eject all USBs</b>", faq)
+
+    def test_brand_colours_and_one_try_again(self):  # (no green or amber; Try again can't be pressed twice)
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "index.html")) as f:
+            page = f.read()
+        css = [line for line in page.splitlines() if ".ejlist" in line]
+        self.assertTrue(css)
+        self.assertFalse([line for line in css if "--ok" in line or "--warn" in line])
+        self.assertIn("busyBtn(ev.currentTarget, true, 'Try again'); ejectAll();", page)
 
     def test_keep_open_line(self):
         import app

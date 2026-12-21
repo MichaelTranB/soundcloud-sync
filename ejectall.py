@@ -7,10 +7,17 @@ one (busy()), the eject waits, and only goes once all of it has been quiet for a
 the libraries' update after rekordbox quits start up to a minute later). It runs on its own (`ejectall.py run DIR`),
 so a page restart never stops it halfway; .eject-all.json says how it's going (status(): the page's ejectAll).
 
+Not a Time Machine backup disk either (its APFS Backup role, or a backup disk tmutil names): it is left alone.
+
 rekordbox: a stick it has files open on (lsof) is never ejected from under it. The page asks first; "Quit and eject"
 quits rekordbox the way its own Quit does (it saves), never a forced kill, then waits until it has gone and let go of
 the stick. If it doesn't quit (asking to save), sticks it holds stay plugged in and the page says which.
-Nothing here writes to a USB or to a decks' library: it only ejects. Each eject is a line in usb.log."""
+Nothing here writes to a USB or to a decks' library: it only ejects. Each eject is a line in usb.log.
+
+One at a time: .eject-all.lock is held for the whole run (start() takes it, the run carries it), so two presses, two
+tabs or a page restart never start a second one. Once it is ejecting (phase "ejecting" in .eject-all.json, written
+before it looks at what's busy), usb.sh and backup.py look (ejecting()) after marking their own work, and leave that
+USB alone; it looks again before each stick, and goes back to waiting when anything started meanwhile."""
 import fcntl
 import json
 import os
@@ -24,6 +31,8 @@ import decklock
 import usbroles
 
 STATE = ".eject-all.json"
+LOCK = ".eject-all.lock"
+DUE = ".decks-due"  # (app.dj_run: a decks' update is on its way after an edit's quiet minute, or just started: its pid)
 TOOL = "/usr/sbin/diskutil"
 LSOF = "/usr/sbin/lsof"
 RB = "rekordbox"
@@ -33,6 +42,7 @@ STEP = float(os.environ.get("CRATE_EJECT_STEP") or 5)  # seconds between looks w
 QUIT_WAIT = 120  # seconds rekordbox gets to quit and let go of the sticks
 LONGEST = 6 * 3600  # waiting longer than this for The Crate's own work: given up, nothing ejected
 SHOW = 600  # seconds the page shows how it went
+MARGIN = 3600  # (on top of every wait it has: a run older than that, not done, has stopped. _stale)
 
 PIDS = {".running": "the sync", ".usb-copy": "the copy", ".rebuilding": "the rebuild"}
 LOCKS = {".dj.lock": "the decks' update", ".health.lock": "the USB check", ".usb-mp3.lock": "the MP3 copy",
@@ -58,10 +68,40 @@ def _plist(path):
         return None
 
 
-def removable(path):
-    """A USB stick or removable drive: external, ejectable, and not a disk image or the Mac's own disk."""
+def _loads(code, out):
+    try:
+        d = plistlib.loads(out) if code == 0 and out else {}
+    except (ValueError, ExpatError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def time_machine():
+    """What Time Machine backs up to: {"mounts": its backup disks' mount points (tmutil, real paths), "devs": every
+    APFS volume whose role is Backup (the disk tool's APFS list)}."""
+    d = _loads(*_run(["/usr/bin/tmutil", "destinationinfo", "-X"], 20))
+    mounts = {os.path.realpath(x["MountPoint"]) for x in d.get("Destinations") or []
+              if isinstance(x, dict) and isinstance(x.get("MountPoint"), str)}
+    d = _loads(*_run([TOOL, "apfs", "list", "-plist"], 30))
+    devs = {v.get("DeviceIdentifier") for c in d.get("Containers") or [] if isinstance(c, dict)
+            for v in c.get("Volumes") or [] if isinstance(v, dict) and "Backup" in (v.get("Roles") or [])}
+    return {"mounts": mounts, "devs": devs - {None}}
+
+
+def backup_disk(path, d, tm=None):
+    """A Time Machine backup disk: its APFS role is Backup, tmutil names it, or it holds an older Mac's backups."""
+    tm = tm or {}
+    return (d.get("DeviceIdentifier") in tm.get("devs", ()) or os.path.realpath(path) in tm.get("mounts", ())
+            or os.path.isdir(os.path.join(path, "Backups.backupdb")))
+
+
+def removable(path, tm=None):
+    """A USB stick or removable drive: external, ejectable, and not a disk image, the Mac's own disk or a Time Machine
+    backup disk (TM: time_machine())."""
     d = _plist(path)
     if not d or d.get("Internal") or d.get("BusProtocol") == "Disk Image" or d.get("MountPoint") == "/":
+        return False
+    if backup_disk(path, d, tm):
         return False
     return bool(d.get("Ejectable") or d.get("Removable") or d.get("RemovableMedia")
                 or d.get("RemovableMediaOrExternalDevice") or d.get("BusProtocol") == "USB")
@@ -69,7 +109,8 @@ def removable(path):
 
 def sticks(vol=None):
     """[(name, path)] of every USB stick or removable drive plugged in now."""
-    return [(n, p) for n, p in usbroles.plugged(vol) if removable(p)]
+    tm = time_machine()
+    return [(n, p) for n, p in usbroles.plugged(vol) if removable(p, tm)]
 
 
 def holders(path):
@@ -86,7 +127,8 @@ def holders(path):
 
 
 def rb_app(name):
-    return name.lower().startswith(RB)
+    """rekordbox itself (lsof's command name), never a helper of its own such as rekordboxAgent."""
+    return name == RB
 
 
 def rb_open():
@@ -132,15 +174,29 @@ def _taken(path):
         os.close(fd)
 
 
-def busy(dir):
-    """What The Crate is doing to a USB right now ("the copy", "the sync"...), else "". Ejecting waits for it."""
+def _due(dir):
+    """A decks' update is on its way (an edit's quiet minute is running, app.dj_run) or has just started."""
+    p = os.path.join(dir, DUE)
+    try:
+        if time.time() - os.path.getmtime(p) > 3600:  # (left by an app that stopped, its pid used again since)
+            return False
+    except OSError:
+        return False
+    return _alive(_first(p) or "x")
+
+
+def busy(dir, skip=()):
+    """What The Crate is doing to a USB right now ("the copy", "the sync"...), else "". Ejecting waits for it.
+    skip: lock files this run holds itself."""
     for name, what in PIDS.items():
         if _alive(_first(os.path.join(dir, name)) or "x"):
             return what
     if os.path.exists(os.path.join(dir, ".usb-again")):  # (the sync's last copy, about to go on)
         return "the copy"
+    if _due(dir):
+        return "the decks' update"
     for name, what in LOCKS.items():
-        if _taken(os.path.join(dir, name)):
+        if name not in skip and _taken(os.path.join(dir, name)):
             return what
     try:
         songs = [n for n in os.listdir(dir) if n.startswith(".backup-songs-")]
@@ -166,13 +222,20 @@ def load(dir):
         return {}
 
 
+def _stale(dir, s):
+    """A run that isn't done has stopped: nothing holds .eject-all.lock (the Mac restarted, it crashed; a pid used
+    again since never counts), or it began longer ago than every wait it has put together."""
+    longest = QUIT_WAIT + LONGEST + decklock.WAIT + MARGIN
+    return not _taken(os.path.join(dir, LOCK)) or time.time() - float(s.get("at") or 0) > longest
+
+
 def status(dir):
     """For the page: {"phase": "waiting"|"quitting"|"ejecting"|"done", "said", "sticks": [{"name", "state", "said"}],
     "again"} while it runs and for a few minutes after; else None. A run that stopped without finishing is done."""
     s = load(dir)
     if not s:
         return None
-    if s.get("phase") != "done" and not _alive(s.get("pid") or "x"):  # (stopped halfway: the Mac restarted)
+    if s.get("phase") != "done" and _stale(dir, s):  # (stopped halfway: the Mac restarted)
         s = {**s, "phase": "done", "said": "Eject all USBs stopped before it finished. Try again.", "again": True}
     if s["phase"] == "done" and time.time() - float(s.get("at") or 0) > SHOW:
         return None
@@ -181,17 +244,48 @@ def status(dir):
 
 def running(dir):
     s = load(dir)
-    return bool(s) and s.get("phase") != "done" and _alive(s.get("pid") or "x")
+    return bool(s) and s.get("phase") != "done" and not _stale(dir, s)
 
 
-def start(dir, found, quit_rb=False):
-    """Starts the eject on its own (survives a page restart) for the sticks FOUND now; the page sees it at once."""
-    with open(os.path.join(dir, "usb.log"), "a") as err:  # (anything it couldn't say itself lands in usb.log)
-        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", dir] + (["--quit-rekordbox"] if quit_rb else []),
-                             start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
-    _save(dir, {"pid": p.pid, "phase": "waiting", "said": "", "at": time.time(),
-                "sticks": [{"name": n, "state": "waiting", "said": f'Ejecting "{n}"…'} for n, _ in found]})
-    return p.pid
+def ejecting(dir, name=None):
+    """Eject all USBs is ejecting now (NAME: that USB is one it is ejecting, by its name): nothing new starts on it.
+    usb.sh and backup.py ask after marking their own work, the way the eject marks itself before it looks (busy())."""
+    s = load(dir)
+    if s.get("phase") != "ejecting" or _stale(dir, s):
+        return False
+    return name is None or any(r.get("name") == name and r.get("state") in ("waiting", "ejecting")
+                               for r in s.get("sticks") or [])
+
+
+def _lock(dir):
+    """.eject-all.lock taken (an open file, kept): None when another run has it."""
+    fd = os.open(os.path.join(dir, LOCK), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def start(dir, found, quit_rb=False, settle=False):
+    """Starts the eject on its own (survives a page restart) for the sticks FOUND now; the page sees it at once.
+    settle: work was just started (the decks' update after an edit), so it waits its full quiet time. None when one
+    is going already (two presses at once start one)."""
+    fd = _lock(dir)
+    if fd is None:
+        return None
+    try:  # (the state first: the run takes it from there, and nothing here writes it after the run began)
+        _save(dir, {"pid": None, "phase": "waiting", "said": "", "at": time.time(),
+                    "sticks": [{"name": n, "state": "waiting", "said": f'Ejecting "{n}"…'} for n, _ in found]})
+        with open(os.path.join(dir, "usb.log"), "a") as err:  # (anything it couldn't say itself lands in usb.log)
+            p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", dir, "--lock", str(fd)]
+                                 + (["--quit-rekordbox"] if quit_rb else []) + (["--settle"] if settle else []),
+                                 pass_fds=(fd,), start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=err)
+        return p.pid
+    finally:
+        os.close(fd)  # (the run holds the very same lock from here on: it ends with it)
 
 
 def _log(dir, text):
@@ -224,10 +318,10 @@ def _quit_rekordbox(dir, s, found):
     return False
 
 
-def _wait(dir, s, seen):
+def _wait(dir, s, seen, until):
     """Until The Crate's own work on USBs has been quiet for SETTLE seconds (a moment when nothing was seen at all).
-    False when it waited longer than LONGEST."""
-    began, quiet = time.time(), None
+    False when it is still busy at UNTIL."""
+    quiet = None
     while True:
         what = busy(dir)
         now = time.time()
@@ -235,7 +329,7 @@ def _wait(dir, s, seen):
             seen, quiet = True, None
             s.update(phase="waiting", said=f"Ejecting once {what} is done")
             _save(dir, s)
-            if now - began > LONGEST:
+            if now > until:
                 return False
         else:
             quiet = quiet or now
@@ -244,76 +338,135 @@ def _wait(dir, s, seen):
         time.sleep(STEP)
 
 
-def run(dir, quit_rb=False):
+MINE = (".dj.lock",)  # (held by the run itself while it ejects: never counted as busy)
+
+
+def _eject(dir, s, row, path, left_by_rb):
+    """One stick: left alone when rekordbox uses it, else writes flushed and the disk tool's plain eject. True when
+    it must be tried again (an app has it open)."""
+    name = row["name"]
+    if not os.path.isdir(path):  # (went with another volume on the same drive, or pulled out just now)
+        row.update(state="ejected", said=f'"{name}" ejected: safe to unplug')
+        _save(dir, s)
+        return False
+    hold = holders(path)
+    if name in left_by_rb or any(rb_app(a) for _, a in hold):
+        row.update(state="left", said=f'"{name}" left plugged in: rekordbox is using it')
+        _log(dir, f'USB "{name}": not ejected, rekordbox is using it')
+        _save(dir, s)
+        return False
+    row.update(state="ejecting")
+    _save(dir, s)
+    try:  # (asked before it goes: a USB you keep up to date says so in usb.log, as usb.sh does)
+        kept = usbroles.which(dir, path)[1] == "keep"
+    except (OSError, ValueError):
+        kept = False
+    os.sync()  # (every write still on its way reaches the stick first)
+    code, _ = _run([TOOL, "eject", path], 120)
+    again = False
+    if code == 0:
+        row.update(state="ejected", said=f'"{name}" ejected: safe to unplug')
+        _log(dir, f'USB "{name}" (kept up to date): ejected' if kept else f'ejected "{name}"')
+    else:
+        hold = holders(path)
+        who = _apps(hold)
+        again = True
+        row.update(state="busy", said=f'"{name}" is in use by {who}. Close it and try again.' if who
+                   else f'"{name}" couldn\'t be ejected. Try again.')
+        _log(dir, f'USB "{name}": not ejected, ' + (f"{who} is using it" if who else "the Mac said it's busy"))
+    _save(dir, s)
+    return again
+
+
+def _left(rows):
+    """The sticks it never got to (it gave up waiting) say so."""
+    for r, _ in rows or []:
+        if r["state"] == "waiting":
+            r.update(state="busy", said=f'"{r["name"]}" wasn\'t ejected')
+
+
+def _all(dir, quit_rb, settle):
     s = load(dir)
-    s.update(pid=os.getpid(), phase="waiting", said="", at=time.time(), again=False)
     found = sticks()
-    left_by_rb, seen, said = set(), False, ""
+    if s.get("phase") != "waiting" or s.get("pid"):  # (not the state start() just wrote: run on its own)
+        s["sticks"] = [{"name": n, "state": "waiting", "said": f'Ejecting "{n}"…'} for n, _ in found]
+    s.update(pid=os.getpid(), phase="waiting", said="", at=time.time(), again=False)
+    _save(dir, s)
+    left_by_rb, seen, said = set(), settle, ""
     if quit_rb and rb_open():
         held = rb_holds(found)
         if not _quit_rekordbox(dir, s, found):
             left_by_rb = set(held)
             said = "rekordbox didn't quit. It may be asking you to save."
         seen = True  # (the decks' libraries catch up once rekordbox has gone: app.rekordbox_closes)
-    if not _wait(dir, s, seen):
-        s.update(phase="done", said="Still busy with your USBs after hours, so nothing was ejected.", at=time.time(),
-                 again=True)
-        _save(dir, s)
-        return 1
-    try:  # (no new deck run starts on a stick while it's ejected: they wait for this, decklock.py)
-        lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, what="Eject all USBs")
-    except decklock.Busy:
-        s.update(phase="done", said="The decks' update is still going. Try again in a minute.", at=time.time(), again=True)
-        _save(dir, s)
-        return 1
-    rows, again = [], False
-    try:
-        s.update(phase="ejecting", said=said)
-        found = sticks()  # (as they are now: one pulled out while it waited is left out)
-        for name, path in found:
-            rows.append({"name": name, "state": "waiting", "said": f'Ejecting "{name}"…'})
-        s["sticks"] = rows
-        _save(dir, s)
-        for row, (name, path) in zip(rows, found):
-            if not os.path.isdir(path):  # (went with another volume on the same drive, or pulled out just now)
-                row.update(state="ejected", said=f'"{name}" ejected: safe to unplug')
-                _save(dir, s)
+    until, rows, again, code = time.time() + LONGEST, None, False, 0
+    while True:  # (back to waiting whenever something started on a USB while it was about to eject)
+        if not _wait(dir, s, seen, until):
+            some = rows and any(r["state"] != "waiting" for r, _ in rows)
+            _left(rows)
+            s.update(phase="done", again=True, said="Still busy with your USBs after hours, so "
+                     + ("the rest weren't ejected." if some else "nothing was ejected."))
+            code = 1
+            break
+        try:  # (no new deck run starts on a stick while it's ejected: they wait for this, decklock.py)
+            left = until - time.time()
+            lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, wait=max(1.0, min(decklock.WAIT, left)),
+                                    what="" if left > decklock.WAIT else "Eject all USBs")  # (said once: the last try)
+        except decklock.Busy:
+            if time.time() < until:
+                seen = True
                 continue
-            hold = holders(path)
-            if name in left_by_rb or any(rb_app(a) for _, a in hold):
-                row.update(state="left", said=f'"{name}" left plugged in: rekordbox is using it')
-                _log(dir, f'USB "{name}": not ejected, rekordbox is using it')
+            _left(rows)
+            s.update(phase="done", said="The decks' update is still going. Try again in a minute.", again=True)
+            code = 1
+            break
+        what = ""
+        try:
+            if rows is None:  # (as they are now: one pulled out while it waited is left out)
+                rows = [({"name": n, "state": "waiting", "said": f'Ejecting "{n}"…'}, p) for n, p in sticks()]
+                s["sticks"] = [r for r, _ in rows]
+            s.update(phase="ejecting", said=said)
+            _save(dir, s)  # (marked first, then looked: work that starts from here on sees it and leaves the USB alone)
+            for row, path in rows:
+                if row["state"] != "waiting":
+                    continue
+                what = busy(dir, MINE)  # (again before each one: a copy or backup that started meanwhile goes first)
+                if what:
+                    break
+                again = _eject(dir, s, row, path, left_by_rb) or again
+            if what:
+                s.update(phase="waiting", said=f"Ejecting once {what} is done")
                 _save(dir, s)
-                continue
-            row.update(state="ejecting")
-            _save(dir, s)
-            try:  # (asked before it goes: a USB you keep up to date says so in usb.log, as usb.sh does)
-                kept = usbroles.which(dir, path)[1] == "keep"
-            except (OSError, ValueError):
-                kept = False
-            os.sync()  # (every write still on its way reaches the stick first)
-            code, _ = _run([TOOL, "eject", path], 120)
-            if code == 0:
-                row.update(state="ejected", said=f'"{name}" ejected: safe to unplug')
-                _log(dir, f'USB "{name}" (kept up to date): ejected' if kept else f'ejected "{name}"')
-            else:
-                hold = holders(path)
-                who = _apps(hold)
-                again = True
-                row.update(state="busy", said=f'"{name}" is in use by {who}. Close it and try again.' if who
-                           else f'"{name}" couldn\'t be ejected. Try again.')
-                _log(dir, f'USB "{name}": not ejected, ' + (f"{who} is using it" if who else "the Mac said it's busy"))
-            _save(dir, s)
-    finally:
-        decklock.release(lock)
-    if not rows:
-        said = said or "No USB plugged in."
-    s.update(phase="done", said=said, at=time.time(), again=again)
+        finally:
+            decklock.release(lock)
+        if not what:
+            s.update(phase="done", said=said or ("" if rows else "No USB plugged in."), again=again)
+            break
+        seen = True
+    s["at"] = time.time()
     _save(dir, s)
-    return 0
+    return code
+
+
+def run(dir, quit_rb=False, settle=False, fd=None):
+    """The eject itself (`ejectall.py run DIR`), holding .eject-all.lock throughout: FD, the one start() took, or its
+    own. Returns 1 when another run has it (nothing is changed)."""
+    if fd is None:
+        fd = _lock(dir)
+        if fd is None:
+            _log(dir, "Eject all USBs: already going")
+            return 1
+    try:
+        return _all(dir, quit_rb, settle)
+    finally:
+        os.close(fd)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "run":
-        sys.exit(run(sys.argv[2], "--quit-rekordbox" in sys.argv[3:]))
-    sys.exit("usage: ejectall.py run DIR [--quit-rekordbox]")
+    a = sys.argv[1:]
+    if len(a) >= 2 and a[0] == "run":
+        fd = int(a[a.index("--lock") + 1]) if "--lock" in a else None
+        sys.exit(run(a[1], "--quit-rekordbox" in a, "--settle" in a, fd))
+    if len(a) in (2, 3) and a[0] == "ejecting":  # (usb.sh: exit 0 when that USB is being ejected)
+        sys.exit(0 if ejecting(a[1], a[2] if len(a) == 3 else None) else 1)
+    sys.exit("usage: ejectall.py run DIR [--quit-rekordbox] [--settle] [--lock FD] | ejecting DIR [NAME]")

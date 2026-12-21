@@ -123,6 +123,35 @@ class PlugIn(Twins):
         self.run_sh()
         self.assertEqual(self.reached(), [self.a])
 
+    def ejecting_now(self, phase="ejecting"):
+        """Eject all USBs going (its lock held here, as its run holds it), A one of the USBs it is ejecting."""
+        import ejectall
+        for f in ("ejectall.py", "decklock.py"):
+            shutil.copy(os.path.join(HERE, f), os.path.join(self.dir, f))
+        fd = ejectall._lock(self.dir)
+        self.addCleanup(os.close, fd)
+        ejectall._save(self.dir, {"pid": os.getpid(), "phase": phase, "at": time.time(),
+                                  "sticks": [{"name": "Lexar", "state": "waiting", "said": ""}]})
+
+    def test_a_usb_being_ejected_is_left_alone(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        self.run_sh()
+        self.assertEqual(self.reached(), [])
+        self.assertIn('USB "Lexar": not copied, Eject all USBs is ejecting it', self.usb_log())
+
+    def test_one_still_waiting_to_eject_is_copied_to_first(self):  # (the eject waits for that copy)
+        self.unplug("Lexar 1")
+        self.ejecting_now("waiting")
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+
+    def test_it_looks_for_an_eject_again_once_its_copy_is_marked(self):  # (one side always sees the other)
+        with open(os.path.join(HERE, "usb.sh")) as f:
+            sh = f.read()
+        mark = sh.index('echo "$$ checking 0')
+        self.assertLess(sh.index("ejecting && exit 0", mark), sh.index('MID=""', mark))  # (before any copying)
+
     def test_plugging_in_b_under_as_name_writes_nothing(self):
         self.swap_in_b()
         before = sorted(os.listdir(self.b))
@@ -434,7 +463,8 @@ class RoundThree(Twins):
             def cancel(self):
                 pass
         with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.threading, "Timer", Now), \
-                mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: envs.append((k.get("env") or {}).get(usbroles.PRESS))):
+                mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: envs.append((k.get("env") or {}).get(
+                    usbroles.PRESS)) or mock.Mock(pid=999999, wait=lambda: 0)):
             app._dj["timer"] = None
             app.dj_run(0, press=A)
             app.dj_run(0, press=True)

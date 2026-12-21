@@ -31,6 +31,13 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # While a rebuild erases this USB and puts everything back (rebuild.py), nothing else touches it: it runs this copy
 # and the check itself once it is done.
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
+# While Eject all USBs ejects this USB (ejectall.py), nothing new starts on it: it is on its way out. Asked again
+# once this copy has marked itself (below), the way the eject marks itself before it looks.
+ejecting() {
+  [ -f "$DIR/.eject-all.json" ] && [ -f "$DIR/ejectall.py" ] && python3 "$DIR/ejectall.py" ejecting "$DIR" "$NAME" 2>>"$DIR/usb.log" || return 1
+  echo "$(date '+%F %R')  USB \"$NAME\": not copied, Eject all USBs is ejecting it" >> "$DIR/usb.log"
+}
+ejecting && exit 0
 # Only your main USB or one you keep up to date, by its id: another stick that happens to have its name is left
 # alone (said in dj.log, and the page asks what it is). Its id is kept here: before anything on it is changed (after
 # the backup, which can wait minutes) it is checked again, so a stick swapped in under the same name meanwhile is left
@@ -100,6 +107,7 @@ CRATE_LOCK_WAIT=$LOCKWAIT CRATE_LOCK_UNTIL=$UNTIL python3 "$DIR/backup.py" run "
 case $? in
   0) ;;
   75)
+    ejecting && exit 0  # (its backup left it alone for the eject: no waiting for it)
     TRIES=${CRATE_USB_TRY:-0} RETRY="${CRATE_USB_RETRY-60}"
     if [ "$(date +%s)" -ge "$UNTIL" ] || [ "$TRIES" -ge 60 ] || [ -z "$RETRY" ] || [ "$RETRY" = 0 ]; then
       echo "$(date '+%F %R')  USB \"$NAME\": not backed up, so nothing on it was changed: another run held the decks' libraries the whole time. Press Copy Now, or plug it in again." >> "$DIR/usb.log"
@@ -140,6 +148,7 @@ trap 'rm -f "$STATE" "$DIR/.usb-err"' EXIT
 # (a rebuild that started between the look above and this copy's mark: it goes first; rebuild.py waits for a copy
 # already marked here)
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
+ejecting && exit 0  # (an eject that marked itself before this copy did: it goes first)
 # A copy while a sync is still getting tracks (not the sync's own last one) never ejects: more tracks are coming, and
 # the page copies them over as they arrive. The sync's last copy ejects once, at the end.
 MID=""; [ -z "$CRATE_FINAL" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null && MID=1

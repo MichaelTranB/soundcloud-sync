@@ -293,3 +293,6 @@ whatsnew-seen.json
 whatsnew-seen.json.*
 *.lock.want
 *.lock.want.*.tmp
+.eject-all.json
+.eject-all.lock
+.decks-due

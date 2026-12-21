@@ -57,7 +57,7 @@
   .ejlist li { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; border: 0; background: none; }
   .ejlist li span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ejlist .spin { margin: 0; width: 11px; height: 11px; color: var(--hot); flex: none; }
-  .ejlist .ok { color: var(--ok); font-weight: 700; } .ejlist .bad { color: var(--warn); }
+  .ejlist .ok { color: var(--text); font-weight: 700; } .ejlist .bad { color: #ff8a9a; font-weight: 700; }
   .ejlist li.say { color: var(--text); }
   .usbprog .spin { margin: 0; width: 11px; height: 11px; color: var(--hot); }
   .usbprog .ok { color: var(--ok); font-weight: 700; }
@@ -1783,7 +1783,8 @@ function paintEject(e) {
     : e.phase === 'done' ? el('span', { className: 'bad', textContent: '!' }) : el('span', { className: 'spin' });
   list.replaceChildren(...(e && e.said ? [el('li', { className: 'say' }, el('span', { textContent: e.said }))] : []),
     ...rows.map(r => el('li', {}, mark(r), el('span', { textContent: r.said, title: r.said }))),
-    ...(e && e.phase === 'done' && e.again ? [el('li', {}, el('button', { className: 'act sm', textContent: 'Try again', onclick: () => ejectAll() }))] : []));
+    ...(e && e.phase === 'done' && e.again && !going ? [el('li', {}, el('button', { className: 'act sm', textContent: 'Try again',
+      onclick: ev => { busyBtn(ev.currentTarget, true, 'Try again'); ejectAll(); } }))] : []));
 }
 function ejectAll(pick) {
   $('ejectAsk').hidden = true; ejectAsked = Date.now(); busyBtn($('ejectAll'), true, 'Ejecting');
