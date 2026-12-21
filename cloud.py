@@ -410,6 +410,7 @@ def status(dir):
 
 # ---- a run -------------------------------------------------------------------------------------------------------
 
+SIGNED_OUT = "This Mac was signed out of the cloud. Connect it again."
 OFF = "Songs stay on your own Mac and iCloud; their cues, waveforms and playlists are in the cloud."
 
 
@@ -732,7 +733,7 @@ def run(dir, songs, current, keyed, extra, lists=None):
             return changed
         except CloudError as e:
             with change(dir) as c:
-                c["error"] = "This Mac was signed out of the cloud. Connect it again." if e.status == 401 else str(e)
+                c["error"] = SIGNED_OUT if e.status == 401 else str(e)
             return False
         except Exception as e:  # never silent: on the page and in cloud.log
             _log(dir, f"CLOUD PROBLEM: the run stopped ({e!r})")
@@ -1025,6 +1026,8 @@ def _run(dir, songs, current, keyed, extra, lists=None):
                         "grid": x.get("grid"), "smart": x.get("smart") or [], "ok": row.get("ok") or 0}
                 m = media.get(rel) or {}
                 sig = _sig(x["path"])
+                if m.get("big") == sig:
+                    meta["big"] = 1  # (too big for the cloud: the phone doesn't wait for its sound, as how far counts it)
                 h = _sha(json.dumps([body, sig], sort_keys=True).encode())
             except Exception as e:  # one song that can't be read never stops the others
                 _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")

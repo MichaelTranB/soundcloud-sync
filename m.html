@@ -389,7 +389,7 @@ function macLine(me) {
   const late = !m || m.ago > 1800, n = coming;
   const away = macAway = (m ? late && (m.sending || !m.n) && m.n < m.N : !songs.length) || (late && n > 0);
   macBusy = !away && (!!(m && m.sending && m.n < m.N) || n > 0);
-  el.textContent = n > 0 ? (away ? `${many(n)} songs wait on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
+  el.textContent = n > 0 ? (away ? `${many(n)} ${n === 1 ? 'song waits' : 'songs wait'} on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
     : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
   el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0);
   if (m && m.n !== macN) { if (macN >= 0) { listAt = 0; freshList(); } macN = m.n; }
@@ -793,8 +793,8 @@ const soundUp = s => HOME !== 'the cloud' || !!(s && (s.v || s.v2));
 // the chosen songs (all where none are chosen): how many, how many saved, how many the Mac hasn't sent yet (coming)
 async function chosenCount() {
   const want = chosenSongs(await askedChoice()), mine = want ? songs.filter(s => want.has(s.f)) : songs;
-  return {mine, all: mine.length, kept: mine.filter(s => s.f in taken).length,
-          coming: mine.filter(s => !(s.f in taken) && !soundUp(s)).length};
+  return {mine, all: mine.filter(s => !s.big || s.f in taken).length, kept: mine.filter(s => s.f in taken).length,
+          coming: mine.filter(s => !(s.f in taken) && !soundUp(s) && !s.big).length};  // (big: never sent, not waited for)
 }
 // a song that got no sound copy waits RETRY, unless its version changed since (its sound came, or a new one)
 const missedNow = (m, s, now) => { if (!m) return false; const [at, v] = typeof m === 'number' ? [m, ''] : [m.at, m.v || ''];
@@ -991,7 +991,7 @@ async function openSong(i) {
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
-  $('#state').textContent = hit ? 'On this phone' : !up ? 'Still coming from your Mac' : isOn ? '' : 'No sound on this phone';
+  $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still coming from your Mac') : isOn ? '' : 'No sound on this phone';
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k].filter(Boolean).join(' · ');
   $('#ok').classList.toggle('go', !!s.ok);
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
@@ -1051,7 +1051,7 @@ function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() -
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
 $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
-$('#play').onclick = () => { if (!A.src) return toast(cur && !soundUp(cur.s) ? (macAway ? 'Still on your Mac: open The Crate there to send it.'
+$('#play').onclick = () => { if (!A.src) return toast(cur && !soundUp(cur.s) && !cur.s.big ? (macAway ? 'Still on your Mac: open The Crate there to send it.'
   : 'Still coming from your Mac. Keep the Mac on.') : "This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };

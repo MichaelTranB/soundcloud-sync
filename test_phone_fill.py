@@ -197,7 +197,7 @@ SCENARIOS = r"""
   // in the cloud, a chosen song with no sound up yet (no v) isn't asked for: no pack, no 404, nothing put off. It's
   // saved as soon as its sound is up; "X of Y" counts only the chosen songs, and how many are still on the Mac
   reset(['a', 'b', 'c']); HOME = 'the cloud'; choice = {lists: ['JL']}; est = () => ({usage: used(), quota: 50 * GB});
-  songs = [{f: 'a', pl: 'JL', v: '1'}, {f: 'b', pl: 'JL'}, {f: 'c', v: '1'}];
+  songs = [{f: 'a', pl: 'JL', v: '1'}, {f: 'b', pl: 'JL'}, {f: 'c', v: '1'}, {f: 'd', pl: 'JL', big: 1}];
   await fill(); await storeLine();
   const before = {kept: Object.keys(taken), gets: clone(gets), text: els['#store'].textContent, coming, missed: store.kv.missed || {}};
   lined = 0; songs[1] = {f: 'b', pl: 'JL', v: '2'}; await fill(); await storeLine();
@@ -449,7 +449,7 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
               # (chosen songs with no sound in the cloud yet: how many, and to keep the Mac on, or open it, with a "?")
               "HOME = 'the cloud'; coming = 57;\n"
               "out.push(say({mac: {n: 224, N: 224, sending: false, ago: 30}}), macBusy, $('#macWhy').hidden, say({mac: {n: 55, N: 224, sending: true, ago: 4000}}),\n"
-              "  (macLine(), $('#macLine').textContent), say({mac: null}), (coming = 0, say({mac: {n: 224, N: 224, sending: false, ago: 30}})), $('#macWhy').hidden);\n"
+              "  (macLine(), $('#macLine').textContent), say({mac: null}), (coming = 1, say({mac: {n: 1, N: 2, sending: true, ago: 4000}})), (coming = 0, say({mac: {n: 224, N: 224, sending: false, ago: 30}})), $('#macWhy').hidden);\n"
               "console.log(JSON.stringify(out));")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [
@@ -457,14 +457,14 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
             "Open The Crate on your Mac to send your songs", "", "",  # (all up: the phone works with the Mac off)
             "Open The Crate on your Mac to send your songs", "", "", "",
             "57 still coming from your Mac — keep the Mac on", True, False, "57 songs wait on your Mac: open The Crate there",
-            "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "", True], r.stderr)
+            "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "1 song waits on your Mac: open The Crate there", "", True], r.stderr)
 
     def test_songs_still_on_the_mac_are_waited_for_not_tried(self):
         w = self.out["cloudWait"]
         self.assertEqual(w["before"]["kept"], ["a"])
         self.assertEqual(w["before"]["gets"], {"pack": 1, "aac": 1})  # (b: nothing asked; c: not chosen)
-        self.assertEqual(w["before"]["text"], "1 of 2 songs on this phone")
-        self.assertEqual(w["before"]["coming"], 1)
+        self.assertEqual(w["before"]["text"], "1 of 2 songs on this phone")  # (d: too big for the cloud, never here)
+        self.assertEqual(w["before"]["coming"], 1)  # (d: too big for the cloud, not waited for)
         self.assertEqual(w["before"]["missed"], {})
         self.assertEqual(w["after"], ["a", "b"])  # (its sound up: saved at once, not an hour later)
         self.assertEqual(w["text"], "2 of 2 songs on this phone")
