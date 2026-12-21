@@ -57,6 +57,11 @@
   #wave { width: 100%; height: 150px; display: block; touch-action: none; background: #07070b; }
   #over { width: 100%; height: 40px; display: block; touch-action: none; background: #07070b; border-top: 1px solid var(--line); }
   #pos { font-variant-numeric: tabular-nums; }
+  #gridOn[aria-pressed=true] { border-color: var(--hot); color: var(--hot); }
+  #gridRow { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
+  #gridRow[hidden] { display: none; }
+  #gridRow button { flex: 1 0 auto; padding: 8px 10px; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  #gridBpm { width: 88px; flex: none; font-variant-numeric: tabular-nums; }
   #pads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 10px 12px; }
   .pad { min-height: 68px; border-radius: 12px; padding: 6px; display: flex; flex-direction: column; justify-content: space-between;
          align-items: flex-start; text-align: left; font-size: 13px; position: relative; user-select: none; -webkit-user-select: none;
@@ -75,7 +80,11 @@
   .wait button { min-height: 34px; padding: 4px 12px; }
   .keep { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 13px; } .keep[hidden] { display: none; }
   .keep i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); animation: keep 1.4s ease-in-out infinite; }
-  @keyframes keep { 50% { opacity: .3; } } @media (prefers-reduced-motion: reduce) { .keep i { animation: none; } }
+  #store.saving { white-space: normal; }  /* (two lines beside Pause rather than "keep this o…") */
+  #store.saving::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%;
+    background: var(--hot); vertical-align: middle; animation: keep 1.4s ease-in-out infinite; }
+  @keyframes keep { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .keep i, #store.saving::before { animation: none; } }
   .nudge { display: flex; gap: 8px; }
   #macLine { padding: 6px 12px; }
   .macRow { display: flex; align-items: center; padding-right: 12px; }
@@ -157,11 +166,10 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="rows"></div>
-  <div class="keep" role="status" hidden><i></i><span class="grow one"></span></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
   <footer class="bar">
-    <div class="grow dim one" id="store">…</div>
+    <div class="grow dim one" id="store" role="status">…</div>
     <button id="later" hidden>Not now</button>
     <button id="take">Pause</button>
   </footer>
@@ -171,6 +179,7 @@
   <header class="bar">
     <button id="back" aria-label="Back to the list">‹</button>
     <div class="grow"><div class="one" id="title"></div><div class="dim one" id="sub"></div></div>
+    <button id="gridOn" aria-pressed="false" aria-controls="gridRow">Grid</button>
     <button id="ok" aria-label="Looks good">✓</button>
   </header>
   <canvas id="wave"></canvas>
@@ -183,6 +192,14 @@
     <button id="next" aria-label="Next song">⏭</button>
   </div>
   <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
+  <div id="gridRow" role="group" aria-label="Beat grid" hidden>
+    <button data-g="down" aria-label="Bar 1.1 at the playhead">1.1 here</button>
+    <button data-g="early" aria-label="Grid earlier">◀</button><button data-g="late" aria-label="Grid later">▶</button>
+    <button data-g="narrow" aria-label="Beats closer">Narrow</button><button data-g="widen" aria-label="Beats further apart">Widen</button>
+    <button data-g="x2" aria-label="Double the tempo">×2</button><button data-g="h2" aria-label="Halve the tempo">÷2</button>
+    <input id="gridBpm" type="number" inputmode="decimal" min="20" max="400" step="0.01" aria-label="Tempo (BPM)">
+    <button data-g="tap" aria-label="Tap the tempo">Tap</button><button data-g="cue" aria-label="Grid onto the nearest cue">To cue</button>
+  </div>
   <div class="keep" role="status" hidden><i></i><span class="grow one"></span></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div id="pads"></div>
@@ -277,10 +294,12 @@ const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e
 let skew = 0;
 const stamp = rows => Math.max((Date.now() + skew) / 1000, ...rows.map(e => (e.t || 0) + 0.001));
 // (a Mac asleep or away over Tailscale never answers: after a while it counts as not there, never a hang)
+let leaving = false;  // (the page going away: a send then finishes even so, keepalive, when small enough)
 async function api(path, body, wait = 20000) {
-  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait), b = body ? JSON.stringify(body) : null;
   try {
-    const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+    const r = await fetch(API + path, {signal: ac.signal, keepalive: !!(leaving && b && b.length < 60000),
+      ...(b ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: b} : {})});
     if (r.status === 401 && !path.startsWith('/auth/')) signedOut();  // (the cloud: signed out, its form here)
     const at = Date.parse(r.headers.get('Date') || '');  // (the phone's clock against the server's: edits are dated by it)
     if (at) { const d = at - Date.now(); skew = Math.abs(d) < 2000 ? 0 : d; put('kv', skew, 'skew').catch(() => {}); }
@@ -311,20 +330,26 @@ async function refreshNet() {
   const n = (await all('edits')).reduce((a, e) => a + (e.k || 1), 0), el = $('#net');
   el.className = isOn ? '' : 'off';
   el.textContent = isOn ? 'Online' : 'Offline';
-  for (const w of document.querySelectorAll('.wait')) {  // "N edits waiting to sync" with Sync now, on both screens
-    w.hidden = !n; w.firstElementChild.textContent = `${n} edit${n > 1 ? 's' : ''} waiting to sync`;
+  for (const w of document.querySelectorAll('.wait')) {  // "N edits waiting to sync" with Sync now (the keep line while sent)
+    w.hidden = !n || !!flushing; w.firstElementChild.textContent = `${n} edit${n > 1 ? 's' : ''} waiting to sync`;
     const b = w.querySelector('button'); b.disabled = !!flushing; b.textContent = flushing ? 'Syncing…' : 'Sync now';
   }
   keepOpen('edits', !!flushing && n > 0);
 }
-// "Saving songs · 34 of 224 · keep this open", on both screens, while songs are saved for offline (fill) or edits are on
-// their way (flush): closing the page stops either. Gone once all is saved.
+// "Saving songs · 34 of 224 · keep this open" while songs are saved for offline (fill) or edits are on their way (flush):
+// closing the page stops either. In the list's footer (#store, with a red dot) and the song screen's .keep line; gone once
+// all is saved, the footer back to its count.
 const keepBusy = {songs: null, edits: false};
+let keepSay = '';
 function keepOpen(what, v) {
   keepBusy[what] = v;
-  const s = keepBusy.songs, say = s ? `Saving songs · ${many(s[0])} of ${many(s[1])} · keep this open`
+  const s = keepBusy.songs, was = keepSay, say = s ? `Saving songs · ${many(s[0])} of ${many(s[1])} · keep this open`
     : keepBusy.edits ? 'Saving your edits · keep this open' : '';
+  keepSay = say;
   for (const k of document.querySelectorAll('.keep')) { k.hidden = !say; k.lastElementChild.textContent = say; }
+  const st = $('#store'); st.classList.toggle('saving', !!say && !keeping);
+  if (say && !keeping) st.textContent = say;
+  else if (was && !say && what === 'edits') storeLine();  // (the footer's count back; storeLine itself writes it after songs)
 }
 document.addEventListener('click', e => { if (e.target.closest('[data-sync]')) syncNow(); });
 async function syncNow() {
@@ -969,14 +994,14 @@ async function storeLine() {  // "X of Y songs on this phone" (Y: those chosen f
   if (keeping) return;
   if (on === null && songs.length) {
     const {cap} = await space(), gb = Math.max(0.1, Math.min(mine.reduce((a, s) => a + sizeOf(s.f), 0), cap) / 1024 ** 3);
-    $('#store').textContent = `Save your songs to this phone? About ${gb.toFixed(1)} GB.`;
+    $('#store').textContent = keepSay || `Save your songs to this phone? About ${gb.toFixed(1)} GB.`;
     $('#take').textContent = 'Save'; $('#take').hidden = false;
     return;
   }
   const why = !on || filling ? '' : fillWhy === 'full' ? "this phone's share of space is used" :
     fillWhy || (!isOn ? '' : !onWifi() ? 'more on Wi-Fi' : '');
-  $('#store').textContent = !songs.length ? 'Nothing on this phone yet' : on && !homeApp() ? 'Add to Home Screen to keep songs offline.'
-    : `${many(n)} of ${many(total)} songs on this phone` + (why ? ' · ' + why : '');
+  $('#store').textContent = keepSay || (!songs.length ? 'Nothing on this phone yet' : on && !homeApp() ? 'Add to Home Screen to keep songs offline.'
+    : `${many(n)} of ${many(total)} songs on this phone` + (why ? ' · ' + why : ''));
   $('#take').textContent = on ? 'Pause' : 'Save'; $('#take').hidden = !songs.length || (on && n === total);
 }
 $('#take').onclick = async () => {
@@ -988,6 +1013,7 @@ $('#later').onclick = async () => { await put('kv', false, 'fill'); storeLine();
 // ---- one song ------------------------------------------------------------------------------------------------------
 let url = null;
 async function openSong(i) {
+  gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
   let pack = null;
   try {
@@ -1000,11 +1026,11 @@ async function openSong(i) {
   }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
   if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
-  const q = await editsFor(s.f), last = q[q.length - 1];
+  const q = await editsFor(s.f), last = q[q.length - 1], lastGrid = [...q].reverse().find(e => e.grid);
   if (who && acct !== who) return;  // (another account signed in meanwhile: not opened with the one before's cues)
   idx = i;
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
-         grid: pack.cues.grid, W: bandWave(pack.wave)};
+         grid: lastGrid ? lastGrid.grid : pack.cues.grid, W: bandWave(pack.wave), gridOn: (() => { try { return !!localStorage.getItem('gridOn'); } catch { return false; } })()};
   if (last) cur.mem = clone(last.mem);
   if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}
   const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
@@ -1019,13 +1045,13 @@ async function openSong(i) {
   $('#ok').classList.toggle('go', !!s.ok);
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
-  drawPads(); notes(); draw();
+  drawPads(); notes(); drawGridRow(); draw();
 }
 function closeSong(draw = true) {
-  A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
+  gridFlush(); A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
   document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
-$('#back').onclick = () => { A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); };
+$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); };
 $('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
 $('#next').onclick = () => { A.pause(); openSong(idx + 1); };
 $('#ok').onclick = async () => {
@@ -1070,6 +1096,19 @@ function parseBar(text, g, L) {
   return { s, at: bar + '.' + beat };
 }
 // ---- end of move to bar
+// ---- grid math: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) -------------------
+// a grid as the page keeps it: t0 the first beat at or after 0, b0 its beat in the bar (1-4)
+function gnorm(g) {
+  const P = 60 / g.bpm; let t = g.t0, b = g.b0;
+  while (t - P >= 0) { t -= P; b = (b + 2) % 4 + 1; }
+  while (t < 0) { t += P; b = b % 4 + 1; }
+  return { bpm: Math.round(g.bpm * 100) / 100, t0: Math.round(t * 10000) / 10000, b0: b };
+}
+const BPM2 = n => Math.round(n * 100) / 100;
+// the grid with a new tempo, bar 1.1 where it was (rekordbox's widen/narrow, x2, /2, a tempo typed or tapped)
+const retempo = (g, bpm) => gnorm({ bpm: BPM2(bpm), t0: firstDown(g), b0: 1 });
+// ---- end of grid math
+
 function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
@@ -1258,21 +1297,26 @@ async function change(fn) {
   if (!cur) return;
   // (a song open for another account than the one signed in now: closed, never changed as this one's)
   if (cur.who && cur.who !== acct) return closeSong();
-  const was = {pads: clone(cur.pads), mem: clone(cur.mem)}, song = cur, who = cur.who || acct;
+  const was = {pads: clone(cur.pads), mem: clone(cur.mem)}, song = cur, who = cur.who || acct, wasDirty = cur.gridDirty;
   const own = e => !e.who || e.who === who;  // (its account's queue, whoever signs in while it's written)
   fn(); partsFix(was); drawPads(); draw();
   const f = cur.s.f, pads = clone(cur.pads), mem = clone(cur.mem),
     first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
+  // (the beat grid, when changed, rides in the same entry: one Undo; gbase the grid it started from, so the Mac can
+  // tell your change from its own)
+  const grid = cur.grid ? clone(cur.grid) : null; cur.gridDirty = false;
   try {
     await editTx((s, rows) => {
       const q = rows.filter(e => e.f === f && own(e)), last = q[q.length - 1], t = stamp(rows);
+      const g = wasDirty || (last && !last.sent && last.grid) ? {grid} : {};
       // (one made before any account was known, changed again here: this account's now, never sent to another)
-      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}));
-      else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who,
+      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
+      else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who, ...g,
+        gbase: clone((last && last.grid) || song.cues.grid || null),
         base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
     });
   } catch (e) {  // not kept on the phone (out of space): the screen goes back to what is kept
-    if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; drawPads(); draw(); }
+    if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; if (wasDirty) { cur.gridDirty = true; } drawPads(); draw(); }
     const why = full(e) ? "This phone is out of space, so that change wasn't kept." : "That change wasn't kept: " + e.message;
     return Object.keys(taken).length ? toast(why, 'Make room', () => makeRoom(10)) : toast(why);
   }
@@ -1307,7 +1351,7 @@ async function send(retry = true) {
     if (q.length) {
       // (with the account they're for: one signed in here since, in another tab, takes none of them)
       let r;
-      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, base, pads, mem}) => ({id, f, t, base, pads, mem}))}); }
+      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, base, pads, mem, grid, gbase}) => ({id, f, t, base, pads, mem, ...(grid ? {grid, gbase: gbase || null} : {})}))}); }
       catch (e) {
         if (e.status !== 409 || !e.data || !e.data.account) throw e;
         // (the list asked for again, so each edit waits for its own account; then sent once more, to this one)
@@ -1322,7 +1366,7 @@ async function send(retry = true) {
       for (const [f, cues] of Object.entries(r.packs || {})) {
         const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }
         if (cur && cur.s.f === f) { cur.cues = cues; cur.pack.cues = cues;
-          if (!(await editsFor(f)).length) { cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); drawPads(); draw(); } }
+          if (!(await editsFor(f)).length && !gridT) { cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); cur.grid = cues.grid; drawPads(); drawGridRow(); draw(); } }
       }
       const name = f => (songs.find(s => s.f === f) || {t: f}).t;
       const ns = await kv('notices', []);
@@ -1331,7 +1375,8 @@ async function send(retry = true) {
       const held = new Set((await editTx((s, rows) => rows.filter(e => e.held && mine(e)))).map(e => e.f));  // (sent at last: said no more)
       await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
       if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
-        try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
+        try { let kept = false; for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); kept = kept || !!(u.kept || []).length; }
+          toast(kept ? 'Put back. The newer grid from your Mac stays.' : 'Put back.'); }
         catch (e) { toast(e.message); } });
     }
     if (talked) online(true);
@@ -1341,7 +1386,7 @@ async function send(retry = true) {
 async function takePacks(packs) {
   for (const [f, cues] of Object.entries(packs || {})) {
     const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }
-    if (cur && cur.s.f === f && !(await editsFor(f)).length) { cur.cues = cues; cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); drawPads(); draw(); }
+    if (cur && cur.s.f === f && !(await editsFor(f)).length && !gridT) { cur.cues = cues; cur.pads = clone(cues.pads); cur.mem = clone(cues.mem || []); cur.grid = cues.grid; drawPads(); drawGridRow(); draw(); }
   }
 }
 const USBLINE = 'Your songs are already on this phone. No need to plug in your USB.';
@@ -1350,7 +1395,7 @@ async function notes() {
   const ns = await kv('notices', []), hint = !(await kv('usbHint', false));  // (said once, at the first run)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
       ? `Cues on “${esc(n.t)}” are kept on this phone until the song is back on ${HOME}.`
-      : `${n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
+      : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
       ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
 }
 $('#notes').onclick = async e => {
@@ -1451,6 +1496,75 @@ $('#over').addEventListener('pointermove', e => { if (overDown) overSeek(e); });
 $('#over').addEventListener('pointerup', () => { overDown = false; });
 addEventListener('resize', draw);
 
+// ---- GRID: the beat grid edited as in the Cue Editor (rekordbox's GRID EDIT). It shows at once and goes in the edit
+// queue after a quiet moment (a few nudges in a row are one change, one Undo), with the cues; the Mac's next update
+// writes it into rekordbox, Engine DJ and Serato. A cue keeps its time; a name ending in its bar takes the new bar.
+let gridT = 0, gridSong = null, taps = [];
+function setGrid(g) {
+  if (!cur || !g || !(g.bpm >= 20 && g.bpm <= 400)) return toast('A tempo between 20 and 400 BPM.');
+  cur.grid = gnorm(g); cur.gridDirty = true; draw(); drawGridRow();
+  clearTimeout(gridT); gridSong = cur; gridT = setTimeout(gridFlush, 700);
+}
+function gridFlush() {  // the grid change waiting, into the queue now (a song closed or another opened: before it goes)
+  if (!gridT) return; clearTimeout(gridT); gridT = 0;
+  if (cur && cur === gridSong) change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
+  gridSong = null;
+}
+function regrid(c) {  // "Drop (17.1)": only its bar, on the new grid (before bar 1: the name stays); an auto cue stays auto
+  if (!c || !cur.grid) return; const [base, tail] = partSplit(c.name || ''); if (!tail) return;
+  const at = c.s >= firstDown(cur.grid) - 0.02 ? barBeat(c.s, cur.grid) : '', was = (/\d+\.\d+/.exec(tail) || [''])[0];
+  if (at && at !== was) c.name = (base ? base + ' ' : '') + tail.replace(/\d+\.\d+/, at);
+}
+function drawGridRow() {
+  const on = !!(cur && cur.gridOn), g = cur && cur.grid;
+  $('#gridOn').setAttribute('aria-pressed', on); $('#gridRow').hidden = !on; if (!cur) return;
+  for (const b of $('#gridRow').querySelectorAll('button')) b.disabled = !g && !['down', 'tap'].includes(b.dataset.g);
+  const box = $('#gridBpm'); if (document.activeElement !== box) box.value = g ? g.bpm : (cur.s.bpm ? BPM2(cur.s.bpm) : '');
+}
+const nudge = ms => cur.grid && setGrid({ ...cur.grid, t0: cur.grid.t0 + ms / 1000 });
+function gridDo(k) {
+  const g = cur && cur.grid, t = A.currentTime;
+  if (k === 'down') { const bpm = (g && g.bpm) || cur.s.bpm; return bpm ? setGrid({ bpm: BPM2(bpm), t0: t, b0: 1 }) : toast('Type its tempo first.'); }
+  if (k === 'tap') {
+    const now = performance.now() / 1000; taps = taps.length && now - taps[taps.length - 1] < 2 ? taps : []; taps.push(now);
+    if (taps.length > 9) taps.shift();
+    if (taps.length < 4) return toast('Keep tapping: ' + (4 - taps.length) + ' more.');
+    const bpm = 60 * (taps.length - 1) / (taps[taps.length - 1] - taps[0]);
+    return g ? setGrid(retempo(g, bpm)) : setGrid({ bpm: BPM2(bpm), t0: t, b0: 1 });
+  }
+  if (!g) return;
+  if (k === 'narrow') setGrid(retempo(g, g.bpm + 0.01));
+  if (k === 'widen') setGrid(retempo(g, g.bpm - 0.01));
+  if (k === 'x2') setGrid(retempo(g, g.bpm * 2));
+  if (k === 'h2') setGrid(retempo(g, g.bpm / 2));
+  if (k === 'cue') {  // the grid's nearest beat onto the cue nearest the playhead
+    const c = [...cur.pads.filter(Boolean), ...cur.mem].sort((a, b) => Math.abs(a.s - t) - Math.abs(b.s - t))[0];
+    if (!c) return toast('Set a cue on the beat first.');
+    const P = per(g); setGrid({ ...g, t0: g.t0 + c.s - (g.t0 + Math.round((c.s - g.t0) / P) * P) });
+  }
+}
+$('#gridOn').onclick = () => { if (!cur) return; cur.gridOn = !cur.gridOn; try { localStorage.setItem('gridOn', cur.gridOn ? '1' : ''); } catch {} drawGridRow(); };
+// ◀ ▶: a tap moves it 1 ms; held, 10 ms at a time until let go
+let gridHeld = null;
+$('#gridRow').addEventListener('pointerdown', e => {
+  const b = e.target.closest('button[data-g]'); if (!b || b.disabled || !cur) return;
+  const k = b.dataset.g; if (k !== 'early' && k !== 'late') return;
+  e.preventDefault(); const d = k === 'early' ? -1 : 1; nudge(d);
+  gridHeld = {wait: setTimeout(() => { gridHeld.rep = setInterval(() => nudge(10 * d), 90); }, 400)};
+});
+const unhold = () => { if (!gridHeld) return; clearTimeout(gridHeld.wait); clearInterval(gridHeld.rep); gridHeld = null; };
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('#gridRow').addEventListener(ev, unhold);
+$('#gridRow').addEventListener('click', e => { const b = e.target.closest('button[data-g]');
+  if (b && !b.disabled && cur && b.dataset.g !== 'early' && b.dataset.g !== 'late') gridDo(b.dataset.g); });
+$('#gridBpm').onchange = () => { if (!cur) return; const v = parseFloat($('#gridBpm').value), g = cur.grid;
+  if (!(v >= 20 && v <= 400)) { drawGridRow(); return toast('A tempo between 20 and 400 BPM.'); }
+  if (g && Math.abs(v - g.bpm) < 0.001) return;
+  g ? setGrid(retempo(g, v)) : setGrid({ bpm: BPM2(v), t0: A.currentTime, b0: 1 }); };
+$('#gridBpm').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#gridBpm').blur(); } };
+const leave = () => { leaving = true; gridFlush(); };  // (the grid waiting goes now, and its send outlives the page)
+addEventListener('pagehide', leave);
+addEventListener('pageshow', () => { leaving = false; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else leaving = false; });
 // ---- start ---------------------------------------------------------------------------------------------------------
 addEventListener('online', () => { online(true); flush(); fill(); rebell(); });
 addEventListener('offline', () => online(false));

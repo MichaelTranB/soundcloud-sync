@@ -13,7 +13,7 @@ other value is never lost: it is in phone-sync.json, the page says so, and one p
 sync back. Everything then goes on through cueedit.queue like an edit on the Mac's Cue Editor."""
 import base64, fcntl, json, os, shutil, subprocess, sys, tempfile, time
 
-import cues, cueedit
+import cues, cueedit, gridedit
 
 CONF = "phone.json"            # {"host": the tailnet name, "login": the tailnet user it belongs to}
 SYNCS = "phone-sync.json"      # [{"id", "f", "t", "before", "after", "conflicts"}], newest last, KEEP of them
@@ -355,17 +355,77 @@ def _put(dir, rel, cur, want, when=None):
     return False
 
 
-def sync(dir, edits, current, keyed, now=None):
+def page_grid(g):
+    """A grid as the phone sends it ({"bpm", "t0", "b0"} on the player's clock), checked; else None."""
+    try:
+        bpm, t0, b0 = float(g["bpm"]), float(g["t0"]), int(g["b0"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (20 <= bpm <= 400 and 0 <= t0 < 36000 and 1 <= b0 <= 4) or g["b0"] != b0:
+        return None
+    return {"bpm": round(bpm, 2), "t0": round(t0, 4), "b0": b0}
+
+
+def same_grid(a, b):
+    """Two page grids the same (gridedit.same: tempo to 0.01, downbeats within 2 ms); None is the same only as None."""
+    if not a or not b:
+        return not a and not b
+    return gridedit.same(gridedit.from_page(a["bpm"], a["t0"], a["b0"]), gridedit.from_page(b["bpm"], b["t0"], b["b0"]))
+
+
+def _grid(rec, e, t, grid, rel):
+    """The phone's beat grid merged in, one slot like a cue's: the Mac's grid still the one the phone started from
+    (gbase) takes it; both changed: the newer edit wins and the other goes to grid-history.json, a conflict the phone
+    can Swap. Returns the conflicts (and notes the grid before and after on rec, for Undo)."""
+    if e.get("gclear") is True and grid is not None:  # (a cloud Undo back to no grid: only of the grid it undid)
+        cur, _ = grid.now(rel)
+        if cur is not None and same_grid(cur, page_grid(e.get("gwas"))):
+            grid.clear(rel)
+            rec["grid"] = {"before": cur, "after": None}
+        elif cur is not None:  # (changed here since: the Mac's grid stays, and goes up as the song's grid)
+            return [{"key": "grid", "kept": cur, "lost": None, "mine": False}]
+        return []
+    mine = page_grid(e.get("grid"))
+    if not mine or grid is None:
+        return []
+    base = page_grid(e.get("gbase"))
+    cur, mac_t = grid.now(rel)
+    if same_grid(mine, cur):
+        return []
+    won = e.get("gwon")
+    if isinstance(won, bool):  # (decided in the cloud, which told the phone: the same winner here, so its notice and Swap hold)
+        if won:
+            grid.put(rel, mine, "phone", t)
+            rec["grid"] = {"before": cur, "after": mine}
+        else:
+            grid.lost(rel, mine)
+        return []
+    out = []
+    if cur is None or (base and same_grid(cur, base)):
+        win = True
+    else:
+        win = t >= (mac_t or 0)
+        out.append({"key": "grid", "kept": mine if win else cur, "lost": cur if win else mine, "mine": win})
+    if win:
+        grid.put(rel, mine, "phone", t)
+        rec["grid"] = {"before": cur, "after": mine}
+    else:
+        grid.lost(rel, mine)
+    return out
+
+
+def sync(dir, edits, current, keyed, now=None, grid=None):
     """The phone's waiting edits merged in. edits: [{"id", "f", "t", "base": {"pads","mem"}, "pads", "mem"}].
     current(rel): the Mac's cues now ({key: cue}, clean; None when the song isn't there); keyed(rel, pads, mem): the
     phone's pads as {key: cue} (None when they don't come through). Returns {"done": [ids], "bad": [ids],
     "conflicts": [...], "files": [songs changed], "undo": [ids that changed something], "songs": [songs merged]}. An id already merged is answered as done again and never merged twice
-    (a resend after a lost answer)."""
+    (a resend after a lost answer). An edit's "grid" (and "gbase", the grid it started from) goes through grid
+    (app.PhoneGrid: now(rel) -> (page grid or None, when the Mac's was set), put(rel, g, why, t), lost(rel, g))."""
     with _plock(dir):
-        return _sync(dir, edits, current, keyed, now)
+        return _sync(dir, edits, current, keyed, now, grid)
 
 
-def _sync(dir, edits, current, keyed, now):
+def _sync(dir, edits, current, keyed, now, grid=None):
     now = now or time.time()
     done, bad, conf, files, undo_ids, songs = [], [], [], [], [], []
     seen = {x.get("id") for x in _load(dir, SYNCS, [])}
@@ -403,10 +463,16 @@ def _sync(dir, edits, current, keyed, now):
             x["f"], x["id"] = rel, e["id"]
         conf += c
         rec = {"id": e["id"], "f": rel, "t": now, "edit_t": t, "conflicts": c}
-        if changed:
+        gc = _grid(rec, e, t, grid, rel)
+        for x in gc:
+            x["f"], x["id"] = rel, e["id"]
+        c += gc
+        conf += gc
+        if changed or "grid" in rec:
             rec.update(before={k: cues.clean(v) for k, v in cur.items()}, after=want)
-            files.append(rel)
             undo_ids.append(e["id"])
+        if changed:
+            files.append(rel)
         songs.append(rel)
         with cueedit._lock(dir):
             log = _load(dir, SYNCS, [])
@@ -422,34 +488,50 @@ def _find(dir, id):
     return next((x for x in reversed(_load(dir, SYNCS, [])) if x.get("id") == id), None)
 
 
-def undo(dir, id, current):
-    """A whole sync taken back: the slots it changed get what the Mac had before it. Returns the song, or None."""
+def undo(dir, id, current, grid=None, kept=None):
+    """A whole sync taken back: the slots it changed get what the Mac had before it (its grid too, unless the grid was
+    changed here since: then it stays, and "grid" goes in kept). Returns the song, or None."""
     with _plock(dir):
         rec = _find(dir, id)
-        return _undo(dir, rec, current) if rec and "before" in rec else None
+        return _undo(dir, rec, current, grid, kept) if rec and "before" in rec else None
 
 
-def _undo(dir, rec, current):
+def _undo(dir, rec, current, grid=None, kept=None):
     before, after = rec["before"], rec["after"]
     back = {k: before.get(k) for k in set(before) | set(after) if cues.clean(after.get(k)) != cues.clean(before.get(k))}
     cur = current(rec["f"])
     if cur is None:
         return None
     _put(dir, rec["f"], cur, {**cur, **back})
+    if rec.get("grid") and grid is not None:
+        g = page_grid(rec["grid"].get("before"))
+        if g:
+            grid.put(rec["f"], g, "phone")
+        elif same_grid(grid.now(rec["f"])[0], page_grid(rec["grid"].get("after"))):  # (no grid before it: none again)
+            grid.clear(rec["f"])
+        elif kept is not None:  # (the grid changed here since the phone set it: the Mac's stays)
+            kept.append("grid")
     return rec["f"]
 
 
-def swap(dir, id, key, current):
-    """One slot that both changed: the value that lost goes in after all. Returns the song, or None."""
+def swap(dir, id, key, current, grid=None):
+    """One slot that both changed: the value that lost goes in after all (key "grid": the grid). Returns the song,
+    or None."""
     with _plock(dir):
-        return _swap(dir, _find(dir, id), key, current)
+        return _swap(dir, _find(dir, id), key, current, grid)
 
 
-def _swap(dir, rec, key, current):
+def _swap(dir, rec, key, current, grid=None):
     x = rec and next((c for c in rec.get("conflicts") or [] if c.get("key") == key), None)
     cur = current(rec["f"]) if x else None
     if cur is None:
         return None
+    if key == "grid":
+        g = page_grid(x["lost"])
+        if not g or grid is None:
+            return None
+        grid.put(rec["f"], g, "phone")
+        return rec["f"]
     _put(dir, rec["f"], cur, {**cur, key: x["lost"]})
     return rec["f"]
 

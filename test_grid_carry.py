@@ -381,5 +381,24 @@ class Engine(unittest.TestCase):
             self.assertAlmostEqual(fix(tempo.fold(G, 2))["bpm"], 240, 1)
 
 
+class FromPhone(unittest.TestCase):
+    """A grid set on the phone (m.html's Grid row, through phone.sync) is kept as gridedit's, on rekordbox's clock:
+    the next run carries it to every library as a grid set on the Mac would be."""
+    def test_a_phone_grid_reaches_gridedit_with_its_ms(self):
+        import app, gridedit
+        with tempfile.TemporaryDirectory() as d:
+            got = []
+            with mock.patch.object(app, "DIR", d), mock.patch.object(app, "pad_shift", lambda r: 0.048), \
+                    mock.patch.object(app, "settled_grid", lambda r: (120.0, 100.0)), \
+                    mock.patch.object(app, "dj_change", lambda *a: got.append(("dj", a))), \
+                    mock.patch.object(gridedit, "put", lambda *a, **k: got.append((a, k)) or {"bpm": a[2], "ms": a[3]}):
+                app.PhoneGrid.put("House/a.mp3", {"bpm": 124.0, "t0": 0.5, "b0": 2}, "phone", t=1234.5)
+        (a, k), dj = got
+        self.assertEqual(a[:3], (d, "House/a.mp3", 124.0))
+        self.assertAlmostEqual(a[3], (0.5 + 0.048 - 60 / 124) * 1000, places=6)  # (beat 2 back to its downbeat, shifted)
+        self.assertEqual(k, {"was": (120.0, 100.0), "why": "phone", "t": 1234.5})
+        self.assertEqual(dj, ("dj", ("grid", 8)))
+
+
 if __name__ == "__main__":
     unittest.main()

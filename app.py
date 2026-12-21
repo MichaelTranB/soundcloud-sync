@@ -1574,6 +1574,7 @@ def _state():
     phase = sync_phase()
     running = bool(phase)
     imports = scimport.status(DIR)  # (the Mac page and the keep-open line both read it)
+    copy = usb_copy()  # (the same: one read)
     prog = soulseek.progress(DIR, phase == "soulseek")
     buy, ls = [], links.load(DIR)
     # "Search with a different name": the name each song is searched by (the form starts from it), and how a search
@@ -1627,11 +1628,11 @@ def _state():
         "usbLabel": next((x["label"] for x in roles["sticks"] if x["role"] == "main"), usb),  # Lexar · Main
         "usbEject": os.path.exists(os.path.join(DIR, "usb-eject.txt")),  # off unless ticked
         "usbAsk": usb_asking(),
-        "usbCopy": usb_copy(), "usbResult": usb_result(usblog),
+        "usbCopy": copy, "usbResult": usb_result(usblog),
         # new tracks passed the safety check since the last copy: they go on the next time it's plugged in
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
-        "keepOpen": keep_open(phase, usb_copy(), cloud.load(DIR), bool(cloud.token(DIR)), imports),  # (the line up top)
+        "keepOpen": keep_open(phase, copy, cloud.load(DIR), bool(cloud.token(DIR)), imports),  # (the line up top)
         "version": VERSION, "update": _upd["behind"], "updating": updating(),
         "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
@@ -2684,17 +2685,14 @@ def grid_save(body):
     rel = str(body.get("file", ""))
     if not song_path(rel):
         return "That song isn't in your music folder."
-    shift = pad_shift(rel)
     if body.get("undo") or body.get("reset"):
-        if (gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)) is None:
+        e = gridedit.undo(DIR, rel) if body.get("undo") else gridedit.reset(DIR, rel)
+        if e is None:
             return "There's nothing to undo." if body.get("undo") else "This song's grid is the one it came with."
+        smart_follow(rel, e if e else None)
         dj_change("grid", 8)
         return None
-    was = None
-    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
-    if g and g.get("bpm"):
-        p = cueedit.grid(g, 0)
-        was = gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
+    was = settled_grid(rel)
     if body.get("older"):  # (the grid of an old rekordbox row folded into this song: gridedit.keep_older)
         if gridedit.use_older(DIR, rel, was) is None:
             return "There's no older beat grid for this song."
@@ -2707,11 +2705,59 @@ def grid_save(body):
     except (KeyError, TypeError, ValueError):
         return "That grid didn't come through. Load the song again."
     try:
-        gridedit.put(DIR, rel, *gridedit.from_page(bpm, t0, b0, shift), was=was)
+        grid_apply(rel, bpm, t0, b0)
     except ValueError as e:
         return str(e)
     dj_change("grid", 8)  # (each change waits again: a few nudges in a row go out in one run)
     return None
+
+
+def settled_grid(rel):
+    """The grid the song has in its libraries now (dj-tempo.json), as (bpm, ms on rekordbox's clock), or None."""
+    g = (jload("dj-tempo.json").get(rel) or {}).get("grid")
+    p = cueedit.grid(g, 0) if g and g.get("bpm") else None
+    return gridedit.from_page(p["bpm"], p["t0"], p["b0"]) if p else None
+
+
+def grid_apply(rel, bpm, t0, b0, why="you", t=None):
+    """A grid on the player's clock kept as yours (gridedit.put; the next run writes it everywhere), and the bars the
+    song's smart cue names count follow it (smartedit "grid"), so a renamed "Drop (17.1)" is still The Crate's."""
+    bpm, ms = gridedit.from_page(bpm, t0, b0, pad_shift(rel))
+    e = gridedit.put(DIR, rel, bpm, ms, was=settled_grid(rel), why=why, t=t)
+    smart_follow(rel, e)
+    return e
+
+
+def smart_follow(rel, e):
+    """The bars a song's smart cue names count, on its grid now (e: its grid-edits.json entry; None: the settled one)."""
+    g = (e["bpm"], e["ms"]) if e and e.get("bpm") else settled_grid(rel)
+    if g and (smartedit.load(DIR)["songs"].get(rel) or {}).get("points"):
+        smartedit.queue(DIR, {"op": "grid", "f": rel, "bpm": g[0], "ms": g[1]})
+
+
+class PhoneGrid:
+    """phone.sync's grid: the Mac's now (on the player's clock, and when it was set) and a phone's put in."""
+    @staticmethod
+    def now(rel):
+        e = gridedit.load(DIR).get(rel)
+        g, _ = song_grid(rel, pad_shift(rel))
+        return g, float(e.get("t") or 0) if isinstance(e, dict) and e.get("bpm") else 0.0
+
+    @staticmethod
+    def put(rel, g, why, t=None):
+        grid_apply(rel, g["bpm"], g["t0"], g["b0"], why, t)
+        dj_change("grid", 8)
+
+    @staticmethod
+    def lost(rel, g):
+        gridedit.lost(DIR, rel, *gridedit.from_page(g["bpm"], g["t0"], g["b0"], pad_shift(rel)))
+
+    @staticmethod
+    def clear(rel):
+        """Back to no grid of yours (a phone's Undo where the song had none): each library's own counts again."""
+        e = gridedit.reset(DIR, rel)
+        smart_follow(rel, e or None)
+        dj_change("grid", 8)
 
 
 def pad_keyed(rel, pads, mem):
@@ -4284,14 +4330,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
-            got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel)
+            got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel, grid=PhoneGrid)
         elif self.path in ("/m/api/undo", "/m/api/swap"):
-            id = str(body.get("id", ""))
-            rel = phone.undo(DIR, id, pad_current) if self.path == "/m/api/undo" else \
-                phone.swap(DIR, id, str(body.get("key", "")), pad_current)
+            id, kept = str(body.get("id", "")), []
+            rel = phone.undo(DIR, id, pad_current, PhoneGrid, kept) if self.path == "/m/api/undo" else \
+                phone.swap(DIR, id, str(body.get("key", "")), pad_current, PhoneGrid)
             if not rel:
                 return self.send(400, {"error": "That can't be taken back any more."})
-            got = {"files": [rel], "songs": [rel]}
+            got = {"files": [rel], "songs": [rel], "kept": kept}
         else:
             return self.send(404, {"error": "not found"})
         if got["files"]:
@@ -5054,7 +5100,9 @@ def cloud_extra(rel):
         return None
     sc, shift = song_cues(rel), pad_shift(rel)
     gr, _ = song_grid(rel, shift)
-    return {"path": p, "shift": shift, "grid": gr, "smart": sc["smart"],
+    e = gridedit.load(DIR).get(rel)  # (when the grid was set here: the cloud dates the grid by it, as a cue's slot)
+    return {"path": p, "shift": shift, "grid": gr, "gridT": float(e.get("t") or 0) if isinstance(e, dict) and e.get("bpm") else 0.0,
+            "smart": sc["smart"],
             "wave": lambda: phone.lite(waveform.get(DIR, p, True))}  # (the phone's half-detail one, as over Tailscale)
 
 
@@ -5062,7 +5110,7 @@ _cloud_now = threading.Event()
 
 
 def cloud_once():
-    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, sc_import):
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import):
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
