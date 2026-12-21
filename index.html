@@ -1347,8 +1347,6 @@ function draw() {
   $('buy').replaceChildren(...(rows.length ? rows : [none ? el('div', { className: 'empty', textContent: none })
     : el('div', { className: 'empty' }, el('i', { className: 'spin' }), 'Checking…')]));
 }
-// A copy on the Mac close to a song still to get, but not certain (freedl.have): hear both, one tap. Yes, it counts as
-// got; No, it's never asked about again.
 // SoundCloud playlists brought onto the USB as their own (scimport.py): one row each, how far along, a gray ×.
 function scWord(p) {
   if (p.state === 'error') return [p.error || "Couldn't read this playlist.", 'bad'];
@@ -1383,6 +1381,8 @@ function scAdd(url, b) {
     .catch(e => say('scNote', e.message, true)).finally(() => busyBtn(b, false, label));
 }
 
+// A copy on the Mac close to a song still to get, but not certain (freedl.have): hear both, one tap. Yes, it counts as
+// got; No, it's never asked about again.
 function sameSong(l) {
   $('same').hidden = !l.length;
   $('same').replaceChildren(...l.map(t => el('li', { className: 'same' },

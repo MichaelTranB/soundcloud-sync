@@ -93,6 +93,7 @@ async function route(req, env, ctx) {
     if (path === '/m/api/swap') return lib.undoOrSwap(req, env, user, true);
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/m/api/sc') return scimport.add(req, env, user);
+    if (path === '/m/api/sc/clear') return scimport.clear(req, env, user);
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
     if (path === '/api/account/name') return profile.setName(req, env, user);
     if (path === '/api/account/password') return password.webSet(req, env, user);

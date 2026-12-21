@@ -4279,6 +4279,8 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 return self.send(400, {"error": err})
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
+        if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
+            return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
             got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel)
         elif self.path in ("/m/api/undo", "/m/api/swap"):

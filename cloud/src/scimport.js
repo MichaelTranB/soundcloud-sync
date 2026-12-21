@@ -4,6 +4,7 @@
 import {json, fail, now, body} from './util.js';
 
 const OPEN_MAX = 20;  // asks waiting for the Mac at once
+const KEEP = 30 * 86400;  // a taken ask is kept this long, then deleted
 const LINK = /^https:\/\/(on\.|m\.|www\.)?soundcloud\.com\/[^\s]{1,300}$/;
 const parse = (s, d) => { try { return s == null ? d : JSON.parse(s); } catch { return d; } };
 
@@ -35,6 +36,15 @@ export async function add(req, env, user) {
   return json({ok: true, ...(await view(env, user))});
 }
 
+/** The phone: POST {id}: the gray x on an ask (one the Mac couldn't add, or one still waiting): it's deleted. */
+export async function clear(req, env, user) {
+  const b = await body(req, 1024);
+  if (!b || !Number.isInteger(b.id)) return fail(400, 'bad request');
+  const r = await env.DB.prepare('DELETE FROM sc_asks WHERE id = ? AND user_id = ?').bind(b.id, user.id).run();
+  if (!r.meta?.changes) return fail(404, 'not found');
+  return json({ok: true, ...(await view(env, user))});
+}
+
 /** The Mac: GET {asks: [{id, url}]}, the links not taken yet, oldest first. */
 export async function macAsks(env, user) {
   const {results} = await env.DB.prepare('SELECT id, url FROM sc_asks WHERE user_id = ? AND taken = 0 ORDER BY id LIMIT 50')
@@ -54,7 +64,7 @@ export async function macReport(req, env, user) {
   if (!b || typeof b !== 'object' || (b.took !== undefined && !Array.isArray(b.took)) ||
       (b.imports !== undefined && !Array.isArray(b.imports))) return fail(400, 'bad request');
   const t = now(), took = (b.took || []).filter(x => x && Number.isInteger(x.id)).slice(0, 50);
-  const st = [];
+  const st = [env.DB.prepare('DELETE FROM sc_asks WHERE user_id = ? AND taken > 0 AND taken < ?').bind(user.id, t - KEEP)];
   for (const x of took) st.push(env.DB.prepare('UPDATE sc_asks SET taken = ?, error = ? WHERE id = ? AND user_id = ?')
     .bind(t, str(x.error, 200) || null, x.id, user.id));
   if (b.imports) {
@@ -63,6 +73,6 @@ export async function macReport(req, env, user) {
       missing: int(x.missing), state: str(x.state, 20), error: str(x.error, 200)}));
     st.push(env.DB.prepare('UPDATE users SET sc_status = ? WHERE id = ?').bind(JSON.stringify(imports), user.id));
   }
-  if (st.length) await env.DB.batch(st);
+  await env.DB.batch(st);
   return json({ok: true});
 }

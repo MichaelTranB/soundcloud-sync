@@ -1470,9 +1470,9 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   function paint(v) {
     const have = new Set((v.imports || []).map(p => p.url));
     const rows = [...(v.asks || []).filter(a => a.waiting && !have.has(a.url)).map(a => ({title: a.url, w: ['Waiting for your Mac', '']})),
-      ...(v.asks || []).filter(a => a.error).map(a => ({title: a.url, w: [a.error, 'bad']})),
+      ...(v.asks || []).filter(a => a.error).map(a => ({title: a.url, w: [a.error, 'bad'], id: a.id})),
       ...(v.imports || []).map(p => ({title: p.title || p.url, w: word(p)}))];
-    $('#scRows').innerHTML = rows.map(r => `<div class="r"><b title="${esc(r.title)}">${esc(r.title)}</b><span class="st ${r.w[1]}">${esc(r.w[0])}</span></div>`).join('');
+    $('#scRows').innerHTML = rows.map(r => `<div class="r"><b title="${esc(r.title)}">${esc(r.title)}</b><span class="st ${r.w[1]}">${esc(r.w[0])}</span>${r.id ? `<button type="button" class="x" data-id="${+r.id}" aria-label="Clear">×</button>` : ''}</div>`).join('');
     return rows.some(r => r.w[0] === 'Reading…' || r.w[0] === 'Waiting for your Mac' || / coming/.test(r.w[0]));
   }
   async function load() {
@@ -1483,6 +1483,13 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   const open = () => { if ($('#acct').open) $('#acct').close(); $('#scSay').textContent = ''; if (!$('#scSheet').open) $('#scSheet').showModal(); load(); };
   $('#acctSc').onclick = open; $('#scOpen').onclick = open;
   $('#scSheet').addEventListener('close', () => clearTimeout(timer));
+  $('#scRows').onclick = async e => {  // the gray x on a link the Mac couldn't add
+    const b = e.target.closest('button.x');
+    if (!b) return;
+    b.disabled = true;
+    try { paint(await api('/m/api/sc/clear', {id: +b.dataset.id})); }
+    catch (err) { b.disabled = false; $('#scSay').textContent = err.status ? err.message : 'No connection. Try again with signal.'; }
+  };
   $('#scF').onsubmit = async e => {
     e.preventDefault();
     const url = $('#scIn').value.trim(), b = $('#scGo');

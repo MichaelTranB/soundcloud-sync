@@ -66,3 +66,27 @@ test('at most 20 waiting; deleting the account takes them', async () => {
   assert.equal((await web('/api/account/delete', {method: 'POST'})).status, 200);
   assert.equal((await env.db.prepare('SELECT count(*) n FROM sc_asks WHERE user_id = ?').bind(id).first()).n, 0);
 });
+
+test('the gray x clears an ask for good, only on its own account; taken asks go after 30 days', async () => {
+  const web = await signIn(env, 'sc6@example.com'), mac = await connectMac(env, web);
+  await web('/m/api/sc', {method: 'POST', json: {url: 'https://soundcloud.com/someone/one-song'}});
+  const [a] = (await mac('/api/mac/sc')).data.asks;
+  await mac('/api/mac/sc', {method: 'POST', json: {took: [{id: a.id, error: 'That link is one song, not a playlist.'}]}});
+  const other = await signIn(env, 'sc7@example.com');
+  assert.equal((await other('/m/api/sc/clear', {method: 'POST', json: {id: a.id}})).status, 404);  // (not theirs)
+  assert.equal((await web('/m/api/sc')).data.asks.length, 1);
+  for (const json of [{id: 'x'}, {}, 'x'])
+    assert.equal((await web('/m/api/sc/clear', {method: 'POST', json})).status, 400);
+  assert.equal((await web('/m/api/sc/clear', {method: 'POST', json: {id: a.id}, headers: {Origin: 'https://evil.test'}})).status, 403);
+  const r = await web('/m/api/sc/clear', {method: 'POST', json: {id: a.id}});
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.asks, []);
+  assert.deepEqual((await web('/m/api/sc')).data.asks, []);
+  assert.equal((await web('/m/api/sc/clear', {method: 'POST', json: {id: a.id}})).status, 404);
+  await web('/m/api/sc', {method: 'POST', json: {url: SET}});
+  const [b] = (await mac('/api/mac/sc')).data.asks;
+  await mac('/api/mac/sc', {method: 'POST', json: {took: [{id: b.id}]}});
+  await env.db.prepare('UPDATE sc_asks SET taken = taken - 31 * 86400 WHERE id = ?').bind(b.id).run();
+  await mac('/api/mac/sc', {method: 'POST', json: {}});
+  assert.equal((await env.db.prepare('SELECT count(*) n FROM sc_asks WHERE id = ?').bind(b.id).first()).n, 0);
+});

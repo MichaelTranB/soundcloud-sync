@@ -90,6 +90,36 @@ class Links(Base):
         self.assertEqual(scimport.urls(self.d), [])
 
 
+    def test_a_playlist_soundcloud_wont_show_says_so(self):
+        item, _ = scimport.add(self.d, SET)
+        scimport.read(self.d)  # (not read yet at this sync: still reading)
+        self.assertEqual(scimport.status(self.d)[0]["state"], "reading")
+        self.write(f".import-{item['id']}.json", "")  # (private, deleted or a wrong link: yt-dlp wrote nothing)
+        scimport.read(self.d)
+        st = scimport.status(self.d)[0]
+        self.assertEqual(st["state"], "error")
+        self.assertIn("didn't show", st["error"])
+
+    def test_a_short_link_is_the_same_playlist(self):
+        def read_as(item, real):
+            self.write(f".import-{item['id']}.json", json.dumps({"_type": "playlist", "title": "Late Night",
+                                                                 "webpage_url": real, "entries": [entry(A, "1")]}))
+        short, _ = scimport.add(self.d, "https://on.soundcloud.com/AbC12")
+        read_as(short, SET + "?si=x")
+        scimport.read(self.d)
+        self.assertEqual([i["url"] for i in scimport.load(self.d)["imports"]], [SET])
+        self.assertEqual(scimport.add(self.d, SET)[0]["id"], short["id"])  # (the full link now: the same one)
+        again, _ = scimport.add(self.d, "https://on.soundcloud.com/Zz9")  # (another short link to it: kept once)
+        read_as(again, SET)
+        scimport.read(self.d)
+        self.assertEqual([i["id"] for i in scimport.load(self.d)["imports"]], [short["id"]])
+        mine, _ = scimport.add(self.d, "https://on.soundcloud.com/Me1")  # (a short link to the one that syncs)
+        read_as(mine, "https://soundcloud.com/me/sets/jl")
+        scimport.read(self.d)
+        st = {p["id"]: p for p in scimport.status(self.d)}[mine["id"]]
+        self.assertEqual((st["state"], st["error"], st["N"]), ("error", "That's the playlist you already sync.", 0))
+
+
 class Bring(Base):
     def setUp(self):
         super().setUp()

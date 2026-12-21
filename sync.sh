@@ -147,7 +147,7 @@ if [ -n "$DL" ]; then
   # here (another copy, by freedl.have below) are never got twice.
   python3 "$DIR/scimport.py" urls "$DIR" >"$DIR/.import-urls" 2>>"$DIR/last-run.log"
   while IFS=$'\t' read -r iid iurl; do
-    [ -n "$iid" ] && yt-dlp "${AUTH[@]}" --flat-playlist --dump-single-json "$iurl" >"$DIR/.import-$iid.json" 2>>"$DIR/last-run.log"
+    [ -n "$iid" ] && yt-dlp "${AUTH[@]}" --flat-playlist --dump-single-json "$iurl" </dev/null >"$DIR/.import-$iid.json" 2>>"$DIR/last-run.log"
   done <"$DIR/.import-urls"
   : >"$DIR/.import-more"
   python3 "$DIR/scimport.py" read "$DIR" 2>>"$DIR/last-run.log"

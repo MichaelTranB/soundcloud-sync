@@ -179,12 +179,15 @@ def read(d, now=None):
         v["meta"].update(more)
         known = {**v["meta"], **listing}
         by_id = {m["id"]: u for u, m in known.items() if m.get("id")}
+        synced = (clean_url(_read(d, "playlist.txt").strip()) or "").lower()
+        gone = set()
         for i in v["imports"]:
+            name = os.path.join(d, f".import-{i['id']}.json")
+            if not os.path.exists(name):
+                continue  # (not read at this sync)
             raw = _read(d, f".import-{i['id']}.json")
-            if not raw:
-                continue
             try:
-                got = json.loads(raw)
+                got = json.loads(raw) if raw.strip() else None  # (empty: yt-dlp couldn't read it at all)
             except ValueError:
                 got = None
             if not isinstance(got, dict):
@@ -193,6 +196,15 @@ def read(d, now=None):
             if got.get("_type") not in ("playlist", "multi_video") and "entries" not in got:
                 i["error"] = "That link is one song, not a playlist."
                 continue
+            real = clean_url(got.get("webpage_url") or "")
+            if real and not real.lower().startswith("https://on.") and real.lower() != i["url"].lower():
+                if real.lower() == synced:  # (a short link to the playlist that already syncs)
+                    i["error"], i["checked"], i["tracks"] = "That's the playlist you already sync.", 0, []
+                    continue
+                if any(o["url"].lower() == real.lower() for o in v["imports"] if o is not i):
+                    gone.add(i["id"])  # (a short link to a playlist already added: kept once)
+                    continue
+                i["url"] = real  # (a short share link: kept as the playlist's own link)
             was = {t["url"]: t for t in i.get("tracks") or []}
             tracks, seen = [], set()
             for e in got.get("entries") or []:
@@ -209,6 +221,7 @@ def read(d, now=None):
                 tracks.append(t)
             i["title"] = clean_title(got.get("title")) or i.get("title") or clean_title(i["url"].rsplit("/", 1)[-1])
             i["tracks"], i["checked"], i["error"] = tracks, now, ""
+        v["imports"] = [i for i in v["imports"] if i["id"] not in gone]
         ask, out = [], {}
         for i in v["imports"]:
             for t in i.get("tracks") or []:
