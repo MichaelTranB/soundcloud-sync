@@ -111,6 +111,8 @@ def add(d, url, now=None, mine=False):
     with _edit(d) as v:
         for i in v["imports"]:
             if i["url"].lower() == u.lower():
+                if not mine:  # (one read only for a playlist of yours, now asked for on the USB too: a deck one)
+                    i.pop("mine", None)
                 return i, None
         if len(v["imports"]) >= MAX:
             return None, f"You have {MAX} playlists added. Remove one first."

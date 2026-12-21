@@ -611,14 +611,16 @@ def write(usb, songs, lists, backups, mine=()):
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (FOLDER, now)).lastrowid
         lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap) if top else 0
         # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
-        mine = [(i, nfc(n), [ids[r] for r in rels if r in ids]) for i, n, rels in mine]
-        own = con.execute("SELECT id FROM Playlist WHERE title=? AND parentListId=0", (ledger.MINE,)).fetchone()
-        own = own[0] if own else None
+        # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
+        rec = lib.setdefault("mine", {}) if mine is not None else {}
+        mine = [(i, nfc(n), [ids[r] for r in rels if r in ids]) for i, n, rels in mine or ()]
+        # (only the folder The Crate made: one of yours called "My playlists" is never touched)
+        own, own_name = ledger.mine_folder(rec, dict(con.execute("SELECT id, title FROM Playlist WHERE parentListId=0")))
         if own is None and mine:
             own = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
-                              "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (ledger.MINE, now)).lastrowid
+                              "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (own_name, now)).lastrowid
+            ledger.mine_made(rec, own, own_name)
         if own is not None:
-            rec = lib.setdefault("mine", {})
             lists_in(con, own, uuid, (), lib, fresh, hold, forget, now,
                      plan=lambda current: ledger.mine(rec, current, mine, hold))
         changed = con.total_changes - before

@@ -538,6 +538,13 @@ def came_lists(dir):
     return out
 
 
+def spelt_as(songs, mine):
+    """Your playlists [(id, name, [rels])] with each path as the library spells it: the store keeps one form (NFC),
+    and each deck finds a song by the library's own path, so a name in the other form (NFD) would drop out."""
+    spelt = {unicodedata.normalize("NFC", s["rel"]): s["rel"] for s in songs}
+    return [(i, n, [spelt.get(unicodedata.normalize("NFC", r), r) for r in rels]) for i, n, rels in mine]
+
+
 def playlists(songs, g, came=None, other=None, liked_name=""):
     """The playlists the decks get, in order: [(name, [songs])]. All inside one "The Crate" folder there.
     came: the playlists copied in from another USB (friend.py's record): {name: {"rels": [...]}}.
@@ -932,16 +939,17 @@ def _once(dir, src, volumes, usb, keep, stick):
     try:  # your own playlists (myplaylists.py): songs that came in take their places; their own deck folder
         import myplaylists
         myplaylists.fill(dir, src, songs)
-        mine = myplaylists.deck(dir)
-    except Exception as e:
-        mine = []
+        mine = spelt_as(songs + kept, myplaylists.deck(dir))
+    except Exception as e:  # (None: each deck's folder of them is left exactly as it is, never emptied)
+        mine = None
         log(dir, f"LIST PROBLEM: your playlists couldn't be read ({e!r})"[:300])
     lists = playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
     deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
     deck_lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"],
                            liked.folder(dir)) if off or kept else lists
     on_deck = {unicodedata.normalize("NFC", s["rel"]) for s in deck}
-    deck_mine = [(i, n, [r for r in rels if unicodedata.normalize("NFC", r) in on_deck]) for i, n, rels in mine]
+    deck_mine = None if mine is None else [(i, n, [r for r in rels if unicodedata.normalize("NFC", r) in on_deck])
+                                           for i, n, rels in mine]
     try:  # a SoundCloud list never loses songs it still has in one run (a listing cut short): held, said loudly
         lists, (deck_lists,) = keeplists.hold(dir, src, songs, lists, [(deck_lists, deck)], SOUNDCLOUD,
                                               rows=listing(dir), say=lambda m: log(dir, m))
@@ -1272,7 +1280,7 @@ def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
            "handover": hand, "renamed": renamed(dir, src), "steps": steps(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
-           "mine": [[i, n, list(rels)] for i, n, rels in mine],
+           "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned]}
     try:
@@ -1337,7 +1345,7 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
     here = os.path.dirname(os.path.abspath(__file__))
     job = {"usb": stick, "src": src, "dir": dir, "backups": os.path.join(dir, "dj-backups"), "songs": songs,
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
-           "mine": [[i, n, list(rels)] for i, n, rels in mine]}
+           "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox_usb.py")], input=json.dumps(job), capture_output=True,
                            text=True, timeout=900)

@@ -158,7 +158,7 @@
   .swatches[hidden] { display: none; }
   dialog .swatches button { margin: 0; padding: 0; border: 2px solid transparent; background: var(--c); }
   dialog .swatches button.on { border-color: #fff; }
-  #mlNameF[hidden], #mlF[hidden] { display: none; }
+  #mlNameF[hidden], #mlF[hidden], #mlNew[hidden] { display: none; }
   #mlRows .r { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
   #mlRows .r .nm { flex: 1; min-width: 0; text-align: left; background: none; border: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; padding: 4px 0; }
   #mlRows .st { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
@@ -1891,15 +1891,17 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
 // My playlists (myplaylists.py on the Mac, /m/api/my-playlists): see them, make one (or from a SoundCloud, Spotify or
 // Apple Music link), rename, delete, take songs out; the + on a song puts it in one. Changes go to the decks like the Mac's.
 (() => {
-  let all = [], openId = '', adding = '', timer = 0, sure = '';
+  let all = [], openId = '', adding = '', timer = 0, sure = '', off = false;  // off: the Mac can't be reached
   const say = t => { $('#mlSay').textContent = t || ''; };
-  const why = e => e.status === 404 ? 'Your playlists open when your Mac is reachable.' : e.status ? e.message : 'No connection. Try again with signal.';
+  const AWAY = 'Your playlists open when your Mac is reachable.';
+  const why = e => e.status && e.status !== 404 ? e.message : AWAY;
   const name = f => { const x = songs.find(s => s.f === f); return x ? [x.t || f.split('/').pop(), x.a || ''] : [f.split('/').pop(), '']; };
   const chip = p => p.state === 'reading' ? ['Reading…', 'on'] : p.state === 'error' ? [p.error || "Couldn't read it", 'bad']
     : p.coming ? [p.n + ' of ' + p.N + ' in, ' + p.coming + ' on the way', 'on'] : [p.N === 1 ? '1 song' : p.N + ' songs', ''];
   function paint() {
     $('#mlHead').textContent = adding ? 'Add to playlist' : 'My playlists';
-    $('#mlF').hidden = !!adding;
+    $('#mlF').hidden = !!adding || off; $('#mlNew').hidden = off; if (off) $('#mlNameF').hidden = true;
+    if (off) { $('#mlRows').innerHTML = ''; return say(AWAY); }  // (only that line: nothing to press until it is)
     if (!all.length) { $('#mlRows').innerHTML = '<div class="dim" style="padding:8px 0">No playlists yet.</div>'; return; }
     $('#mlRows').innerHTML = all.map(p => {
       const [w, c] = chip(p), on = !adding && openId === p.id;
@@ -1913,10 +1915,11 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
         (rows || '<div class="dim">No songs yet. Add one with + on a song.</div>') + '</div>';
     }).join('');
   }
-  const got = v => { all = v.lists || []; paint(); clearTimeout(timer);
+  const got = v => { all = v.lists || []; if (v.problem || off) say(v.problem || ''); off = false; paint(); clearTimeout(timer);
     if ($('#mlSheet').open && (all.some(p => p.state === 'reading') || (v.busy || []).length)) timer = setTimeout(load, 4000);
     else if ($('#mlSheet').open && all.some(p => p.coming)) timer = setTimeout(load, 20000); };
-  async function load() { try { got(await api('/m/api/my-playlists')); } catch (e) { say(why(e)); } }
+  async function load() { try { got(await api('/m/api/my-playlists')); }
+    catch (e) { if (!e.status || e.status === 404) { off = true; all = []; paint(); } else say(why(e)); } }
   async function change(body, done) {
     try { const v = await api('/m/api/my-playlists', body); got(v); if (done) say(done(v)); if (body.op !== 'remove') loadLists && loadLists(); return v; }
     catch (e) { say(why(e)); return null; }

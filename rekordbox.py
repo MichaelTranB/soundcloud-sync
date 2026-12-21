@@ -453,17 +453,21 @@ def sync(db, job, models, running, db_file):
     plan = ledger.plan(look, current, ids(wanted), (), (), {str(c.ID) for c in gone} | {str(d.ID) for d, _ in merges},
                        {str(d.ID): str(l.ID) for d, l in merges}) if top else ([], [])
     # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
+    # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
+    skip_mine = job.get("mine") is None
     mine = [(i, nfc(n), [r for r in rels if r in path and os.path.isfile(path[r])]) for i, n, rels in job.get("mine") or []]
 
     def own_ids():
         return [(i, n, [str(have[nfc(path[r])].ID) for r in rels if nfc(path[r]) in have]) for i, n, rels in mine]
 
-    def own_folder():
-        return db.get_playlist(Name=ledger.MINE, ParentID="root", Attribute=1).first()
-    own = own_folder()
+    def own_folder(r):  # (only the folder The Crate made: one of yours called "My playlists" is never touched)
+        tops = {str(p.ID): p for p in db.get_playlist(ParentID="root").all()}
+        i, name = ledger.mine_folder(r, {i: p.Name for i, p in tops.items()})
+        return (tops[i] if i is not None else None), name
+    own, _ = own_folder(look.setdefault("mine", {}) if not skip_mine else {})
     own_kids = sorted(db.get_playlist(ParentID=own.ID).all(), key=lambda p: p.Seq) if own else []
     own_current = [(nfc(p.Name), members(p)) for p in own_kids]
-    own_plan = ledger.mine(look.setdefault("mine", {}), own_current, own_ids()) if own or mine else ([], [], [])
+    own_plan = ledger.mine(look.get("mine", {}), own_current, own_ids()) if own or mine else ([], [], [])
     lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (
         top is not None and (bool(plan[1]) or plan[0] != current)) or (own is None and bool(mine)) or (
         own is not None and (bool(own_plan[1]) or bool(own_plan[2]) or own_plan[0] != own_current))
@@ -643,14 +647,15 @@ def sync(db, job, models, running, db_file):
                 db.flush()
             lay(top, final, kid)
             lists_now = len(final)
-        if mine and own_folder() is None:
-            db.create_playlist_folder(ledger.MINE)
+        own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
+        own, own_name = own_folder(own_rec)
+        if mine and own is None:
+            own = db.create_playlist_folder(own_name)
             db.flush()
-        own = own_folder()
+            ledger.mine_made(own_rec, own.ID, own_name)
         if own is not None:  # your own playlists: renamed, deleted, in order, as in The Crate
             kids = sorted(db.get_playlist(ParentID=own.ID).all(), key=lambda p: p.Seq)
-            final, delete, renames = ledger.mine(rec.setdefault("mine", {}), [(nfc(p.Name), members(p)) for p in kids],
-                                                 own_ids())
+            final, delete, renames = ledger.mine(own_rec, [(nfc(p.Name), members(p)) for p in kids], own_ids())
             kid = {nfc(p.Name): p for p in kids}
             for old, n in renames:
                 db.rename_playlist(kid[old], n)

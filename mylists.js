@@ -9,7 +9,7 @@
     if (!force && lists && Date.now() - got < 5000) return lists;
     if (asking) return asking;
     asking = fetch('/api/my-playlists').then(r => { if (!r.ok) throw new Error("Your playlists didn't load. Try again."); return r.json(); })
-      .then(j => { lists = j.lists || []; got = Date.now(); myLists.busy = j.busy || []; tell(); return lists; })
+      .then(j => { lists = j.lists || []; got = Date.now(); myLists.busy = j.busy || []; myLists.problem = j.problem || ''; tell(); return lists; })
       .finally(() => { asking = null; });
     return asking;
   }

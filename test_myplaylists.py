@@ -67,14 +67,37 @@ class Store(Temp):
         self.assertEqual(mp.deck(self.d)[0][2], ["c.mp3", "b.mp3"])
         self.assertIsNone(mp.add(self.d, "nope", ["a.mp3"]))
 
-    def test_a_broken_file_reads_as_none(self):
-        with open(os.path.join(self.d, mp.FILE), "w") as f:
+    def test_a_broken_file_is_kept_and_never_written_over(self):
+        path = os.path.join(self.d, mp.FILE)
+        with open(path, "w") as f:
             f.write("{not json")
         self.assertEqual(mp.view(self.d), [])
-        p, err = mp.create(self.d, "Fresh")
-        self.assertIsNone(err)
-        self.assertEqual([x["name"] for x in mp.view(self.d)], ["Fresh"])
+        with self.assertRaises(mp.Damaged) as e:
+            mp.create(self.d, "Fresh")
+        self.assertIn("can't be read", str(e.exception))
+        with open(path) as f:
+            self.assertEqual(f.read(), "{not json")  # (refused: never written over)
+        kept = [f for f in os.listdir(self.d) if f.startswith(mp.FILE + ".damaged-")]
+        self.assertEqual(len(kept), 1)
+        with open(os.path.join(self.d, kept[0])) as f:
+            self.assertEqual(f.read(), "{not json")
+        self.assertIn(kept[0], mp.problem(self.d))
+        with self.assertRaises(mp.Damaged):  # (the decks never take it as no playlists)
+            mp.deck(self.d)
+        os.replace(os.path.join(self.d, kept[0]), os.path.join(self.d, "old.json"))
+        with open(path, "w") as f:
+            f.write("[]")  # (not a record either)
+        with self.assertRaises(mp.Damaged):
+            mp.rename(self.d, "x", "y")
 
+    def test_saved_through_a_synced_temp_file(self):
+        synced = []
+        real = os.fsync
+        with mock.patch.object(mp.os, "fsync", lambda fd: (synced.append(fd), real(fd))):
+            mp.create(self.d, "Set")
+        self.assertTrue(synced)
+        self.assertEqual(mp.problem(self.d), "")
+        self.assertFalse(os.path.exists(os.path.join(self.d, mp.FILE + ".tmp")))
 
 SPOTIFY = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
 
@@ -144,6 +167,35 @@ class Ledger(unittest.TestCase):
         final, gone, ren = ledger.mine(rec, final, [])
         self.assertEqual((final, gone), ([("His", ["3"])], ["Opening"]))
 
+    def test_a_list_you_made_there_is_never_stripped(self):
+        rec = {"ids": {"p1": "c1"}}
+        cur = [("c1", ["1"]), ("u1", ["2"]), ("u2", ["3", "4"])]
+        for _ in range(3):  # (run after run)
+            final, gone, ren = ledger.mine(rec, cur, [("p1", "c1", [1])])
+            self.assertEqual(final, [("c1", ["1"]), ("u1", ["2"]), ("u2", ["3", "4"])])
+            cur = final
+        final, gone, ren = ledger.mine(rec, cur, [])  # (you delete yours in The Crate: only it goes)
+        self.assertEqual((final, gone), ([("u1", ["2"]), ("u2", ["3", "4"])], ["c1"]))
+
+    def test_a_name_of_yours_there_is_never_taken(self):
+        rec = {}
+        final, gone, ren = ledger.mine(rec, [("Warm up", ["9"])], [("p1", "warm up", [1])])
+        self.assertEqual(final, [("warm up (2)", ["1"]), ("Warm up", ["9"])])
+        self.assertEqual(gone, [])
+        final, gone, ren = ledger.mine(rec, final, [])
+        self.assertEqual((final, gone), ([("Warm up", ["9"])], ["warm up (2)"]))
+
+    def test_the_folder_is_only_the_one_the_crate_made(self):
+        rec = {}
+        self.assertEqual(ledger.mine_folder(rec, {7: "The Crate"}), (None, "My playlists"))
+        self.assertEqual(ledger.mine_folder(rec, {5: "my playlists"}), (None, "My playlists (The Crate)"))
+        self.assertEqual(ledger.mine_folder(rec, {5: "My playlists", 6: "My playlists (The Crate)"}),
+                         (None, "My playlists (The Crate 2)"))
+        ledger.mine_made(rec, 9, "My playlists (The Crate)")
+        self.assertEqual(ledger.mine_folder(rec, {5: "My playlists", 9: "My playlists (The Crate)"}),
+                         (9, "My playlists (The Crate)"))
+        self.assertEqual(ledger.mine_folder(rec, {"9": "Renamed"}), ("9", "Renamed"))  # (by its id, not its name)
+
 
 class EngineMine(th.Base):
     def setUp(self):
@@ -186,6 +238,27 @@ class EngineMine(th.Base):
         self.assertEqual(self.titles(), crate)
         self.assertEqual(self.members("House"), ["a.mp3", "b.mp3"])
 
+    his, add, tid = th.EngineHand.his, th.EngineHand.add, th.EngineHand.tid
+
+    def test_a_folder_of_yours_with_that_name_is_never_touched(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [])
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('My playlists', 0, 1, 0, 0, 1)")
+        his_top = self.own()
+        self.his("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                 "isExplicitlyExported) VALUES ('Warm up', ?, 1, 0, 0, 1)", his_top)
+        self.add("Warm up", "b.mp3", parent=his_top)
+        for _ in range(2):
+            self.write(rels, [("p1", "Warm up", ["c.mp3", "a.mp3"])])
+            ours = self.q("SELECT id FROM Playlist WHERE title='My playlists (The Crate)' AND parentListId=0")[0][0]
+            self.assertEqual(self.members("Warm up", ours), ["c.mp3", "a.mp3"])
+            self.assertEqual(self.members("Warm up", his_top), ["b.mp3"])
+        self.write(rels, [])
+        self.assertEqual(self.q("SELECT title FROM Playlist WHERE parentListId=?", ours), [])
+        self.assertEqual(self.q("SELECT title FROM Playlist WHERE parentListId=?", his_top), [("Warm up",)])
+        self.assertEqual(self.members("Warm up", his_top), ["b.mp3"])
+
 
 class SeratoMine(th.Base):
     def setUp(self):
@@ -222,11 +295,38 @@ class SeratoMine(th.Base):
         self.assertEqual([f for f in self.crates() if f.startswith(ledger.MINE + "%%")], [])
         self.assertEqual([f for f in self.crates() if not f.startswith(ledger.MINE)], crate)
 
+    def test_names_that_clash_as_files_each_get_a_crate(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "A/B", ["a.mp3"]), ("p2", "A:B", ["b.mp3"]), ("p3", "Techno.", ["c.mp3"]),
+                          ("p4", "Techno", ["a.mp3"])])
+        mine = [f for f in self.crates() if f.startswith(ledger.MINE + "%%")]
+        self.assertEqual(len(mine), 4)
+        self.assertEqual(sorted(self.listed(f)[0] for f in mine), ["a.mp3", "a.mp3", "b.mp3", "c.mp3"])
+        self.write(rels, [("p1", "A/B", ["a.mp3"]), ("p2", "A:B", ["b.mp3"]), ("p3", "Techno.", ["c.mp3"]),
+                          ("p4", "Techno", ["a.mp3"])])
+        self.assertEqual([f for f in self.crates() if f.startswith(ledger.MINE + "%%")], mine)  # (the same, run after run)
+
+    def test_crates_of_yours_with_that_name_are_never_touched(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [])
+        some = [f for f in self.crates() if "%%" in f][0]
+        for f in ("My playlists.crate", "My playlists%%Warm up.crate"):
+            shutil.copy(os.path.join(self.sub, some), os.path.join(self.sub, f))
+        with open(os.path.join(self.sub, "My playlists%%Warm up.crate"), "rb") as fh:
+            his = fh.read()
+        self.write(rels, [("p1", "Warm up", ["c.mp3", "a.mp3"])])
+        self.assertEqual(self.listed("My playlists (The Crate)%%Warm up.crate"), ["c.mp3", "a.mp3"])
+        self.write(rels, [])
+        self.assertNotIn("My playlists (The Crate)%%Warm up.crate", self.crates())
+        with open(os.path.join(self.sub, "My playlists%%Warm up.crate"), "rb") as fh:
+            self.assertEqual(fh.read(), his)
+        self.assertIn("My playlists.crate", self.crates())
+
 
 @unittest.skipUnless(th.analyser(), "needs the analyser's Python (pyrekordbox)")
 class RekordboxUsbMine(th.Base):
     """The USB's own rekordbox library: your playlists in "My playlists", The Crate's folder as it was."""
-    sql, top = th.RekordboxUsbHand.sql, th.RekordboxUsbHand.top
+    sql, top, pid, cid = th.RekordboxUsbHand.sql, th.RekordboxUsbHand.top, th.RekordboxUsbHand.pid, th.RekordboxUsbHand.cid
 
     def setUp(self):
         super().setUp()
@@ -271,6 +371,27 @@ class RekordboxUsbMine(th.Base):
         self.assertEqual(self.kids(self.own()) if self.own() else [], [])
         self.assertEqual(self.kids(self.top()), crate)
 
+    def test_a_folder_of_yours_with_that_name_is_never_touched(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [])
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (98, 'My playlists', 0, 1, 0)")
+        his_top = self.own()
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (1, 'Warm up', 0, 0, :t)", t=his_top)
+        th.RekordboxUsbHand.add(self, "Warm up", "b.mp3", parent=his_top)
+        for _ in range(2):
+            self.write(rels, [["p1", "Warm up", ["c.mp3", "a.mp3"]]])
+            ours = self.sql("SELECT playlist_id FROM playlist WHERE name = 'My playlists (The Crate)' "
+                            "AND playlist_id_parent = 0")[0][0]
+            self.assertEqual(self.kids(ours), ["Warm up"])
+            self.assertEqual(self.kids(his_top), ["Warm up"])
+            self.assertEqual(th.RekordboxUsbHand.members(self, "Warm up", his_top), ["b.mp3"])
+            self.assertEqual(th.RekordboxUsbHand.members(self, "Warm up", ours), ["c.mp3", "a.mp3"])
+        self.write(rels, [])
+        self.assertEqual(self.kids(ours), [])
+        self.assertEqual(th.RekordboxUsbHand.members(self, "Warm up", his_top), ["b.mp3"])
+
 
 class Endpoints(Temp):
     def setUp(self):
@@ -313,6 +434,59 @@ class Endpoints(Temp):
         self.assertEqual(out[0], {"name": "House", "files": ["b.mp3"]})  # (The Crate's own, as it was)
         mine = [l for l in out if l.get("mine")]
         self.assertEqual([(l["name"], l["label"], l["files"]) for l in mine], [("My playlists / House", "House", ["a.mp3"])])
+
+
+class Fixes(Temp):
+    def test_a_link_asked_for_on_the_usb_too_becomes_a_deck_playlist(self):
+        import scimport
+        url = "https://soundcloud.com/someone/sets/friday"
+        i, _ = scimport.add(self.d, url, mine=True)
+        self.assertTrue(i.get("mine"))
+        self.assertEqual(scimport.status(self.d), [])
+        j, err = scimport.add(self.d, url)  # (later, in "SoundCloud to USB")
+        self.assertIsNone(err)
+        self.assertNotIn("mine", j)
+        self.assertEqual([x["url"] for x in scimport.status(self.d)], [url])
+        self.assertEqual(scimport.add(self.d, url, mine=True)[0].get("mine"), None)  # (a deck one stays one)
+
+    def test_the_decks_get_the_librarys_own_spelling(self):
+        import dj, unicodedata
+        nfd = unicodedata.normalize("NFD", "Beyoncé - Halo.mp3")
+        mine = [("p1", "Set", [unicodedata.normalize("NFC", nfd), "gone.mp3"])]
+        got = dj.spelt_as([{"rel": nfd}, {"rel": "b.mp3"}], mine)
+        self.assertEqual(got, [("p1", "Set", [nfd, "gone.mp3"])])
+        self.assertEqual(got[0][2][0].encode(), nfd.encode())  # (byte for byte, as the decks look it up)
+        self.assertIn("spelt_as(songs + kept, myplaylists.deck(dir))", read("dj.py"))
+
+    def test_the_page_says_so_when_the_file_cant_be_read(self):
+        import app
+        with open(os.path.join(self.d, mp.FILE), "w") as f:
+            f.write("{oops")
+        with mock.patch.object(app, "DIR", self.d), mock.patch.object(app, "OUT", self.src), \
+                mock.patch.object(app.dj, "library", lambda d, o: []), mock.patch.object(app, "dj_change", lambda *a: None):
+            got, err = app.my_lists_do({"op": "create", "name": "Set"})
+        self.assertIsNone(got)
+        self.assertIn("can't be read", err)
+        with open(os.path.join(self.d, mp.FILE)) as f:
+            self.assertEqual(f.read(), "{oops")
+        self.assertIn('"problem": myplaylists.problem(DIR)', read("app.py"))
+
+    def test_a_liked_song_kept_apart_says_add_to_genre(self):
+        page = read("dj.html")
+        self.assertIn("song.apart ? 'Add to genre' : 'Edit'", page)
+        self.assertIn("until you press Add to genre on one.", page)
+        self.assertNotIn("song.apart ? 'Add to playlist'", page)
+
+    def test_the_phone_says_only_that_the_mac_is_away(self):
+        ph = read("m.html")
+        part = ph[ph.index("function paint() {", ph.index("// My playlists")):]
+        part = part[:part.index("\n  }\n")]
+        self.assertIn("$('#mlNew').hidden = off", part)
+        self.assertIn("$('#mlF').hidden = !!adding || off", part)
+        self.assertIn("if (off) { $('#mlRows').innerHTML = ''; return say(AWAY); }", part)
+        self.assertLess(part.index("if (off)"), part.index("No playlists yet."))
+        self.assertIn("const AWAY = 'Your playlists open when your Mac is reachable.';", ph)
+        self.assertIn("#mlNew[hidden]", ph)
 
 
 def run(code):

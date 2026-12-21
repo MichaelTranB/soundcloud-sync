@@ -397,7 +397,14 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     except OSError:
         made = []
     crates = [f for f in made if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%"))]
-    own_files = [f for f in made if f.endswith(".crate") and f.startswith(ledger.MINE + "%%")]
+    # your own playlists' crate: only the one The Crate made (one of yours called "My playlists" is never touched)
+    # (None: your playlists couldn't be read this time, so their crate is left exactly as it is)
+    rec = lib.setdefault("mine", {}) if mine or ("mine" in lib and mine is not None) else {}
+    mine = mine or ()
+    tops = {f[:-6].split("%%")[0] for f in made if f.endswith(".crate")}
+    own_top, own_name = ledger.mine_folder(rec, {t: t for t in tops})
+    own_name = own_top or own_name
+    own_files = [f for f in made if f.endswith(".crate") and own_top and f.startswith(own_top + "%%")]
     raw, current, own_now = {}, [], []
     for f in crates + own_files:
         try:
@@ -442,10 +449,19 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     for f, keys in lists_now:
         wrote += put(f, keys)
     # your own playlists: crates inside "My playlists", the same as in The Crate (renamed, deleted, in order)
-    own = [(i, f"{ledger.MINE}%%{safe(n)}.crate", [r for r in rels if r in there]) for i, n, rels in mine]
+    own, taken = [], set()
+    for i, n, rels in mine:  # (two names one crate file would hold, "A/B" and "A:B": the second is "A-B (2)")
+        f, k = safe(n), 2
+        while f.casefold() in taken:
+            f, k = f"{safe(n)} ({k})", k + 1
+        taken.add(f.casefold())
+        own.append((i, f"{own_name}%%{f}.crate", [r for r in rels if r in there]))
     own_final = []
+    if own and own_top is None:
+        ledger.mine_made(rec, own_name, own_name)
     if own or own_now:
-        own_final, own_gone, renames = ledger.mine(lib.setdefault("mine", {}), own_now, own, hold)
+        own_final, own_gone, renames = ledger.mine(rec, own_now, own, hold,
+                                                   alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate")
         for old, new in renames:
             if not os.path.exists(os.path.join(folder, new)):
                 os.replace(os.path.join(folder, old), os.path.join(folder, new))
@@ -456,8 +472,8 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
             gone += 1
         for f, keys in own_final:
             wrote += put(f, keys)
-        if own and ledger.MINE + ".crate" not in made:  # (the crate they sit in)
-            wrote += put(ledger.MINE + ".crate", [])
+        if own and own_name + ".crate" not in made:  # (the crate they sit in)
+            wrote += put(own_name + ".crate", [])
     if app:
         # (a place written before whose song the records still find, its line maybe waiting for it: kept)
         lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},

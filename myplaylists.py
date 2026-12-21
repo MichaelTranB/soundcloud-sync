@@ -14,6 +14,7 @@ Standard library only: sync.sh runs `myplaylists.py tobuy DIR` on the Mac's own 
 """
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -41,27 +42,70 @@ def clean_name(name):
     return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", nfc(name))).strip()[:NAME_MAX]
 
 
+class Damaged(Exception):
+    """The playlists file can't be read: nothing is changed (a copy of it was kept) until it is put right."""
+
+
+def _bad(d, raw):
+    """A copy of a playlists file that won't read, beside it (once per content): its name."""
+    name = f"{FILE}.damaged-{hashlib.sha1(raw).hexdigest()[:8]}"
+    out = os.path.join(d, name)
+    if not os.path.exists(out):
+        with open(out + ".tmp", "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(out + ".tmp", out)
+    return name
+
+
 def load(d):
+    """The playlists. A file that won't read is never taken as none: "damaged" names the copy kept of it, and every
+    change is refused (_edit) so the next one can't write over it."""
     try:
-        with open(os.path.join(d, FILE), encoding="utf-8") as f:
-            v = json.load(f)
-    except (OSError, ValueError):
-        v = {}
-    if not isinstance(v, dict):
-        v = {}
+        with open(os.path.join(d, FILE), "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        raw = None
+    except OSError:
+        return {"lists": [], "damaged": FILE}
+    v = {}
+    if raw is not None:
+        try:
+            v = json.loads(raw.decode("utf-8"))
+            if not isinstance(v, dict):
+                raise ValueError("not a record")
+        except ValueError:
+            try:
+                return {"lists": [], "damaged": _bad(d, raw)}
+            except OSError:
+                return {"lists": [], "damaged": FILE}
     lists = []
     for p in v.get("lists") or []:
         if isinstance(p, dict) and p.get("id") and isinstance(p.get("name"), str):
             p["items"] = [i for i in p.get("items") or [] if isinstance(i, dict) and key(i)]
             lists.append(p)
     v["lists"] = lists
+    v.pop("damaged", None)
     return v
+
+
+def damaged(v):
+    return (f"Your playlists file can't be read, so nothing was changed. A copy was kept as {v['damaged']}."
+            if v.get("damaged") else "")
+
+
+def problem(d):
+    """What the pages say when the playlists file can't be read ("" when it reads)."""
+    return damaged(load(d))
 
 
 def _save(d, v):
     tmp = os.path.join(d, FILE + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(v, f, ensure_ascii=False, indent=0)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, os.path.join(d, FILE))
 
 
@@ -72,6 +116,8 @@ def _edit(d):
     with _mine, open(os.path.join(d, LOCK), "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         v = load(d)
+        if v.get("damaged"):  # (never written over: the copy kept of it, and the change refused)
+            raise Damaged(damaged(v))
         before = json.dumps(v, sort_keys=True)
         yield v
         if json.dumps(v, sort_keys=True) != before:
@@ -195,8 +241,11 @@ def move(d, id, keys):
 
 def deck(d):
     """For the decks: [(id, name, [rels])] in your order, the songs here only, each once."""
+    v = load(d)
+    if v.get("damaged"):  # (never taken as no playlists: that would empty every deck's folder of them)
+        raise Damaged(damaged(v))
     return [(p["id"], p["name"], list(dict.fromkeys(i["rel"] for i in p["items"] if i.get("rel"))))
-            for p in load(d)["lists"]]
+            for p in v["lists"]]
 
 
 def coming(d):

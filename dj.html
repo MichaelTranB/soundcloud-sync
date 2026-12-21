@@ -1851,7 +1851,7 @@ function row(song) {
   const gs = el('div', { className: 'gs' });
   if (song.genres.length) song.genres.forEach((g, i) => gs.append(el('span', { className: 'g' + (i ? '' : ' main'), textContent: g })));
   else gs.append(song.apart ? el('span', { className: 'g apart', textContent: 'Not filed yet' }) : el('span', { className: 'g none', textContent: NONE }));
-  const edit = el('button', { className: 'ghost', textContent: isOpen ? 'Done' : song.apart ? 'Add to playlist' : 'Edit' });
+  const edit = el('button', { className: 'ghost', textContent: isOpen ? 'Done' : song.apart ? 'Add to genre' : 'Edit' });
   edit.setAttribute('aria-expanded', isOpen);
   edit.onclick = () => { isOpen ? open.delete(song.key) : open.add(song.key); draw(); };
   const on = playing === song.file;
@@ -2299,7 +2299,7 @@ function draw() {
   const todo = TODO.find(t => t[0] === view);
   if (!rows.length) ul.append(el('div', { className: 'empty', textContent: view === 'none' && !q ? 'Every song has a genre. Nice.' : todo && !q ? todo[3] : 'No songs here.' }));
   const hl = $('hLiked'), apart = (S.options || {}).likedApart; hl.hidden = !liked; hl.textContent = '';
-  if (liked) hl.append(el('b', { textContent: S.likedName }), apart ? ': your Liked Songs stay on this list only, until you press Add to playlist on one.' : ': your Liked Songs, sorted into genres like every other song.');
+  if (liked) hl.append(el('b', { textContent: S.likedName }), apart ? ': your Liked Songs stay on this list only, until you press Add to genre on one.' : ': your Liked Songs, sorted into genres like every other song.');
   if (!typing($('optList'))) drawOpts();  // (a name half typed in Customize isn't lost to a background update)
   drawDoit(rows, songs);
   drawAsk();
@@ -2908,7 +2908,7 @@ function mineDraw(all) {
   if (key === mine.shown && !mine.drag) return; mine.shown = key;
   const byFile = new Map(((S && S.songs) || []).map(s => [s.file, s]));
   const ul = $('mineList');
-  if (!all.length) { ul.replaceChildren(el('li', { className: 'none', textContent: 'No playlists yet.' })); return; }
+  if (!all.length) { ul.replaceChildren(el('li', { className: 'none', textContent: myLists.problem || 'No playlists yet.' })); return; }
   ul.replaceChildren(...all.map(p => {
     const [chip, cls] = mineChip(p), isOpen = mine.open.has(p.id);
     const name = el('button', { className: 'mlName', textContent: p.name, title: p.name });

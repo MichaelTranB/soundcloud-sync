@@ -377,12 +377,14 @@ def entries(p):
     return out
 
 
-def lists(data, folder):
+def lists(data, folder, id=None):
     """What a player sees of The Crate in this file: [(playlist, [song paths in order])], or None when its folder
-    is not in it. Used to check the two libraries against each other after every copy."""
+    is not in it. Used to check the two libraries against each other after every copy. `id`: that folder by its id
+    (your own playlists' folder: never another of the same name)."""
     p = Pdb(data)
     t = tree(p)
-    top = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] == nfc(folder)]
+    top = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (
+        k == id if id is not None else r["name"] == nfc(folder))]
     if not top:
         return None
     path = {key: where for _, _, _, key, where in tracks(p)}
@@ -445,9 +447,11 @@ def sync(data, want):
 
     t, e = tree(p), entries(p)
     # The Crate's folder, and the folders beside it that are its own too ("My playlists": want["more"])
+    # (want["more"] by id only: a folder of yours with the same name is never The Crate's)
     groups = [want] + list(want.get("more") or [])
-    names = {nfc(g["folder"]) for g in groups}
-    tops = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] in names]
+    ids = {g["id"] for g in groups[1:] if g.get("id") is not None}
+    tops = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (
+        k in ids or r["name"] == nfc(want["folder"]))]
     mine = set(tops) | {k for k, r in t.items() if r["parent"] in tops}
     rows, songs = {}, {}
     for g in groups:
@@ -485,7 +489,7 @@ def sync(data, want):
     return p.done(), did
 
 
-def check_kept(old, new, roots, folder):
+def check_kept(old, new, roots, folder, ids=()):
     """Proof that nothing but The Crate's part changed: every row that is not its own sits at the same place with
     the same bytes, every other table and page is untouched, and the file still reads cleanly. Raises Bad."""
     a, b = Pdb(old), Pdb(new)
@@ -506,7 +510,7 @@ def check_kept(old, new, roots, folder):
 
     def own(p):
         t = tree(p)
-        tops = {k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] in folders}
+        tops = {k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (r["name"] in folders or k in ids)}
         pl = tops | {k for k, r in t.items() if r["parent"] in tops}
         out = {(TRACKS, pg, i) for pg, i, _, _, path in tracks(p) if path.startswith(roots)}
         out |= {(TREE, r["page"], r["row"]) for k, r in t.items() if k in pl}
@@ -532,7 +536,7 @@ def update(file, want, keep, check=None):
     new, did = sync(old, want)
     if new is None:
         return {}
-    check_kept(old, new, want["roots"], [want["folder"]] + [g["folder"] for g in want.get("more") or []])
+    check_kept(old, new, want["roots"], [want["folder"]], {g["id"] for g in want.get("more") or [] if g.get("id") is not None})
     if sync(new, want)[0] is not None:
         raise Bad("the result did not come out in step")
     if check:

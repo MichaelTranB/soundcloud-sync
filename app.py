@@ -1330,7 +1330,15 @@ def my_bring(id):
 
 def my_lists_do(body):
     """One change to your own playlists, from the Library Manager, the Cue Editor or the phone: (answer, error).
-    Every change goes on to the decks' libraries, noted as waiting for your main USB (dj_change)."""
+    Every change goes on to the decks' libraries, noted as waiting for your main USB (dj_change). A playlists file
+    that can't be read is never written over: the change is refused, saying where its copy was kept."""
+    try:
+        return _my_lists_do(body)
+    except myplaylists.Damaged as e:
+        return None, str(e)
+
+
+def _my_lists_do(body):
     if not isinstance(body, dict):
         return None, "bad request"
     op, id = str(body.get("op", "")), str(body.get("id", ""))
@@ -4306,7 +4314,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy)})
+            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -4408,7 +4416,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy)})
+            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/pack":
