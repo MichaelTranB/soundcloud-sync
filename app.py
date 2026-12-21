@@ -3003,7 +3003,7 @@ def phone_songs():
     smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     seen = phone.reviewed(DIR)
     tv = tags.load(DIR)  # (a song's tags: "tg" their names, "ti" their ids, only when it has some)
-    tg = lambda s: {"tg": tags.names(tv, ids), "ti": ids} if (ids := tv["songs"].get(unicodedata.normalize("NFC", s["key"]))) else {}
+    tg = lambda s: {"tg": tags.names(tv, ids), "ti": ids} if (ids := tv["songs"].get(unicodedata.normalize("NFC", s.get("key") or ""))) else {}
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
                        "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), **tg(s),
