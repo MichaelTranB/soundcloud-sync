@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""A SoundCloud playlist brought onto the USB as a playlist of its own, named as it is on SoundCloud.
+
+Paste a link (or pick one of your own playlists) on the Mac page or the phone. At each sync the playlist's track
+list is read, the same way the synced playlist's is, and each track is matched to a song already here:
+
+  1. the link it was got for (soulseek.tsv, free.tsv, library.tsv, a twin): the app's own record of that track;
+  2. the song the decks already know as that link (dj.library), when the sync passes its songs in;
+  3. its own SoundCloud original: its id in archive.txt and a file named exactly "uploader - title";
+  4. another copy already in the music folder, by freedl.have, the strict check the to-get list uses (title words,
+     artists, version, length within 3 s). One that is close but not certain is asked ("Same song?") and waits for
+     that answer: never merged by a guess, never downloaded meanwhile.
+
+Only the tracks with none of these are got, the usual way (a free download, then Soulseek, with the same quality
+rules), so a song already here is never got twice and a song in many playlists stays one file. The playlist reaches
+rekordbox, Engine and Serato on the USB with the next export, in SoundCloud's order. Each sync reads it again: a new
+song is added, one taken off SoundCloud only leaves the playlist. No file is ever deleted, moved or renamed.
+
+  python3 scimport.py urls DIR       the playlists to read: one "id<TAB>link" per line
+  python3 scimport.py read DIR       their track lists (.import-ID.json) in; .import-ask (tracks to ask SoundCloud
+                                     about) and .import-listing (yt-dlp's JSON lines, for tobuy.py) out
+  python3 scimport.py tobuy DIR      the tracks to get (.import-buy.tsv, from tobuy.py) onto to-buy.tsv
+
+Record in DIR: sc-imports.json. Standard library only.
+"""
+import contextlib, fcntl, hashlib, json, os, re, sys, threading, time
+
+FILE = "sc-imports.json"
+MAX = 50  # playlists kept at once
+ASK_MAX = 300  # tracks asked about per sync
+ASK_AGAIN = 86400  # a track SoundCloud wouldn't show is asked again after a day
+LINK = re.compile(r"^https://(on\.|m\.|www\.)?soundcloud\.com/[^\s]+$", re.I)
+_mine = threading.Lock()
+
+
+def _read(d, name):
+    try:
+        with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def load(d):
+    try:
+        with open(os.path.join(d, FILE), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        v = {}
+    if not isinstance(v, dict):
+        v = {}
+    v["imports"] = [i for i in v.get("imports") or [] if isinstance(i, dict) and i.get("id") and i.get("url")]
+    v["meta"] = v.get("meta") if isinstance(v.get("meta"), dict) else {}
+    v["mine"] = [x for x in v.get("mine") or [] if isinstance(x, str)]
+    v["asked"] = v.get("asked") if isinstance(v.get("asked"), dict) else {}
+    return v
+
+
+def _save(d, v):
+    tmp = os.path.join(d, FILE + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(v, f, ensure_ascii=False, indent=0)
+    os.replace(tmp, os.path.join(d, FILE))
+
+
+@contextlib.contextmanager
+def _edit(d):
+    """One change at a time (the page, the phone's cloud pickup and the sync): yields the record, saved after."""
+    with _mine, open(os.path.join(d, ".sc-imports.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        v = load(d)
+        before = json.dumps(v, sort_keys=True)
+        yield v
+        if json.dumps(v, sort_keys=True) != before:
+            _save(d, v)
+
+
+def clean_url(url):
+    """The link as one form ("https://soundcloud.com/who/sets/name"), or None when it isn't a SoundCloud link."""
+    url = str(url or "").strip()
+    if not LINK.match(url):
+        return None
+    url = re.sub(r"[?#].*$", "", url).rstrip("/")
+    if re.match(r"^https://on\.", url, re.I):
+        return url  # (a short share link: yt-dlp follows it)
+    return re.sub(r"^https://(m\.|www\.)?soundcloud\.com", "https://soundcloud.com", url, flags=re.I)
+
+
+def clean_title(t):
+    """SoundCloud's own title, kept as it is (emoji, "/" and all: each deck's export makes its own safe name)."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(t or ""))).strip()[:120]
+
+
+def _id(url):
+    return hashlib.sha1(url.lower().encode()).hexdigest()[:10]
+
+
+def add(d, url, now=None):
+    """Keeps a playlist to bring in. Returns (the import, None) or (None, why not)."""
+    u = clean_url(url)
+    if not u:
+        return None, "Paste a SoundCloud playlist link."
+    path = u.split("soundcloud.com", 1)[-1].strip("/").split("/")
+    if not u.lower().startswith("https://on.") and not (len(path) >= 3 and path[1] in ("sets", "albums")
+                                                        or len(path) == 2 and path[1] == "likes"):
+        return None, "That link is one song, not a playlist."
+    synced = clean_url(_read(d, "playlist.txt").strip())
+    if synced and synced.lower() == u.lower():
+        return None, "That's the playlist you already sync."
+    with _edit(d) as v:
+        for i in v["imports"]:
+            if i["url"].lower() == u.lower():
+                return i, None
+        if len(v["imports"]) >= MAX:
+            return None, f"You have {MAX} playlists added. Remove one first."
+        item = {"id": _id(u), "url": u, "title": "", "added": int(now or time.time()), "checked": 0, "error": "",
+                "tracks": []}
+        v["imports"].append(item)
+        return item, None
+
+
+def remove(d, id):
+    """Stops bringing a playlist in. Its songs stay on the Mac and the USB; only the playlist goes."""
+    with _edit(d) as v:
+        n = len(v["imports"])
+        v["imports"] = [i for i in v["imports"] if i["id"] != id]
+        return len(v["imports"]) < n
+
+
+def urls(d):
+    return [(i["id"], i["url"]) for i in load(d)["imports"]]
+
+
+def _json_lines(text):
+    for line in text.splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            yield r
+
+
+def _meta_of(r):
+    """What tobuy.py needs of a track (yt-dlp's names), from one of yt-dlp's JSON lines."""
+    url = r.get("webpage_url") or r.get("original_url") or ""
+    return url, {"id": str(r.get("id") or ""), "webpage_url": url, "title": str(r.get("title") or ""),
+                 "uploader": str(r.get("uploader") or ""), "duration": r.get("duration") or 0,
+                 "description": str(r.get("description") or "")[:3000]}
+
+
+def got_links(d):
+    """The links and SoundCloud ids got already, as tobuy.py counts them: its original (archive), a free download,
+    a library copy whose file is there, a Soulseek copy."""
+    have = {l.split()[-1] for l in (_read(d, ".archive-have") or _read(d, "archive.txt")).splitlines() if l.strip()}
+    for log in ("free.tsv", "library.tsv", "soulseek.tsv"):
+        for l in _read(d, log).splitlines():
+            g = l.split("\t")
+            if len(g) == 3 and (log != "library.tsv" or os.path.isfile(g[2])):
+                have.add(g[0])
+    return have
+
+
+def read(d, now=None):
+    """Each playlist's track list in (the JSON yt-dlp dumped for it), and what to ask and to get out."""
+    now = int(now or time.time())
+    listing = {}
+    for r in _json_lines(_read(d, ".listing")):
+        url, m = _meta_of(r)
+        if url:
+            listing[url] = m
+    more = {}
+    for r in _json_lines(_read(d, ".import-more")):
+        url, m = _meta_of(r)
+        if url and m["title"]:
+            more[url] = m
+    have = got_links(d)
+    with _edit(d) as v:
+        v["meta"].update(more)
+        known = {**v["meta"], **listing}
+        by_id = {m["id"]: u for u, m in known.items() if m.get("id")}
+        for i in v["imports"]:
+            raw = _read(d, f".import-{i['id']}.json")
+            if not raw:
+                continue
+            try:
+                got = json.loads(raw)
+            except ValueError:
+                got = None
+            if not isinstance(got, dict):
+                i["error"] = "SoundCloud didn't show this playlist. It's tried again at the next sync."
+                continue  # (its last track list stays: a failed read never empties it)
+            if got.get("_type") not in ("playlist", "multi_video") and "entries" not in got:
+                i["error"] = "That link is one song, not a playlist."
+                continue
+            was = {t["url"]: t for t in i.get("tracks") or []}
+            tracks, seen = [], set()
+            for e in got.get("entries") or []:
+                if not isinstance(e, dict):
+                    continue
+                url = e.get("url") or e.get("webpage_url") or ""
+                if not re.match(r"^https://([a-z0-9-]+\.)?soundcloud\.com/\S", url, re.I):
+                    continue
+                url = by_id.get(str(e.get("id") or "")) or url  # (an API link: the track's own page link)
+                if url in seen:
+                    continue
+                seen.add(url)
+                t = {"url": url, "id": str(e.get("id") or ""), "rel": (was.get(url) or {}).get("rel", "")}
+                tracks.append(t)
+            i["title"] = clean_title(got.get("title")) or i.get("title") or clean_title(i["url"].rsplit("/", 1)[-1])
+            i["tracks"], i["checked"], i["error"] = tracks, now, ""
+        ask, out = [], {}
+        for i in v["imports"]:
+            for t in i.get("tracks") or []:
+                if t["url"] in have or t["id"] in have:
+                    continue
+                m = known.get(t["url"])
+                if m and m.get("title"):
+                    out.setdefault(t["url"], m)
+                elif now - int(v["asked"].get(t["url"], 0)) >= ASK_AGAIN and len(ask) < ASK_MAX:
+                    ask.append(t["url"])
+        for u in ask:
+            v["asked"][u] = now
+        live = {t["url"] for i in v["imports"] for t in i.get("tracks") or []}
+        v["meta"] = {k: m for k, m in v["meta"].items() if k in live}  # (only what a kept playlist still has)
+        v["asked"] = {k: a for k, a in v["asked"].items() if k in live and k not in known}
+    _write(d, ".import-ask", "".join(u + "\n" for u in ask))
+    _write(d, ".import-listing", "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in out.values()))
+    return ask, list(out.values())
+
+
+def _write(d, name, text):
+    tmp = os.path.join(d, name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, os.path.join(d, name))
+
+
+def tobuy(d):
+    """The playlists' tracks still to get (tobuy.py's rows, the got ones already left off) onto the to-get list,
+    each once: a track the synced playlist already lists there isn't added again. The rows are noted as this
+    feature's ("mine"), so an unsure one can wait for its answer (held)."""
+    rows = [l for l in _read(d, ".import-buy.tsv").splitlines() if l.count("\t") >= 3]
+    path = os.path.join(d, "to-buy.tsv")
+    with open(os.path.join(d, ".to-buy.lock"), "a") as lk:  # (the lock tobuy.py and the Downloads pickup take)
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as f:
+                now = f.read()
+        except OSError:
+            now = ""
+        there = {l.split("\t")[1] for l in now.splitlines() if l.count("\t") >= 1}
+        names = {l.split("\t")[0].lower() for l in now.splitlines() if l.strip()}
+        new = [r for r in rows if r.split("\t")[1] not in there and r.split("\t")[0].lower() not in names]
+        new = list({r.split("\t")[1]: r for r in new}.values())
+        if new:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(now + ("" if not now or now.endswith("\n") else "\n") + "".join(r + "\n" for r in new))
+            os.replace(path + ".tmp", path)
+    with _edit(d) as v:
+        v["mine"] = sorted({r.split("\t")[1] for r in rows})
+    return len(new)
+
+
+def asking(d):
+    """The "Same song?" questions open now (freedl.have's library-ask.json): {link: question}."""
+    try:
+        with open(os.path.join(d, "library-ask.json"), encoding="utf-8") as f:
+            a = json.load(f).get("ask") or {}
+        return a if isinstance(a, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def held(d):
+    """The tracks of these playlists waiting for "Same song?": not downloaded meanwhile, so a copy already here is
+    never got a second time. Answered No, it is got as usual at the next sync."""
+    mine = set(load(d)["mine"])
+    return {k for k in asking(d) if k in mine} if mine else set()
+
+
+def settle(d, src, songs=None):
+    """Which file each playlist track is, kept on the record: the link it was got for, the song the decks know as
+    that link, its own original by its exact name, or the file it was last time while that is still a song. Never
+    a guess by part of a name. Returns the record's imports."""
+    import dj
+    rels = set(dj.tracks(d, src))
+    base = os.path.realpath(src)
+    by_link = {}
+    for p in dj.got_rows(d, src):
+        if len(p) >= 3 and p[2]:
+            rel = os.path.relpath(os.path.realpath(p[2]), base)
+            if rel in rels:
+                by_link.setdefault(p[0], rel)
+    by_url = {s["url"]: s["rel"] for s in songs or [] if s.get("url") and s.get("rel") in rels}
+    archive = {l.split()[-1] for l in (_read(d, ".archive-have") or _read(d, "archive.txt")).splitlines() if l.strip()}
+    named = {}
+    for rel in rels:
+        named.setdefault(dj.flat(os.path.splitext(os.path.basename(rel))[0]), []).append(rel)
+    try:
+        import scnames
+        names = scnames.load(d)
+    except Exception:
+        names = {}
+    with _edit(d) as v:
+        meta = v["meta"]
+        for i in v["imports"]:
+            for t in i.get("tracks") or []:
+                rel = by_link.get(t["url"]) or by_url.get(t["url"])
+                if not rel and t.get("rel") in rels:
+                    rel = t["rel"]
+                if not rel and t.get("id") and t["id"] in archive:
+                    m = meta.get(t["url"]) or names.get(t["url"]) or {}
+                    if m.get("title") and m.get("uploader"):
+                        hit = named.get(dj.flat(m["uploader"] + " - " + m["title"])) or []
+                        rel = hit[0] if len(hit) == 1 else ""
+                t["rel"] = rel or ""
+        return v["imports"]
+
+
+def lists(d):
+    """The playlists for the decks: {SoundCloud's title: {"rels": [...]}}, in SoundCloud's order, each song once.
+    Two playlists with one title get " (2)"."""
+    out = {}
+    for i in load(d)["imports"]:
+        rels = list(dict.fromkeys(t["rel"] for t in i.get("tracks") or [] if t.get("rel")))
+        if not i.get("title") or not rels:
+            continue
+        name, n = i["title"], 2
+        while name.lower() in {k.lower() for k in out}:
+            name, n = f"{i['title']} ({n})", n + 1
+        out[name] = {"from": "soundcloud", "url": i["url"], "rels": rels}
+    return out
+
+
+def status(d):
+    """How each playlist is coming along, for the Mac page and the phone: [{id, url, title, n (here), N (in it),
+    coming (to get), unsure (waiting for "Same song?"), missing (not found yet), state, error}]."""
+    v = load(d)
+    try:
+        with open(os.path.join(d, "to-buy.tsv"), encoding="utf-8") as f:
+            buy = {l.split("\t")[1] for l in f if l.count("\t") >= 1}
+    except OSError:
+        buy = set()
+    ask = asking(d)
+    out = []
+    for i in v["imports"]:
+        tr = i.get("tracks") or []
+        n = sum(1 for t in tr if t.get("rel"))
+        unsure = sum(1 for t in tr if not t.get("rel") and t["url"] in ask)
+        coming = sum(1 for t in tr if not t.get("rel") and t["url"] not in ask and t["url"] in buy)
+        state = ("error" if i.get("error") and not i.get("checked") else "reading" if not i.get("checked")
+                 else "done" if n == len(tr) else "working")
+        out.append({"id": i["id"], "url": i["url"], "title": i.get("title") or "", "n": n, "N": len(tr),
+                    "coming": coming, "unsure": unsure, "missing": len(tr) - n - coming - unsure, "state": state,
+                    "error": i.get("error") or ""})
+    return out
+
+
+if __name__ == "__main__":
+    cmd, d = (sys.argv[1:3] + ["", ""])[:2]
+    if cmd == "urls":
+        sys.stdout.write("".join(f"{i}\t{u}\n" for i, u in urls(d)))
+    elif cmd == "read":
+        a, rows = read(d)
+        print(f"SoundCloud playlists to bring in: {len(rows)} track(s) to get, {len(a)} to ask about", file=sys.stderr)
+    elif cmd == "tobuy":
+        print(f"SoundCloud playlists to bring in: {tobuy(d)} track(s) added to the list to get", file=sys.stderr)
+    else:
+        sys.exit(__doc__)

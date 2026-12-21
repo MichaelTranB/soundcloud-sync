@@ -498,7 +498,7 @@ export async function deleteAccount(env, user, first = []) {  // (first: stateme
         SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
         UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
           FROM users WHERE id = ?1 RETURNING key, until`).bind(user.id, t)].concat(
-    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets'].map(tb =>
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets', 'sc_asks'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
     ...forgetStyle(env, user.id),  // (its installs' shared cue styles, and their claims)

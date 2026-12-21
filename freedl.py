@@ -659,9 +659,11 @@ def main(d, out):
             tried = {l.strip() for l in f}
     except OSError:
         tried = set()
+    import scimport
+    held = scimport.held(d)  # (a brought-in playlist's track waiting for "Same song?": not got meanwhile)
     for row in rows:
         name, link, free, _ = row
-        url = free and free not in tried and direct(free)
+        url = free and free not in tried and link not in held and direct(free)
         if not url:
             kept.append(row)
             continue

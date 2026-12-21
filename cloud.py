@@ -715,10 +715,11 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None):
+def run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
-    when the file changed); lists(): the decks' playlists for the phone's filter. True when a song's cues changed here."""
+    when the file changed); lists(): the decks' playlists for the phone's filter; sc_add(url): a SoundCloud playlist the
+    phone asked for, kept to bring in (an error or None). True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
     try:
@@ -726,7 +727,7 @@ def run(dir, songs, current, keyed, extra, lists=None):
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists)
+            changed = _run(dir, songs, current, keyed, extra, lists, sc_add)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -847,7 +848,34 @@ def progress(dir, sent, here, sending):
             _log(dir, f"cloud: how far this Mac is wasn't told to the cloud ({e})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None):
+def _sc(dir, add=None):
+    """The SoundCloud playlists the phone asked to bring in (the cloud keeps them for this Mac): each kept here
+    (scimport.py, add), and how each one is coming along sent back for the phone, only when that changed."""
+    import scimport
+    try:
+        got = api(dir, "GET", "/api/mac/sc")
+    except CloudError as e:
+        if e.status == 401:
+            raise
+        if e.status != 404:  # (404: a cloud from before this; nothing to take)
+            _log(dir, f"CLOUD PROBLEM: the phone's SoundCloud playlists were not read ({e})")
+        return
+    add = add or (lambda url: scimport.add(dir, url)[1])
+    took = []
+    for a in got.get("asks") or []:
+        if isinstance(a, dict) and isinstance(a.get("id"), int):
+            err = add(str(a.get("url") or ""))
+            took.append({"id": a["id"], **({"error": str(err)[:200]} if err else {})})
+    imports = scimport.status(dir)[:50]
+    sig = _sha(json.dumps(imports, sort_keys=True).encode())
+    if not took and load(dir).get("scSig") == sig:
+        return
+    api(dir, "POST", "/api/mac/sc", {"took": took, "imports": imports})
+    with change(dir) as c:
+        c["scSig"] = sig
+
+
+def _run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -860,6 +888,14 @@ def _run(dir, songs, current, keyed, extra, lists=None):
             c["account"] = st["email"]
     if st.get("asks"):
         _notify(dir, st["asks"])
+    try:  # the SoundCloud playlists asked for on the phone (never holds up the songs)
+        _sc(dir, sc_add)
+    except CloudError as e:
+        if e.status == 401:
+            raise
+        _log(dir, f"CLOUD PROBLEM: the phone's SoundCloud playlists were not synced ({e})")
+    except Exception as e:  # never silent: in cloud.log
+        _log(dir, f"CLOUD PROBLEM: the phone's SoundCloud playlists stopped ({e!r})"[:300])
     listing = None
     try:  # the cue style both ways (never holds up the songs)
         sync_style(dir, st.get("styleAt", 0))
