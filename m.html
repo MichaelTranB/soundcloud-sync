@@ -125,6 +125,22 @@
   .barrow input:focus { outline: none; border-color: var(--hot); }
   dialog .barrow button { width: auto; margin: 0; min-height: 44px; padding: 4px 14px; background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
   .barwhy { color: #ff7a7a; font-size: 13px; padding: 0 6px 4px; }
+  /* loops, Quantize and Undo; a cue menu's Add and Colour */
+  .loops { display: flex; gap: 6px; padding: 0 12px 4px; }
+  .loops button { flex: 1; min-width: 0; padding: 4px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .loops button.on, #quant[aria-pressed=true] { border-color: var(--hot); background: #c8102e33; color: #fff; }
+  #undo, #quant { min-width: 44px; padding: 4px 8px; }
+  #quant { font-weight: 700; font-size: 14px; }
+  #menu { max-height: 92vh; overflow: auto; }
+  .adds { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+  dialog .adds button { width: auto; flex: 1 1 0; margin: 0; padding: 4px 6px; font-variant-numeric: tabular-nums; }
+  dialog .adds button.wide { flex-basis: calc(50% - 3px); }
+  dialog .adds button[hidden] { display: none; }
+  #menuColor .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-left: 8px; vertical-align: -1px; pointer-events: none; }
+  .swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin: 4px 0; }
+  .swatches[hidden] { display: none; }
+  dialog .swatches button { margin: 0; padding: 0; border: 2px solid transparent; background: var(--c); }
+  dialog .swatches button.on { border-color: #fff; }
 </style>
 </head>
 <body>
@@ -140,7 +156,8 @@
   <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
-    <select id="filter" style="max-width:46%"></select>
+    <select id="filter" style="max-width:40%"></select>
+    <select id="sort" aria-label="Sort by" style="max-width:20%;padding:10px 4px 10px 8px"><option value="">Sort</option><option value="bpm">BPM</option><option value="key">Key</option><option value="artist">Artist</option><option value="title">Title</option></select>
   </div>
   <div id="asks"></div>
   <div id="joins"></div>
@@ -158,6 +175,8 @@
   <header class="bar">
     <button id="back" aria-label="Back to the list">‹</button>
     <div class="grow"><div class="one" id="title"></div><div class="dim one" id="sub"></div></div>
+    <button id="undo" aria-label="Undo" disabled>↶</button>
+    <button id="quant" aria-label="Quantize" aria-pressed="true">Q</button>
     <button id="ok" aria-label="Looks good">✓</button>
   </header>
   <canvas id="wave"></canvas>
@@ -169,6 +188,7 @@
     <button id="jf" aria-label="On 4 beats">+4</button>
     <button id="next" aria-label="Next song">⏭</button>
   </div>
+  <div class="loops" id="loops" role="group" aria-label="Loop"><button data-b="1" aria-label="Loop 1 beat">1</button><button data-b="2" aria-label="Loop 2 beats">2</button><button data-b="4" aria-label="Loop 4 beats">4</button><button data-b="8" aria-label="Loop 8 beats">8</button><button data-b="16" aria-label="Loop 16 beats">16</button><button data-x="0.5" aria-label="Halve the loop" disabled>½</button><button data-x="2" aria-label="Double the loop" disabled>×2</button></div>
   <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div id="pads"></div>
@@ -203,6 +223,8 @@
   <form class="barrow" id="menuBar" role="group" aria-label="Move to bar"><span>Move to bar</span><input id="menuBarIn" inputmode="decimal" maxlength="9" autocomplete="off" spellcheck="false" placeholder="19.1" aria-label="Move to bar (bar.beat)"><button aria-label="Move to this bar">✓</button></form><div class="barwhy" id="menuBarWhy" role="alert" hidden></div>
  <button data-a="name">Rename</button>
   <div class="parts" id="menuParts" role="group" aria-label="Change to"><span class="dim">Change to</span><button data-a="part" data-k="Build-up" style="--c:#c3af04">Build-up</button><button data-a="part" data-k="Drop" style="--c:#e62828">Drop</button><button data-a="part" data-k="Breakdown" style="--c:#305aff">Breakdown</button><button data-a="part" data-k="Outro" style="--c:#b432ff">Outro</button></div>
+  <button data-a="colour" id="menuColor" aria-expanded="false">Colour</button><div class="swatches" id="menuSw" role="group" aria-label="Colour" hidden></div>
+  <div class="adds" id="menuAdds" role="group" aria-label="Add a cue"><button data-a="before" class="wide">Add before</button><button data-a="after" class="wide">Add after</button><button data-a="bars" data-n="-16" aria-label="Add a cue 16 bars before">−16</button><button data-a="bars" data-n="-8" aria-label="Add a cue 8 bars before">−8</button><button data-a="bars" data-n="8" aria-label="Add a cue 8 bars after">+8</button><button data-a="bars" data-n="16" aria-label="Add a cue 16 bars after">+16</button></div>
   <button data-a="del" class="danger">Delete</button><button data-a="">Cancel</button></dialog>
 
 <script>
@@ -656,9 +678,23 @@ function inOrder(f) {  // a deck playlist: its songs in its own order (one not o
   const by = new Map(songs.map(s => [s.f, s]));
   return l.files.map(x => by.get(x)).filter(Boolean);
 }
+// search: every word typed is in the title, artist, key (as written or on the wheel, 8A) or BPM; sort as the Mac's list
+const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', 'C#': '3B', Ab: '4B', Eb: '5B', Bb: '6B', F: '7B',
+  Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
+const wheelOf = k => WHEEL[k] || (/^\d{1,2}[AB]$/i.test(k || '') ? k.toUpperCase() : '');
+const wheelNo = k => { const w = wheelOf(k); return w ? parseInt(w) * 2 + (w.endsWith('B') ? 1 : 0) : 999; };
+const hay = s => [s.t, s.a, s.k, wheelOf(s.k), s.bpm && Math.round(s.bpm), s.bpm && Math.round(s.bpm * 10) / 10].filter(Boolean).join(' ').toLowerCase();
+const byText = k => (a, b) => String(a[k] || '').localeCompare(String(b[k] || ''), undefined, {sensitivity: 'base'});
+const SORTS = { bpm: (a, b) => (a.bpm || 999) - (b.bpm || 999), key: (a, b) => wheelNo(a.k) - wheelNo(b.k) || (a.bpm || 999) - (b.bpm || 999),
+  artist: (a, b) => byText('a')(a, b) || byText('t')(a, b), title: byText('t') };
+function found(list, q, by) {
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const out = list.filter(s => { const h = hay(s); return words.every(w => h.includes(w)); });
+  return SORTS[by] ? out.sort(SORTS[by]) : out;
+}
 function render() {
   const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
-  view = inOrder(f).filter(s => !q || (s.t + ' ' + s.a).toLowerCase().includes(q));
+  view = found(inOrder(f), q, $('#sort').value);
   $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
@@ -694,6 +730,8 @@ async function keepCues() {
 }
 $('#filter').onchange = () => { localStorage.setItem('crate-filter', $('#filter').value); render(); };
 $('#q').oninput = render;
+try { $('#sort').value = localStorage.getItem('crate-sort') || ''; } catch {}
+$('#sort').onchange = () => { try { localStorage.setItem('crate-sort', $('#sort').value); } catch {} render(); };
 $('#rows').onclick = e => { const r = e.target.closest('.row'); if (r) openSong(+r.dataset.i); };
 
 // ---- songs on this phone, saved by themselves ------------------------------------------------------------------------
@@ -944,11 +982,11 @@ async function openSong(i) {
   }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
   if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
-  const q = await editsFor(s.f), last = q[q.length - 1];
+  const q = await editsFor(s.f), last = q[q.length - 1], undo = await kv(undoKey(who, s.f), null).catch(() => null);
   if (who && acct !== who) return;  // (another account signed in meanwhile: not opened with the one before's cues)
   idx = i;
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
-         grid: pack.cues.grid, W: bandWave(pack.wave)};
+         grid: pack.cues.grid, W: bandWave(pack.wave), loop: null, undo: undo && Array.isArray(undo.list) ? undo : {list: [], at: null}};
   if (last) cur.mem = clone(last.mem);
   if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}
   const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
@@ -962,7 +1000,7 @@ async function openSong(i) {
   $('#ok').classList.toggle('go', !!s.ok);
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
-  drawPads(); notes(); draw();
+  loopShow(); notes();  // (the pads and waveforms drawn with it)
 }
 function closeSong(draw = true) {
   A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
@@ -1015,8 +1053,14 @@ function parseBar(text, g, L) {
 // ---- end of move to bar
 function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
-  seek(g ? (A.paused ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
+  seek(g ? (A.paused && quant ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
 $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
+const quantShow = () => $('#quant').setAttribute('aria-pressed', String(quant));
+$('#quant').onclick = () => { quant = !quant; try { localStorage.setItem('crate-quant', quant ? '1' : '0'); } catch {} quantShow(); };
+$('#undo').onclick = () => undo();
+$('#loops').onclick = e => { const b = e.target.closest('button'); if (!b || !cur) return;
+  if (b.dataset.b) beatLoop(+b.dataset.b); else loopSize(+b.dataset.x); };
+A.ontimeupdate = () => loopKeep();
 $('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
@@ -1034,7 +1078,7 @@ async function cloudWhy(src) {  // the cloud's refusal for this address ('' when
   try { const r = await fetch(src, {headers: {Range: 'bytes=0-0'}}); return r.ok ? '' : ((await r.json()).error || ''); }
   catch (e) { return ''; }
 }
-function loop() { draw(); if (!A.paused) requestAnimationFrame(loop); }
+function loop() { loopKeep(); draw(); if (!A.paused) requestAnimationFrame(loop); }
 
 // ---- part names: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) ----------------------
 // A cue named Build-up, Drop, Breakdown or Outro, with a number or not and its bar on the end or not, is that part.
@@ -1107,11 +1151,12 @@ const face = c => c.color || CODES[c.code] || '#28e214';  // (its own colour fir
 const cueName = c => c.name || barBeat(c.s, cur.grid);
 function drawPads() {
   $('#pads').innerHTML = cur.pads.map((c, i) => c
-    ? `<button class="pad set" data-i="${i}" style="background:${esc(face(c))}"><b>${LETTERS[i]}</b>${c.smart ? '<i>auto</i>' : ''}
+    ? `<button class="pad set" data-i="${i}" style="background:${esc(face(c))}"><b>${LETTERS[i]}</b>${c.smart ? '<i>auto</i>' : isLoop(c) ? '<i>loop</i>' : ''}
         <span class="n one">${esc(cueName(c))}</span></button>`
-    : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">Set</span></button>`).join('');
-  $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : ''}</button>`).join('') +
-    '<button class="mem add" data-add>+ Memory</button>';
+    : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">${looping() ? 'Loop' : 'Set'}</span></button>`).join('');
+  $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : isLoop(c) ? ' <span class="dim">loop</span>' : ''}</button>`).join('') +
+    `<button class="mem add" data-add>${looping() ? '+ Memory loop' : '+ Memory'}</button>`;
+  $('#undo').disabled = !(cur.undo && cur.undo.list.length);
 }
 // tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete
 function holdable(box, sel, tap, hold) {
@@ -1123,25 +1168,25 @@ function holdable(box, sel, tap, hold) {
   box.addEventListener('contextmenu', e => e.preventDefault());
 }
 holdable($('#pads'), '.pad', b => tapPad(+b.dataset.i), b => { const i = +b.dataset.i; if (cur.pads[i]) menu({pad: i}); });
-holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playFrom(cur.mem[+b.dataset.m].s),
+holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playCue(cur.mem[+b.dataset.m]),
   b => { const c = cur.mem[+b.dataset.m]; if (c) menu({mem: c}); });
 function playFrom(t) { seek(t); if (A.src) A.play().catch(() => {}); }
 function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
-  const s = snap(t, cur.grid);
+  const s = quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000;  // (Quantize off: where you tapped)
   return {s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000))};
 }
 function tapPad(i) {
   const c = cur.pads[i];
-  if (c) return playFrom(c.s);
+  if (c) return playCue(c);
   if (!A.src && !cur.W) return;
-  change(() => { cur.pads[i] = {...cueAt(A.currentTime), name: '', code: null}; });
+  change(() => { cur.pads[i] = looping() ? loopCue() : {...cueAt(A.currentTime), name: '', code: null}; });
 }
 const sortMem = () => cur.mem.sort((a, b) => a.ms - b.ms);
 function addMem() {
   if (!A.src && !cur.W) return;
-  const n = cueAt(A.currentTime);
+  const n = looping() ? loopCue() : {...cueAt(A.currentTime), name: '', code: null};
   if (cur.mem.some(c => c.ms === n.ms)) return;  // (one memory cue a spot)
-  change(() => { cur.mem.push({...n, name: '', code: null}); sortMem(); });
+  change(() => { cur.mem.push(n); sortMem(); });
 }
 function moveTo(c, n) {
   if (c.end != null && c.ms != null) c.end += n.ms - c.ms;  // a loop moves whole
@@ -1153,8 +1198,9 @@ function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
   $('#menuTitle').textContent = `${'pad' in menuAt ? 'Pad ' + LETTERS[menuAt.pad] : 'Memory cue'} · ${cueName(c)}`;
   for (const b of $('#menuParts').querySelectorAll('button')) { const { word, color } = partLook(b.dataset.k);
     b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); }
-  const at = cur.grid ? barBeat(c.s, cur.grid) : ''; $('#menuBarIn').value = /^\d+\.\d+$/.test(at) ? at : ''; $('#menuBarWhy').hidden = true; }
-function menu(at) { menuAt = at; menuTitle(); if (picked()) $('#menu').showModal(); }
+  const at = cur.grid ? barBeat(c.s, cur.grid) : ''; $('#menuBarIn').value = /^\d+\.\d+$/.test(at) ? at : ''; $('#menuBarWhy').hidden = true;
+  menuTools(c); }
+function menu(at) { menuAt = at; $('#menuSw').hidden = true; $('#menuColor').ariaExpanded = 'false'; menuTitle(); if (picked()) $('#menu').showModal(); }
 $('#menu').onclick = e => {
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
   const c = picked();
@@ -1165,6 +1211,7 @@ $('#menu').onclick = e => {
     if (A.paused) seek(c.s);
     return menuTitle();
   }
+  if (c && menuTool(a, c, e.target)) return;  // (Colour and Add: the menu stays, on the cue just added)
   $('#menu').close(); if (!a || !c) return;
   const gone = () => { if ('pad' in menuAt) cur.pads[menuAt.pad] = null; else cur.mem.splice(cur.mem.indexOf(c), 1); };
   if (a === 'del') change(gone);
@@ -1193,6 +1240,169 @@ function barMove() {
 $('#menuBar').onsubmit = e => { e.preventDefault(); barMove(); };
 $('#menuBarIn').oninput = () => { $('#menuBarWhy').hidden = true; };
 
+// ---- the Mac's everyday tools on the phone (cueeditor.js): Colour, Add before / after and ±8 / ±16 bars, loops --------
+const MENU = [[49, '#de44cf'], [56, '#b432ff'], [60, '#aa72ff'], [62, '#6473ff'], [1, '#305aff'], [5, '#50b4ff'], [9, '#00e0ff'], [14, '#1fa392'],
+  [18, '#10b176'], [22, '#28e214'], [26, '#a5e116'], [30, '#b4be04'], [32, '#c3af04'], [38, '#e0641b'], [42, '#e62828'], [45, '#ff127b']];
+const HEX = Object.fromEntries(MENU);
+let quant = true;  // Quantize: new cues and loops on the beat (off: where you tap), as the Mac's Q
+try { quant = localStorage.getItem('crate-quant') !== '0'; } catch {}
+const recolor = (c, code) => { c.code = code; c.color = HEX[code]; };
+$('#menuSw').innerHTML = MENU.map(([k, h]) => `<button data-a="sw" data-code="${k}" style="--c:${h}" aria-label="Colour ${k}"></button>`).join('');
+function menuTools(c) {  // the menu's Colour and Add rows, for the cue it's on
+  $('#menuColor').innerHTML = 'Colour<span class="dot" style="background:' + esc(face(c)) + '"></span>';
+  for (const b of $('#menuSw').querySelectorAll('button')) b.classList.toggle('on', +b.dataset.code === c.code);
+  for (const b of $('#menuAdds').querySelectorAll('button')) b.hidden = b.dataset.a !== 'bars' && !('pad' in menuAt);
+}
+function menuTool(a, c, b) {
+  if (a === 'colour') { const sw = $('#menuSw'); sw.hidden = !sw.hidden; $('#menuColor').ariaExpanded = String(!sw.hidden); return true; }
+  if (a === 'sw') { const k = +b.dataset.code; if (c.code !== k || c.color !== HEX[k]) change(() => recolor(c, k)); menuTitle(); return true; }
+  if (a !== 'before' && a !== 'after' && a !== 'bars') return false;
+  const pad = 'pad' in menuAt, n = a === 'bars' ? +b.dataset.n : a === 'before' ? -8 : 8;
+  // Add before / after: a pad at the playhead's beat, its letter before or after this one; the playhead still on this
+  // cue: 8 bars before / after it, as on the Mac. ±8 / ±16: that many bars from this cue, on the bar's first beat
+  const r = a === 'bars' || (cur.grid && Math.abs((A.currentTime || 0) - c.s) < 0.1) ? (pad ? quick(c.s, n) : memBars(c.s, n))
+    : putPad(here(), a === 'before' ? menuAt.pad : menuAt.pad + 1);
+  if (r.i != null) menuAt = {pad: r.i}; else if (r.m) menuAt = {mem: r.m};
+  menuTitle();
+  const got = picked(); if (!r.why && got && got !== c && A.paused) seek(got.s);
+  const why = $('#menuBarWhy'); why.textContent = r.why || ''; why.hidden = !r.why;
+  return true;
+}
+const here = () => { const t = A.currentTime || 0; return quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000; };
+const cueOn = s => ({s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000)), name: '', code: null});
+const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
+const FULL = 'All 8 pads are full: delete or move one first.';
+const slot = (pads, s) => { const i = pads.findIndex(c => c && c.s > s + 0.01); return i >= 0 ? i : pads.indexOf(null); };
+const slide = (pads, at, c) => {  // c on letter at, the pads after it down a letter to the first empty one (none: null)
+  const gap = at >= 0 && at <= 7 ? pads.indexOf(null, at) : -1; if (gap < 0) return null;
+  const p = pads.slice(); for (let j = gap; j > at; j--) p[j] = p[j - 1]; p[at] = c; return p;
+};
+function barsFrom(s, n) {  // n bars from s, on that bar's first beat: { s } or { why }
+  const g = cur.grid; if (!g) return {why: 'This song has no beat grid yet.'};
+  let t = Math.round(barAt(barOf(s, g) + n, g) * 10000) / 10000;
+  if (t < 0 && t > -0.03) t = 0;
+  if (t < 0) return {why: 'That’s before the song starts.'};
+  if (secs() && t > secs()) return {why: 'That’s past the end of the song.'};
+  return {s: t};
+}
+function putPad(s, at) {  // a new pad on s (at: its letter; none: in time order): { i } or { why }
+  const twin = cur.pads.findIndex(c => c && Math.abs(c.s - s) < 0.05);
+  if (twin >= 0) return {i: twin, why: LETTERS[twin] + ' is already on ' + (barBeat(s, cur.grid) || clock(s)) + '.'};
+  const i = at == null ? slot(cur.pads, s) : at, p = slide(cur.pads, i, cueOn(s));
+  if (!p) return {why: FULL};
+  change(() => { cur.pads = p; });
+  return {i};
+}
+function quick(from, n) { const r = barsFrom(from, n); return r.why ? r : putPad(r.s, null); }
+function memBars(from, n) {  // a memory cue n bars from this one: { m } or { why }
+  const r = barsFrom(from, n); if (r.why) return r;
+  const c = cueOn(r.s), there = cur.mem.find(x => x.ms === c.ms);
+  if (there) return {m: there, why: 'A memory cue is already there.'};
+  change(() => { cur.mem.push(c); sortMem(); });
+  return {m: c};
+}
+
+// Loops, as on a deck: 1 2 4 8 16 beats from the beat you're on (the same size again: out of the loop), ½ and ×2.
+// While one plays, an empty pad or + Memory saves it (a cue with an end, as rekordbox's own loops); a loop cue plays its loop.
+const LOOP_TINT = 'rgba(200, 16, 46, 0.3)';
+const isLoop = c => !!c && Number.isInteger(c.end) && c.end > c.ms;
+const looping = () => !!(cur && cur.loop && cur.loop.on);
+function beatLoop(n) {
+  const g = cur.grid; if (!g) return toast('This song has no beat grid yet.');
+  if (looping() && cur.loop.beats === n) return loopOff();
+  const p = per(g), t = A.currentTime || 0;
+  const a = quant ? Math.max(0, g.t0 + Math.floor((t - g.t0) / p + 1e-3) * p) : Math.max(0, t);
+  cur.loop = {in: Math.round(a * 10000) / 10000, out: Math.round((a + n * p) * 10000) / 10000, beats: n, on: true};
+  if (t >= cur.loop.out) A.currentTime = cur.loop.in;
+  loopShow();
+}
+function loopSize(by) {
+  const L = cur.loop; if (!L) return;
+  const len = (L.out - L.in) * by; if (len < 0.02 || len > 600) return;
+  L.out = Math.round((L.in + len) * 10000) / 10000; L.beats *= by;
+  if (L.on && (A.currentTime || 0) >= L.out) A.currentTime = L.in;
+  loopShow();
+}
+function loopOff() { cur.loop = null; loopShow(); }
+function loopKeep() {  // (each frame and each timeupdate: back to the loop's start at its end; played away from it: out)
+  if (!looping() || A.paused) return;
+  const L = cur.loop, t = A.currentTime;
+  if (t >= L.out && t < L.out + 0.5) A.currentTime = L.in;
+  else if (t < L.in - 0.05 || t >= L.out + 0.5) loopOff();
+}
+function loopCue() {  // the loop playing, as a cue to save: its end in rekordbox ms, the length kept exactly
+  const L = cur.loop, c = cueOn(L.in);
+  c.end = c.ms + Math.round((L.out - L.in) * 1000);
+  return c;
+}
+function playCue(c) {
+  if (isLoop(c)) { const len = (c.end - c.ms) / 1000;
+    cur.loop = {in: c.s, out: Math.round((c.s + len) * 10000) / 10000, beats: cur.grid ? Math.round(len / per(cur.grid) * 100) / 100 : 0, on: true};
+    loopShow(); }
+  playFrom(c.s);
+}
+function loopShow() {
+  const L = looping() ? cur.loop : null;
+  for (const b of $('#loops').querySelectorAll('button')) {
+    if (b.dataset.b) b.classList.toggle('on', !!L && L.beats === +b.dataset.b); else b.disabled = !L;
+  }
+  drawPads(); draw();
+}
+
+// Undo: the last change made on this phone, even before the Mac has it. Each kept change is a step (kept on the phone
+// with the song); Undo puts the cues back and its queue entry with them, or drops the entry once it's back to the start.
+const UNDO_MAX = 20, UNDO_SONGS = 30;
+const undoKey = (who, f) => 'undo:' + (who || '') + ':' + f;
+const cueSame = (a, b) => {
+  const k = x => JSON.stringify([(x.pads || []).map(c => c && [c.ms, c.end || 0, c.name || '', c.code == null ? null : c.code]),
+    (x.mem || []).map(c => [c.ms, c.end || 0, c.name || '', c.code == null ? null : c.code])]);
+  return k(a) === k(b);
+};
+function undoPush(song, was, now) {
+  const u = song.undo; if (!u || cueSame(was, now)) return;
+  u.list.push(clone(was)); if (u.list.length > UNDO_MAX) u.list.shift();
+  u.at = clone(now); undoSave(song);
+  if (song === cur) $('#undo').disabled = false;
+}
+async function undoSave(song) {
+  const k = undoKey(song.who, song.s.f);
+  try {
+    await put('kv', song.undo, k);
+    const ks = (await kv('undoSongs', [])).filter(x => x !== k); ks.push(k);
+    while (ks.length > UNDO_SONGS) await del('kv', ks.shift());
+    await put('kv', ks, 'undoSongs');
+  } catch (e) {}  // (not kept for later: this one still works while the song is open)
+}
+async function undo() {
+  if (!cur) return;
+  if (cur.who && cur.who !== acct) return closeSong();
+  const u = cur.undo, now = {pads: cur.pads, mem: cur.mem};
+  // (changed since by the Mac, or another phone: nothing taken back over it)
+  if (!u || !u.list.length || !u.at || !cueSame(u.at, now)) { if (u) { u.list = []; u.at = null; undoSave(cur); } drawPads(); return; }
+  const song = cur, prev = u.list.pop(), was = {pads: clone(cur.pads), mem: clone(cur.mem)};
+  cur.pads = clone(prev.pads); cur.mem = clone(prev.mem); u.at = clone(prev);
+  drawPads(); draw();
+  const f = cur.s.f, who = cur.who || acct, pads = clone(cur.pads), mem = clone(cur.mem),
+    first = {pads: clone(cur.cues.pads), mem: clone(cur.cues.mem || [])};
+  const own = e => !e.who || e.who === who;
+  try {
+    await editTx((s, rows) => {
+      const q = rows.filter(e => e.f === f && own(e)), last = q[q.length - 1], t = stamp(rows);
+      if (last && !last.sent) {
+        if (last.base && cueSame(last.base, prev)) s.delete(last.n);  // (back to where it started: nothing left to send)
+        else s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}));
+      } else {
+        const base = last ? {pads: clone(last.pads), mem: clone(last.mem)} : first;
+        if (!cueSame(base, prev)) s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who, base});
+      }
+    });
+  } catch (e) {
+    if (cur === song) { cur.pads = was.pads; cur.mem = was.mem; u.list.push(prev); u.at = clone(was); drawPads(); draw(); }
+    return toast(full(e) ? "This phone is out of space, so that Undo wasn't kept." : "That Undo wasn't kept: " + e.message);
+  }
+  undoSave(song); persist(); refreshNet(); flush();
+}
+
 // ---- the edit queue: kept on the phone until the Mac has it (phone.py sync) ---------------------------------------
 // One entry per change made while the last one was already on its way; each starts from the one before it, so the
 // Mac can tell your change from its own (newest edit wins per pad; the other is kept, with Swap).
@@ -1218,7 +1428,7 @@ async function change(fn) {
     const why = full(e) ? "This phone is out of space, so that change wasn't kept." : "That change wasn't kept: " + e.message;
     return Object.keys(taken).length ? toast(why, 'Make room', () => makeRoom(10)) : toast(why);
   }
-  persist(); refreshNet(); flush();
+  undoPush(song, was, {pads, mem}); persist(); refreshNet(); flush();
 }
 // flush(): true when the Mac was reached (or nothing waited), false when it couldn't be
 let flushing = null, again = false;
@@ -1368,12 +1578,14 @@ function draw() {
       for (let k = Math.ceil((a - f) / pb); f + k * pb <= b; k++) { const X = X0 + (f + k * pb) * p;
         x.fillStyle = k % 4 ? '#ffffff22' : '#ffffff66'; x.fillRect(Math.round(X), 0, 1, h); } }
     if (cur.W) drawBands(x, cur.W, a, b, X0, p, h / 2, h / 2 - 4);
+    if (cur.loop) { x.fillStyle = LOOP_TINT; x.fillRect(X0 + cur.loop.in * p, 0, (cur.loop.out - cur.loop.in) * p, h); }
     marks(x, a, X0, p, h, true);
     x.fillStyle = '#fff'; x.fillRect(Math.round(w / 2) - 1, 0, 2, h);
   }
   { // the whole song
     const [x, w, h] = size($('#over')), S = secs() || 1, p = w / S;
     if (cur.W) drawBands(x, cur.W, 0, S, 0, p, h / 2, h / 2 - 2);
+    if (cur.loop) { x.fillStyle = LOOP_TINT; x.fillRect(cur.loop.in * p, 0, Math.max(2, (cur.loop.out - cur.loop.in) * p), h); }
     marks(x, 0, 0, p, h, false);
     x.fillStyle = '#ffffff33'; x.fillRect(0, 0, t * p, h); x.fillStyle = '#fff'; x.fillRect(t * p - 1, 0, 2, h);
   }
@@ -1394,6 +1606,7 @@ $('#over').addEventListener('pointerup', () => { overDown = false; });
 addEventListener('resize', draw);
 
 // ---- start ---------------------------------------------------------------------------------------------------------
+quantShow();
 addEventListener('online', () => { online(true); flush(); fill(); rebell(); });
 addEventListener('offline', () => online(false));
 // (back online or back on screen: the bell reads again; the 80% note stays once a load)

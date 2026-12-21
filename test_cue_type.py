@@ -265,6 +265,7 @@ const els = {}, $ = k => els[k] || (els[k] = { value: '', hidden: true, textCont
 const A = { paused: false, duration: 300 }, LETTERS = 'ABCDEFGH'; let queued = 0, asked = [], yes = true;
 const confirm = m => { asked.push(m); return yes; };
 const cueName = c => c.name; function seek() {}
+const esc = s => String(s), face = c => c.color || '#28e214';
 let cur = { grid: %s, cues: { shift: 0.025 }, W: { secs: 300 }, pads: Array(8).fill(null), mem: [] };
 %s
 function change(fn) { const was = { pads: JSON.parse(JSON.stringify(cur.pads)), mem: JSON.parse(JSON.stringify(cur.mem)) }; fn(); partsFix(was); queued++; }
@@ -302,6 +303,204 @@ console.log(JSON.stringify([out, cur.pads[0].name, queued]));
         self.assertEqual(got, [["The song ends at 151.1.", "This song has no beat grid yet.", "A bar and a beat, like 19.1 or 20.4."], "Build-up 1 (17.1)", 0])
         self.assertIn('<form class="barrow" id="menuBar"', PHONE)
         self.assertIn("$('#menuBar').onsubmit = e => { e.preventDefault(); barMove(); };", PHONE)
+
+def phone_tools(code):
+    """The phone's cue menu, loops and Undo with its real change() and an edit queue in memory (as IndexedDB's)."""
+    part = (PHONE[PHONE.index("// ---- time and the grid"):PHONE.index("function seek(")]
+            + PHONE[PHONE.index(START):PHONE.index("// ---- pads and memory cues")]
+            + PHONE[PHONE.index("const sortMem ="):PHONE.index("function addMem(")]
+            + PHONE[PHONE.index("function moveTo("):PHONE.index("// ---- the edit queue")]
+            + PHONE[PHONE.index("async function change(fn)"):PHONE.index("// flush(): true")])
+    return run("""
+const els = {}, $ = k => els[k] || (els[k] = { value: '', hidden: true, textContent: '', disabled: false, close() {}, showModal() {}, querySelectorAll: () => [] });
+const A = { paused: true, duration: 300, currentTime: 0 }, LETTERS = 'ABCDEFGH', said = [];
+const confirm = () => true, cueName = c => c.name || String(c.s), esc = s => String(s), face = c => c.color || '#28e214';
+function seek(t) { A.currentTime = t; } function playFrom(t) { A.currentTime = t; } function toast(m) { said.push(m); }
+function draw() {} function drawPads() {} function persist() {} function refreshNet() {} function flush() {} function closeSong() {}
+const clone = v => JSON.parse(JSON.stringify(v == null ? null : v)), full = () => false, taken = {}, acct = '';
+let rows = [], N = 0, rid = () => 'e' + (++N);
+const stamp = () => N, store = { put(e) { if (e.n == null) e.n = 100 + rows.length + N; const i = rows.findIndex(x => x.n === e.n); if (i >= 0) rows[i] = e; else rows.push(e); },
+  delete(n) { rows = rows.filter(x => x.n !== n); } };
+async function editTx(fn) { return fn(store, rows.slice()); }
+const kv = async (k, d) => d, put = async () => {}, del = async () => {};
+const first = [{ s: 32, ms: 32025, name: 'Build-up 1 (17.1)', code: null }, { s: 112, ms: 112025, name: 'Build-up 2 (57.1)', code: null }, null, null, null, null, null, null];
+let cur = { s: { f: 'song.mp3' }, who: '', grid: %s, cues: { shift: 0.025, pads: first, mem: [] }, W: { secs: 300 },
+  pads: JSON.parse(JSON.stringify(first)), mem: [], loop: null, undo: { list: [], at: null } };
+const settle = () => new Promise(r => setTimeout(r, 0));
+const b = d => ({ dataset: d });
+const at = () => cur.pads.map(c => c && c.s);
+%s
+(async () => {
+%s
+})().catch(e => { console.error(e); process.exit(1); });
+""" % (json.dumps(G), part, code))
+
+
+@unittest.skipUnless(NODE, "needs node")
+class PhoneTools(unittest.TestCase):
+    """Dec 20, Michael: "The mobile app should have all the full functionalities of the PC"."""
+
+    def test_the_sixteen_colours_are_the_macs(self):
+        mac = JS[JS.index("  const MENU = ["):JS.index("]];", JS.index("  const MENU = [")) + 3]
+        phone = PHONE[PHONE.index("const MENU = ["):PHONE.index("]];", PHONE.index("const MENU = [")) + 3]
+        norm = lambda t: "".join(t.split())
+        self.assertEqual(norm(mac.replace("const MENU =", "")), norm(phone.replace("const MENU =", "")))
+
+    def test_a_colour_is_one_change(self):
+        got = phone_tools("""
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '1' })); menuTool('sw', cur.pads[0], b({ code: '1' })); await settle();
+console.log(JSON.stringify([cur.pads[0].code, cur.pads[0].color, rows.length, rows[0].pads[0].color, cur.undo.list.length]));
+""")
+        self.assertEqual(got, [1, "#305aff", 1, "#305aff", 1])
+
+    def test_eight_and_sixteen_bars_from_the_cue(self):
+        got = phone_tools("""
+const out = [];
+menu({ pad: 0 }); menuTool('bars', cur.pads[0], b({ n: '8' })); out.push(at().slice(0, 3), menuAt.pad, cur.pads[1].ms);
+menuTool('bars', cur.pads[1], b({ n: '-16' })); out.push(at().slice(0, 4), menuAt.pad);
+menuTool('bars', cur.pads[0], b({ n: '-16' })); out.push($('#menuBarWhy').textContent, $('#menuBarWhy').hidden);
+menu({ pad: 3 }); cur.W.secs = 140; menuTool('bars', cur.pads[3], b({ n: '+16' })); out.push($('#menuBarWhy').textContent);
+menu({ pad: 1 }); menuTool('bars', cur.pads[1], b({ n: '8' })); out.push($('#menuBarWhy').textContent, menuAt.pad);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got[0:3], [[bar(17), bar(25), bar(57)], 1, 48025])
+        self.assertEqual(got[3:5], [[bar(9), bar(17), bar(25), bar(57)], 0])
+        self.assertEqual(got[5:7], ["That’s before the song starts.", False])
+        self.assertEqual(got[7], "That’s past the end of the song.")
+        self.assertEqual(got[8:10], ["C is already on 25.1.", 2])
+
+    def test_all_eight_full_says_so(self):
+        got = phone_tools("""
+for (let i = 2; i < 8; i++) cur.pads[i] = { s: 120 + i * 8, ms: 0, name: 'x' + i };
+menu({ pad: 0 }); menuTool('bars', cur.pads[0], b({ n: '8' }));
+console.log(JSON.stringify([$('#menuBarWhy').textContent, at()[1]]));
+""")
+        self.assertEqual(got, ["All 8 pads are full: delete or move one first.", bar(57)])
+
+    def test_add_before_and_after_as_the_mac(self):
+        got = phone_tools("""
+const out = [];
+A.currentTime = 40.2; menu({ pad: 0 }); menuTool('after', cur.pads[0], b({})); out.push(at().slice(0, 3), menuAt.pad);
+A.currentTime = 20; menu({ pad: 0 }); menuTool('before', cur.pads[0], b({})); out.push(at().slice(0, 4), menuAt.pad);
+A.currentTime = cur.pads[1].s; menu({ pad: 1 }); menuTool('after', cur.pads[1], b({})); out.push(at()[3], A.currentTime);
+quant = false; A.currentTime = 70.12345; menu({ pad: 0 }); menuTool('after', cur.pads[0], b({})); out.push(cur.pads[1].s, cur.pads[1].ms);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got[0:2], [[bar(17), 40.0, bar(57)], 1])
+        self.assertEqual(got[2:4], [[20.0, bar(17), 40.0, bar(57)], 0])
+        self.assertEqual(got[4:6], [bar(25), bar(25)])  # (the playhead on the cue: 8 bars after it, and the playhead follows)
+        self.assertEqual(got[6:8], [70.123, 70148])  # (Quantize off: where you are)
+
+    def test_memory_cues_by_the_bar(self):
+        got = phone_tools("""
+cur.mem = [{ s: 32, ms: 32025, name: '' }];
+menu({ mem: cur.mem[0] }); menuTool('bars', cur.mem[0], b({ n: '8' })); const one = cur.mem.map(c => c.ms);
+menu({ mem: cur.mem[0] }); menuTool('bars', cur.mem[0], b({ n: '8' }));
+console.log(JSON.stringify([one, cur.mem.length, $('#menuBarWhy').textContent, menuAt.mem === cur.mem[1]]));
+""")
+        self.assertEqual(got, [[32025, 48025], 2, "A memory cue is already there.", True])
+
+    def test_beat_loops_halve_double_and_save(self):
+        got = phone_tools("""
+const out = [];
+A.currentTime = 33.3; beatLoop(4); out.push([cur.loop.in, cur.loop.out, cur.loop.beats]);
+loopSize(0.5); out.push([cur.loop.out, cur.loop.beats]); loopSize(2); out.push(cur.loop.out);
+const c = loopCue(); out.push([c.s, c.ms, c.end, isLoop(c)]);
+A.paused = false; A.currentTime = 35.01; loopKeep(); out.push(A.currentTime);
+beatLoop(4); out.push(cur.loop);
+change(() => { cur.pads[2] = c; }); await settle(); out.push(rows[0].pads[2].end);
+A.currentTime = 0; playCue(cur.pads[2]); out.push([cur.loop.in, cur.loop.out, A.currentTime]);
+A.currentTime = 80; loopKeep(); out.push(cur.loop);
+cur.grid = null; beatLoop(4); out.push(said[0]);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got[0:3], [[33.0, 35.0, 4], [34.0, 2], 35.0])
+        self.assertEqual(got[3], [33.0, 33025, 35025, True])
+        self.assertEqual(got[4:6], [33.0, None])  # (back to the start at its end; the same size again: out of the loop)
+        self.assertEqual(got[6], 35025)  # (the end goes in the edit, for the Mac and the USB)
+        self.assertEqual(got[7:9], [[33.0, 35.0, 33.0], None])
+        self.assertEqual(got[9], "This song has no beat grid yet.")
+
+    def test_a_loop_moves_whole(self):
+        got = phone_tools("""
+const c = { s: 33, ms: 33025, end: 35025, name: '' }; moveTo(c, cueOn(41)); console.log(JSON.stringify([c.ms, c.end]));
+""")
+        self.assertEqual(got, [41025, 43025])
+
+    def test_undo_takes_the_queue_back_before_it_syncs(self):
+        got = phone_tools("""
+const out = [];
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' })); await settle();
+menuTool('bars', cur.pads[0], b({ n: '8' })); await settle();
+out.push(rows.length, rows[0].pads.filter(Boolean).length, cur.undo.list.length);
+await undo(); out.push(rows.length, rows[0].pads.filter(Boolean).length, rows[0].pads[0].color, at().filter(x => x != null).length);
+await undo(); out.push(rows.length, cur.pads[0].color || null, cur.undo.list.length);
+await undo(); out.push(rows.length);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got[0:3], [1, 3, 2])  # (both changes in one queue entry, two steps to take back)
+        self.assertEqual(got[3:7], [1, 2, "#e62828", 2])  # (the added cue gone, the colour kept)
+        self.assertEqual(got[7:10], [0, None, 0])  # (back where it started: nothing left to send)
+        self.assertEqual(got[10], 0)
+
+    def test_undo_after_it_was_sent_queues_the_way_back(self):
+        got = phone_tools("""
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' })); await settle();
+rows[0].sent = true; await undo();
+console.log(JSON.stringify([rows.length, rows[1].pads[0].color || null, rows[1].base.pads[0].color, rows[1].sent]));
+""")
+        self.assertEqual(got, [2, None, "#e62828", False])
+
+    def test_undo_never_goes_over_a_change_from_the_mac(self):
+        got = phone_tools("""
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' })); await settle();
+rows = []; cur.pads[0] = { s: 50, ms: 50025, name: 'Mac', code: 1 }; await undo();
+console.log(JSON.stringify([rows.length, cur.pads[0].name, cur.undo.list.length]));
+""")
+        self.assertEqual(got, [0, "Mac", 0])
+
+    def test_change_keeps_each_step_for_undo(self):
+        body = PHONE[PHONE.index("async function change(fn)"):PHONE.index("// flush(): true")]
+        self.assertEqual(body.count("undoPush(song, was, {pads, mem});"), 1)
+        self.assertIn('<button id="undo" aria-label="Undo" disabled>', PHONE)
+
+    def test_quantize_is_a_switch(self):
+        self.assertIn('<button id="quant" aria-label="Quantize" aria-pressed="true">Q</button>', PHONE)
+        self.assertIn("const s = quant ? snap(t, cur.grid) :", PHONE)
+        self.assertIn("A.paused && quant ? snap(", PHONE)
+
+    def test_loop_row_and_colours_are_brand_red_not_orange(self):
+        self.assertIn("rgba(200, 16, 46,", PHONE)
+        css = PHONE[PHONE.index("/* loops, Quantize and Undo"):PHONE.index("</style>")]
+        self.assertNotIn("orange", css)
+        self.assertIn("border-color: var(--hot)", css)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class SongList(unittest.TestCase):
+    """The list: every word you type matches the title, artist, key (or its wheel number) or BPM; sort as on the Mac."""
+
+    def found(self, q, by=""):
+        part = PHONE[PHONE.index("// search: every word typed"):PHONE.index("function render()")]
+        return run("""%s
+const songs = [{ t: 'Zed', a: 'Bee', bpm: 128, k: 'Am' }, { t: 'Alpha', a: 'Cee', bpm: 140.4, k: 'C' },
+  { t: 'Mid', a: 'Ace', bpm: 100, k: '5A' }, { t: 'None', a: 'Dee' }];
+console.log(JSON.stringify(found(songs, %s, %s).map(s => s.t)));""" % (part, json.dumps(q), json.dumps(by)))
+
+    def test_search_matches_key_and_bpm(self):
+        self.assertEqual(self.found("8a"), ["Zed"])
+        self.assertEqual(self.found("am"), ["Zed"])
+        self.assertEqual(self.found("140"), ["Alpha"])
+        self.assertEqual(self.found("140.4"), ["Alpha"])
+        self.assertEqual(self.found("bee 128"), ["Zed"])
+        self.assertEqual(self.found("bee 140"), [])
+
+    def test_sorts(self):
+        self.assertEqual(self.found("", "bpm"), ["Mid", "Zed", "Alpha", "None"])
+        self.assertEqual(self.found("", "key"), ["Mid", "Zed", "Alpha", "None"])  # (5A, 8A, 8B, none)
+        self.assertEqual(self.found("", "artist"), ["Mid", "Zed", "Alpha", "None"])
+        self.assertEqual(self.found("", "title"), ["Alpha", "Mid", "None", "Zed"])
+        self.assertEqual(self.found("", ""), ["Zed", "Alpha", "Mid", "None"])  # (the list's own order)
 
 if __name__ == "__main__":
     unittest.main()

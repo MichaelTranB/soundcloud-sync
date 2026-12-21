@@ -35,7 +35,7 @@ let listed = 0, relist = null, listTry = 0, rid = (() => { let i = 0; return () 
 const freshList = async () => { listed++; if (relist) { songs = relist; listAt = Date.now() + 1;
   if (signedIn) typeof setAcct === 'function' ? setAcct(signedIn) : acct = signedIn; } };
 let closed = 0; const closeSong = () => { closed++; cur = null; };
-const drawPads = () => {}, draw = () => {}, persist = () => {}, refreshNet = () => {}, full = () => false, taken = {};
+const drawPads = () => {}, draw = () => {}, persist = () => {}, refreshNet = () => {}, full = () => false, taken = {}, undoPush = () => {};
 let flushes = 0; const flush = async () => { flushes++; };
 """
 

@@ -21,7 +21,7 @@ const renewed = async () => { log.push('renewed'); if (during) await during(); }
 let kvFail = false; const kv = async (k, d) => { if (kvFail) throw new Error('kv'); return d; }; const get = async () => null, savePack = async () => {}, online = () => {}, toast = () => {};
 const api = async () => ({cues: {pads: [], mem: []}, wave: null}), editsFor = async () => [], bandWave = () => null;
 const AUDIO = 'audio', aacUrl = f => '/a/' + f, enc = encodeURIComponent, API = '', PACK_WAIT = 1, notes = () => {}, draw = () => {};
-const drawPads = () => { if (!cur) throw new Error('no song open'); };
+const drawPads = () => { if (!cur) throw new Error('no song open'); }, loopShow = drawPads, undoKey = (w, f) => 'undo:' + w + ':' + f;
 let match = null;
 const caches = {open: async () => ({match: () => { log.push('match'); return match; }})};
 const URL = {createObjectURL: () => 'blob:x', revokeObjectURL() {}};
