@@ -321,7 +321,8 @@ def sealed(folder, rec, tops, made):
     enough: a song you add or take out in Serato leaves it ours); else it is yours, left as it is. (One we last wrote
     empty: ours while it is still empty.) A folder with none of ours left in it is never kept on record (write()), so
     an empty seal is never trusted. True when there is nothing to check (no crate of ours on record, or none of that
-    name here now). A record from before the seal was kept is taken as ours once, and sealed then."""
+    name here now). A record from before the seal was kept is taken as ours once, and sealed then. "seal" (true)
+    when a crate of it matched what The Crate wrote: only then is the folder proven ours."""
     f = rec.get("folder") or {}
     if f.get("id") is None or f["id"] not in tops or "seal" not in f:
         return True
@@ -333,7 +334,7 @@ def sealed(folder, rec, tops, made):
             continue
         was, has = set(was), set(now[n])
         if (not has) if not was else 2 * len(was & has) >= len(was):
-            return True
+            return "seal"  # (matched by what it wrote: write() may tidy that folder away once it is empty)
     return False
 
 
@@ -439,9 +440,11 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     rec = lib.setdefault("mine", {}) if mine or ("mine" in lib and mine is not None) else {}
     mine = mine or ()
     tops = {f[:-6].split("%%")[0] for f in made if f.endswith(".crate")}
-    if not sealed(folder, rec, tops, made):  # (a crate of yours with our old name: yours, and ours is made beside it)
+    proven = sealed(folder, rec, tops, made)
+    if not proven:  # (a crate of yours with our old name: yours, and ours is made beside it)
         rec.pop("folder", None)
         rec["ids"] = {}
+    proven = proven == "seal"  # (taken on trust, an older record's folder is never deleted: it may be yours)
     own_top, own_name = ledger.mine_folder(rec, {t: t for t in tops})
     own_name = own_top or own_name
     own_files = [f for f in made if f.endswith(".crate") and own_top and f.startswith(own_top + "%%")]
@@ -499,6 +502,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     own_final = []
     if own and own_top is None:
         ledger.mine_made(rec, own_name, own_name)
+        proven = True
     if own or own_now:
         own_final, own_gone, renames = ledger.mine(rec, own_now, own, hold,
                                                    alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate")
@@ -523,7 +527,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
                     empty = not tracks(fh.read())
             except OSError:
                 left, empty = [], False
-            if empty and not left:  # (only while nothing is in it: a crate you put in it keeps it, as yours)
+            if proven and empty and not left:  # (only while nothing is in it: a crate you put in it keeps it, yours)
                 os.remove(os.path.join(folder, own_name + ".crate"))
                 gone += 1
             rec.pop("folder", None)

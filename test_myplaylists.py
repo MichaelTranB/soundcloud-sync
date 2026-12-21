@@ -443,6 +443,25 @@ class SeratoMine(th.Base):
         self.assertIn("My playlists%%Mine.crate", self.crates())
         self.assertNotIn("My playlists%%Warm up.crate", self.crates())
 
+    def test_your_empty_folder_stays_when_an_old_record_is_taken_on_trust(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "Warm up", ["c.mp3"])])
+        self.seals(drop=True)  # (a record from before the seal)
+        away = tempfile.mkdtemp(prefix="crate-gone-", dir=self.tmp)
+        for f in [f for f in self.crates() if f.startswith(ledger.MINE)]:  # you delete ours in Serato...
+            shutil.move(os.path.join(self.sub, f), os.path.join(away, f))
+        his = self.se.crate([])
+        with open(os.path.join(self.sub, "My playlists.crate"), "wb") as fh:  # ...and make your own, empty
+            fh.write(his)
+        self.write(rels, [])
+        with open(os.path.join(self.sub, "My playlists.crate"), "rb") as fh:
+            self.assertEqual(fh.read(), his)
+        self.assertEqual(self.seals(), [])
+        self.write(rels, [("p2", "Peak", ["b.mp3"])])
+        self.assertEqual(self.listed("My playlists (The Crate)%%Peak.crate"), ["b.mp3"])
+        with open(os.path.join(self.sub, "My playlists.crate"), "rb") as fh:
+            self.assertEqual(fh.read(), his)
+
     def seals(self, drop=False):
         path = os.path.join(self.dir, ledger.FILE)
         with open(path) as f:
