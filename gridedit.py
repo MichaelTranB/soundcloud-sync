@@ -522,7 +522,7 @@ def engine_place(job, songs, problems, clock):
     at = layout.places(place.folder(usb), list(songs))
     want = {cues.nfc(f"../{music}/{at[r]}"): r for r in songs}
     mine = engine.marks(job["backups"])
-    held, rows, ours, offs = {}, {}, set(), {}
+    held, rows, ours, offs, deck_moved = {}, {}, set(), {}, set()
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=20)
     try:
         for tid, path, edited, beat in con.execute(
@@ -541,6 +541,8 @@ def engine_place(job, songs, problems, clock):
             rows[rel] = (tid, *struct.unpack(">dd", raw[:16]))
             if engine.print_of(beat) in mine:
                 ours.add(rel)
+            elif engine.moved(beat):
+                deck_moved.add(rel)
     except sqlite3.Error as e:
         problems.append(f"Engine on the USB couldn't be read: {e}")
         return None
@@ -581,7 +583,7 @@ def engine_place(job, songs, problems, clock):
         except OSError:
             pass
     p = Place("engine@" + label(job, usb), held, write, off=offs)
-    p.ours = ours
+    p.ours, p.moved = ours, deck_moved
     return p
 
 
@@ -626,6 +628,220 @@ def serato_place(job, songs, problems):
     return Place("serato@" + label(job, usb), held, write, off={r: o * 1000 for r, o in off.items()})
 
 
+# ---- one grid on every app: the main app's (Options: Main app) -------------------------------------------------
+
+MAIN_APPS = ("rekordbox", "engine", "serato")
+CARRY = "grid-carry.json"  # {rel: {"from": the place its grid came from, "grid": [bpm, ms], "seen": {place: the grid
+#                           last seen or written there, on its own clock}, "was": {place: the grid it held before The
+#                           Crate first wrote one there}}}: songs you set no grid for
+CHECK = "grid-check.json"  # {"at", "usb", "differ": [rel], "both": [{"rel", "places", "kept", "t"}]}
+
+
+def main_of(job):
+    m = str(job.get("main") or "")
+    return m if m in MAIN_APPS else ""
+
+
+def app_of(name):
+    """The app a place is: "mac" and "usb@X" are rekordbox, "engine@X" Engine DJ, "serato@X" Serato."""
+    n = name.split("@")[0]
+    return "rekordbox" if n in ("mac", "usb") else n
+
+
+def _read(dir, name):
+    try:
+        with open(os.path.join(dir, name)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(dir, name, data):
+    tmp = os.path.join(dir, name + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=0, sort_keys=True)
+    os.replace(tmp, os.path.join(dir, name))
+
+
+def target(rel, song, places, main):
+    """The grid every app should play for a song you set none for: (bpm, ms on rekordbox's clock, where from). The
+    main app's own analysis (a deck's own row in Engine DJ, never one The Crate wrote); where it has none,
+    rekordbox's (this Mac's, else the USB's own export), else The Crate's (beats.py), which are what The Crate's own
+    Engine DJ rows play (tempo.settle). None for none at all."""
+    for app in dict.fromkeys((main, "rekordbox")):
+        for p in places:  # (rekordbox on this Mac before the USB's copy of its library)
+            if app_of(p.name) == app and p.have.get(rel) and rel not in (getattr(p, "ours", None) or ()):
+                g = p.have[rel]
+                return g[0], g[1], p.name
+    lead, own = lead_of(song)
+    if own.get("bpm") and isinstance(own.get("first"), (int, float)):
+        return (*norm(float(own["bpm"]), (own["first"] + LATE + lead) * 1000), "crate")
+    return None
+
+
+def carried(dir):
+    """{rel: (bpm, ms on rekordbox's clock)} of the songs whose grid came from a main app that isn't rekordbox
+    (CARRY), for tempo.settle: The Crate's own Engine DJ rows play it too."""
+    out = {}
+    for rel, h in _read(dir, CARRY).items():
+        g = h.get("grid") if isinstance(h, dict) else None
+        if isinstance(g, list) and len(g) == 2 and app_of(str(h.get("from") or "")) in ("engine", "serato"):
+            out[rel] = (float(g[0]), float(g[1]))
+    return out
+
+
+def usb_moved(job, places, dats):
+    """{rel} whose grid was moved in rekordbox on the USB itself, or on a CDJ (rekordbox_usb.edited); None when
+    rekordbox isn't on this Mac (the USB's library is then rekordbox's own, the one to follow)."""
+    if not any(p.name == "mac" for p in places) or not any(p.name.startswith("usb@") for p in places):
+        return None
+    try:
+        import rekordbox_usb
+        return set(rekordbox_usb.edited(job, {rel: {"anlz": d} for rel, d in dats.items()}))
+    except Exception:
+        return set()
+
+
+def may_write(p, rel, main, places):
+    """Whether the main app's grid goes into this place: never rekordbox on this Mac while it's the main app (it's
+    the source), nor the USB's rekordbox library then when this Mac has no rekordbox (it's the source then); never a
+    row The Crate wrote in Engine DJ (engine.py writes those from the settled grid, tempo.py); never while open."""
+    if not p.open or rel in (getattr(p, "ours", None) or ()):
+        return False
+    if app_of(p.name) == "rekordbox" and main == "rekordbox":
+        return p.name.startswith("usb@") and any(q.name == "mac" for q in places)
+    return True
+
+
+def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was):
+    """Every song you set no grid for: the main app's grid into the other apps (writes, {place: {rel: grid}}).
+    A grid moved by hand in another app since (on a deck, a CDJ, in Serato or rekordbox) is the newest edit: it
+    becomes the song's grid as if set in the Cue Editor (adopted, Undo brings the main app's back) and goes
+    everywhere; moved in two apps, the newest wins and the song goes on the check list (CHECK "both"). Returns the
+    carry notes (CARRY), saved once the writes are done. What a place held before The Crate first wrote there is
+    kept ("was"), never thrown away."""
+    held = _read(dir, CARRY)
+    follow = bool(job.get("follow"))
+    cdj = usb_moved(job, places, dats) if not follow else None
+    both = []
+    for rel in sorted(every):
+        if rel in edits:
+            continue
+        t = target(rel, every[rel], places, main)
+        if not t:
+            continue
+        mine = t[:2]
+        h = held.setdefault(rel, {})
+        seen = h.setdefault("seen", {})
+        moved = []
+        for p in places:
+            g = p.have.get(rel)
+            if not g or (follow and p.name != "mac"):
+                continue
+            b = seen.get(p.name)
+            if app_of(p.name) == "engine":
+                hit = rel in (getattr(p, "moved", None) or ()) and not same(g[:2], mine)
+            elif p.name.startswith("usb@") and cdj is not None:
+                hit = rel in cdj and not same(g[:2], mine)
+            else:
+                hit = bool(b) and not same(p.own(rel, g), b) and (p.name == t[2] or not same(g[:2], mine))
+            if hit:
+                moved.append((g[2], p))
+        if [m for m in moved if m[1].name != t[2]]:
+            when, p = max(moved, key=lambda m: m[0])
+            if len({norm(*m[1].have[rel][:2]) for m in moved}) > 1 and len(moved) > 1:
+                both.append({"rel": rel, "places": sorted(m[1].name for m in moved), "kept": p.name, "t": time.time()})
+            if p.name != t[2]:
+                g = p.have[rel]
+                e = dict(put(dir, rel, g[0], g[1], was=mine, why="adopted"), by=p.name)
+                e["done"] = dict(seen, **{p.name: p.own(rel, g)})
+                edits[rel], songs[rel] = e, every[rel]
+                held.pop(rel, None)
+                lines.append(f"grid: {rel} follows the grid moved in {p.name}")
+                continue
+        h.update({"from": t[2], "grid": list(mine)})
+        for p in places:
+            if rel not in p.have:
+                continue
+            g = p.have[rel]
+            if p.name == t[2] or (g and same(g[:2], mine)):
+                if not (follow and p.name != "mac"):
+                    seen[p.name] = p.own(rel, g[:2] if p.name == t[2] else mine)
+                continue
+            if not may_write(p, rel, main, places):
+                continue
+            writes.setdefault(p.name, {})[rel] = {"bpm": mine[0], "ms": mine[1]}
+            if g:
+                h.setdefault("was", {}).setdefault(p.name, list(g[:2]))
+                was[(p.name, rel)] = {"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name}
+    if both:
+        c = _read(dir, CHECK)
+        c["both"] = [b for b in c.get("both") or [] if b.get("rel") not in {x["rel"] for x in both}] + both
+        _save(dir, CHECK, c)
+    return held
+
+
+def check(job):
+    """The self-check after a run wrote the USB: the songs whose grid isn't the same in every app there (and
+    rekordbox on this Mac), compared exactly, each on its own clock. Kept in CHECK for the page's one-line chip,
+    whose button runs the sync that matches them. Reads only. Returns a line for the log ("" when all match)."""
+    import cues
+    dir, src = job["dir"], job["src"]
+    job.setdefault("backups", os.path.join(dir, "dj-backups"))
+    usb = (job.get("usb") or "").rstrip("/")
+    job["usb"] = usb
+    main = main_of(job) or "rekordbox"
+    every = {s["rel"]: s for s in job.get("songs") or [] if s.get("rel")}
+    if not usb or not os.path.isdir(usb) or not every:
+        return ""
+    edits, problems, closers, places = load(dir), [], [], []
+    is_open = job.get("is_open") or cues.running
+    mp, extra = mac_place(job, every, problems, is_open)
+    dats = {}
+    if mp:
+        places.append(mp)
+        closers.append(extra[0].close)
+        dats = extra[1]
+    clock = clocks(dir, src, list(every), dats)
+    try:
+        up = usb_place(job, every, problems, is_open)
+        if up:
+            places.append(up[0])
+            closers.append(up[1].close)
+        for make in (lambda: engine_place(job, every, problems, clock), lambda: serato_place(job, every, problems)):
+            try:
+                p = make()
+            except Exception:
+                p = None
+            if p:
+                places.append(p)
+    finally:
+        for c in closers:
+            try:
+                c()
+            except Exception:
+                pass
+    differ = []
+    for rel in sorted(every):
+        e = edits.get(rel)
+        t = (e["bpm"], e["ms"], "") if isinstance(e, dict) and e.get("bpm") else target(rel, every[rel], places, main)
+        if not t:
+            continue
+        for p in places:
+            g = p.have.get(rel)
+            if not g or p.name == t[2] or not p.open:  # (a copy Serato hasn't tagged yet: it waits; rekordbox open)
+                continue
+            if not same(g[:2], t[:2]):
+                differ.append(rel)
+                break
+    c = _read(dir, CHECK)
+    c.update(at=time.time(), usb=usb, differ=differ)
+    _save(dir, CHECK, c)
+    return f"grid check: {len(differ)} song{'s' if len(differ) != 1 else ''} not on the same beat in every app" \
+        if differ else ""
+
+
 def clocks(dir, src, rels, dats):
     """{rel: an MP3's measured start in Engine} as cues.py keeps them (mp3-clock.json), none measured here."""
     try:
@@ -646,9 +862,12 @@ def run(job):
     job["usb"] = usb
     follow = bool(job.get("follow"))
     edits = load(dir)
-    songs = {s["rel"]: s for s in job.get("songs") or [] if s.get("rel") in edits}
-    if not songs:
+    main = main_of(job)
+    every = {s["rel"]: s for s in job.get("songs") or [] if s.get("rel")}
+    songs = {rel: s for rel, s in every.items() if rel in edits}
+    if not songs and not (main and every):
         return []
+    lib = every if main else songs  # (with a main app, every song's grid is matched to it: carry())
     problems, lines, closers = [], [], []
     if usb and os.path.isdir(usb):  # (checked again here, just before its libraries open: the stick the run started
         import usbroles  # on, by its id; the songs' analysis before this can take a long while)
@@ -657,18 +876,18 @@ def run(job):
             usb = job["usb"] = ""
     is_open = job.get("is_open") or cues.running
     places, dats = [], {}
-    mp, extra = mac_place(job, songs, problems, is_open)
+    mp, extra = mac_place(job, lib, problems, is_open)
     if mp:
         places.append(mp)
         closers.append(extra[0].close)
         dats = extra[1]
-    clock = clocks(dir, src, list(songs), dats)
+    clock = clocks(dir, src, list(lib), dats)
     if usb and os.path.isdir(usb):
-        up = usb_place(job, songs, problems, is_open)
+        up = usb_place(job, lib, problems, is_open)
         if up:
             places.append(up[0])
             closers.append(up[1].close)
-        for make in (lambda: engine_place(job, songs, problems, clock), lambda: serato_place(job, songs, problems)):
+        for make in (lambda: engine_place(job, lib, problems, clock), lambda: serato_place(job, lib, problems)):
             try:
                 p = make()
             except Exception as e:
@@ -678,6 +897,7 @@ def run(job):
                 places.append(p)
     try:
         rows, writes, was, seen = [], {}, {}, {}
+        held = carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was) if main else None
         for rel, e in sorted(edits.items()):
             if rel not in songs or not isinstance(e, dict):
                 continue
@@ -725,6 +945,12 @@ def run(job):
                 if not w:
                     continue
                 for rel in w:  # (only what it took: the grid it held goes to the history)
+                    if rel not in edits:  # (matched to the main app: carry())
+                        if not (follow and p.name != "mac"):
+                            held[rel].setdefault("seen", {})[p.name] = p.own(rel, (w[rel]["bpm"], w[rel]["ms"]))
+                        if (p.name, rel) in was:
+                            rows.append(was[(p.name, rel)])
+                        continue
                     if not (follow and p.name != "mac"):
                         edits[rel].setdefault("done", {})[p.name] = p.own(rel, (edits[rel]["bpm"], edits[rel]["ms"]))
                     if (p.name, rel) in was:
@@ -732,6 +958,8 @@ def run(job):
                 lines.append(f"grid: {len(w)} song{'s' if len(w) != 1 else ''} set in {p.name}")
             except Exception as ex:
                 problems.append(f"{p.name} couldn't take the beat grid: {ex}"[:300])
+        if held is not None:
+            _save(dir, CARRY, held)
         with _lock(dir):  # (the page may have saved meanwhile: its newer grid stays, and goes out next run)
             now = load(dir)
             for rel, e in edits.items():
@@ -761,4 +989,5 @@ def run(job):
 
 
 if __name__ == "__main__":
-    print("\n".join(run(json.load(sys.stdin))))
+    j = json.load(sys.stdin)
+    print(check(j) if j.get("check") else "\n".join(run(j)))

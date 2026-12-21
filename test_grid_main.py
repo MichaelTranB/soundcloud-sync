@@ -1,0 +1,256 @@
+"""One beat grid in every app: rekordbox's grid lands in Engine DJ exactly (an MP3's start in Engine measured,
+mp3clock.py), and the main app's grid (Options: Main app) goes to the other apps on the USB; a grid moved by hand
+in any app wins and goes everywhere, the newest when two apps moved it; the self-check lists what still differs.
+Only scratch copies in a temporary folder: never rekordbox on this Mac, never a real USB. Run with:
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_grid_main"""
+import json, os, shutil, sqlite3, struct, tempfile, time, unittest, zlib
+from unittest import mock
+
+os.environ["REKORDBOX_DB"] = "/nonexistent/master.db"  # (never rekordbox's own library)
+
+import numpy as np
+
+import anlz, beats, engine, gridedit, place, rekordbox_usb, serato, tempo
+import test_gridedit as T
+
+G = T.G
+
+
+def hand(analysed, moved):
+    """An Engine row whose grid was moved on a deck: its first grid (the analysis) kept, the second moved."""
+    a, m = engine.beat_blob(analysed, 44100, 20 * 44100)[0], engine.beat_blob(moved, 44100, 20 * 44100)[0]
+    n = 8 + 24 * struct.unpack(">q", a[17:25])[0]
+    return engine.pack(a[:17 + n] + m[17 + n:17 + 2 * n] + a[17 + 2 * n:])
+
+
+class Clock(unittest.TestCase):
+    """rekordbox's grid on Engine DJ's clock: Engine's beat = rekordbox's minus the measured offset, exactly."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.mac = os.path.join(self.d, "ANLZ0000.DAT")
+        g = dict(G, lead=0.048)
+        dat, ext = anlz.files(g, np.zeros((3000, 5), np.float32), "/x/a.mp3")
+        for part, data in (("DAT", dat), ("EXT", ext)):
+            with open(self.mac[:-3] + part, "wb") as f:
+                f.write(data)
+        self.song = {"rel": "a.mp3", "size": 1, "mtime": 1, "own_grid": g}
+
+    def settle(self, starts):
+        seen = {}
+
+        def measured(dir, src, ext, budget):
+            seen.update(ext)
+            return {r: starts[r] for r in ext if r in starts}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {
+                "a.mp3": dict(rekordbox_usb.BLANK, anlz=self.mac, bpm=tempo.grid(self.mac))}), \
+                mock.patch.object(tempo, "engine_starts", measured):
+            note = tempo.settle({"dir": self.d, "src": self.d, "songs": [self.song]})[0]
+        return note["a.mp3"]["grid"], seen
+
+    def test_engine_plays_rekordboxs_beats_exactly(self):
+        g, seen = self.settle({"a.mp3": 0.0512})
+        self.assertEqual(seen, {"a.mp3": self.mac[:-3] + "EXT"})  # (measured against rekordbox's own waveform)
+        self.assertEqual(g["from"], "rekordbox")
+        self.assertAlmostEqual(g["eng"], 0.0512)
+        rb, eng = beats.times(g, "rekordbox"), beats.times(g, "engine")
+        for (a, _), (b, _) in zip(rb[1:9], eng[1:9]):
+            self.assertAlmostEqual(a - b, 0.0512, places=6)
+
+    def test_unmeasured_keeps_the_usual_mp3_start(self):
+        g, _ = self.settle({})
+        self.assertNotIn("eng", g)
+
+    def test_a_main_app_other_than_rekordbox_is_what_engine_plays(self):
+        with open(os.path.join(self.d, gridedit.CARRY), "w") as f:
+            json.dump({"a.mp3": {"from": "serato@USB", "grid": [120.0, 200.0]}}, f)
+        g, _ = self.settle({"a.mp3": 0.02})
+        self.assertEqual(g["from"], "main")
+        self.assertAlmostEqual(T.ms_of(g), 200.0, places=3)
+        self.assertAlmostEqual(g["eng"], 0.02)
+
+    def test_a_lossless_song_needs_no_measuring(self):
+        self.song = dict(self.song, rel="a.wav")
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {
+                "a.wav": dict(rekordbox_usb.BLANK, anlz=self.mac, bpm=tempo.grid(self.mac))}), \
+                mock.patch.object(tempo, "engine_starts", lambda *a: a[2] and self.fail("measured a WAV") or {}):
+            tempo.settle({"dir": self.d, "src": self.d, "songs": [self.song]})
+
+
+class Moved(unittest.TestCase):
+    def test_a_deck_move_is_told_from_the_analysis(self):
+        plain = engine.pack(engine.beat_blob(G, 44100, 20 * 44100)[0])
+        self.assertFalse(engine.moved(plain))
+        blob = hand(G, dict(G, first=0.25))
+        self.assertTrue(engine.moved(blob))
+        self.assertAlmostEqual(engine.beat_read(blob)[1] - engine.beat_read(blob, analysed=True)[1], 0.15, places=4)
+        self.assertFalse(engine.moved(b"junk"))
+
+
+class Main(unittest.TestCase):
+    """A whole run on a scratch USB with Engine DJ and Serato; rekordbox on this Mac stood in for."""
+    rel = "a.wav"
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.usb, self.src = os.path.join(self.d, "USB"), os.path.join(self.d, "music")
+        os.makedirs(self.src)
+        os.makedirs(os.path.join(self.usb, "_Serato_"))
+        open(os.path.join(self.usb, "_Serato_", "database V2"), "wb").close()
+        self.song = os.path.join(place.folder(self.usb), self.rel)
+        os.makedirs(os.path.dirname(self.song))
+        T.wav(self.song, secs=20)
+        T.wav(os.path.join(self.src, self.rel), secs=20)
+        serato.set_grid(self.song, 120.0, 0.3 + beats.LATE)  # Serato's own: 331 ms
+        self.deck = dict(G, first=0.2)  # the deck's own analysis: 231 ms
+        self.db = T.engine_db(self.usb, [(1, f"../{place.web(self.usb)}/{self.rel}",
+                                          engine.pack(engine.beat_blob(self.deck, 44100, 20 * 44100)[0]))])
+        self.mac = {"have": {self.rel: (120.0, T.ms_of(G), 0)}, "written": []}  # rekordbox's: 131 ms
+        self.job = {"dir": self.d, "src": self.src, "usb": self.usb, "is_open": lambda: False, "main": "rekordbox",
+                    "songs": [{"rel": self.rel, "own_grid": dict(G, first=0.05)}]}
+
+    def fake_mac(self, job, songs, problems, is_open):
+        m = self.mac
+
+        def write(grids, backups):
+            for rel, e in grids.items():
+                m["have"][rel] = (e["bpm"], e["ms"], time.time())
+                m["written"].append((rel, e["bpm"], e["ms"]))
+        return gridedit.Place("mac", dict(m["have"]), write, not is_open()), (mock.Mock(), {})
+
+    def go(self, check=False):
+        with mock.patch.object(gridedit, "mac_place", self.fake_mac):
+            return (gridedit.check if check else gridedit.run)(dict(self.job))
+
+    def serato_ms(self):
+        b, pos = serato.grid(self.song)
+        return gridedit.norm(b, pos * 1000)
+
+    def check(self):
+        self.go(check=True)
+        with open(os.path.join(self.d, gridedit.CHECK)) as f:
+            return json.load(f)
+
+    def deck_moves(self, first, later=5):
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE PerformanceData SET beatData = ? WHERE trackId = 1", (hand(self.deck, dict(G, first=first)),))
+        con.execute("UPDATE Track SET lastEditTime = ?", (int(time.time()) + later,))
+        con.commit(), con.close()
+
+    def test_main_rekordbox_reaches_engine_and_serato_then_rests(self):
+        self.assertEqual(self.check()["differ"], [self.rel])
+        said = self.go()
+        self.assertFalse([l for l in said if "PROBLEM" in l], said)
+        self.assertEqual(self.mac["written"], [])  # (rekordbox is the source: never written)
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 131.0)))
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 131.0)))
+        self.assertTrue(any(f.startswith("USB-m-") for f in os.listdir(os.path.join(self.d, "dj-backups"))))
+        why = {r["why"] for r in gridedit.history(self.d)}
+        self.assertTrue({"engine@USB", "serato@USB"} <= why, why)  # (what each held is kept)
+        with open(os.path.join(self.d, gridedit.CARRY)) as f:
+            held = json.load(f)[self.rel]
+        self.assertEqual(held["from"], "mac")
+        self.assertTrue(gridedit.same(held["was"]["engine@USB"], (120.0, 231.0)))
+        self.assertEqual(gridedit.load(self.d), {})  # (no grid of yours made up)
+        db, song = T.Run.read(self, self.db), T.Run.read(self, self.song)
+        self.assertEqual([l for l in self.go() if "set in" in l], [])
+        self.assertEqual((T.Run.read(self, self.db), T.Run.read(self, self.song)), (db, song))
+        self.assertEqual(self.check()["differ"], [])
+
+    def test_main_engine_reaches_rekordbox(self):
+        self.job["main"] = "engine"
+        self.go()
+        self.assertEqual(len(self.mac["written"]), 1)
+        self.assertTrue(gridedit.same(self.mac["written"][0][1:], (120.0, 231.0)))
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 231.0)))
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 231.0)))  # (the source, untouched)
+
+    def test_main_engine_waits_for_rekordbox_to_close(self):
+        self.job["main"], self.job["is_open"] = "engine", lambda: True
+        self.go()
+        self.assertEqual(self.mac["written"], [])
+
+    def test_a_grid_moved_on_a_deck_goes_everywhere(self):
+        self.go()
+        self.deck_moves(0.25)  # 281 ms, by hand on the deck
+        said = self.go()
+        self.assertTrue(any("follows the grid moved in engine@USB" in l for l in said), said)
+        e = gridedit.load(self.d)[self.rel]
+        self.assertTrue(gridedit.same((e["bpm"], e["ms"]), (120.0, 281.0)), e)
+        self.assertTrue(gridedit.same(self.mac["written"][-1][1:], (120.0, 281.0)))
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 281.0)))
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 281.0)))
+        u = gridedit.undo(self.d, self.rel)  # Undo: rekordbox's back
+        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 131.0)), u)
+
+    def test_moved_in_two_apps_the_newest_wins_and_is_listed(self):
+        self.go()
+        st = os.stat(self.song)
+        serato.set_grid(self.song, 120.0, 0.4 + beats.LATE, same_size=True)  # moved in Serato: 431 ms, earlier
+        os.utime(self.song, (st.st_atime, time.time() - 100))
+        self.deck_moves(0.25, later=50)  # and on a deck, later
+        self.go()
+        e = gridedit.load(self.d)[self.rel]
+        self.assertTrue(gridedit.same((e["bpm"], e["ms"]), (120.0, 281.0)), e)
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 281.0)))
+        both = self.check()["both"]
+        self.assertEqual([(b["rel"], b["kept"]) for b in both], [(self.rel, "engine@USB")])
+        self.assertEqual(sorted(both[0]["places"]), ["engine@USB", "serato@USB"])
+
+    def test_the_crates_own_engine_rows_are_left_to_engine_py(self):
+        blob = engine.pack(engine.beat_blob(G, 44100, 20 * 44100)[0])
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE PerformanceData SET beatData = ?", (blob,))
+        con.commit(), con.close()
+        engine.remember(os.path.join(self.d, "dj-backups"), {engine.print_of(blob)})
+        self.mac["have"][self.rel] = (120.0, 140.0, 0)
+        self.go()
+        con = sqlite3.connect(self.db)
+        self.assertEqual(con.execute("SELECT beatData FROM PerformanceData").fetchone()[0], blob)
+        con.close()
+
+    def test_no_rekordbox_the_crates_grid(self):
+        self.mac["have"] = {}
+        self.job["main"] = "rekordbox"
+        con = sqlite3.connect(self.db)
+        con.execute("DELETE FROM PerformanceData")
+        con.commit(), con.close()
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 81.0)))  # (The Crate's own: first 0.05)
+
+    def test_without_a_main_app_only_your_grids(self):
+        self.job.pop("main")
+        self.assertEqual(self.go(), [])
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))
+
+
+class Option(unittest.TestCase):
+    def setUp(self):
+        import dj
+        self.dj = dj
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_the_app_here_until_picked(self):
+        with mock.patch.object(self.dj.glob, "glob", lambda p: ["x"] if "Engine" in p else []):
+            self.assertEqual(self.dj.options(self.d)["mainApp"], "engine")
+            self.assertIsNone(self.dj.set_options(self.d, {"cues": False}))
+            with open(os.path.join(self.d, self.dj.OPTS)) as f:
+                self.assertNotIn("mainApp", json.load(f))  # (not picked: still follows what's installed)
+        with mock.patch.object(self.dj.glob, "glob", lambda p: ["x"] if "rekordbox" in p else []):
+            self.assertEqual(self.dj.options(self.d)["mainApp"], "rekordbox")
+        with mock.patch.object(self.dj.glob, "glob", lambda p: []):
+            self.assertEqual(self.dj.options(self.d)["mainApp"], "rekordbox")
+
+    def test_picked_is_kept(self):
+        self.assertIsNone(self.dj.set_options(self.d, {"mainApp": "serato"}))
+        self.assertIsNone(self.dj.set_options(self.d, {"cues": True}))
+        self.assertEqual(self.dj.options(self.d)["mainApp"], "serato")
+        self.assertTrue(self.dj.set_options(self.d, {"mainApp": "traktor"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

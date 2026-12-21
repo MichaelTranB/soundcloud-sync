@@ -752,6 +752,7 @@
 
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
+  <div class="alert" id="gridAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -989,6 +990,19 @@ const fixBtn = (i, labels, c) => i.act && i.act !== 'wait' && (labels || {})[i.a
 const songList = (rows, labels) => el('ul', { className: 'songs' }, ...rows.map(r => el('li', { title: r.where },
   el('span', {}, r.name, ' ', el('small', { textContent: r.what })), labels ? fixBtn(r, labels, 'ghost mini') : '')));
 const hurtN = n => num(n) + ' damaged song' + (n === 1 ? '' : 's');
+// the beat grids' self-check after each run (gridedit.check): songs not on the same beat in every app on the USB,
+// or moved by hand in two apps (the newest was kept)
+function gridAlert(G) {
+  const a = $('gridAlert'), d = G.differ || 0, b = G.both || 0, key = d + '/' + b + (S.busy ? '/busy' : '');
+  a.hidden = !(d || b) || !!S.busy;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  const s = n => num(n) + ' song' + (n === 1 ? '' : 's');
+  a.replaceChildren(...(d ? [el('span', { textContent: s(d) + ' aren\'t on the same beat in every app' }),
+    el('button', { textContent: 'Match them', onclick: () => $('run').click() })]
+    : [el('span', { textContent: s(b) + ' had the grid moved in two apps. The newest is used everywhere.' }),
+      el('button', { textContent: 'Got it', onclick: () => post('/api/dj/grid-both-clear', {}).then(ok => ok && load()) })]));
+}
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
   const tag = (S.sticks || []).find(x => x.in && x.name === n && x.badge), name = n ? '"' + n + '"' + (tag ? ' (' + tag.label.split(' · ').slice(1).join(' · ') + ')' : '') : 'your USB';
@@ -1886,6 +1900,7 @@ function draw() {
     a.replaceChildren(el('span', { textContent: S.pressed ? 'Putting it right: ' + pl.say.charAt(0).toLowerCase() + pl.say.slice(1) : pl.say }),
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   usbAlert(S.health);
+  gridAlert(S.grids || {});
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
@@ -2472,6 +2487,13 @@ function drawOpts() {
     g.onclick = () => setOpt({ op: 'give', id: q.id }, 'Given: $5 more a month for them.', '/api/dj/cloud');
     line(q.who + ' asked for more', q.line.slice(q.line.indexOf(' · ') + 3), g);
   }
+  // the main DJ app: its beat grids are the ones every other app plays (gridedit.carry); until picked, the one here
+  const ma = el('span', { className: 'seg' }); ma.setAttribute('role', 'group'); ma.setAttribute('aria-label', 'Main app');
+  [['rekordbox', 'rekordbox'], ['engine', 'Engine DJ'], ['serato', 'Serato']].forEach(([v, t]) => {
+    const b = el('button', { textContent: t }); b.setAttribute('aria-pressed', o.mainApp === v);
+    b.onclick = () => { if (o.mainApp !== v) setOpt({ mainApp: v }, 'Every app plays ' + t + '\'s beat grids now.'); };
+    ma.append(b); });
+  line('Main app', '', ma);
   // Claude or Codex: which one does the clicking on The Crate's page (index.html asks once when both are installed)
   const hp = el('span', { className: 'seg' }); hp.setAttribute('role', 'group'); hp.setAttribute('aria-label', 'Helper');
   [['claude', 'Claude'], ['codex', 'Codex']].forEach(([v, t]) => {

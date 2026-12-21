@@ -11,7 +11,7 @@ Libraries, each only when it exists on this Mac or the plugged-in USB:
 A genre you change in one of those libraries comes back as your pick on the page (adopt, below).
 Standard library only. Tempo and key need the private Python dj-setup.sh sets up (dj_analyze.py); without it tracks
 still reach the decks, which then analyse them on load."""
-import fcntl, json, os, re, subprocess, sys, time, unicodedata
+import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
@@ -42,6 +42,24 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 BAR_STYLES = (*bartag.STYLES, "custom")  # "Bar number in cue names": (25.1), / 25.1, - 25.1, 25.1, your own
 CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
+MAIN_APPS = ("rekordbox", "engine", "serato")  # "Main app": the DJ app whose beat grids every other app plays
+#                                                (gridedit.carry); until picked, the one this Mac has (main_app)
+
+
+def main_app(saved=None):
+    """The main app picked, else the one this Mac has: rekordbox, else Engine DJ, else Serato (rekordbox with none:
+    a USB rekordbox made is the one most decks read)."""
+    if saved in MAIN_APPS:
+        return saved
+    home = os.path.expanduser("~")
+    have = lambda *ps: any(glob.glob(os.path.join(home, p) if not p.startswith("/") else p) for p in ps)
+    if have("Library/Pioneer/rekordbox", "/Applications/rekordbox*"):
+        return "rekordbox"
+    if have("/Applications/Engine DJ*", "Music/Engine Library"):
+        return "engine"
+    if have("/Applications/Serato*", "Music/_Serato_"):
+        return "serato"
+    return "rekordbox"
 
 
 def options(dir):
@@ -57,7 +75,17 @@ def options(dir):
             "barStyle": got.get("barStyle") if got.get("barStyle") in BAR_STYLES else "paren",  # (bartag.py)
             "barCustom": bartag.custom(got.get("barCustom")) or "",
             **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
-            **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()}}
+            **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()},
+            "mainApp": main_app(got.get("mainApp"))}
+
+
+def _saved(dir):
+    try:
+        with open(os.path.join(dir, OPTS)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def set_options(dir, body):
@@ -76,6 +104,9 @@ def set_options(dir, body):
         elif k in CHOICES:
             if v not in CHOICES[k]:
                 return "That isn't one of the options."
+        elif k == "mainApp":
+            if v not in MAIN_APPS:
+                return "That isn't one of the options."
         elif k == "smartLook":
             v = smartedit.look(v)
             if v is None:
@@ -90,6 +121,8 @@ def set_options(dir, body):
         elif k not in DEFAULTS or not isinstance(v, bool):
             return "That isn't one of the options."
         new[k] = v
+    if "mainApp" not in body and _saved(dir).get("mainApp") not in MAIN_APPS:
+        new.pop("mainApp", None)  # (not picked yet: it goes on following the apps this Mac has)
     with open(os.path.join(dir, OPTS + ".tmp"), "w") as f:
         json.dump(new, f, indent=1)
     os.replace(os.path.join(dir, OPTS + ".tmp"), os.path.join(dir, OPTS))
@@ -579,8 +612,9 @@ def analyse(dir, src):
 def grids(dir, src, songs, stick, usb, follow=False):
     """The beat grids you set in the Cue Editor (gridedit.py, through the private Python), written into rekordbox on
     this Mac, the USB's rekordbox library, Engine DJ and Serato; a grid moved since in one of them is the newest
-    edit and goes everywhere. Quietly nothing when you set none, or the private Python isn't there."""
-    if not os.path.exists(PY) or not os.path.exists(os.path.join(dir, "grid-edits.json")):
+    edit and goes everywhere. With the USB in, every other song's grid is the main app's in every app there
+    (Options: Main app; gridedit.carry). Quietly nothing when there's nothing to do, or no private Python."""
+    if not os.path.exists(PY) or (not stick and not os.path.exists(os.path.join(dir, "grid-edits.json"))):
         return
     at = label(dir, stick, follow, base="grids") if stick else ""  # (its baselines under its lasting name)
     if stick and at is None:  # (its grid notes couldn't be moved to its lasting name yet: its grids wait, the Mac's go)
@@ -588,7 +622,7 @@ def grids(dir, src, songs, stick, usb, follow=False):
                  "the USB's grids wait for the next run")
         stick = ""
     job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {}),
-           **({"label": at} if stick else {})}
+           **({"label": at, "main": options(dir)["mainApp"]} if stick else {})}
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
@@ -600,6 +634,31 @@ def grids(dir, src, songs, stick, usb, follow=False):
         log(dir, f"GRID PROBLEM {where}: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
     for line in r.stdout.strip().splitlines():
         log(dir, line.replace("PROBLEM:", f"GRID PROBLEM {where}:")[:300])
+
+
+def grid_check(dir, src, songs, stick, usb, follow=False):
+    """After the USB was written: which songs' beat grids aren't the same in every app on it (gridedit.check, read
+    only), for the page's one-line chip; its button sends to the decks again, which matches them."""
+    if not os.path.exists(PY) or not stick:
+        return
+    at = label(dir, stick, follow, base="grids")
+    if at is None:
+        return
+    job = {"dir": dir, "src": src, "usb": stick, "songs": songs, "check": True, "label": at,
+           "main": options(dir)["mainApp"]}
+    try:
+        r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
+                           input=json.dumps(job), capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        log(dir, f'GRID PROBLEM on "{usb}": the check of its beat grids took over 10 minutes and was stopped')
+        return
+    except Exception as e:  # (a check only: the run goes on, and says so)
+        log(dir, f'GRID PROBLEM on "{usb}": the check of its beat grids couldn\'t run: {e!r}'[:300])
+        return
+    if r.returncode:
+        log(dir, f'GRID PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["the check stopped"])[-1][:300])
+    for line in r.stdout.strip().splitlines():
+        log(dir, line[:300])
 
 
 def settle(dir, src, songs, stick, follow=False):
@@ -908,6 +967,7 @@ def _once(dir, src, volumes, usb, keep, stick):
     wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left) or wrote
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
         rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb)
+        grid_check(dir, src, songs, stick, usb, follow=keep)  # every app on the USB on the same beat (the page's chip)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
                                                                                  o["smartLook"], bool(stick)):

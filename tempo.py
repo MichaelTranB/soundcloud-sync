@@ -10,7 +10,7 @@ which goes onto the USB with the song. In this order:
      another tempo, the song is on the page's "check tempo" list;
   5. The Crate's first count, when its second count is within 2% of it (a song it couldn't draw a grid for).
 Where rekordbox's grid is the one (1, 2), it's also kept here as The Crate keeps its own, so Engine DJ gets the same
-beats (anlz.rekordbox_grid).
+beats (anlz.rekordbox_grid), an MP3's with its start in Engine measured (engine_starts), so they land exactly.
 A source that can't be reached now (the USB is out) keeps what it said for as long as the file is the same one.
 Run by dj.py through the private Python (rekordbox's library is read with pyrekordbox). Reads only; the one file
 it writes is its note.
@@ -197,6 +197,21 @@ def decks(usb, songs, dir):
     return out
 
 
+def engine_starts(dir, src, ext, budget):
+    """{rel: seconds Engine DJ's clock runs behind rekordbox's} for MP3s with rekordbox's analysis (ext: {rel: its
+    .EXT, on this Mac or a rekordbox USB}): measured once per file against rekordbox's own waveform (mp3clock.py,
+    kept in mp3-clock.json, the same start the cues go by). Engine starts an MP3 a few ms from where rekordbox does,
+    differently per encoder; without this a rekordbox grid lands 10 to 50 ms late on the decks. One not measured
+    yet: none (engine.py then goes by the encoder's lead, as before), measured on a later run."""
+    if not ext or not src:
+        return {}
+    try:
+        import mp3clock
+        return mp3clock.clocks(dir, src, ext, budget)[0]
+    except Exception:
+        return {}
+
+
 def settle(job, master=None):
     """Works out every song's tempo afresh and keeps it in the note. Returns (the note, a line for the log or "")."""
     import rekordbox_usb
@@ -207,7 +222,8 @@ def settle(job, master=None):
     deck = decks(job.get("usb") or "", songs, dir)
     import anlz, gridedit
     mine = gridedit.load(dir)  # (a beat grid you set in the Cue Editor: it's the one every library plays)
-    out = {}
+    main = gridedit.carried(dir)  # (the main app's, when it isn't rekordbox: Options, Main app)
+    out, starts = {}, {}
     for s in songs:
         rel, now, rb = s["rel"], (0, ""), ""
         m = mac.get(rel)
@@ -238,10 +254,19 @@ def settle(job, master=None):
             theirs = anlz.rekordbox_grid(rb, g) if rb and g and now[1] in ("rekordbox", "usb") else None
             if you:
                 out[rel]["grid"] = gridedit.crate(you, g, you.get("eng"))
+            elif rel in main and g:
+                out[rel]["grid"] = dict(gridedit.crate({"bpm": main[rel][0], "ms": main[rel][1]}, g), **{"from": "main"})
+                if rb and rel.lower().endswith(".mp3") and os.path.isfile(rb[:-4] + ".EXT"):
+                    starts[rel] = rb[:-4] + ".EXT"
             elif theirs:  # Engine DJ gets the beats rekordbox plays
                 out[rel]["grid"] = theirs
+                ext = (m.get("anlz") if m and m.get("anlz") else rb)[:-4] + ".EXT"
+                if rel.lower().endswith(".mp3") and os.path.isfile(ext):
+                    starts[rel] = ext
             elif now == had and isinstance((old.get(rel) or {}).get("grid"), dict):
                 out[rel]["grid"] = old[rel]["grid"]  # (rekordbox's library is out of reach just now)
+    for rel, off in engine_starts(dir, job.get("src") or "", starts, job.get("budget", 120.0)).items():
+        out[rel]["grid"]["eng"] = round(off, 6)  # (rekordbox's beats on Engine's clock exactly: beats.times)
     line = ""
     if out != old or not os.path.exists(os.path.join(dir, NOTE)):
         save(dir, out)
