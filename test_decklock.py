@@ -487,8 +487,14 @@ class PlugInBackup(Base):
         at = sh.index('backup.py" run')
         stop = sh.index("exit 75 ;;", at)
         for later in ('"$DIR/usb_ask.py" check', '"$DIR/place.py" move', '"$DIR/usb_tidy.py"', "rsync -a --ignore",
-                      '"$DIR/dj.py" "$DIR"'):
+                      '"$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?'):
             self.assertLess(stop, sh.index(later), later)
+        # (the one deck run before it: Main's Syncs when plugged in off, the Mac's libraries alone, then it stops)
+        gate = sh.index('"$DIR/usbroles.py" auto "$DIR" "$DEST" || {')
+        off = sh[gate:sh.index("\n}\n", gate)]
+        self.assertEqual(sh[:at].count('"$DIR/dj.py"'), 1)
+        self.assertIn('"$DIR/dj.py"', off)
+        self.assertTrue(off.rstrip().endswith("exit 0"))
         branch = sh[at:stop]
         self.assertIn("75)", branch)
         self.assertIn("keep it plugged in", branch)

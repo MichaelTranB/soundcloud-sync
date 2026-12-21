@@ -409,7 +409,7 @@
   /* its state, in words, is the button: a lit dot when it syncs when plugged in, a hollow one when it waits */
   .club .auto .st { flex-shrink: 0; display: inline-flex; align-items: center; gap: .45rem; padding: .3rem .75rem; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--dim); font-size: .875rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
   .club .auto .st::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; }
-  .club .auto .st[aria-pressed="true"] { color: var(--ok); border-color: var(--ok); }
+  .club .auto .st[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #ffffff; }
   .club .auto .st[aria-pressed="true"]::before { background: currentColor; }
   .club .auto span.st { cursor: default; opacity: .6; }
   @media (max-width: 820px) { .strip { gap: 8px 18px; } }

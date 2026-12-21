@@ -49,6 +49,11 @@ export CRATE_USB_ID="$USBID" CRATE_USB_ROLE="$ROLE"
 python3 "$DIR/usbroles.py" auto "$DIR" "$DEST" || {
   tail -5 "$DIR/usb.log" 2>/dev/null | grep -qF "USB \"$NAME\": Syncs when plugged in is off" || \
     echo "$(date '+%F %R')  USB \"$NAME\": Syncs when plugged in is off, so nothing was copied: press Send to decks" >> "$DIR/usb.log"
+  # The Mac's own deck libraries still catch up (dj.py leaves this USB alone itself: usbroles.may_sync). Mid-sync
+  # the sync does that at its end.
+  if [ -z "$KEEP" ] && ! { [ -z "${CRATE_FINAL:-}" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null; }; then
+    VOLUMES="${VOLUMES:-/Volumes}" CRATE_NO_HEALTH=1 python3 "$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"
+  fi
   exit 0
 }
 # CRATE_AGAIN: the sync's last copy that waited is this run (app.usb_follow), so it ejects even with nothing new. It

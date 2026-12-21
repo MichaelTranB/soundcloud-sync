@@ -745,7 +745,7 @@ def go(dir, usb, src, sh=None, token=""):
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(dir, MARK))
     if after:
-        (sh or start_usb_sh)(dir)
+        (sh or (lambda d: start_usb_sh(d, after if isinstance(after, str) else "-")))(dir)
     return ok
 
 
@@ -833,6 +833,13 @@ def _go(dir, usb, src, shown, st):
         proof = d["disk"] if cut else back["disk"]  # (the disk put_back proved before each write)
         bad = put_back(dir, plan, missing, proof)
     usb = plan["usb"]
+    # (the plug-in copy and check that follow are for that very stick alone, as your press: its id as put_back proved
+    # it, so they go on even when its Syncs when plugged in is off, and never on another stick under its name)
+    import usbroles
+    ran = (proof or {}).get("VolumeUUID") or (proof or {}).get("DiskUUID") or ""
+    with contextlib.suppress(OSError, TypeError, ValueError):
+        ran = ran or usbroles.which(dir, usb)[0]
+    ran = ran or "-"
     stamp = selfcheck.mount_id(usb) or str(int(time.time()))
     with open(os.path.join(dir, selfcheck.PLUG), "w") as f:
         f.write(stamp)
@@ -841,7 +848,7 @@ def _go(dir, usb, src, shown, st):
         say(dir, stage="failed", usb=shown, songs=plan["songs"],
             why=f"{len(bad)} files wouldn't go back on it ({', '.join(bad[:3])}{'…' if len(bad) > 3 else ''}): "
                 "they are kept on this Mac: press Rebuild this USB to put them back again.")
-        return False, True
+        return False, ran
     # (every file back, each read back: what's held stays on this Mac until that USB's full check, read afresh off
     # the stick, finds it gig ready, or a week (tidy): a read straight after a write may be the Mac's memory of it.
     # Its id is the one the erase gave it, as put_back proved it (never read again off the path: another stick
@@ -860,12 +867,15 @@ def _go(dir, usb, src, shown, st):
                 f'one, then plug this USB out and in again to check it.')
         return True, False
     say(dir, stage="checking", usb=shown, songs=plan["songs"])
-    return True, True
+    return True, ran
 
 
-def start_usb_sh(dir):
+def start_usb_sh(dir, uid="-"):
+    """The plug-in copy and check after a rebuild, as your press for the stick with id UID alone (CRATE_PRESS)."""
+    import usbroles
     subprocess.Popen([os.path.join(dir, "usb.sh")], start_new_session=True, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env=dict(os.environ, **{usbroles.PRESS: uid or "-"}))
 
 
 if __name__ == "__main__":

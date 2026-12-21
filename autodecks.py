@@ -228,16 +228,16 @@ def status(dir, main_in, main="", new_songs=0, auto=True):
     # new_songs: songs not copied to Main yet (a count, or True when only that some are waiting): they wait for it
     # even with no edit waiting (a sync while Main is out marks none)
     songs = ("new songs" if new_songs is True else f"{new_songs} new song{'s' if new_songs != 1 else ''}") if new_songs else ""
+    if (n or songs) and not auto:  # (plugged in or not: plugging it in doesn't send them, your press does)
+        what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
+        one = what in ("1 change", "1 new song")
+        return {"say": f"{what[:1].upper() + what[1:]} wait{'s' if one else ''} for Send to decks", "busy": False,
+                "fail": "", "tip": "Syncs when plugged in is off for " + (main or "your USB")}
     if (n or songs) and not main_in:
         what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
         one = what in ("1 change", "1 new song")  # (one thing waits; "new songs", or two of them, wait)
         return {"say": f"{what[:1].upper() + what[1:]} wait{'s' if one else ''} for {main or 'your USB'}", "busy": False,
                 "fail": "", "tip": "They go on the next time you plug it in"}
-    if (n or songs) and not auto:
-        what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
-        one = what in ("1 change", "1 new song")
-        return {"say": f"{what[:1].upper() + what[1:]} wait{'s' if one else ''} for Send to decks", "busy": False,
-                "fail": "", "tip": "Syncs when plugged in is off for " + (main or "your USB")}
     if n:
         return {"say": "Sending in a moment", "busy": False, "fail": "", "tip": ""}
     if rec.get("rb"):

@@ -2,7 +2,7 @@
 switched it off; any other USB never does. Two USBs with the same name are never mixed up: plugging in the one that's
 off writes nothing, each has its own row, and Use as main on one changes only that one. All in temp folders
 (VOLUMES, CRATE_UUIDS), never /Volumes."""
-import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import contextlib, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 import usbroles
@@ -97,6 +97,9 @@ class PlugIn(Twins):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.dir, f))
         with open(os.path.join(self.dir, "usb_ask.py"), "w") as f:
             f.write("import sys\nopen(sys.argv[2] + '/reached', 'a').write(sys.argv[3] + '\\n')\nsys.exit(1)\n")
+        with open(os.path.join(self.dir, "dj.py"), "w") as f:  # (the decks' run: notes it ran, and how)
+            f.write("import os, sys\nopen(sys.argv[1] + '/dj-ran', 'a').write(os.environ.get('CRATE_NO_HEALTH', '') + "
+                    "' ' + ' '.join(sys.argv[3:]) + '\\n')\n")
 
     def run_sh(self, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith("CRATE_USB") and k != usbroles.PRESS}
@@ -131,6 +134,25 @@ class PlugIn(Twins):
         self.assertIn('USB "Lexar": Syncs when plugged in is off', log)  # (its own kept run: off)
         self.run_sh()
         self.assertEqual(self.usb_log().count("Syncs when plugged in is off"), 1)  # (said once, not every mount)
+
+    def dj_ran(self):
+        try:
+            with open(os.path.join(self.dir, "dj-ran")) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def test_an_off_main_still_brings_the_macs_libraries_in_step(self):
+        self.unplug("Lexar 1")
+        self.assertTrue(usbroles.set_auto(self.dir, A, False))
+        self.run_sh()
+        self.assertEqual(self.reached(), [])  # (nothing copied to it)
+        self.assertEqual(self.dj_ran(), ["1 --wait"])  # (dj.py leaves the USB alone itself: may_sync)
+        self.unplug("Lexar")  # (B in under A's name, an off kept USB: its own run has nothing for the Mac to do)
+        self.b = self.plug("Lexar", B)
+        open(os.path.join(self.dir, "dj-ran"), "w").close()
+        self.run_sh()
+        self.assertEqual(self.dj_ran(), [])
 
     def test_send_to_decks_writes_b(self):
         self.swap_in_b()
@@ -293,8 +315,9 @@ class ReviewFixes(Twins):
     def test_fix_and_put_back_reach_main_alone(self):
         with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertEqual(src.count("env=pressed(main_press())"), 2)  # (a problem's fix, Put back)
-        self.assertEqual(len(re.findall(r"env=pressed\(\)[,)]", src)), 2)  # (Send to decks and Copy Now alone: every USB of yours)
+        self.assertEqual(src.count("env=pressed(main_press())"), 3)  # (a problem's fix, Put back, Undo)
+        self.assertEqual(src.count("dj_run(0, press=main_press())"), 2)  # (a health fix, a problem's Try again)
+        self.assertEqual(len(re.findall(r"env=pressed\(\)[,)]", src)), 3)  # (Send to decks, now or after a copy, and Copy Now: every USB of yours)
         import app
         with mock.patch.object(app, "DIR", self.dir):
             self.assertEqual(app.main_press(), A)
@@ -327,7 +350,145 @@ class ReviewFixes(Twins):
         self.assertEqual(started, [])
 
 
+class RoundThree(Twins):
+    """Every press for an off Main reaches it; nothing says plugging it in sends what waits."""
+
+    def setUp(self):
+        super().setUp()
+        self.unplug("Lexar 1")
+        self.assertTrue(usbroles.set_auto(self.dir, A, False))
+
+    def test_a_rebuild_presses_for_that_stick(self):
+        import rebuild
+        got = []
+        with mock.patch.object(rebuild.subprocess, "Popen", lambda cmd, **k: got.append(k["env"].get(usbroles.PRESS))):
+            rebuild.start_usb_sh(self.dir, A)
+            rebuild.start_usb_sh(self.dir, "")
+        self.assertEqual(got, [A, "-"])
+        started = []
+
+        @contextlib.contextmanager
+        def alone(d):
+            yield True
+        with mock.patch.object(rebuild, "alone", alone), \
+                mock.patch.object(rebuild, "_state", lambda d: {"stage": "ready", "usb": "Lexar", "token": "t"}), \
+                mock.patch.object(rebuild, "_go", lambda *a: (True, A)), \
+                mock.patch.object(rebuild, "start_usb_sh", lambda d, uid="-": started.append(uid)):
+            self.assertTrue(rebuild.go(self.dir, self.a, self.dir, token="t"))
+        self.assertEqual(started, [A])
+        with open(os.path.join(HERE, "rebuild.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("return True, True", src)  # (_go hands back the stick's id, never a bare yes)
+        self.assertNotIn("return False, True", src)
+
+    def test_put_it_back_presses_for_that_stick(self):
+        import backup
+        got = []
+        with mock.patch.object(backup.subprocess, "call", lambda cmd, **k: got.append(k["env"].get(usbroles.PRESS))):
+            backup.after_restore(self.dir, A)
+            backup.after_restore(self.dir, "")
+        self.assertEqual(got, [A, "-"])
+        with open(os.path.join(HERE, "backup.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("after_restore(a[1], (a[6:7] or [\"\"])[0])", src)
+
+    def started(self, fn, *a, copy=lambda: None):
+        import app
+        got = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", copy), \
+                mock.patch.object(app, "rebuilding", lambda: False), \
+                mock.patch.object(app, "dj_run", lambda *a, **k: got.append(("dj", k.get("press")))), \
+                mock.patch.object(app.subprocess, "Popen",
+                                  lambda cmd, **k: got.append((os.path.basename(cmd[0]), (k.get("env") or {}).get(usbroles.PRESS)))):
+            out = getattr(app, fn)(*a)
+        return got, out
+
+    def test_undo_of_a_usb_song_presses_for_main(self):
+        import app
+        with mock.patch.object(app.removed, "take", lambda *a: [{"where": "usb", "rel": "x.mp3"}]), \
+                mock.patch.object(app, "read", lambda n: "Lexar" if n == "usb.txt" else ""), \
+                mock.patch.dict(os.environ, {"VOLUMES": self.vol}):
+            got, out = self.started("unremove", "1")
+        self.assertIsNone(out)
+        self.assertEqual(got, [("usb.sh", A)])
+
+    def test_try_again_presses_for_main(self):
+        import app
+        line = "2026-12-21 10:00  PROBLEM decks"
+        with mock.patch.object(app, "dj_state", lambda: {}), mock.patch.object(app, "plains", lambda st: [line]), \
+                mock.patch.object(app, "plain", lambda l: {"do": "again", "label": "Try again"}):
+            got, _ = self.started("problem_fix", {"line": line})
+        self.assertIn(("dj", A), got)
+
+    def test_a_deck_run_for_one_usb(self):
+        import app
+        envs = []
+
+        class Now:
+            def __init__(self, wait, fn):
+                self.fn = fn
+
+            def start(self):
+                self.fn()
+
+            def cancel(self):
+                pass
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.threading, "Timer", Now), \
+                mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: envs.append((k.get("env") or {}).get(usbroles.PRESS))):
+            app._dj["timer"] = None
+            app.dj_run(0, press=A)
+            app.dj_run(0, press=True)
+            app.dj_run(0)
+        self.assertEqual(envs, [A, "1", None])
+        app._dj["timer"], app._dj["press"] = mock.Mock(), A  # (one waiting for A, then Send to decks: every USB)
+        with mock.patch.object(app.threading, "Timer", lambda w, fn: mock.Mock()):
+            app.dj_run(0, press="-")
+            self.assertEqual(app._dj["press"], A)  # (an id that couldn't be read never replaces one that could)
+            app.dj_run(0, press=True)
+            self.assertIs(app._dj["press"], True)
+            app.dj_run(0)
+            self.assertIs(app._dj["press"], True)  # (never lost to a later edit)
+        app._dj["timer"], app._dj["press"] = None, False
+
+    def test_the_chip_when_main_is_out_and_off(self):
+        import autodecks
+        autodecks.mark(self.dir)
+        st = autodecks.status(self.dir, False, "Lexar", auto=False)
+        self.assertEqual(st["say"], "1 change waits for Send to decks")
+        self.assertNotIn("plug it in", st["tip"])
+        self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"], "1 change waits for Lexar")
+
+    def test_send_to_decks_during_a_copy_runs_after_it(self):
+        import app
+        busy = iter([{"stage": "copying"}] * 3)
+        app._after["t"] = None
+
+        class Now:
+            def __init__(self, target, daemon):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+            def is_alive(self):
+                return False
+        with mock.patch.object(app.threading, "Thread", Now), mock.patch.object(app.time, "sleep", lambda s: None), \
+                mock.patch.object(app, "usb_plugged", lambda: self.a):
+            got, out = self.started("sync_fix_usb", copy=lambda: next(busy, None))
+        self.assertIsNone(out)
+        self.assertEqual(got, [("usb.sh", "1")])  # (once the copy ended: your press, never dropped)
+        app._after["t"] = None
+
+
 class OwnSection(unittest.TestCase):
+    def test_the_on_pill_is_red_like_the_other_pressed_toggles(self):
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        rule = next(l for l in page.splitlines() if '.club .auto .st[aria-pressed="true"] {' in l)
+        self.assertIn("var(--hot)", rule)
+        self.assertNotIn("var(--ok)", rule)
+
+
     def test_auto_sync_is_its_own_section_with_its_state_in_words(self):
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             page = f.read()

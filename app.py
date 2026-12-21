@@ -1738,16 +1738,18 @@ def main_press():
 
 def dj_run(wait=0, press=False):
     """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
-    quiet moment. On its own, so a page restart never stops it halfway. press: Send to decks (a run waiting already
-    takes it on: your press is never lost to a later edit's quiet minute)."""
-    press = press or bool(_dj["timer"] and _dj.get("press"))
+    quiet moment. On its own, so a page restart never stops it halfway. press: True for Send to decks (every USB of
+    yours), or one USB's id for a press for it alone (a fix for Main's problem: main_press()). A run waiting already
+    takes it on: your press is never lost to a later edit's quiet minute (one for every USB wins over one for one)."""
+    both = [x for x in (press, _dj.get("press") if _dj["timer"] else False) if x]
+    press = True if True in both else next((x for x in both if x != "-"), both[0] if both else False)
     _dj["press"] = press
 
     def go():
         _dj["timer"], _dj["press"] = None, False
         subprocess.Popen([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         env=pressed() if press else None)
+                         env=pressed(press if isinstance(press, str) else "") if press else None)
     if _dj["timer"]:
         _dj["timer"].cancel()
     _dj["timer"] = threading.Timer(wait, go)
@@ -2149,7 +2151,7 @@ def health_fix(body):
     if quit and rb_running():  # (rekordbox_closes runs the decks and the check once it has closed)
         dj_post("/api/dj/rekordbox-quit", {})  # (as the Quit rekordbox banner: rekordbox_closes runs the rest)
     else:
-        dj_run(0)
+        dj_run(0, press=main_press())  # (your press: it reaches Main even with its Syncs when plugged in off)
     if search:
         search_again()
     return None
@@ -2487,7 +2489,7 @@ def problem_fix(body):
         if p["label"].startswith("Quit rekordbox"):  # (rekordbox_closes runs the decks once it has closed)
             dj_post("/api/dj/rekordbox-quit", {})
         else:
-            dj_run(0)
+            dj_run(0, press=main_press())  # (your press, for Main alone)
     elif do == "usb":  # (a press for Main alone)
         subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL, start_new_session=True, env=pressed(main_press()))
@@ -3401,7 +3403,8 @@ def unremove(ident):
                 and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb))):
             raise OSError
         subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)  # back on the USB now; usb.sh updates the decks after its copy
+                         start_new_session=True, env=pressed(main_press()))  # back on Main now (your press);
+        # usb.sh updates the decks after its copy
     except OSError:
         dj_run(0)
     if stuck:
@@ -5025,12 +5028,34 @@ def sync_fix_usb():
     too); without Main, the decks' libraries on this Mac as well (dj.py, and its check)."""
     main = usb_plugged()
     if (main or usb_mine()) and not rebuilding():
-        if not usb_copy():
+        if usb_copy():  # (a copy running now, one nobody pressed may have left an off USB alone: yours runs after it)
+            usb_after_copy()
+        else:
             subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if main:
             return
     dj_run(0, press=True)
+
+
+_after = {"t": None}
+
+
+def usb_after_copy(most=6 * 3600):
+    """Send to decks pressed while a copy to a USB runs (.usb-copy): the plug-in run as your press once it is done
+    (one waits at a time; a rebuild started meanwhile goes first)."""
+    if _after["t"] and _after["t"].is_alive():
+        return
+
+    def wait():
+        end = time.time() + most
+        while usb_copy() and time.time() < end:
+            time.sleep(2)
+        if not usb_copy() and not rebuilding():
+            subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed(),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _after["t"] = threading.Thread(target=wait, daemon=True)
+    _after["t"].start()
 
 
 def rebuild_cut():

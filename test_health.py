@@ -941,7 +941,7 @@ class Banner(unittest.TestCase):
                  mock.patch.object(app, "song_path", lambda f: "/m/" + f if f else None),
                  mock.patch.object(app, "soulseek_ready", lambda: True),
                  mock.patch.object(app, "search_again", lambda: did.append(("search",))),
-                 mock.patch.object(app, "dj_run", lambda w: did.append(("run",))),
+                 mock.patch.object(app, "dj_run", lambda w, **k: did.append(("run",))),
                  mock.patch.object(app, "rekordbox_app", lambda: "/stand-in/rekordbox.app"),
                  mock.patch.object(app.subprocess, "Popen", lambda a, **k: did.append(("open", a[-1]))),
                  mock.patch.dict(os.environ, {"VOLUMES": self.dir}),
@@ -1093,7 +1093,7 @@ class Banner(unittest.TestCase):
         import app
         self.health({"part": "Library rows", "what": "x", "fix": "fixable", "act": "run", "where": "/a.mp3"},
                     {"part": "Library rows", "what": "x", "fix": "fixable", "act": "run", "where": "/b.mp3"})
-        with mock.patch.object(app, "dj_run", lambda w: None):
+        with mock.patch.object(app, "dj_run", lambda w, **k: None):
             self.assertIsNone(app.health_fix({"where": "/a.mp3"}))
         h = json.loads(rd(os.path.join(self.dir, "health.json")))
         self.assertEqual([i["act"] for i in h["items"]], ["wait", "run"])
@@ -1107,7 +1107,7 @@ class Banner(unittest.TestCase):
             os.path.join(self.dir, "dj.log")).splitlines()) if os.path.exists(os.path.join(self.dir, "dj.log")) else ""})
         p.start()
         self.addCleanup(p.stop)
-        with mock.patch.object(app, "dj_run", lambda w: ran.append(w)):
+        with mock.patch.object(app, "dj_run", lambda w, **k: ran.append(w)):
             self.assertEqual(app.problem_fix({"line": line}), "That problem isn't in the log any more.")
             with open(os.path.join(self.dir, "dj.log"), "w") as f:
                 f.write("2026-12-15 09:00 started\n" + line + "\n")
