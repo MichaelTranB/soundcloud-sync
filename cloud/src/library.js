@@ -221,7 +221,7 @@ export async function undoOrSwap(req, env, user, swap) {
     const before = parse(rec.before, {}), after = parse(rec.after, {}), raw = parse(rec.raw, {});
     back = Object.fromEntries(changed(before, after).map(k => [k, before[k] ?? null]));
     if (raw.gset) gridBack = slimGrid(raw.gwas);
-    gridNone = !!raw.gset && !gridBack;  // (the song had no grid before it: none again)
+    gridNone = !!raw.gset && !gridBack && slimGrid(raw.grid);  // (the song had no grid before it: none again, if still the phone's)
   }
   for (let i = 0; i < 5; i++) {
     const s = await song(env, user, rec.f);
@@ -229,15 +229,16 @@ export async function undoOrSwap(req, env, user, swap) {
     const cur = parse(s.cues, {}), times = parse(s.times, {}), t = now(), want = {...cur};
     for (const [k, v] of Object.entries(back)) { if (v) want[k] = clean(v); else delete want[k]; }
     for (const k of changed(cur, want)) times[k] = t;
-    const gNow = slimGrid(parse(s.grid, null)), regrid = gridBack && !sameGrid(gridBack, gNow), unset = gridNone && !!gNow;
+    const gNow = slimGrid(parse(s.grid, null)), regrid = gridBack && !sameGrid(gridBack, gNow);
+    const unset = !!gridNone && !!gNow && sameGrid(gNow, gridNone), kept = !!gridNone && !!gNow && !unset;  // (kept: changed on the Mac since)
     if (regrid || unset) times.grid = t;
     if (!(await put(env, user, s, want, times, regrid ? gridBack : unset ? null : undefined))) continue;
     const from = unkeyed(cur), to = unkeyed(want);
     await env.DB.prepare(`INSERT INTO edits (user_id, id, f, source, t, edit_t, raw, before, after, conflicts)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]')`).bind(user.id, `${swap ? 's' : 'u'}-${random(12)}`, rec.f,
-      swap ? 'swap' : 'undo', t, t, JSON.stringify({base: from, ...to, ...(regrid ? {grid: gridBack, gbase: gNow, gset: true, gwas: gNow, gwon: true} : unset ? {gclear: true} : {})}),
+      swap ? 'swap' : 'undo', t, t, JSON.stringify({base: from, ...to, ...(regrid ? {grid: gridBack, gbase: gNow, gset: true, gwas: gNow, gwon: true} : unset ? {gclear: true, gwas: gNow} : {})}),
       JSON.stringify(cur), JSON.stringify(want)).run();
-    return answer(env, user, {files: [rec.f], songs: [rec.f]});
+    return answer(env, user, {files: [rec.f], songs: [rec.f], kept: kept ? ['grid'] : []});
   }
   throw new Error('busy');
 }

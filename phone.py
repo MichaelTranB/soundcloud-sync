@@ -377,11 +377,13 @@ def _grid(rec, e, t, grid, rel):
     """The phone's beat grid merged in, one slot like a cue's: the Mac's grid still the one the phone started from
     (gbase) takes it; both changed: the newer edit wins and the other goes to grid-history.json, a conflict the phone
     can Swap. Returns the conflicts (and notes the grid before and after on rec, for Undo)."""
-    if e.get("gclear") is True and grid is not None:  # (a cloud Undo back to no grid)
+    if e.get("gclear") is True and grid is not None:  # (a cloud Undo back to no grid: only of the grid it undid)
         cur, _ = grid.now(rel)
-        if cur is not None:
+        if cur is not None and same_grid(cur, page_grid(e.get("gwas"))):
             grid.clear(rel)
             rec["grid"] = {"before": cur, "after": None}
+        elif cur is not None:  # (changed here since: the Mac's grid stays, and goes up as the song's grid)
+            return [{"key": "grid", "kept": cur, "lost": None, "mine": False}]
         return []
     mine = page_grid(e.get("grid"))
     if not mine or grid is None:
@@ -486,15 +488,15 @@ def _find(dir, id):
     return next((x for x in reversed(_load(dir, SYNCS, [])) if x.get("id") == id), None)
 
 
-def undo(dir, id, current, grid=None):
-    """A whole sync taken back: the slots it changed get what the Mac had before it (its grid too). Returns the
-    song, or None."""
+def undo(dir, id, current, grid=None, kept=None):
+    """A whole sync taken back: the slots it changed get what the Mac had before it (its grid too, unless the grid was
+    changed here since: then it stays, and "grid" goes in kept). Returns the song, or None."""
     with _plock(dir):
         rec = _find(dir, id)
-        return _undo(dir, rec, current, grid) if rec and "before" in rec else None
+        return _undo(dir, rec, current, grid, kept) if rec and "before" in rec else None
 
 
-def _undo(dir, rec, current, grid=None):
+def _undo(dir, rec, current, grid=None, kept=None):
     before, after = rec["before"], rec["after"]
     back = {k: before.get(k) for k in set(before) | set(after) if cues.clean(after.get(k)) != cues.clean(before.get(k))}
     cur = current(rec["f"])
@@ -505,8 +507,10 @@ def _undo(dir, rec, current, grid=None):
         g = page_grid(rec["grid"].get("before"))
         if g:
             grid.put(rec["f"], g, "phone")
-        else:  # (the song had no grid before it: none again, each library's own counts)
+        elif same_grid(grid.now(rec["f"])[0], page_grid(rec["grid"].get("after"))):  # (no grid before it: none again)
             grid.clear(rec["f"])
+        elif kept is not None:  # (the grid changed here since the phone set it: the Mac's stays)
+            kept.append("grid")
     return rec["f"]
 
 

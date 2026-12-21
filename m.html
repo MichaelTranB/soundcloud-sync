@@ -1308,7 +1308,8 @@ async function send(retry = true) {
       const held = new Set((await editTx((s, rows) => rows.filter(e => e.held && mine(e)))).map(e => e.f));  // (sent at last: said no more)
       await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
       if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
-        try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
+        try { let kept = false; for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); kept = kept || !!(u.kept || []).length; }
+          toast(kept ? 'Put back. The newer grid from your Mac stays.' : 'Put back.'); }
         catch (e) { toast(e.message); } });
     }
     if (talked) online(true);

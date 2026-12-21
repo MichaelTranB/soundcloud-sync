@@ -112,3 +112,17 @@ test('Undo of the first grid set on the phone: no grid again, here and on the Ma
   await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'N.mp3', hash: 'h1', cues: {'hot:A': pad(1000, 'A')}, grid: G1}]}});
   assert.equal((await web('/m/api/pack?f=N.mp3')).data.cues.grid ?? null, null);
 });
+
+test('Undo to no grid never drops a grid fixed on the Mac since: it stays, and the phone is told', async () => {
+  const web = await signIn(env, 'gridk@example.com'), mac = await connectMac(env, web);
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'K.mp3', hash: 'h', cues: {'hot:A': pad(1000, 'A')}}]}});
+  const base = {pads: pads8(pad(1000, 'A')), mem: []};
+  await web('/m/api/sync', {method: 'POST', json: {edits: [{id: 'k1', f: 'K.mp3', t: Date.now() / 1000, base,
+    pads: base.pads, mem: [], grid: G1, gbase: null}]}});
+  const seq = (await mac('/api/mac/edits?since=0')).data.edits.at(-1).seq;
+  await mac('/api/mac/songs', {method: 'POST', json: {ack: seq, songs: [{f: 'K.mp3', hash: 'h1', cues: {'hot:A': pad(1000, 'A')},
+    grid: G3, times: {grid: Date.now() / 1000}}]}});  // (fixed on the Mac)
+  const un = await web('/m/api/undo', {method: 'POST', json: {id: 'k1'}});
+  assert.deepEqual([un.data.kept, un.data.packs['K.mp3'].grid], [['grid'], G3]);
+  assert.ok(!(await mac(`/api/mac/edits?since=${seq}`)).data.edits.some(e => e.gclear));
+});

@@ -4292,12 +4292,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/sync":
             got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel, grid=PhoneGrid)
         elif self.path in ("/m/api/undo", "/m/api/swap"):
-            id = str(body.get("id", ""))
-            rel = phone.undo(DIR, id, pad_current, PhoneGrid) if self.path == "/m/api/undo" else \
+            id, kept = str(body.get("id", "")), []
+            rel = phone.undo(DIR, id, pad_current, PhoneGrid, kept) if self.path == "/m/api/undo" else \
                 phone.swap(DIR, id, str(body.get("key", "")), pad_current, PhoneGrid)
             if not rel:
                 return self.send(400, {"error": "That can't be taken back any more."})
-            got = {"files": [rel], "songs": [rel]}
+            got = {"files": [rel], "songs": [rel], "kept": kept}
         else:
             return self.send(404, {"error": "not found"})
         if got["files"]:
