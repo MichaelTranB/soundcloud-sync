@@ -273,6 +273,45 @@ cur.pads[0] = { s: %s, ms: 0, name: 'Build-up 1 (17.1)' }; cur.pads[1] = { s: %s
 %s
 """ % (json.dumps(G), part, bar(17), bar(57), code))
 
+    def test_the_phone_and_the_mac_set_grids_alike(self):
+        a, b = "// ---- grid math", "// ---- end of grid math"
+        self.assertEqual(block(JS, a, b).replace("\n  ", "\n").lstrip(), block(PHONE, a, b))
+
+    def test_a_phone_grid_change_renames_bar_tags_and_never_moves_a_cue(self):
+        regrid = PHONE[PHONE.index("function regrid("):PHONE.index("function drawGridRow(")]
+        got = self.phone("""
+%s
+cur.pads[2] = { s: 64, ms: 0, name: 'Vocal' }; cur.mem = [{ s: 40, ms: 0, name: 'Drop (21.1)', smart: true }];
+cur.grid = gnorm({ ...cur.grid, t0: 1 }); change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
+const one = [cur.pads.map(c => c && c.name), cur.mem[0].name, cur.mem[0].smart, cur.pads[0].s, queued];
+cur.grid = retempo(cur.grid, 240); change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
+console.log(JSON.stringify([one, cur.pads[0].name, cur.pads[1].s]));
+""" % regrid)
+        self.assertEqual(got[0], [["Build-up 1 (16.3)", "Build-up 2 (56.3)", "Vocal", None, None, None, None, None],
+                                  "Drop (20.3)", True, bar(17), 1])
+        self.assertEqual(got[1:], ["Build-up 1 (33.1)", bar(57)])  # twice the tempo: twice the bars (bar 1 back at 0); times stay
+
+    def test_the_phone_grid_goes_in_the_same_edit_as_the_cues(self):
+        change = PHONE[PHONE.index("async function change(fn)"):PHONE.index("async function send(")]
+        self.assertIn("wasDirty || (last && !last.sent && last.grid) ? {grid} : {}", change)
+        self.assertIn("gbase: clone((last && last.grid) || song.cues.grid || null)", change)
+        send = PHONE[PHONE.index("async function send("):]
+        self.assertIn("...(grid ? {grid, gbase: gbase || null} : {})", send[:3000])
+        for k in ("down", "early", "late", "narrow", "widen", "x2", "h2", "tap", "cue"):
+            self.assertIn('data-g="%s"' % k, PHONE)
+        self.assertIn("#gridRow button { flex: 1 0 auto;", PHONE)  # (44px tall: every button's min-height)
+
+    def test_the_mac_grid_change_renames_bar_tags_in_one_edit(self):
+        set_grid = JS[JS.index("  function setGrid(D, g, why)"):JS.index("  function sendGrid(D)")]
+        self.assertIn("const fix = c => c && renumber(c, D.grid);", set_grid)
+        self.assertIn("change(D, () => { D.pads = D.pads.map(fix); D.mem = D.mem.map(fix); })", set_grid)
+        got = editor("D.pads[0] = cue(32, 'Drop (17.1)'); D.mem = [cue(16, 'Intro (9.1)', { smart: true })];",
+                     ["D.grid = { bpm: 120, t0: 0.5, b0: 1 }; const f = c => c && renumber(c, D.grid);"
+                      " change(D, () => { D.pads = D.pads.map(f); D.mem = D.mem.map(f); });"])
+        self.assertEqual(got["out"][0][0][0], "Drop (16.4)")
+        self.assertEqual(got["out"][0][1], ["Intro (8.4)"])
+        self.assertEqual(got["pads"][0]["s"], 32)
+
     def test_the_phone_moves_and_renumbers_in_one_edit(self):
         got = self.phone("""
 menu({ pad: 1 }); const was = $('#menuBarIn').value; $('#menuBarIn').value = '9'; barMove();
@@ -317,12 +356,14 @@ const A = { paused: true, duration: 300, currentTime: 0 }, LETTERS = 'ABCDEFGH',
 const confirm = () => true, cueName = c => c.name || String(c.s), esc = s => String(s), face = c => c.color || '#28e214';
 function seek(t) { A.currentTime = t; } function playFrom(t) { A.currentTime = t; } function toast(m) { said.push(m); }
 function draw() {} function drawPads() {} function persist() {} function refreshNet() {} function flush() {} function closeSong() {}
+function gridFlush() {} function drawGridRow() {}
 const clone = v => JSON.parse(JSON.stringify(v == null ? null : v)), full = () => false, taken = {}, acct = '';
 let rows = [], N = 0, rid = () => 'e' + (++N);
-const stamp = () => N, store = { put(e) { if (e.n == null) e.n = 100 + rows.length + N; const i = rows.findIndex(x => x.n === e.n); if (i >= 0) rows[i] = e; else rows.push(e); },
+let tick = 1000, slow = false; const stamp = () => ++tick, store = { put(e) { if (e.n == null) e.n = 100 + rows.length + N; const i = rows.findIndex(x => x.n === e.n); if (i >= 0) rows[i] = e; else rows.push(e); },
   delete(n) { rows = rows.filter(x => x.n !== n); } };
-async function editTx(fn) { return fn(store, rows.slice()); }
-const kv = async (k, d) => d, put = async () => {}, del = async () => {};
+async function editTx(fn) { if (slow) await new Promise(r => setTimeout(r, 0)); return fn(store, rows.slice()); }
+const KV = {}, kv = async (k, d) => k in KV ? clone(KV[k]) : d, del = async (st, k) => { delete KV[k]; };
+const put = async (st, v, k) => { await new Promise(r => setTimeout(r, 0)); KV[k] = clone(v); };
 const first = [{ s: 32, ms: 32025, name: 'Build-up 1 (17.1)', code: null }, { s: 112, ms: 112025, name: 'Build-up 2 (57.1)', code: null }, null, null, null, null, null, null];
 let cur = { s: { f: 'song.mp3' }, who: '', grid: %s, cues: { shift: 0.025, pads: first, mem: [] }, W: { secs: 300 },
   pads: JSON.parse(JSON.stringify(first)), mem: [], loop: null, undo: { list: [], at: null } };
@@ -459,9 +500,76 @@ console.log(JSON.stringify([rows.length, cur.pads[0].name, cur.undo.list.length]
 """)
         self.assertEqual(got, [0, "Mac", 0])
 
+    # the Mac's answer to a sync: every cue as the Mac keeps it (code 22 for a plain green cue, the menu's colour)
+    MAC = """const mac = c => c && {...c, code: c.code == null ? 22 : c.code, color: macColour(c)};
+const synced = () => { rows = []; cur.cues = {...cur.cues, pads: cur.pads.map(mac), mem: cur.mem.map(mac)};
+  cur.pads = clone(cur.cues.pads); cur.mem = clone(cur.cues.mem); };"""
+
+    def test_undo_after_a_sync_is_dated_by_the_change_it_takes_back(self):
+        # (review, PR 240: an Undo sent later must never beat a change made on the Mac after the one taken back)
+        got = phone_tools(self.MAC + """
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' })); await settle(); const t = rows[0].t;
+synced(); tick += 500; await undo();
+console.log(JSON.stringify([t, rows.length, rows[0].t, rows[0].pads[0].color || null, rows[0].base.pads[0].color]));
+""")
+        self.assertEqual(got, [1001, 1, 1001, None, "#e62828"])
+
+    def test_the_macs_answer_keeps_the_undo_steps(self):
+        # (review, PR 240: code 22 or the nearest colour back from the Mac is the same cue: Undo still works)
+        got = phone_tools(self.MAC + """
+const out = [];
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' })); await settle();
+menuTool('bars', cur.pads[0], b({ n: '8' })); await settle();
+synced(); out.push(cur.pads[1].code, cur.undo.list.length);
+await undo(); out.push(cur.undo.list.length, at().filter(x => x != null).length, rows.length);
+cur.pads[0] = { ...cur.pads[0], color: '#e72929', code: null }; out.push(macColour(cur.pads[0]));
+await undo(); out.push(cur.undo.list.length, cur.pads[0].color || null);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got[0:2], [22, 2])
+        self.assertEqual(got[2:5], [1, 2, 1])
+        self.assertEqual(got[5:8], ["#e62828", 0, None])  # (a near colour, as the Mac would keep it, still the same)
+
+    def test_undo_takes_a_grid_change_back_and_keeps_it_in_the_queue(self):
+        got = phone_tools("""
+const out = [], moved = { bpm: 120, t0: 0.1, b0: 1 };
+cur.gridWas = clone(cur.grid); cur.grid = moved; cur.gridDirty = true; await change(() => {});
+out.push(rows.length, rows[0].grid.t0, cur.undo.list.length);
+cur.grid = { bpm: 120.001, t0: 0.1012, b0: 1 };  // (the Mac's answer: the same grid, as it keeps it)
+await undo(); out.push(cur.grid.t0, rows.length, rows[0].grid.t0, cur.undo.list.length);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got, [1, 0.1, 1, 0, 1, 0, 0])  # (the entry kept, carrying the grid back)
+
+    def test_undo_keeps_a_grid_entry_when_the_cues_go_back(self):
+        got = phone_tools("""
+cur.gridWas = clone(cur.grid); cur.grid = { bpm: 120, t0: 0.1, b0: 1 }; cur.gridDirty = true; await change(() => {});
+menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' })); await settle();
+await undo();
+console.log(JSON.stringify([rows.length, rows[0].grid.t0, rows[0].pads[0].color || null, cur.grid.t0]));
+""")
+        self.assertEqual(got, [1, 0.1, None, 0.1])
+
+    def test_undo_tapped_while_a_change_is_kept_waits_for_it(self):
+        got = phone_tools("""
+slow = true; menu({ pad: 0 }); menuTool('sw', cur.pads[0], b({ code: '42' }));
+await undo();
+console.log(JSON.stringify([cur.pads[0].color || null, rows.length, cur.undo.list.length]));
+""")
+        self.assertEqual(got, [None, 0, 0])
+
+    def test_two_songs_saved_at_once_both_stay_in_the_list(self):
+        got = phone_tools("""
+const a = { who: '', s: { f: 'a.mp3' }, undo: { list: [1], at: null } }, z = { who: '', s: { f: 'z.mp3' }, undo: { list: [2], at: null } };
+await Promise.all([undoSave(a), undoSave(z)]);
+console.log(JSON.stringify(KV.undoSongs));
+""")
+        self.assertEqual(got, ["undo::a.mp3", "undo::z.mp3"])
+
     def test_change_keeps_each_step_for_undo(self):
         body = PHONE[PHONE.index("async function change(fn)"):PHONE.index("// flush(): true")]
-        self.assertEqual(body.count("undoPush(song, was, {pads, mem});"), 1)
+        self.assertEqual(body.count("undoPush(song, {...was, grid: wasDirty ? song.gridWas || null : grid}, {pads, mem, grid}, at);"), 1)
+        self.assertIn("if (!cur.gridDirty) cur.gridWas = cur.grid ? clone(cur.grid) : null;", PHONE)
         self.assertIn('<button id="undo" aria-label="Undo" disabled>', PHONE)
 
     def test_quantize_is_a_switch(self):

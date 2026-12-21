@@ -23,6 +23,21 @@ const slim = c => {
 };
 const slimAll = (pads, mem) => ({pads: Array.isArray(pads) ? pads.slice(0, 8).map(slim) : null,
   mem: Array.isArray(mem) ? mem.slice(0, 64).map(slim).filter(Boolean) : []});
+/** A beat grid as the phone sends it ({bpm, t0, b0} on the player's clock), checked: else null, never stored. */
+export const slimGrid = g => {
+  if (!g || typeof g !== 'object' || typeof g.bpm !== 'number' || typeof g.t0 !== 'number') return null;
+  const {bpm, t0, b0} = g;
+  if (!Number.isFinite(bpm) || !Number.isFinite(t0) || bpm < 20 || bpm > 400 || t0 < 0 || t0 >= 36000) return null;
+  if (!Number.isInteger(b0) || b0 < 1 || b0 > 4) return null;
+  return {bpm: Math.round(bpm * 100) / 100, t0: Math.round(t0 * 10000) / 10000, b0};
+};
+/** Two grids the same, as gridedit.same: tempo to 0.01, downbeats within 2 ms (a bar apart counts as the same). */
+export const sameGrid = (a, b) => {
+  if (!a || !b) return !a && !b;
+  if (Math.abs(a.bpm - b.bpm) > 0.005) return false;
+  const ms = g => (g.t0 - (g.b0 - 1) * 60 / g.bpm) * 1000, bar = 240000 / a.bpm, d = (((ms(a) - ms(b)) % bar) + bar) % bar;
+  return Math.min(d, bar - d) <= 2;
+};
 const parse = (s, d) => { try { return s == null ? d : JSON.parse(s); } catch { return d; } };
 const okPath = f => typeof f === 'string' && f.length > 0 && f.length <= 1024 && !/[\u0000-\u001f]/.test(f);
 const SHA = /^[0-9a-f]{64}$/;
@@ -77,10 +92,15 @@ export async function review(req, env, user) {
   return r.meta.changes ? json({ok: true}) : fail(404, 'not found');
 }
 
-/** Puts a song's new cues in, only if they are still what was read (else null: read again and redo). */
-async function put(env, user, s, want, times) {
-  const r = await env.DB.prepare('UPDATE songs SET cues = ?, times = ?, updated = ? WHERE user_id = ? AND f = ? AND cues = ?')
-    .bind(JSON.stringify(want), JSON.stringify(times), now(), user.id, s.f, s.cues).run();
+/** Puts a song's new cues in, only if they are still what was read (else null: read again and redo); grid: its new
+ * beat grid too (the hash goes, so the Mac sends its own again once it has merged it). */
+async function put(env, user, s, want, times, grid) {
+  const r = grid === undefined
+    ? await env.DB.prepare('UPDATE songs SET cues = ?, times = ?, updated = ? WHERE user_id = ? AND f = ? AND cues = ?')
+      .bind(JSON.stringify(want), JSON.stringify(times), now(), user.id, s.f, s.cues).run()
+    : await env.DB.prepare(`UPDATE songs SET cues = ?, times = ?, grid = ?, hash = NULL, updated = ?
+        WHERE user_id = ? AND f = ? AND cues = ? AND grid IS ?`)
+      .bind(JSON.stringify(want), JSON.stringify(times), JSON.stringify(grid), now(), user.id, s.f, s.cues, s.grid).run();
   return r.meta.changes === 1;
 }
 
@@ -98,7 +118,9 @@ export async function sync(req, env, user) {
   for (const e of b.edits) {
     if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !e.id || e.id.length > 64) continue;
     const t0 = now(), t = Math.min(Number.isFinite(Number(e.t)) && Number(e.t) > 0 ? Number(e.t) : t0, t0);
-    const raw = JSON.stringify({base: slimAll(e.base?.pads, e.base?.mem), ...slimAll(e.pads, e.mem)});
+    const grid = slimGrid(e.grid), gbase = grid ? slimGrid(e.gbase) : null;  // (the grid it started from: one slot)
+    const edit = {base: slimAll(e.base?.pads, e.base?.mem), ...slimAll(e.pads, e.mem), ...(grid ? {grid, gbase} : {})};
+    let raw = JSON.stringify(edit);
     // (the id is claimed first: a resend while the first is still being merged is answered as done)
     const claim = await env.DB.prepare(`INSERT OR IGNORE INTO edits (user_id, id, f, source, t, edit_t, raw)
         VALUES (?, ?, ?, 'phone', ?, ?, ?) RETURNING seq`).bind(user.id, e.id, String(e.f || '').slice(0, 1024), t0, t, raw).first();
@@ -115,12 +137,17 @@ export async function sync(req, env, user) {
       out.bad.push(e.id);
       continue;
     }
+    const g = grid ? await applyGrid(env, user, res.f, grid, gbase, t) : {conflicts: [], set: false};
+    res.conflicts.push(...g.conflicts);
+    if (g.set) raw = JSON.stringify({...edit, gset: true, gwas: g.was});  // (for Undo, and kept on top of the Mac's)
     for (const c of res.conflicts) out.conflicts.push({...c, f: res.f, id: e.id});
     // (an edit that changed nothing keeps only its id, so a resend is still answered as done)
+    const did = res.changed || g.set;
     await env.DB.prepare('UPDATE edits SET before = ?, after = ?, conflicts = ?, raw = ? WHERE seq = ? AND user_id = ?')
-      .bind(res.changed ? JSON.stringify(res.before) : null, res.changed ? JSON.stringify(res.want) : null,
-        JSON.stringify(res.conflicts), res.changed || res.conflicts.length ? raw : null, claim.seq, user.id).run();
-    if (res.changed) { out.files.add(res.f); out.undo.push(e.id); }
+      .bind(did ? JSON.stringify(res.before) : null, did ? JSON.stringify(res.want) : null,
+        JSON.stringify(res.conflicts), did || res.conflicts.length ? raw : null, claim.seq, user.id).run();
+    if (did) out.undo.push(e.id);
+    if (res.changed) out.files.add(res.f);
     out.songs.add(res.f);
     out.done.push(e.id);
   }
@@ -146,6 +173,26 @@ async function apply(env, user, f, base, mine, t) {
   throw new Error('busy');
 }
 
+/** The phone's beat grid into the song at once (other phones see it), one slot as phone._grid: the grid still the
+ * one it started from (base) takes it; both changed: the newer edit wins, the other is a conflict it can Swap.
+ * {conflicts, set, was}. The song's hash goes, so the Mac sends its own grid again after it has merged this. */
+async function applyGrid(env, user, f, mine, base, t) {
+  for (let i = 0; i < 5; i++) {
+    const s = await song(env, user, f);
+    if (!s) return {conflicts: [], set: false};
+    const cur = slimGrid(parse(s.grid, null)), times = parse(s.times, {}), conflicts = [];
+    if (sameGrid(mine, cur)) return {conflicts, set: false};
+    let win = true;
+    if (cur && !(base && sameGrid(cur, base))) {
+      win = t >= (times.grid || 0);
+      conflicts.push({key: 'grid', kept: win ? mine : cur, lost: win ? cur : mine, mine: win});
+    }
+    if (!win) return {conflicts, set: false};
+    if (await put(env, user, s, parse(s.cues, {}), {...times, grid: t}, mine)) return {conflicts, set: true, was: cur};
+  }
+  throw new Error('busy');
+}
+
 /** The phone's answer with each song's fresh cues (packs), as app.py's phone_post. */
 async function answer(env, user, got) {
   const packs = {};
@@ -162,15 +209,16 @@ export async function undoOrSwap(req, env, user, swap) {
   const rec = id && await env.DB.prepare('SELECT * FROM edits WHERE user_id = ? AND id = ?').bind(user.id, id).first();
   const no = fail(400, 'That can\'t be taken back any more.');
   if (!rec) return no;
-  let back;
+  let back, gridBack = null;  // (gridBack: the grid that goes back in, the beat grid being one slot too)
   if (swap) {
     const x = parse(rec.conflicts, []).find(c => c.key === String(b.key || ''));
     if (!x) return no;
-    back = {[x.key]: x.lost};
+    if (x.key === 'grid') { gridBack = slimGrid(x.lost); back = {}; if (!gridBack) return no; } else back = {[x.key]: x.lost};
   } else {
     if (!rec.before) return no;
-    const before = parse(rec.before, {}), after = parse(rec.after, {});
+    const before = parse(rec.before, {}), after = parse(rec.after, {}), raw = parse(rec.raw, {});
     back = Object.fromEntries(changed(before, after).map(k => [k, before[k] ?? null]));
+    if (raw.gset) gridBack = slimGrid(raw.gwas);
   }
   for (let i = 0; i < 5; i++) {
     const s = await song(env, user, rec.f);
@@ -178,11 +226,14 @@ export async function undoOrSwap(req, env, user, swap) {
     const cur = parse(s.cues, {}), times = parse(s.times, {}), t = now(), want = {...cur};
     for (const [k, v] of Object.entries(back)) { if (v) want[k] = clean(v); else delete want[k]; }
     for (const k of changed(cur, want)) times[k] = t;
-    if (!(await put(env, user, s, want, times))) continue;
+    const gNow = slimGrid(parse(s.grid, null)), regrid = gridBack && !sameGrid(gridBack, gNow);
+    if (regrid) times.grid = t;
+    if (!(await put(env, user, s, want, times, regrid ? gridBack : undefined))) continue;
     const from = unkeyed(cur), to = unkeyed(want);
     await env.DB.prepare(`INSERT INTO edits (user_id, id, f, source, t, edit_t, raw, before, after, conflicts)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]')`).bind(user.id, `${swap ? 's' : 'u'}-${random(12)}`, rec.f,
-      swap ? 'swap' : 'undo', t, t, JSON.stringify({base: from, ...to}), JSON.stringify(cur), JSON.stringify(want)).run();
+      swap ? 'swap' : 'undo', t, t, JSON.stringify({base: from, ...to, ...(regrid ? {grid: gridBack, gbase: gNow, gset: true, gwas: gNow} : {})}),
+      JSON.stringify(cur), JSON.stringify(want)).run();
     return answer(env, user, {files: [rec.f], songs: [rec.f]});
   }
   throw new Error('busy');
@@ -361,15 +412,17 @@ export async function putSongs(req, env, user) {
       const old = await song(env, user, x.f);
       if (!old && count + added >= p.songs) throw new RangeError('song limit');
       // the phone's edits the Mac hasn't taken yet go back on top of what it sent
-      const {results: later} = await env.DB.prepare('SELECT after, before FROM edits WHERE user_id = ? AND f = ? AND seq > ? AND after IS NOT NULL ORDER BY seq')
+      const {results: later} = await env.DB.prepare('SELECT after, before, raw FROM edits WHERE user_id = ? AND f = ? AND seq > ? AND after IS NOT NULL ORDER BY seq')
         .bind(user.id, x.f, ack).all();
       const cues = {...mac}, times = parse(old?.times, {}), was = parse(old?.mac, {});
       // (each slot dated by when the Mac really changed it, as phone.mac_times: an upload can come much later)
       const mt = x.times && typeof x.times === 'object' ? x.times : {};
       for (const k of changed(was, mac)) times[k] = Number.isFinite(mt[k]) && mt[k] > 0 && mt[k] <= t ? Math.floor(mt[k]) : t;
+      let top = null;  // (a phone's beat grid the Mac hasn't taken yet: on top too, the hash let go till it has)
       for (const r of later) {
-        const before = parse(r.before, {}), after = parse(r.after, {});
+        const before = parse(r.before, {}), after = parse(r.after, {}), raw = parse(r.raw, {});
         for (const k of changed(before, after)) { if (after[k]) cues[k] = after[k]; else delete cues[k]; }
+        if (raw.gset && slimGrid(raw.grid)) top = slimGrid(raw.grid);
       }
       const shift = Number.isFinite(Number(x.shift)) ? Number(x.shift) : 0;
       await env.DB.prepare(`INSERT INTO songs (user_id, f, hash, meta, mac, cues, times, shift, grid, smart, aac, wave, cover, ok, updated)
@@ -378,7 +431,8 @@ export async function putSongs(req, env, user) {
             cues = excluded.cues, times = excluded.times, shift = excluded.shift, grid = excluded.grid, smart = excluded.smart,
             aac = CASE WHEN ? THEN songs.aac ELSE excluded.aac END, wave = excluded.wave, cover = excluded.cover, updated = excluded.updated,
             ok = CASE WHEN excluded.ok > abs(songs.ok) THEN excluded.ok ELSE songs.ok END`)
-        .bind(user.id, x.f, x.hash, meta, JSON.stringify(mac), JSON.stringify(cues), JSON.stringify(times), shift, grid, smart,
+        .bind(user.id, x.f, top ? null : x.hash, meta, JSON.stringify(mac), JSON.stringify(cues), JSON.stringify(times), shift,
+          top ? JSON.stringify(top) : grid, smart,
           x.aac || null, x.wave || null, x.cover || null, Number(x.ok) > 0 && Number(x.ok) <= t ? Math.floor(Number(x.ok)) : 0, t,
           'aac' in x ? 0 : 1).run();  // (no aac said: the sound already up stays; only null takes it out)  // (a review: the newer one wins)
       if (!old) added++;

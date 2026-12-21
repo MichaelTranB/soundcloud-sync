@@ -842,6 +842,7 @@
     b.setAttribute('aria-pressed', !!D.gridOn); b.onclick = () => { D.gridOn = !D.gridOn; D.dirty = true; drawTools(D); };
     return b;
   }
+  // ---- grid math: the same block in cueeditor.js and m.html (test_cue_type.py keeps them alike) -------------------
   // a grid as the page keeps it: t0 the first beat at or after 0, b0 its beat in the bar (1-4)
   function gnorm(g) {
     const P = 60 / g.bpm; let t = g.t0, b = g.b0;
@@ -852,9 +853,13 @@
   const BPM2 = n => Math.round(n * 100) / 100;
   // the grid with a new tempo, bar 1.1 where it was (rekordbox's widen/narrow, x2, /2, a tempo typed or tapped)
   const retempo = (g, bpm) => gnorm({ bpm: BPM2(bpm), t0: firstDown(g), b0: 1 });
+  // ---- end of grid math
   function setGrid(D, g, why) {
     if (!D.song || !g || !(g.bpm >= 20 && g.bpm <= 400)) return say(D, 'A tempo between 20 and 400 BPM.', true);
     D.grid = gnorm(g); D.gridEdited = true; D.gridRev = (D.gridRev || 0) + 1; D.dirty = true;
+    // (a cue named for its bar, "Drop (17.1)", takes its bar on the new grid; its time never moves)
+    const fix = c => c && renumber(c, D.grid);  // (an auto cue stays auto: its own name follows the grid too)
+    if (D.ready && [...D.pads, ...D.mem].some(c => c && fix(c) !== c)) change(D, () => { D.pads = D.pads.map(fix); D.mem = D.mem.map(fix); });
     drawHead(D); drawGridRow(D);
     clearTimeout(D.gridT); D.gridT = setTimeout(() => sendGrid(D), 700);
     if (why) say(D, why);
