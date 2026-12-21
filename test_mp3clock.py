@@ -50,7 +50,7 @@ class Measure(unittest.TestCase):
     def drawn(self, d):
         """rekordbox's waveform of the file if its time were Engine's + d samples."""
         w, out = 44100 / 150, []
-        for i in range(int(18 * 150)):
+        for i in range(int(19.5 * 150)):
             s = int(round(i * w)) - d
             seg = self.a[max(s, 0):max(s + int(round(w)), 0)]
             out.append(np.sqrt((seg ** 2).mean()) if len(seg) else 0.0)
@@ -70,6 +70,16 @@ class Measure(unittest.TestCase):
             self.assertEqual(got, d)
             self.assertLessEqual(abs(res), mp3clock.TOL)
             self.assertGreater(r, mp3clock.MIN_R)
+
+
+    def test_an_analysis_of_another_copy_is_named(self):
+        self.assertGreater(self.head["frames"], 0)
+        ext = os.path.join(self.tmp.name, "long.EXT")
+        ext_file(ext, np.concatenate([self.drawn(0)] * 3))  # (rekordbox's waveform: 54 s, the file: 20 s)
+        with self.assertRaises(ValueError) as e:
+            mp3clock.measure(self.mp3, ext, self.head)
+        self.assertIn("analyse it again in rekordbox", str(e.exception))
+        self.assertIn("0:58 long; this file is 0:20", str(e.exception))
 
 
 class Clocks(unittest.TestCase):
@@ -92,11 +102,67 @@ class Clocks(unittest.TestCase):
         mp3clock.measure, mp3clock.header = self.old
         self.tmp.cleanup()
 
-    def fake(self, d=1105, res=3, r=0.9):
-        def measure(path, ext, head=None):
-            self.calls.append(os.path.basename(path))
-            return d, res, r
+    def fake(self, d=1105, res=3, r=0.9, again=None):
+        def measure(path, ext, head=None, at=0):
+            self.calls.append(os.path.basename(path) + (f"@{at}" if at else ""))
+            if at and isinstance(again, dict):
+                return again.get(at, 9000 + at), res, r  # (each stretch its own reading)
+            return (again if at and again is not None else d), res, r
         mp3clock.measure = measure
+
+    def lame(self):
+        mp3clock.header = lambda path: {"rate": 44100, "spf": 1152, "trim": 1105, "enc": "LAME", "frames": 0}
+
+    def test_a_start_the_header_says_is_taken(self):
+        self.lame()
+        self.fake(d=1105 + 1152)  # (LAME: its delay and its tag frame)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        self.assertEqual(self.calls, ["a.mp3"])
+        self.assertEqual(mp3clock.load(self.dir)["a.mp3"]["hdr"], 1)
+
+    def test_another_start_is_taken_only_when_a_second_stretch_agrees(self):
+        self.lame()
+        self.fake(d=1105)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertAlmostEqual(got["a.mp3"], 1105 / 44100)
+        self.assertEqual(self.calls, ["a.mp3", f"a.mp3@{mp3clock.AGAIN}"])
+        self.assertEqual(mp3clock.load(self.dir)["a.mp3"]["two"], 1)
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(len(self.calls), 2)  # (kept)
+
+    def test_a_start_kept_from_before_is_checked_against_the_header_once(self):
+        self.fake(d=1105)
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext, "b.mp3": self.ext})
+        data = mp3clock.load(self.dir)
+        for e in data.values():
+            e.pop("hdr", None), e.pop("v", None)
+        data["b.mp3"].update(d=0, off=0.0)  # (kept before the check: not what the header says)
+        mp3clock.save(self.dir, data)
+        self.calls.clear()
+        got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext, "b.mp3": self.ext})
+        self.assertEqual(self.calls, ["b.mp3"])  # (only the one the header disputes)
+        self.assertAlmostEqual(got["b.mp3"], 1105 / 44100)  # (measured again: the start the header says)
+        self.assertEqual(mp3clock.load(self.dir)["a.mp3"]["hdr"], 1)
+        self.calls.clear()
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext, "b.mp3": self.ext})
+        self.assertEqual(self.calls, [])
+
+    def test_a_song_not_measurable_the_old_way_is_measured_again_once(self):
+        self.fake(res=60)
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        data = mp3clock.load(self.dir)
+        data["a.mp3"].pop("v")
+        mp3clock.save(self.dir, data)
+        self.fake()
+        got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertIn("a.mp3", got)
+        self.fake(res=60)
+        os.utime(self.ext, (3, 3))
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        n = len(self.calls)
+        mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(len(self.calls), n)  # (once)
 
     def test_measured_once_then_kept(self):
         self.fake()
@@ -109,16 +175,78 @@ class Clocks(unittest.TestCase):
         mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
         self.assertEqual(self.calls, ["a.mp3", "a.mp3"])  # rekordbox analysed it again: measured again
 
-    def test_a_poor_match_stays_apart_with_its_reason(self):
+    def test_a_poor_match_keeps_its_reason_and_takes_the_header_start(self):
+        mp3clock.header = lambda path: {"rate": 44100, "spf": 1152, "trim": 0, "enc": "", "frames": 0}  # (untagged)
         self.fake(res=60)
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
-        self.assertEqual(got, {})
-        self.assertIn("couldn't be matched exactly", why["a.mp3"])
-        self.fake(r=0.3)
-        os.utime(self.ext, (2, 2))
+        self.assertEqual((got, why), ({"a.mp3": 0.0}, {}))
+        self.assertIn("couldn't be matched exactly", mp3clock.load(self.dir)["a.mp3"]["was"])
+
+    def test_a_song_that_cant_be_matched_takes_the_start_its_header_says(self):
+        self.lame()  # (Frostbite: analysed in rekordbox, a match of 0.71, a LAME header)
+        self.fake(d=0, res=-575, r=0.71)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(why, {})
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        kept = mp3clock.load(self.dir)["a.mp3"]
+        self.assertEqual((kept["said"], kept["d"]), (1, 2257))
+        self.assertIn("couldn't be matched", kept["was"])
+        self.calls.clear()
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual((self.calls, why), ([], {}))  # (kept, not measured or checked again)
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+
+    def test_a_disputed_start_is_taken_only_when_two_readings_agree(self):
+        self.lame()  # (header says 2257; the first reading says 1105)
+        self.fake(d=1105, again={mp3clock.AGAIN: 3000, 2 * mp3clock.AGAIN: 2257})
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(why, {})
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)  # (the third stretch and the header agree)
+        self.fake(d=1105, again={mp3clock.AGAIN: 3000, 2 * mp3clock.AGAIN: 1105})
+        os.utime(self.ext, (4, 4))
+        got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertAlmostEqual(got["a.mp3"], 1105 / 44100)  # (two stretches agree)
+
+    def test_a_disputed_header_with_no_confirmation_waits_for_match_them_which_settles_it(self):
+        self.lame()
+        self.fake(d=1105, again={})  # (every stretch says something else)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual((got, why["a.mp3"]), ({}, mp3clock.DISPUTED))  # (no header start taken)
+        self.assertFalse(mp3clock.in_rekordbox(why["a.mp3"]))
+        self.calls.clear()
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual((self.calls, why["a.mp3"]), ([], mp3clock.DISPUTED))  # (kept until Match them)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, more=True)
+        self.assertEqual(len(self.calls), 1 + len(mp3clock.STRETCHES + mp3clock.MORE))
+        self.assertEqual(why, {})  # (still none agree: the start its header says, synced like any other)
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        kept = mp3clock.load(self.dir)["a.mp3"]
+        self.assertEqual((kept["said"], kept["was"]), (1, mp3clock.SETTLED))
+        self.fake(d=1105, again={mp3clock.MORE[1]: 1105})
+        os.utime(self.ext, (5, 5))
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, more=True)
+        self.assertAlmostEqual(got["a.mp3"], 1105 / 44100)  # (a further stretch agreed)
+
+    def test_an_untagged_song_that_cant_be_matched_starts_at_0(self):
+        mp3clock.header = lambda path: {"rate": 44100, "spf": 1152, "trim": 0, "enc": "", "frames": 0}  # (untagged)
+        self.fake(d=500, res=-575, r=0.71)  # (no LAME/Lavf tag: it starts at 0, right on 79 of 79 measured)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual((got, why), ({"a.mp3": 0.0}, {}))
+
+    def test_a_song_with_no_mp3_sound_stays_apart(self):
+        mp3clock.header = lambda path: None
+        self.fake()
+        mp3clock.measure = lambda *a, **k: (_ for _ in ()).throw(ValueError("no MP3 sound found in the file"))
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
         self.assertEqual(got, {})
-        self.assertIn("a.mp3", why)
+        self.assertFalse(mp3clock.in_rekordbox(why["a.mp3"]))
+
+    def test_only_rekordbox_fixable_reasons_need_rekordbox(self):
+        self.assertTrue(mp3clock.in_rekordbox(mp3clock.NOT_YET))
+        self.assertTrue(mp3clock.in_rekordbox(mp3clock.MISSING))
+        self.assertTrue(mp3clock.in_rekordbox(mp3clock.STALE.format("3:00", "3:10")))
+        for w in ("its start couldn't be matched exactly with rekordbox's", "no MP3 sound found in the file", None):
+            self.assertFalse(mp3clock.in_rekordbox(w))
 
     def test_m4a_and_unanalysed_songs_are_named(self):
         self.fake()
@@ -129,7 +257,7 @@ class Clocks(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_missing_ffmpeg_keeps_nothing(self):
-        def measure(path, ext, head=None):
+        def measure(path, ext, head=None, at=0):
             raise mp3clock.Missing("ffmpeg isn't on this Mac")
         mp3clock.measure = measure
         self.assertEqual(mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}), ({}, {}))
@@ -153,7 +281,7 @@ class Clocks(unittest.TestCase):
         os.utime(self.ext, (7, 7))  # analysed again, but no time left this run: the kept start still counts
         got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, budget=-1)
         self.assertIn("a.mp3", got)
-        def slow(path, ext, head=None):
+        def slow(path, ext, head=None, at=0):
             raise subprocess.TimeoutExpired("ffmpeg", 120)
         mp3clock.measure = slow
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})

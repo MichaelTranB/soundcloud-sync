@@ -203,13 +203,14 @@ def beat_blob(g, rate, samples):
     return struct.pack(">ddB", rate, float(samples), 1) + grid + grid + bytes(9), cue
 
 
-def beat_read(blob):
+def beat_read(blob, analysed=False):
     """(tempo, the time of a downbeat in seconds on Engine's clock) from a beatData blob; None when there's no grid,
-    or one whose tempo changes along the song (more than two markers)."""
+    or one whose tempo changes along the song (more than two markers). analysed: the first grid, the deck's own
+    analysis, kept as it was when the grid is moved on a deck (moved())."""
     try:
         raw = zlib.decompress(blob[4:])
         rate = struct.unpack(">d", raw[:8])[0]
-        o = 25 + 24 * struct.unpack(">q", raw[17:25])[0]  # (the second grid: the one the deck plays, moved on it)
+        o = 17 if analysed else 25 + 24 * struct.unpack(">q", raw[17:25])[0]  # (the second: the one the deck plays)
         n = struct.unpack(">q", raw[o:o + 8])[0]
         if n != 2 or not rate:
             return None
@@ -220,6 +221,19 @@ def beat_read(blob):
         return 60 * rate / spb, (p1 - i1 * spb) / rate  # (beat 0 is a downbeat: beat_blob)
     except (TypeError, ValueError, struct.error, zlib.error):
         return None
+
+
+def moved(blob):
+    """True when a grid was moved on a deck: the grid it plays isn't the one it analysed (beat_blob writes both the
+    same, and so does the deck's own analysis)."""
+    try:
+        raw = zlib.decompress(blob[4:])
+        n = struct.unpack(">q", raw[17:25])[0]
+        o = 25 + 24 * n
+        m = struct.unpack(">q", raw[o:o + 8])[0]
+        return raw[17:o] != raw[o:o + 8 + 24 * m]
+    except (TypeError, ValueError, struct.error, zlib.error):
+        return False
 
 
 def print_of(blob):

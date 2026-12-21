@@ -150,7 +150,7 @@ class Run(unittest.TestCase):
         def write_usb(dir, src, songs, lists, stick, usb):
             usb_lib["a.mp3"] = songs[0]["genres"][0]
 
-        quiet = dict(follow=None, better=None, convert=None, analyse=None, place=None, grids=None, settle=None,
+        quiet = dict(follow=None, better=None, convert=None, analyse=None, place=None, grids=None, settle=None, grid_check=None,
                      smart_due=False, cues=None, rekordbox=False, playlists=[])
         with mock.patch.multiple(dj, library=library, rekordbox_usb=write_usb,
                                  seen=lambda dir, src, songs, stick: {"rekordbox-usb@LEXAR": dict(usb_lib)},

@@ -2198,6 +2198,15 @@ def rb_dead():
                       "artist": r.get("artist") or ""} for r in rows[:30]], "n": len(rows), "queued": queued}
 
 
+def grid_check(at, plugged):
+    """The self-check of the beat grids on the USB (gridedit.check, after each run): how many songs aren't on the
+    same beat in every app on the USB plugged in now (at), and how many were moved by hand in two apps."""
+    c = gridedit._read(DIR, gridedit.CHECK)
+    here = plugged and bool(at) and str(c.get("usb") or "").rstrip("/") == at.rstrip("/")
+    return {"differ": len(c.get("differ") or []) if here else 0, "both": len(c.get("both") or []),
+            "analyse": len(c.get("analyse") or []) if here else 0}
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -2287,6 +2296,7 @@ def dj_state():
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
             "rbWait": waiting.view(DIR, rb_open),
             "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
+            "grids": grid_check(at, plugged),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -3729,9 +3739,24 @@ def dj_post(path, body):
         return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen"}:  # (not the decks'; "helper" is the free run's)
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp"}:  # (not the decks'; "helper" is the free run's)
             dj_run(0)
-        return err
+        return err  # (Main app only sets it: its grids go to the other apps at Match them, gridedit.CHECK "match")
+    if path == "/api/dj/grid-match":  # Match them: the main app's beat grid into every other app, at the next run
+        gridedit.check_put(DIR, match=True)
+        dj_run(0)
+        return None
+    if path == "/api/dj/grid-both":  # the songs moved in two apps: Undo (the app that lost gets its own grid back,
+        c = gridedit._read(DIR, gridedit.CHECK)  # and keeps it; the other app's stays) or X (as is)
+        if body.get("undo"):
+            for b in c.get("both") or []:
+                rel = str(b.get("rel") or "")
+                if rel:
+                    gridedit.keep_lost(DIR, rel, b.get("lost"))
+        gridedit.check_put(DIR, both=[])
+        if body.get("undo"):
+            dj_change("grid", 8)
+        return None
     if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
         n = dj.clear_dead(DIR, undo=bool(body.get("undo")))
         if not n:
@@ -3749,6 +3774,18 @@ def dj_post(path, body):
             subprocess.Popen(["/usr/bin/osascript", "-e", 'tell application id "com.pioneerdj.rekordboxdj" to quit'],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
+        return None
+    if path == "/api/dj/grid-analyse":  # the MP3s whose start in Engine DJ needs rekordbox's analysis: all opened in
+        rb = rekordbox_app()  # rekordbox, to analyse there; measured at the next sync once it has
+        if not rb:
+            return "rekordbox isn't on this Mac."
+        files = [p for p in (song_path(str(r)) for r in gridedit._read(DIR, gridedit.CHECK).get("analyse") or []) if p]
+        if not files:
+            return "Those songs aren't on your Mac any more."
+        if dj.busy(DIR):
+            return "The USB is being written: try again once it's done."
+        subprocess.Popen(["open", "-a", rb, *files], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
         return None
     if path == "/api/dj/rekordbox":  # the song handed to rekordbox, which comes to the front. Not while the decks'
         p, rb = song_path(body.get("file", "")), rekordbox_app()  # libraries are written: rekordbox's needs it closed.

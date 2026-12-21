@@ -1057,7 +1057,7 @@ class SameStickThroughout(MainOnly):
         def convert(*a, **k):  # (the songs take a while: Main out, the kept one in under its name)
             pins.append(os.environ.get(usbroles.PIN))
             self.swap()
-        quiet = dict(follow=None, better=None, analyse=None, grids=None, settle=None, smart_due=False,
+        quiet = dict(follow=None, better=None, analyse=None, grids=None, settle=None, grid_check=None, smart_due=False,
                      cues=None, rekordbox=False, playlists=[], rekordbox_usb=None, library=[])
         sticks = []  # (the USB each step after the swap was handed: none, so nothing is filed or read on it)
         with mock.patch.multiple(dj, convert=convert, **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()},
@@ -1090,7 +1090,7 @@ class HealthOnce(Folders):
         import dj
         started = []
         quiet = dict(follow=None, better=None, analyse=None, convert=None, fetched_names=None, place=None, grids=None,
-                     settle=None,
+                     settle=None, grid_check=None,
                      smart_due=False, cues=None, rekordbox=False, playlists=[], rekordbox_usb=None, library=[],
                      seen={})
         with mock.patch.multiple(dj, **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()}), \
