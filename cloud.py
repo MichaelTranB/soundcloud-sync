@@ -366,10 +366,12 @@ def set_password(dir, password, current=None):
     return {"ok": True}
 
 
-def admin_reset(dir, id):
-    """The administrator: a one-time link for that account to set a new password (a day). Only shown, never kept."""
-    r = api(dir, "POST", "/api/mac/admin/reset", {"id": id})
-    return {"link": str(r.get("link") or "")}
+def admin_reset(dir, id, ask=False):
+    """The administrator: a one-time link for that account to set a new password (a day), and whether the cloud emailed
+    it to them (with a mail service). Only shown, never kept. ask: from their Forgot password? ask in the bell, so only
+    while it's unanswered (409 once a link was sent: never a second one over it)."""
+    r = api(dir, "POST", "/api/mac/admin/reset", {"id": id, "ask": True} if ask else {"id": id})
+    return {"link": str(r.get("link") or ""), "mailed": r.get("mailed") is True}
 
 
 def disconnect(dir):
@@ -897,6 +899,31 @@ def _sc(dir, add=None):
         c["scSig"] = sig
 
 
+GC_EVERY = 86400  # (the cloud's tidying, when no run here freed anything: once a day)
+
+
+def _tidy(dir, freed, held=False):
+    """Files no song uses any more leave the cloud. Each tidy reads all of the account's songs and files, so it runs
+    only after a run that removed songs or replaced or took out a file (freed), or one still owed from a run that
+    couldn't (held: the cloud resting; or refused), else once a day for anything else (Dec 21: every 10-minute run
+    tidied, and the cloud's reads ran out for the day). A CloudError goes to the caller, the tidy still owed."""
+    c = load(dir)
+    if not (freed or c.get("gc_due") or time.time() - float(c.get("gc_at") or 0) >= GC_EVERY):
+        return
+    done = False
+    try:
+        if not held:
+            api(dir, "POST", "/api/mac/gc", {})
+            done = True
+    finally:
+        with change(dir) as c:
+            if token(dir):
+                if done:
+                    c.update(gc_at=time.time(), gc_due=False)
+                elif freed:
+                    c["gc_due"] = True
+
+
 def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
@@ -1004,7 +1031,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
                 with change(dir) as c:
                     for k in ("sent", "media"):
                         c[k] = {rel: v for rel, v in (c.get(k) or {}).items() if rel not in gone}
-            api(dir, "POST", "/api/mac/gc", {})
+            _tidy(dir, bool(gone))
         except CloudError as e:
             if e.status == 401:
                 raise
@@ -1050,6 +1077,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     wait, was_full, probes = dict(c.get("wait") or {}), bool(c.get("full")), []
     here = {r["f"] for r in rows}
     gone = _gone(dir, server, here)
+    freed = bool(gone)  # (files the cloud can let go this run: songs removed, or a song's file replaced or taken out)
     if gone:  # (first: their places count toward the account's songs)
         api(dir, "POST", "/api/mac/remove", {"files": gone})
         for rel in gone:
@@ -1128,7 +1156,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
 
     def send(items):
         """One batch: its files, then its details. False once this Mac left the cloud meanwhile."""
-        nonlocal full, rest
+        nonlocal full, rest, freed
         batch = []
         for rel, x, body, sig, h in items:
             try:
@@ -1193,6 +1221,8 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
                 item = {**body, "hash": h, "aac": m.get("aac"), "wave": m.get("wave"), "cover": m.get("cover")}
                 if audio and not a and not m.get("aac") and rel not in drop:
                     del item["aac"]  # (held back by the phone's choice, not taken out: the cloud keeps any sound it has)
+                if rel in drop or any(prev.get(k) and prev.get(k) != item.get(k, prev[k]) for k in ("aac", "wave", "cover")):
+                    freed = True  # (its old file no longer used once this goes up: tidied after this run)
                 if m.get("aac") and m.get("z"):  # (the sound copy's size: the phone plans its saving by it)
                     item["meta"] = {**body["meta"], "z": m["z"]}
                 try:
@@ -1272,8 +1302,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
             _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
     try:
-        if not rest:
-            api(dir, "POST", "/api/mac/gc", {})
+        _tidy(dir, freed, held=bool(rest))
     except CloudError as e:
         if e.status not in (429, 503):
             raise
