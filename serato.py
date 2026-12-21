@@ -28,7 +28,7 @@ entry stays as it is. (Same source; also github.com/Holzhaus/serato-tags.) Needs
   carry(old, new)             everything of Serato's in one copy's tag into another copy of the song (usb_tidy.swap)
 
     python3 serato.py carry OLD NEW"""
-import base64, json, os, re, struct, sys, unicodedata
+import base64, hashlib, json, os, re, struct, sys, unicodedata
 
 import place
 
@@ -300,6 +300,44 @@ def deck_names(app, at, kept):
     return names_of(app, rels=[r for r in at if r not in mine], songs=kept)
 
 
+def seal(folder, files):
+    """What The Crate last wrote in its own crates for your playlists: {file: [the tracks it listed]}. The tracks
+    only, never the file's bytes or times: Serato re-saves a crate for its columns and sorting, and a FAT32 stick's
+    times move with the time zone, and neither makes a crate any less The Crate's."""
+    out = {}
+    for f in files:
+        try:
+            with open(os.path.join(folder, f), "rb") as fh:
+                out[f] = tracks(fh.read())
+        except OSError:
+            continue
+    return out
+
+
+def sealed(folder, rec, tops, made):
+    """Whether the crate named in `rec` as The Crate's own for your playlists is still the one it wrote. A crate is
+    only a name: one you made after deleting ours, with the same name, must never be taken for ours. Ours while any
+    crate in it that The Crate wrote is still there and holds at least half the tracks it last wrote there (one is
+    enough: a song you add or take out in Serato leaves it ours); else it is yours, left as it is. (One we last wrote
+    empty: ours while it is still empty.) A folder with none of ours left in it is never kept on record (write()), so
+    an empty seal is never trusted. True when there is nothing to check (no crate of ours on record, or none of that
+    name here now). A record from before the seal was kept is taken as ours once, and sealed then. "seal" (true)
+    when a crate of it matched what The Crate wrote: only then is the folder proven ours."""
+    f = rec.get("folder") or {}
+    if f.get("id") is None or f["id"] not in tops or "seal" not in f:
+        return True
+    now = seal(folder, [n for n in f["seal"] if n in made])
+    for n, was in f["seal"].items():
+        if not isinstance(was, list):  # (sealed by an earlier test build: taken once, sealed again)
+            return True
+        if n not in now:
+            continue
+        was, has = set(was), set(now[n])
+        if (not has) if not was else 2 * len(was & has) >= len(was):
+            return "seal"  # (matched by what it wrote: write() may tidy that folder away once it is empty)
+    return False
+
+
 def write(usb, songs, lists, app=None, src=None, mine=()):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
@@ -402,6 +440,11 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     rec = lib.setdefault("mine", {}) if mine or ("mine" in lib and mine is not None) else {}
     mine = mine or ()
     tops = {f[:-6].split("%%")[0] for f in made if f.endswith(".crate")}
+    proven = sealed(folder, rec, tops, made)
+    if not proven:  # (a crate of yours with our old name: yours, and ours is made beside it)
+        rec.pop("folder", None)
+        rec["ids"] = {}
+    proven = proven == "seal"  # (taken on trust, an older record's folder is never deleted: it may be yours)
     own_top, own_name = ledger.mine_folder(rec, {t: t for t in tops})
     own_name = own_top or own_name
     own_files = [f for f in made if f.endswith(".crate") and own_top and f.startswith(own_top + "%%")]
@@ -459,6 +502,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     own_final = []
     if own and own_top is None:
         ledger.mine_made(rec, own_name, own_name)
+        proven = True
     if own or own_now:
         own_final, own_gone, renames = ledger.mine(rec, own_now, own, hold,
                                                    alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate")
@@ -474,6 +518,20 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
             wrote += put(f, keys)
         if own and own_name + ".crate" not in made:  # (the crate they sit in)
             wrote += put(own_name + ".crate", [])
+    if (rec.get("folder") or {}).get("id") == own_name:  # (what only The Crate wrote: see sealed())
+        rec["folder"]["seal"] = seal(folder, sorted(set((rec.get("ids") or {}).values())))  # (only what it wrote)
+        if not rec["folder"]["seal"]:  # none of your playlists left in it: it goes, and is made afresh when needed
+            try:
+                left = [n for n in os.listdir(folder) if n.startswith(own_name + "%%")]
+                with open(os.path.join(folder, own_name + ".crate"), "rb") as fh:
+                    empty = not tracks(fh.read())
+            except OSError:
+                left, empty = [], False
+            if proven and empty and not left:  # (only while nothing is in it: a crate you put in it keeps it, yours)
+                os.remove(os.path.join(folder, own_name + ".crate"))
+                gone += 1
+            rec.pop("folder", None)
+            rec["ids"] = {}
     if app:
         # (a place written before whose song the records still find, its line maybe waiting for it: kept)
         lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},
