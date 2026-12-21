@@ -179,15 +179,28 @@ def measure(path, ext, head=None, at=0):
     return d, got - d, fine[got]
 
 
-def confirm(path, ext, head, d):
-    """A start the file's header doesn't say: measured again on another stretch; taken only when both agree."""
-    try:
-        d2, res, r = measure(path, ext, head, AGAIN)
-    except ValueError:
-        d2 = None
-    if d2 == d and abs(res) <= TOL and r >= MIN_R:
-        return {"two": 1}
-    return {"why": "its start couldn't be confirmed (the file's header and a second measurement disagree)"}
+DISPUTED = "its start couldn't be confirmed (the file's header and a second measurement disagree)"
+SETTLED = "its start couldn't be confirmed on any stretch: Engine DJ keeps its own analysis of it"
+STRETCHES = (AGAIN, 2 * AGAIN)  # (seconds in: where each further stretch starts)
+MORE = (AGAIN // 2, AGAIN + AGAIN // 2, 3 * AGAIN // 2 + AGAIN, 3 * AGAIN)  # (Match them: more stretches)
+
+
+def confirm(path, ext, head, d, more=False):
+    """A start the file's header doesn't say: measured again on other stretches; a start is taken only when two
+    readings agree (two stretches, or a stretch and the header). None agree: DISPUTED, or after Match them's further
+    stretches, SETTLED (Engine DJ keeps its own analysis)."""
+    seen = [d]
+    for at in STRETCHES + (MORE if more else ()):
+        try:
+            d2, res, r = measure(path, ext, head, at)
+        except ValueError:
+            continue
+        if abs(res) > TOL or r < MIN_R:
+            continue
+        if d2 in seen or agrees(head, d2):
+            return {"two": 1, "d": d2, "off": d2 / head["rate"]}
+        seen.append(d2)
+    return {"why": SETTLED if more else DISPUTED}
 
 
 def load(dir):
@@ -206,7 +219,7 @@ def save(dir, data):
 
 
 NOT_YET = "not analysed in rekordbox on this Mac yet"
-V = 3  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
+V = 4  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
 
 
 def in_rekordbox(why):
@@ -233,12 +246,12 @@ def stamp(path, ext):
             "ext": int(os.stat(ext).st_mtime) if ext and os.path.isfile(ext) else 0}
 
 
-def clocks(dir, src, songs, budget=120.0):
+def clocks(dir, src, songs, budget=120.0, more=False):
     """({rel: seconds to add to Engine's time to get rekordbox's}, {rel: why it couldn't be}) for songs: {rel:
     rekordbox's .EXT for it on this Mac, or ""}. Kept in mp3-clock.json, by the sound itself (audio()): measured again
     when rekordbox analyses it again, while the last one still counts until then (also when rekordbox's library
     can't be read this run, or the time runs out); a song never measured and not reached within budget is in
-    neither result, measured next run."""
+    neither result, measured next run. more (Match them): a disputed start is measured on more stretches."""
     data, out, why, end, changed = load(dir), {}, {}, time.time() + budget, False
     for rel in sorted(songs):
         path = os.path.join(src, rel)
@@ -270,7 +283,8 @@ def clocks(dir, src, songs, budget=120.0):
             else:
                 again = True
         if not same or again or (ext and (old.get("ext") != now["ext"] or old.get("why") == NOT_YET
-                                          or old.get("why") and old.get("v", 1) < V)):
+                                          or (old.get("why") or old.get("said")) and old.get("v", 1) < V
+                                          or more and old.get("why") == DISPUTED)):
             if not ext:
                 if not kept:
                     old = dict(now, why=NOT_YET)
@@ -290,16 +304,16 @@ def clocks(dir, src, songs, budget=120.0):
                     elif agrees(head, d):
                         old["hdr"] = 1
                     else:
-                        old.update(confirm(path, ext, head, d))
+                        old.update(confirm(path, ext, head, d, more))
                 except (Missing, ImportError, OSError, subprocess.SubprocessError):  # (not this run: kept as it was)
                     if not kept:
                         continue
                     old = kept
                 except Exception as e:  # (an odd file: it stays apart, said by name)
                     old = dict(now, why=str(e) or type(e).__name__, v=V)
-                if old.get("why") and not in_rekordbox(old["why"]) and head and head.get("enc"):
+                if old.get("why") and not in_rekordbox(old["why"]) and old["why"] not in (DISPUTED, SETTLED) and head:
                     # (not measurable, though rekordbox analysed it: the start its header says, right on 1,157 of
-                    # 1,169 measured songs)
+                    # 1,169 measured tagged songs and 79 of 79 untagged ones, which start at 0)
                     d = expected(head)
                     old = dict(old, d=d, rate=head["rate"], off=d / head["rate"], said=1, was=old.pop("why"))
                 if old is not kept:

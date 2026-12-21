@@ -328,9 +328,26 @@ class Untimed(unittest.TestCase):
         self.assertEqual((c["differ"], c["analyse"], said), ([], [], ""))
 
     def test_one_nothing_can_time_keeps_engines_own_analysis_and_counts_as_matched(self):
-        said, c = self.check({}, {"a.mp3": "its start couldn't be matched exactly with rekordbox's"})
+        said, c = self.check({}, {"a.mp3": "no MP3 sound found in the file"})
         self.assertEqual((c["differ"], c["untimed"], c["analyse"], said), ([], [], [], ""))  # (no chip without a fix)
-        self.assertEqual(gridedit.untimeable({"a.mp3": "x", "c.m4a": "x", "d.mp3": mp3clock.NOT_YET}), {"a.mp3"})
+        self.assertEqual(gridedit.untimeable({"a.mp3": "x", "c.m4a": "x", "d.mp3": mp3clock.NOT_YET,
+                                                "e.mp3": mp3clock.DISPUTED}), {"a.mp3"})
+
+    def test_a_disputed_start_is_under_match_them_until_settled(self):
+        said, c = self.check({}, {"a.mp3": mp3clock.DISPUTED})
+        self.assertEqual((c["differ"], c["untimed"], c["analyse"]), (["a.mp3"], ["a.mp3"], []))
+        said, c = self.check({}, {"a.mp3": mp3clock.SETTLED})  # (after Match them's further stretches)
+        self.assertEqual((c["differ"], c["untimed"], c["analyse"], said), ([], [], [], ""))
+
+    def test_match_them_measures_more_stretches(self):
+        seen = {}
+
+        def measured(dir, src, ext, budget, more=False):
+            seen["more"] = more
+            return {}, {}
+        with mock.patch("mp3clock.clocks", measured):
+            gridedit.clocks(self.d, self.d, {"a.mp3": {}}, {}, 60.0, {}, True)
+        self.assertTrue(seen["more"])
 
     def test_measured_against_the_usbs_own_analysis(self):
         dat = os.path.join(self.d, "USB", "ANLZ0000.DAT")

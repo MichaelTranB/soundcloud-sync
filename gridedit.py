@@ -979,7 +979,9 @@ def check(job):
 
 def untimeable(whys):
     """MP3s no measurement and no header can time: Engine DJ keeps its own analysis of them, counted as on the beat."""
-    return {r for r, w in whys.items() if r.lower().endswith(".mp3") and not mp3clock_in_rekordbox(w)}
+    import mp3clock
+    return {r for r, w in whys.items() if r.lower().endswith(".mp3") and not mp3clock_in_rekordbox(w)
+            and w != mp3clock.DISPUTED}  # (disputed: under Match them, which measures more of it)
 
 
 def mp3clock_in_rekordbox(why):
@@ -991,7 +993,7 @@ def mp3clock_in_rekordbox(why):
         return False
 
 
-def clocks(dir, src, songs, dats, budget=0.0, whys=None):
+def clocks(dir, src, songs, dats, budget=0.0, whys=None, more=False):
     """{rel: an MP3's measured start in Engine} as cues.py keeps them (mp3-clock.json): one not measured yet is
     measured now, within budget seconds, against rekordbox's analysis of it on this Mac, else the USB's own export."""
     try:
@@ -1000,7 +1002,8 @@ def clocks(dir, src, songs, dats, budget=0.0, whys=None):
         for r, s in songs.items():
             a = dats.get(r) or (s.get("anlz") if isinstance(s, dict) else "") or ""
             ext[r] = a[:-3] + "EXT" if a.endswith(".DAT") and os.path.isfile(a[:-3] + "EXT") else ""
-        got, why = mp3clock.clocks(dir, src, ext, budget=budget)
+        got, why = mp3clock.clocks(dir, src, ext, budget=budget, more=more) if more else \
+            mp3clock.clocks(dir, src, ext, budget=budget)
         if whys is not None:
             whys.update(why)  # (why each that can't be measured can't: rekordbox's analysis missing or of another copy)
         return got
@@ -1036,9 +1039,8 @@ def run(job):
         places.append(mp)
         closers.append(extra[0].close)
         dats = extra[1]
-    whys = {}
-    clock = clocks(dir, src, lib, dats, float(job.get("budget", 600.0 if job.get("match") or
-                                                      _read(dir, CHECK).get("match") else 60.0)), whys)  # (measured now)
+    whys, match = {}, bool(job.get("match") or _read(dir, CHECK).get("match"))
+    clock = clocks(dir, src, lib, dats, float(job.get("budget", 600.0 if match else 60.0)), whys, match)  # (measured now)
     apart = untimeable(whys)
     if usb and os.path.isdir(usb):
         up = usb_place(job, lib, problems, is_open)
