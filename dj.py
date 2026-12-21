@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, usbroles
+import autodecks, bartag, energy, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -436,6 +436,7 @@ def library(dir, src):
     except (OSError, ValueError):
         cache = {}
     rows = listing(dir)
+    note, mine = energy.load(dir), energy.picks(dir)  # each song's energy (energy.py), yours first
     fav, home, apart = liked_songs(dir, src), liked.folder(dir), options(dir)["likedApart"]
     counts = {os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))  # a library copy that counts as a
               for p in (l.split("\t") for l in read(dir, "library.tsv").splitlines()) if len(p) >= 3}  # track
@@ -503,6 +504,8 @@ def library(dir, src):
             song["liked"] = fav.get(rel, len(fav))
             if apart and not row and not (song["from"] == "your pick" and song["genres"]):  # not filed yet: on its own list
                 song.update(apart=True, guess=song["genres"], genres=[], **{"from": ""})  # only, till you pick
+        song["energy"], song["energy_yours"] = energy.rating(note, mine, rel, song.get("comment"), song.get("was"))
+        song["energy_tag"] = energy.tag(song["energy"])  # (for the decks' Comment field: energy.comment)
         out.append(song)
     guesses = genres.by_artist(out)
     for song in out:  # no label places it: what its makers' other songs are (genres.by_artist)
@@ -1027,6 +1030,7 @@ def _once(dir, src, volumes, usb, keep, stick):
         subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
+        energy.start(dir, src, tracks(dir, src), PY, os.path.join(dir, "dj.log"))  # (energy.py: new songs rated)
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

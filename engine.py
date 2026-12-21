@@ -24,7 +24,7 @@ the library file is copied to the Mac (dj-backups/, the last 20 kept). Works onl
 (3.x); anything else is left alone with a line in the log. Standard library only."""
 import base64, hashlib, json, math, os, shutil, sqlite3, struct, subprocess, tempfile, time, unicodedata, zlib
 
-import beats, layout, ledger, naming, place, usbcopy
+import beats, energy, layout, ledger, naming, place, usbcopy
 
 FOLDER = "The Crate"
 # Engine's numbers for the 24 keys.
@@ -449,6 +449,7 @@ def write(usb, songs, lists, backups, mine=()):
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
+        ours_said, wrote, typed = energy.marks(app, key), {}, {}  # (energy.py: "Energy N" in the Comment)
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
         def art_id(h):
@@ -538,7 +539,20 @@ def write(usb, songs, lists, backups, mine=()):
                         and c not in (s.get("hand") or ())}  # a name you typed in Engine DJ stays (rownames.py)
                 if diff:
                     con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in diff)} WHERE id=?", (*diff.values(), tid))
+                # energy, as Lexicon writes it: only where the Comment is empty or still exactly what The Crate wrote
+                # there last, and the song's own file has no comment (that one is the song's); yours stays
+                if not s.get("comment"):
+                    now_said = con.execute("SELECT comment FROM Track WHERE id=?", (tid,)).fetchone()[0] or ""
+                    last = ours_said.get(s["rel"])
+                    if energy.tagged(now_said) and now_said != last and not s.get("energy_yours"):
+                        typed[s["rel"]] = energy.tagged(now_said)  # (an "Energy N" you typed in Engine DJ: your rating)
+                    to = energy.comment(now_said, s.get("energy_tag") or "", last)
+                    if to is not None:
+                        con.execute("UPDATE Track SET comment=? WHERE id=?", (to, tid))
+                        wrote[s["rel"]] = to
                 continue
+            if not r["comment"] and s.get("energy_tag"):
+                r["comment"] = wrote[s["rel"]] = s["energy_tag"]
             r.update({"albumArtId": art_id(pic) if pic else no_cover(), "rating": 0, "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1,
                       "dateCreated": s.get("mtime") or now, "dateAdded": now, "isMetadataOfPackedTrackChanged": 0,
                       "isPerfomanceDataOfPackedTrackChanged": 0, "isMetadataImported": 1, "pdbImportKey": 0,
@@ -624,6 +638,7 @@ def write(usb, songs, lists, backups, mine=()):
             lists_in(con, own, uuid, (), lib, fresh, hold, forget, now,
                      plan=lambda current: ledger.mine(rec, current, mine, hold))
         changed = con.total_changes - before
+        energy.adopt(app, typed)
         if seen_covers != was_covers:
             keep_covers(backups, seen_covers)
         if kept != was_kept:
@@ -644,6 +659,7 @@ def write(usb, songs, lists, backups, mine=()):
             shutil.copy2(saved, db)
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
+        energy.mark(app, key, wrote)
         try:  # macOS leaves a "._m.db" note beside a file it wrote on a USB; the deck has no use for it
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))
         except OSError:
@@ -651,7 +667,8 @@ def write(usb, songs, lists, backups, mine=()):
         total = len(ids)
         return (f"{total} tracks in the library ({added} new, {ready} analysed by The Crate, {by_deck} by the deck), "
                 f"{lists_now} playlists in \"{FOLDER}\"" + (f"; {gone} taken out (no longer on the USB)" if gone else "")
-                + (f"; {followed} followed to where you moved or renamed them" if followed else "") + said(new_missing))
+                + (f"; {followed} followed to where you moved or renamed them" if followed else "")
+                + (f"; {len(wrote)} energy rating{'s' if len(wrote) != 1 else ''} written" if wrote else "") + said(new_missing))
     except Exception:
         if con.in_transaction:
             con.execute("ROLLBACK")

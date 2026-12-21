@@ -30,7 +30,7 @@ library was already in step.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
 import copy, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
-import layout, ledger, naming, place, tempo, usbcopy
+import energy, layout, ledger, naming, place, tempo, usbcopy
 
 FOLDER, RECORD = "The Crate", "dj-rekordbox-usb.json"
 MARKS = "dj-rekordbox-anlz.json"  # fingerprints of the analysis files The Crate put on USBs (ours())
@@ -1172,10 +1172,10 @@ def one(job, master=None, is_open=running):
         # such a row follows its file below).
         pre = tuple("/" + m + "/" for m in [music] + place.others(usb))
         own = {nfc(p): {"id": i, "genre": g or "", "anlz": a or "", "image": im or 0, "title": t or "", "artist": ar or "",
-                        "bpm": b or 0, "size": z or 0}
-               for i, p, g, a, im, t, ar, b, z in run(
+                        "bpm": b or 0, "size": z or 0, "comment": cm or ""}
+               for i, p, g, a, im, t, ar, b, z, cm in run(
             "SELECT c.content_id, c.path, g.name, c.analysisDataFilePath, c.image_id, c.title, ar.name, c.bpmx100, "
-            "c.fileSize FROM content c "
+            "c.fileSize, c.djComment FROM content c "
             "LEFT JOIN genre g ON g.genre_id = c.genre_id LEFT JOIN artist ar ON ar.artist_id = c.artist_id_artist")
                if p and nfc(p).startswith(pre)}
         # A file that moved inside the folder (dj.py's "was") is the same track at a new place: its row follows.
@@ -1236,6 +1236,21 @@ def one(job, master=None, is_open=running):
         key = f"rbusb@{usbcopy.ident(folder)}@{created}"
         under = ledger.find(app, key, f"rbusb@{name}@{created}")
         rec = ledger.one(app, under)
+        # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where it is empty or still
+        # exactly what The Crate wrote there last, and the song's own file has no comment; one you typed stays (an
+        # "Energy N" of yours becomes your rating)
+        ours_said, typed, recomment, wrote = energy.marks(app, key), {}, [], {}
+        for s in songs:
+            o = own.get(at[s["rel"]])
+            if o is None:
+                continue
+            cur, last = o.get("comment") or "", ours_said.get(s["rel"])
+            if energy.tagged(cur) and cur != last and not s.get("energy_yours"):
+                typed[s["rel"]] = energy.tagged(cur)
+            want = None if s.get("comment") else energy.comment(cur, s.get("energy_tag") or "", last)
+            if want is not None:
+                recomment.append((s, cur, want))
+        energy.adopt(app, typed)
         new_missing = sorted(set(missing) - set(rec.get("missing", [])))
         rec["missing"] = sorted(missing)
         # Analysis The Crate filed where rekordbox wouldn't have (its track moved, or from before it knew where a
@@ -1312,7 +1327,7 @@ def one(job, master=None, is_open=running):
         old_covers = [r for r in covers if at[r] in own]
         mended = mend(job, run, own, is_open)
         if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
-                or lists_due or rename or retempo):
+                or lists_due or rename or retempo or recomment):
             ledger.keep(app, key, rec, under)  # (what is missing, and the first look's record)
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
@@ -1321,7 +1336,8 @@ def one(job, master=None, is_open=running):
         if is_open():  # (the analysis files were mended above; the library itself waits)
             keep_copies(job, cp, seen, cp0)
             ids = {o["id"]: s["rel"] for s in songs for o in [own.get(at[s["rel"]])] if o}
-            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]}
+            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]
+                            + [s for s, _, _ in recomment]}
                            | set(old_covers) | {ids[i] for i, _ in retempo if i in ids}) or int(lists_due) or 1)
             return "; ".join([OPEN] + ([mended] if mended else []))
         lib.close()
@@ -1392,7 +1408,8 @@ def one(job, master=None, is_open=running):
                     album_id=named("album", s.get("album"), artist_id=0, image_id=0, isComplation=0, nameForSearch=""),
                     genre_id=named("genre", (s.get("genres") or [""])[0]), label_id=named("label", s.get("label")),
                     key_id=named("key", k.get("key") or s.get("musical_key")),
-                    image_id=image(s["rel"]) if s["rel"] in covers else 0, djComment=nfc(s.get("comment")),
+                    image_id=image(s["rel"]) if s["rel"] in covers else 0,
+                    djComment=nfc(s.get("comment") or s.get("energy_tag") or ""),
                     releaseYear=int(year) if year.isdigit() else 0, releaseDate="",
                     dateCreated=k.get("created") or day, dateAdded=k.get("added") or time.strftime("%Y-%m-%d"),
                     path=p, fileName=os.path.basename(p), fileSize=os.path.getsize(file),
@@ -1404,6 +1421,8 @@ def one(job, master=None, is_open=running):
                 i = run(f'INSERT INTO content ({", ".join(COLUMNS)}) VALUES ({", ".join(":" + c for c in COLUMNS)})',
                         **row).lastrowid
                 own[p] = {"id": i, "genre": (s.get("genres") or [""])[0], "anlz": anlz, "image": row["image_id"]}
+                if not s.get("comment") and s.get("energy_tag"):
+                    wrote[s["rel"]] = s["energy_tag"]
                 for c in s.get("cues") or []:  # the cue rows it had on the USB it was copied from (friend.py)
                     cols = [x for x in c if x in cue_cols and x not in ("cue_id", "content_id")]
                     if cols:
@@ -1418,6 +1437,11 @@ def one(job, master=None, is_open=running):
                 if "artist" in f:
                     run("UPDATE content SET artist_id_artist = :a WHERE content_id = :i",
                         a=named("artist", f["artist"], nameForSearch=""), i=own[at[s["rel"]]]["id"])
+            for s, read, want in recomment:  # (only while it still holds what was read above)
+                if at[s["rel"]] in own and run("UPDATE content SET djComment = :c WHERE content_id = :i AND "
+                                               "COALESCE(djComment, '') = :read", c=nfc(want), i=own[at[s["rel"]]]["id"],
+                                               read=read).rowcount:
+                    wrote[s["rel"]] = want
             for s in fill:  # analysed since (by rekordbox on this Mac, or The Crate)
                 k, o = known[s["rel"]], own[at[s["rel"]]]
                 was = o["anlz"]
@@ -1557,6 +1581,7 @@ def one(job, master=None, is_open=running):
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
         ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)
+        energy.mark(app, key, wrote)
         clear(junk)
         keep_copies(job, cp, seen, cp0)
         there = [s["rel"] for s in songs if at[s["rel"]] in own]
@@ -1581,6 +1606,8 @@ def one(job, master=None, is_open=running):
             said += f"; {len(gone)} taken out (no longer on the USB)"
         if followed:
             said += f"; {len(followed)} followed to where you moved or renamed them"
+        if wrote:
+            said += f"; {len(wrote)} energy rating{s(len(wrote))} written"
         said += gone_said(new_missing)
         if skipped:
             said += f"; {skipped} left out (a file type rekordbox doesn't play)"

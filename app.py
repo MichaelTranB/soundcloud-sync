@@ -8,7 +8,7 @@ import contextlib, fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, s
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour, whatsnew
 import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
+import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import scimport
 import myplaylists
@@ -1626,7 +1626,7 @@ def _state():
     update_check()
     apply_sync_time()  # a time picked while a sync ran goes in once it's done
     acct = account()
-    have = []
+    have, ev = [], energy.view(DIR)  # (each song's energy, energy.py: its chip on the row)
     free = {l.split("\t")[2] for l in read("free.tsv").splitlines() if l.count("\t") == 2}
     folders = song_folders()
     wrong = _suspects(folders)  # Soulseek files that don't look like their playlist song, and why
@@ -1658,7 +1658,7 @@ def _state():
                                  "file": os.path.join(old, f), "wrong": wrong.get(p, ""), "ok": os.path.join(old, f) in oks,
                                  "song": title or by_link.get(link, (None,))[0] or "", "link": link or "",
                                  "secs": secs, "want": want, "came": re.split(r"[\\/]", peer)[-1] if peer else "",
-                                 "liked": bool(old) and old != soulseek.OLD})
+                                 "liked": bool(old) and old != soulseek.OLD, "e": ev.get(os.path.join(old, f))})
     have.sort(key=lambda t: t["name"].lower())
     _qsave()
     got = soulseek.got_links(DIR, SLSK)  # on the Mac from Soulseek, even mid-run: not still to get
@@ -2336,6 +2336,23 @@ def grid_check(at, plugged):
             "analyse": len(c.get("analyse") or []) if here else 0}
 
 
+_energy = {"at": 0.0}
+
+
+def energy_soon(lib):
+    """Songs not rated yet get their energy (energy.py, on its own), when no run has started it in the last ten
+    minutes: the first look after an update too. Only for the app's own folder, never a test's scratch one."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if time.time() - _energy["at"] < 600 or os.path.realpath(DIR) != os.path.realpath(here) or \
+            os.environ.get("CRATE_NO_HEALTH"):
+        return
+    _energy["at"] = time.time()
+    try:
+        energy.start(DIR, OUT, [s["rel"] for s in lib], dj.PY, os.path.join(DIR, "dj.log"))
+    except OSError as e:
+        dj.log(DIR, f"ENERGY PROBLEM: {e!r}"[:300])
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -2353,7 +2370,9 @@ def dj_state():
               "sounds": s["sounds_like"], "file": s["rel"], "kbps": kbps_of(s), "low": low_song(s) and s["rel"] not in oks, "ok": s["rel"] in oks,
               "smart": s["rel"] in smart, "lists": s["lists"], "friend": s["friend"], "better": s["rel"] in looked,
               "kind": os.path.splitext(s["rel"])[1][1:].upper(),
-              "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or []} for s in lib]
+              "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or [],
+              "energy": s.get("energy") or 0, "energyMine": bool(s.get("energy_yours"))} for s in lib]
+    energy_soon(lib)
     log = read("dj.log").splitlines()
     roles = usb_roles()  # (your main USB by its id: usb.txt follows the name it's plugged in under)
     usb = read("usb.txt")
@@ -2413,6 +2432,7 @@ def dj_state():
                                       auto=next((x.get("auto", True) for x in roles["sticks"] if x["role"] == "main"), True)),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
+                    "energy": progress(energy.PROGRESS),
                     "mp3": mp3.load(DIR)["on"], "to": lossless_to(rec), "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
                     "mp3Tools": mp3tools.busy(),  # the first time: ffmpeg and LAME being fetched
                     "lastMp3": next((l for l in reversed(log[-40:]) if ("MP3: " in l or "MP3 PROBLEM" in l) and "USB MP3" not in l), ""),
@@ -2960,7 +2980,8 @@ def phone_songs():
     seen = phone.reviewed(DIR)
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
-                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0),
+                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), "e": s.get("energy") or 0,
+                       **({"em": 1} if s.get("energy_yours") else {}),  # (its energy, and whether it's your pick)
                        # (the sound's version: a song replaced at the same path lets the phone's saved sound go; a
                        # tag edit doesn't. v stays its first part, the form every page reads; v2 the whole, read only
                        # by a page that knows it)
@@ -3928,6 +3949,15 @@ def dj_post(path, body):
             return "rekordbox isn't on this Mac."
         rekordbox_open(rb, str(body.get("file", "")), p)  # (a run can take minutes: the song waits for it)
         return None
+    if path == "/api/dj/energy":  # your energy rating for one song (1 to 10), or 0 for The Crate's again: the
+        f, n = str(body.get("file", "")), body.get("n")  # decks get it as "Energy N" at the next run (energy.py)
+        if not song_path(f):
+            return "That file isn't on your Mac any more."
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 10:
+            return "Pick 1 to 10."
+        energy.pick(DIR, f, n)
+        dj_change("energy", 15)
+        return None
     if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete, Don't get
         return song_do(body)
     if path == "/api/dj/remove":  # the ⋯ menu's and the ticked songs' Remove from USB / Remove from Mac / Delete everywhere
@@ -4296,7 +4326,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, tour_state())
         if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
             return self.send(200, whatsnew.state(DIR, DIR, VERSION))
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/mixnext.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -5379,6 +5409,8 @@ def keep_open(phase, copy, c, connected, imports=()):
                else f"Getting songs for {name} · {int(i.get('n') or 0):,} of {int(i.get('N') or 0):,}")
     elif phase:
         say = "Getting new songs"
+    elif e := progress(energy.PROGRESS):  # songs' energy being rated (energy.py): the first time, a few minutes
+        say = f"Rating your songs' energy · {e[0]:,} of {e[1]:,}"
     else:
         return ""
     return say + " · keep your Mac on"
