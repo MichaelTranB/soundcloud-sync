@@ -858,6 +858,8 @@ def _once(dir, src, volumes, usb, keep, stick):
     # Main's run is for Main itself (by its id): a USB you keep up to date that's under Main's last name is not it
     if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main"):
         stick = ""
+    if stick and not usbroles.may_sync(dir, stick, volumes):  # (Auto sync off for it: only your press writes it; the
+        stick = ""  # Mac's own libraries still go, and its changes wait for that press, as if it were out)
     gen, start = None if keep else autodecks.gen(dir), len(SAID)  # (the changes this run carries: autodecks.py)
     if stick and not usb_ask.ready(dir, stick):  # it has things on it already: nothing there changes before your OK
         if "waiting for your OK" not in (read(dir, "dj.log").splitlines() or [""])[-1]:

@@ -1119,14 +1119,16 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             before = json.load(f)
         known = {tuple(k) for k in before.get("said") or []}
         fulls = before.get("full") if isinstance(before.get("full"), dict) else {}
+        by_id = before.get("fullById") if isinstance(before.get("fullById"), dict) else {}
     except (OSError, ValueError, TypeError, AttributeError):
-        known, fulls = set(), {}
+        known, fulls, by_id = set(), {}, {}
     stamp = int(time.time())
     # (a whole check: every file of the USB read, and still that very stick, plugged in, at the end. One pulled out
     # mid-check, or swapped, is neither gig ready nor fully checked: its files that went were never looked at)
     whole = bool(usb) and not cache.missed_in(usb) and os.path.isdir(usb) and not gone()
     if usb and full and not read_only and whole:  # (each USB's last full check, read afresh: app.usb_weekly's week
         fulls = fulls | {usb_name: stamp}  # counts from it, and rebuild.tidy lets what a rebuild held go only after one)
+        by_id = by_id | ({uid: stamp} if uid else {})  # (by the stick's id: another with its name never counts for it)
     press = [i for i in left if i.get("act") and i["act"] != "wait"]  # (a note, or a fix under way, isn't a problem)
     now = {(i["part"], i["where"]) for i in press}
     new = [i for i in press if (i["part"], i["where"]) not in known]
@@ -1135,7 +1137,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
            "left": len(left), "more": max(0, len(left) - LIST), "acts": acts(press),
            "said": sorted(map(list, known & now if read_only else now)), "gig": gig(rep.items, usb, usb_name, whole),
            "songs": rep.parts.get("Songs on the USB", [0, 0])[0], "fixedSongs": fixed, "damaged": broken,
-           "full": fulls, "uid": uid if whole else ""}  # (uid: that very stick, by its id: rebuild.tidy)
+           "full": fulls, "fullById": by_id, "uid": uid if whole else ""}  # (uid: that very stick, by its id: rebuild.tidy)
     # One prompt per plug-in at most, and only for what it couldn't put right by itself: the damaged songs left, or
     # a USB that keeps getting them (Rebuild this USB), or one worn out after a rebuild (Use a new USB)
     if usb and not read_only and (broken or worn):

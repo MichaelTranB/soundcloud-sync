@@ -14,6 +14,7 @@ CLI: `usbroles.py main DIR` (Main's name now, else usb.txt's), `kept DIR` (kept 
 ID` (exit 0 while that very stick is still there and still allowed, else 3), `set DIR PATH ROLE`."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import plistlib
@@ -232,13 +233,52 @@ def on_volumes(path, vol=None):
     return r.startswith("/Volumes/") or r.startswith(os.path.abspath(base(vol)) + os.sep)
 
 
-def which(dir, path, vol=None):
-    """(id, role) of the USB at PATH: role "" when it has none, id "" when it can't be read."""
+def record(dir, path, vol=None):
+    """(id, its record or None) of the USB at PATH, id "" when it can't be read."""
     rec, i = migrate(dir, vol), info(path, vol)
     s = rec["sticks"].get(i["id"]) if i["id"] else None
     if not s and i["id"].startswith("path:"):  # (off the volumes: a folder inside a known one is that one)
         s = next((rec["sticks"][k] for k in ("path:" + q for q in ups(i["id"][5:])) if k in rec["sticks"]), None)
-    return i["id"], (s or {}).get("role", "")
+    return i["id"], s
+
+
+def which(dir, path, vol=None):
+    """(id, role) of the USB at PATH: role "" when it has none, id "" when it can't be read."""
+    uid, s = record(dir, path, vol)
+    return uid, (s or {}).get("role", "")
+
+
+PRESS = "CRATE_PRESS"  # (this run is your press: Send to decks, Copy Now and the like)
+
+
+def auto_of(s):
+    """Syncs when plugged in, from a USB's record: Main and kept ones unless you switched it off; any other never."""
+    return bool(s) and s.get("role") in ("main", "keep") and s.get("auto") is not False
+
+
+def may_sync(dir, path, vol=None):
+    """Auto sync: True when this run may write the USB at PATH by itself (its Syncs when plugged in is on), or it is
+    your press (PRESS). Only ever narrower than allowed(): a USB that isn't Main or kept is never written either way.
+    Off the volumes with no roles yet (a test, a local folder): allowed() alone decides, as before."""
+    if os.environ.get(PRESS) == "1":
+        return True
+    if not migrate(dir, vol)["sticks"] and not on_volumes(path, vol):
+        return True
+    return auto_of(record(dir, path, vol)[1])
+
+
+def set_auto(dir, uid, on):
+    """Your pick for one USB, by its id (plugged in or not): Syncs when plugged in on or off. Only Main and kept
+    ones have it; nothing else about any USB changes."""
+    migrate(dir)
+    with locked(dir):
+        rec = load(dir)
+        s = rec["sticks"].get(uid)
+        if not s or s.get("role") not in ("main", "keep"):
+            return False
+        s["auto"] = bool(on)
+        save(dir, rec)
+    return True
 
 
 def allowed(dir, path, vol=None, role=None):
@@ -477,11 +517,20 @@ def when(t, now=None):
 BADGE = {"main": "Main", "keep": "Backup"}
 
 
+def short(uid, n=4):
+    """A few letters of a USB's id, to tell apart two with the same name and size: "3F2A"."""
+    a = "".join(c for c in uid.upper() if c.isalnum()) if not uid.startswith("path:") else ""
+    return (a or hashlib.sha1(uid.encode()).hexdigest().upper())[:n]
+
+
 def label(name, s, clash):
-    """How a USB is named on the page: Lexar · Main, and Lexar · 128 GB · Main when two share the name."""
+    """How a USB is named on the page: Lexar · Main, Lexar · 128 GB · Main when two share the name, and
+    Lexar · 128 GB · ID 3F2A · Main when they share the size too (s["twin"])."""
     bits = [name]
     if clash and s and s.get("size"):
         bits.append(gb(s["size"]))
+    if clash and s and s.get("twin") and s.get("short"):
+        bits.append("ID " + s["short"])
     if s and BADGE.get(s.get("role")):
         bits.append(BADGE[s["role"]])
     return " · ".join(bits)
@@ -490,7 +539,8 @@ def label(name, s, clash):
 def page(dir, vol=None):
     """For the page: {"sticks": [every USB known or plugged in], "new": [the plugged-in ones with no role yet]}.
     Each: id, name, role, badge, label, size, seen ("last used today"), in (plugged in), clash (another one has
-    this name), other (a different USB from your main one with its name)."""
+    this name), other (a different USB from your main one with its name), auto (Syncs when plugged in), short (a
+    few letters of its id) and twin (another with its name has its size too: the label then shows those letters)."""
     rec = migrate(dir, vol)
     out, ids = [], set()
     for v, p in plugged(vol):
@@ -500,13 +550,20 @@ def page(dir, vol=None):
         ids.add(i["id"])
         s = rec["sticks"].get(i["id"])
         out.append({"id": i["id"], "name": v, "role": (s or {}).get("role", ""), "size": i["size"],
-                    "seenAt": (s or {}).get("seen", 0), "in": True})
+                    "seenAt": (s or {}).get("seen", 0), "in": True, "auto": auto_of(s)})
     for uid, s in rec["sticks"].items():
         if uid not in ids:
             out.append({"id": uid, "name": s.get("name", ""), "role": s.get("role", ""), "size": s.get("size", 0),
-                        "seenAt": s.get("seen", 0), "in": False})
+                        "seenAt": s.get("seen", 0), "in": False, "auto": auto_of(s)})
     base_name = lambda n: n[:-2] if len(n) > 2 and n[-2] == " " and n[-1].isdigit() else n  # ("Lexar 1": Lexar)
     main = next((x for x in out if x["role"] == "main"), None)
+    for x in out:  # (each its own few letters of its id: as many as tell it from every other USB with its name)
+        same = [y for y in out if y is not x and base_name(y["name"]) == base_name(x["name"])]
+        n = 4
+        while n < 12 and any(short(y["id"], n) == short(x["id"], n) for y in same):
+            n += 2
+        x["short"] = short(x["id"], n)
+        x["twin"] = any(gb(y["size"]) == gb(x["size"]) for y in same)
     for x in out:
         x["clash"] = sum(1 for y in out if base_name(y["name"]) == base_name(x["name"])) > 1
         x["badge"] = BADGE.get(x["role"], "")
@@ -541,6 +598,8 @@ if __name__ == "__main__":
         uid, role = which(d, sys.argv[3])
         want = sys.argv[5] if len(sys.argv) > 5 else ""
         sys.exit(0 if uid and uid == sys.argv[4] and (role == want if want else role in ("main", "keep")) else 3)
+    elif cmd == "auto":  # (usb.sh: may this run write it by itself? Auto sync, your pick per USB)
+        sys.exit(0 if may_sync(d, sys.argv[3]) else 3)
     elif cmd == "touch":
         touch(d, sys.argv[3])
     elif cmd == "set":
