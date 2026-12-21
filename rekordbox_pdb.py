@@ -87,6 +87,8 @@ def fitted(want):
     for key in ("artists", "albums", "keys", "genres", "labels"):
         out[key] = {i: dict(r, name=clip(r.get("name"))) for i, r in want.get(key, {}).items()}
     out["lists"] = [(key, clip(title), members) for key, title, members in want["lists"]]
+    out["more"] = [dict(g, lists=[(key, clip(title), members) for key, title, members in g["lists"]])
+                   for g in want.get("more") or []]
     return out
 
 
@@ -442,15 +444,19 @@ def sync(data, want):
             did["gone"] += 1
 
     t, e = tree(p), entries(p)
-    name = nfc(want["folder"])
-    tops = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] == name]
+    # The Crate's folder, and the folders beside it that are its own too ("My playlists": want["more"])
+    groups = [want] + list(want.get("more") or [])
+    names = {nfc(g["folder"]) for g in groups}
+    tops = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] in names]
     mine = set(tops) | {k for k, r in t.items() if r["parent"] in tops}
-    rows = {}
-    if want.get("top") and want["lists"]:
-        rows[want["top"]["id"]] = {"id": want["top"]["id"], "parent": 0, "seq": want["top"]["seq"], "folder": True,
-                                   "name": name}
-        for seq, (key, title, _) in enumerate(want["lists"]):
-            rows[key] = {"id": key, "parent": want["top"]["id"], "seq": seq, "folder": False, "name": title}
+    rows, songs = {}, {}
+    for g in groups:
+        if g.get("top") and (g["lists"] or g is not want):
+            rows[g["top"]["id"]] = {"id": g["top"]["id"], "parent": 0, "seq": g["top"]["seq"], "folder": True,
+                                    "name": nfc(g["folder"])}
+            for seq, (key, title, members) in enumerate(g["lists"]):
+                rows[key] = {"id": key, "parent": g["top"]["id"], "seq": seq, "folder": False, "name": title}
+                songs[key] = members
     for key in rows:
         if key in t and key not in mine:
             raise Bad(f"playlist {key} is someone else's in the older library ({t[key]['name']!r})")
@@ -461,7 +467,6 @@ def sync(data, want):
     for key in sorted(mine - set(rows)):
         p.drop(t[key]["page"], t[key]["row"])
         did["lists"] += 1
-    songs = {key: members for key, _, members in (want["lists"] if rows else [])}
     for key in sorted(mine | set(songs)):
         old, new = e.get(key, []), songs.get(key, [])
         if any(tr not in wanted for tr in new):
@@ -484,7 +489,8 @@ def check_kept(old, new, roots, folder):
     """Proof that nothing but The Crate's part changed: every row that is not its own sits at the same place with
     the same bytes, every other table and page is untouched, and the file still reads cleanly. Raises Bad."""
     a, b = Pdb(old), Pdb(new)
-    roots, folder = tuple(nfc(r) for r in roots), nfc(folder)
+    roots = tuple(nfc(r) for r in roots)
+    folders = {nfc(f) for f in ([folder] if isinstance(folder, str) else folder)}  # (its folders: one or more)
     if a.count != b.count or set(a.tables) != set(b.tables) or b.u32(0x14) <= max(
             b.u32(pg * PAGE + 0x10) for pg in range(1, b.pages)):
         raise Bad("the file's header came out wrong")
@@ -500,7 +506,7 @@ def check_kept(old, new, roots, folder):
 
     def own(p):
         t = tree(p)
-        tops = {k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] == folder}
+        tops = {k for k, r in t.items() if r["folder"] and r["parent"] == 0 and r["name"] in folders}
         pl = tops | {k for k, r in t.items() if r["parent"] in tops}
         out = {(TRACKS, pg, i) for pg, i, _, _, path in tracks(p) if path.startswith(roots)}
         out |= {(TREE, r["page"], r["row"]) for k, r in t.items() if k in pl}
@@ -526,7 +532,7 @@ def update(file, want, keep, check=None):
     new, did = sync(old, want)
     if new is None:
         return {}
-    check_kept(old, new, want["roots"], want["folder"])
+    check_kept(old, new, want["roots"], [want["folder"]] + [g["folder"] for g in want.get("more") or []])
     if sync(new, want)[0] is not None:
         raise Bad("the result did not come out in step")
     if check:

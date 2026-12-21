@@ -3,6 +3,8 @@
 //   ask: a line ("Move to Trash?") shown in the menu with Yes / Cancel before run, instead of the browser's confirm().
 //   note: a line of text only.  run may return a promise; its error is shown in the menu.
 //   form: [{name, label, value}] boxes shown in the menu with [yes] / Cancel; run gets {name: typed text}.
+//   sub: () => items (or a promise of them): a list of its own in the same menu, with a ‹ back line on top.
+// songMenuOpen(key, name, items, anchor, x): the same menu opened by hand (a right-click on a row), at x under `anchor`.
 // Keyboard: Enter/Space opens, arrows move, Escape closes (focus back on the ⋯), Tab or a click outside closes.
 (function () {
   const css = `
@@ -44,7 +46,7 @@
   function place() {
     if (!open) return;
     const r = open.btn.getBoundingClientRect(), b = open.box, w = b.offsetWidth;
-    const left = Math.max(8, Math.min(r.right - w, document.documentElement.clientWidth - w - 8));
+    const left = Math.max(8, Math.min(open.x != null ? open.x : r.right - w, document.documentElement.clientWidth - w - 8));
     b.style.left = left + scrollX + 'px';
     const below = r.bottom + 4, h = b.offsetHeight;  // above the ⋯ when there's no room under it
     b.style.top = (below + h > innerHeight - 8 && r.top - h - 4 > 8 ? r.top - h - 4 : below) + scrollY + 'px';
@@ -56,12 +58,20 @@
       if (it === '-') { kids.push(mk('hr')); continue; }
       if (it.note) { kids.push(mk('div', { className: 'say', textContent: it.note })); continue; }
       kids.push(mk('button', { type: 'button', className: it.ask ? 'risky' : '', textContent: it.label, title: it.hint || '',
-        onclick: () => it.form ? form(box, it) : it.ask ? ask(box, it) : go(box, it) }));
+        onclick: () => it.back ? fill(box, it.back) : it.sub ? sub(box, it, list) : it.form ? form(box, it) : it.ask ? ask(box, it) : go(box, it) }));
       kids[kids.length - 1].setAttribute('role', 'menuitem');
     }
     box.replaceChildren(...kids);
     place();
     const first = items(box)[0]; if (first) first.focus();
+  }
+  async function sub(box, it, list) {  // a list inside the menu (Add to playlist ▸): ‹ goes back to the first one
+    items(box).forEach(b => { b.disabled = true; });
+    let more;
+    try { more = await it.sub(); }
+    catch (e) { more = [{ note: (e && e.message) || 'Something went wrong.' }]; }
+    if (!open || open.box !== box) return;
+    fill(box, [{ label: '‹ ' + it.label.replace(/\s*▸$/, ''), back: list }, '-', ...more]);
   }
   function ask(box, it) {  // the one-step check before something that can't be taken back from the page
     const yes = mk('button', { type: 'button', className: 'risky', textContent: it.yes || 'Yes', onclick: () => go(box, it) });
@@ -115,6 +125,16 @@
     if (open && open.key === key) { open.btn = btn; btn.setAttribute('aria-expanded', 'true'); }
     requestAnimationFrame(() => { if (open && !open.btn.isConnected) close(); else place(); });
     return btn;
+  };
+
+  window.songMenuOpen = function (key, name, list, anchor, x) {
+    close();
+    const box = mk('div', { className: 'songmenu' });
+    box.setAttribute('role', 'menu');
+    box.setAttribute('aria-label', name);
+    open = { key, btn: anchor, box, x };
+    document.body.appendChild(box);
+    fill(box, list());
   };
 
   document.addEventListener('pointerdown', e => { if (open && !open.box.contains(e.target) && !open.btn.contains(e.target)) close(); });  // (pointerdown: a click inside swaps the menu's content, so its target is gone by the time a click event bubbles)

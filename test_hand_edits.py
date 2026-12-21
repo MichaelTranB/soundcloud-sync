@@ -147,7 +147,7 @@ class Run(unittest.TestCase):
             return [{"rel": "a.mp3", "key": "k1", "genres": list(genres.load(dir)["songs"].get("k1") or page),
                      "title": "Song", "artist": "Maker", "tag_genre": ""}]
 
-        def write_usb(dir, src, songs, lists, stick, usb):
+        def write_usb(dir, src, songs, lists, stick, usb, mine=()):
             usb_lib["a.mp3"] = songs[0]["genres"][0]
 
         quiet = dict(follow=None, better=None, convert=None, analyse=None, place=None, grids=None, settle=None, grid_check=None,

@@ -929,10 +929,19 @@ def _once(dir, src, volumes, usb, keep, stick):
         scimport.settle(dir, src, songs)
     except Exception as e:
         log(dir, f"LIST PROBLEM: the SoundCloud playlists brought in couldn't be matched ({e!r})"[:300])
+    try:  # your own playlists (myplaylists.py): songs that came in take their places; their own deck folder
+        import myplaylists
+        myplaylists.fill(dir, src, songs)
+        mine = myplaylists.deck(dir)
+    except Exception as e:
+        mine = []
+        log(dir, f"LIST PROBLEM: your playlists couldn't be read ({e!r})"[:300])
     lists = playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
     deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
     deck_lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"],
                            liked.folder(dir)) if off or kept else lists
+    on_deck = {unicodedata.normalize("NFC", s["rel"]) for s in deck}
+    deck_mine = [(i, n, [r for r in rels if unicodedata.normalize("NFC", r) in on_deck]) for i, n, rels in mine]
     try:  # a SoundCloud list never loses songs it still has in one run (a listing cut short): held, said loudly
         lists, (deck_lists,) = keeplists.hold(dir, src, songs, lists, [(deck_lists, deck)], SOUNDCLOUD,
                                               rows=listing(dir), say=lambda m: log(dir, m))
@@ -950,7 +959,8 @@ def _once(dir, src, volumes, usb, keep, stick):
     if stick:
         import engine
         try:
-            said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"))
+            said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"),
+                                deck_mine)
             if said:
                 wrote = True
                 log(dir, f'Engine DJ on "{usb}": {said}')
@@ -960,14 +970,14 @@ def _once(dir, src, volumes, usb, keep, stick):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, deck, deck_lists, dir, src)
+            said = serato.write(stick, deck, deck_lists, dir, src, deck_mine)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
-    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left) or wrote
+    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left, mine) or wrote
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
-        rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb)
+        rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb, deck_mine)
         grid_check(dir, src, songs, stick, usb, follow=keep)  # every app on the USB on the same beat (the page's chip)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
@@ -1234,7 +1244,7 @@ def clear_dead(dir, undo=False):
     return len(rows)
 
 
-def rekordbox(dir, src, songs, lists, leftover=()):
+def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
     either isn't there. True when it did, or tried, anything. left: rows that are only leftovers of a file that
     became another, the new one's row holding all they hold (shown.left): taken out too."""
@@ -1262,6 +1272,7 @@ def rekordbox(dir, src, songs, lists, leftover=()):
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
            "handover": hand, "renamed": renamed(dir, src), "steps": steps(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
+           "mine": [[i, n, list(rels)] for i, n, rels in mine],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned]}
     try:
@@ -1318,14 +1329,15 @@ def names_seen(dir, src, songs, deck, stick):
         return {}, []
 
 
-def rekordbox_usb(dir, src, songs, lists, stick, usb):
+def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
     """The USB's own rekordbox library (rekordbox_usb.py, through the private Python): what rekordbox shows under
     the USB itself and the newest club decks read. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
         return
     here = os.path.dirname(os.path.abspath(__file__))
     job = {"usb": stick, "src": src, "dir": dir, "backups": os.path.join(dir, "dj-backups"), "songs": songs,
-           "lists": [[n, [s["rel"] for s in items]] for n, items in lists]}
+           "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
+           "mine": [[i, n, list(rels)] for i, n, rels in mine]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox_usb.py")], input=json.dumps(job), capture_output=True,
                            text=True, timeout=900)

@@ -201,3 +201,47 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
         order += [n for n in names if n not in order]
     lib["order"], lib["made"] = order, sorted(made)
     return [(n, out[n]) for n in order], delete
+
+
+MINE = "My playlists"  # the folder of the playlists you make in The Crate (myplaylists.py), beside "The Crate"
+
+
+def mine(rec, current, wanted, hold=()):
+    """Your own playlists' folder ("My playlists"): The Crate's page is where you change them, so each deck's copy
+    follows it exactly. `rec` is this library's record of them ({"ids": {playlist id: name written}}, updated in
+    place); `current` the lists in that folder now [(name, [keys])]; `wanted` [(id, name, [keys])] in your order.
+    Returns (the lists it should hold, in order: [(name, [keys])], the names to delete, the lists renamed:
+    [(old name, new name)]). A list renamed is renamed there (never deleted and made again); a list you deleted
+    goes from there; a list in that folder The Crate never made is never touched (one with the same name as one of
+    yours becomes yours, its songs kept after yours). `hold`: songs to leave in a list although not wanted (a row kept while
+    its file is missing)."""
+    ids = rec.setdefault("ids", {})
+    was = set(ids.values())
+    now = {n: [str(k) for k in ks] for n, ks in current}
+    hold = {str(k) for k in hold}
+    keep = {i for i, _, _ in wanted}
+    delete, renames = [], []
+    for i, n in list(ids.items()):
+        if i not in keep:
+            if n in now and n not in {w for _, w, _ in wanted}:
+                delete.append(n)
+                now.pop(n)
+            ids.pop(i)
+    ours = set()
+    for i, name, _ in wanted:
+        old = ids.get(i)
+        if old and old != name and old in now and name not in now:
+            renames.append((old, name))
+            now[name] = now.pop(old)
+        ids[i] = name
+        ours.add(name)
+    final = []
+    for i, name, keys in wanted:
+        keys = list(dict.fromkeys(str(k) for k in keys))
+        theirs = name not in was and name not in {n for _, n in renames}
+        keys += [k for k in now.get(name, []) if (theirs or k in hold) and k not in keys]
+        final.append((name, keys))
+    gone = {o for o, _ in renames}
+    final += [(n, ks) for n, ks in ((n, now[n]) for n, _ in current if n in now and n not in gone)
+              if n not in ours]
+    return final, delete, renames

@@ -1291,6 +1291,20 @@ def one(job, master=None, is_open=running):
         lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (top is not None and (
             lambda plan: plan[1] or [(n, [str(k) for k in ks]) for n, ks in current] != plan[0])(
             ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, ())))
+        # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
+        mine = [(i, nfc(n), [r for r in rels if r in at]) for i, n, rels in job.get("mine") or []]
+        own_ids = lambda: [(i, n, [own[at[r]]["id"] for r in rels if at[r] in own]) for i, n, rels in mine]
+        own_top = lambda: run("SELECT playlist_id FROM playlist WHERE name = :n AND attribute = 1 AND "
+                              "playlist_id_parent = 0", n=ledger.MINE).scalar()
+        own_kids = lambda t: [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent "
+                                                    "= :t ORDER BY sequenceNo", t=t)] if t else []
+        mt = own_top()
+        if mt is None:
+            lists_due = lists_due or bool(mine)
+        else:
+            cur = [(nfc(n), [str(k) for k in members(pid)]) for pid, n in own_kids(mt)]
+            fin, dl, rn = ledger.mine(copy.deepcopy(rec.get("mine") or {}), cur, own_ids(), hold)
+            lists_due = lists_due or bool(dl or rn) or fin != cur
         old_covers = [r for r in covers if at[r] in own]
         mended = mend(job, run, own, is_open)
         if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
@@ -1460,23 +1474,7 @@ def one(job, master=None, is_open=running):
                     run("DELETE FROM image WHERE image_id = :m", m=o["image"])
                     if pic.startswith("/PIONEER/Artwork/"):
                         junk += [usb + pic, usb + pic[:-4] + "_m.jpg"]
-            # The Crate's folder of playlists: made once (not again if you deleted it), then each list in it kept in
-            # step with what you did there (ledger.py): your additions, removals, order and deleted lists stay.
-            if top is None and wanted and "lists" not in rec:
-                seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
-                top = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
-                          "VALUES (:s, :n, 0, 1, 0)", s=seq, n=FOLDER).lastrowid
-            lists_now = 0
-            if top is not None:
-                fresh_ids = {own[at[s["rel"]]]["id"] for s in new}
-                forget = {own0["id"] for own0 in gone_rows}
-                if passed:  # (the lists as they are now: a copy that stays holds the places just handed to it)
-                    current = [(nfc(n), members(pid)) for pid, n in kids]
-                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed)
-                kid = {nfc(n): pid for pid, n in kids}
-                for n in delete:  # a list The Crate made that holds nothing of yours any more
-                    run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
-                    run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
+            def lay(top, final, kid):  # each list in its place, only the differences written
                 for seq, (n, keys) in enumerate(final):
                     keys, pid = [int(k) for k in keys], kid.get(n)
                     if pid is None:
@@ -1497,7 +1495,43 @@ def one(job, master=None, is_open=running):
                         else:
                             run("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (:p, :c, :s)",
                                 p=pid, c=c, s=j)
+            # The Crate's folder of playlists: made once (not again if you deleted it), then each list in it kept in
+            # step with what you did there (ledger.py): your additions, removals, order and deleted lists stay.
+            if top is None and wanted and "lists" not in rec:
+                seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
+                top = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                          "VALUES (:s, :n, 0, 1, 0)", s=seq, n=FOLDER).lastrowid
+            lists_now = 0
+            if top is not None:
+                fresh_ids = {own[at[s["rel"]]]["id"] for s in new}
+                forget = {own0["id"] for own0 in gone_rows}
+                if passed:  # (the lists as they are now: a copy that stays holds the places just handed to it)
+                    current = [(nfc(n), members(pid)) for pid, n in kids]
+                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed)
+                kid = {nfc(n): pid for pid, n in kids}
+                for n in delete:  # a list The Crate made that holds nothing of yours any more
+                    run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
+                    run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
+                lay(top, final, kid)
                 lists_now = len(final)
+            mt = own_top()
+            if mt is None and mine:
+                seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
+                mt = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                         "VALUES (:s, :n, 0, 1, 0)", s=seq, n=ledger.MINE).lastrowid
+            if mt is not None:  # your own playlists: renamed, deleted, in order, as in The Crate
+                mk_ = own_kids(mt)
+                final, delete, renames = ledger.mine(rec.setdefault("mine", {}),
+                                                     [(nfc(n), [str(k) for k in members(pid)]) for pid, n in mk_],
+                                                     own_ids(), hold)
+                kid = {nfc(n): pid for pid, n in mk_}
+                for old, n in renames:
+                    run("UPDATE playlist SET name = :n WHERE playlist_id = :p", n=n, p=kid[old])
+                    kid[n] = kid.pop(old)
+                for n in delete:
+                    run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
+                    run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
+                lay(mt, final, kid)
             run("UPDATE property SET numberOfContents = (SELECT count(*) FROM content)")
             lib.session.commit()
         except Exception:
@@ -1581,16 +1615,18 @@ def mirror(run, roots):
         name = "path" if table == "image" else "name"
         want[key] = {r[0]: {"name": r[1] or "", **({"artist": r[2] or 0} if more else {})}
                      for r in run(f'SELECT {table}_id, {name}{more} FROM "{table}"') if r[0] in ids}
-    top = run("SELECT playlist_id, sequenceNo FROM playlist WHERE name = :n AND attribute = 1 AND playlist_id_parent = 0 "
-              "ORDER BY playlist_id", n=FOLDER).first()
-    if top:
-        mine = {t["id"] for t in tracks}
-        want["top"] = {"id": top[0], "seq": top[1] or 0}
-        for pid, name in [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent = :t "
-                                                "AND attribute = 0 ORDER BY sequenceNo, playlist_id", t=top[0])]:
-            want["lists"].append((pid, name or "", [r[0] for r in run(
-                "SELECT content_id FROM playlist_content WHERE playlist_id = :p ORDER BY sequenceNo", p=pid)
-                if r[0] in mine]))
+    mine = {t["id"] for t in tracks}
+    want["more"] = [{"folder": ledger.MINE, "top": None, "lists": []}]  # (your own playlists' folder too)
+    for g in [want] + want["more"]:
+        top = run("SELECT playlist_id, sequenceNo FROM playlist WHERE name = :n AND attribute = 1 AND "
+                  "playlist_id_parent = 0 ORDER BY playlist_id", n=g["folder"]).first()
+        if top:
+            g["top"] = {"id": top[0], "seq": top[1] or 0}
+            for pid, name in [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent "
+                                                    "= :t AND attribute = 0 ORDER BY sequenceNo, playlist_id", t=top[0])]:
+                g["lists"].append((pid, name or "", [r[0] for r in run(
+                    "SELECT content_id FROM playlist_content WHERE playlist_id = :p ORDER BY sequenceNo", p=pid)
+                    if r[0] in mine]))
     return want
 
 
@@ -1628,6 +1664,8 @@ def crate_lists(job):
         lib.close()
     path = {t["id"]: nfc(t["path"]) for t in want["tracks"]}
     lists = [(nfc(n), [path[i] for i in ids]) for _, n, ids in want["lists"]] if want["top"] and want["lists"] else None
+    g = (want.get("more") or [{}])[0]
+    want["mine_lists"] = [(nfc(n), [path[i] for i in ids]) for _, n, ids in g["lists"]] if g.get("top") else None
     return want, lists, created
 
 
@@ -1646,7 +1684,7 @@ def older(job, is_open=running, before=None):
     want, lists, created = got
 
     def agree(data):  # what a player would list from the older library, against the newer one
-        if rekordbox_pdb.lists(data, FOLDER) != lists:
+        if rekordbox_pdb.lists(data, FOLDER) != lists or rekordbox_pdb.lists(data, ledger.MINE) != want["mine_lists"]:
             raise rekordbox_pdb.Bad("the two rekordbox libraries on the USB would not list the same playlists")
     # What The Crate's folder in the older library listed when The Crate last left it (ledger.py's file): a
     # difference now that the newer library doesn't share was made by hand there (an older rekordbox, a deck), and

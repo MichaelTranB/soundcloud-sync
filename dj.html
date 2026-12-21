@@ -203,6 +203,30 @@
   #editRow input, #addRow input { min-width: 180px; }
   .addrow select { max-width: 220px; }
   .pills button.editing { outline: 2px solid var(--hot); outline-offset: 2px; }
+  /* My playlists (mylists.js): a row each, its songs under it when opened */
+  .mineTop { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; max-width: 52rem; }
+  .mineTop input { flex: 1 1 16rem; min-width: 0; }
+  .mineList { border-top: 0; margin-top: 0.6rem; max-width: 52rem; }
+  .mineList > li { border-bottom: 1px solid var(--line); }
+  .mineList .mlRow { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0; min-height: 2.4rem; }
+  .mineList .grip { color: var(--dim); cursor: grab; padding: 0 0.3rem; font-size: 0.9rem; user-select: none; }
+  .mineList .mlName { all: unset; flex: 1; min-width: 0; cursor: pointer; font-weight: 600; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mineList .mlName:focus-visible { outline: 2px solid var(--lib); outline-offset: 2px; }
+  .mineList .mlChip { flex: none; color: var(--dim); font-size: 0.8rem; font-variant-numeric: tabular-nums; border: 1px solid var(--line); border-radius: 999px; padding: 0.1rem 0.55rem; white-space: nowrap; }
+  .mineList .mlChip.on { border-color: var(--hot); color: var(--text); }
+  .mineList .mlChip.bad { border-color: var(--bad); color: var(--bad); }
+  .mineList ol { list-style: none; margin: 0 0 0.5rem 1.6rem; padding: 0; counter-reset: ml; }
+  .mineList ol li { display: flex; align-items: center; gap: 0.5rem; padding: 0.2rem 0; font-size: 0.88rem; counter-increment: ml; border-top: 1px solid #1c1c26; }
+  .mineList ol li::before { content: counter(ml); color: var(--dim); font-size: 0.75rem; min-width: 1.6rem; text-align: right; font-variant-numeric: tabular-nums; }
+  .mineList ol li span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mineList ol li small { color: var(--dim); }
+  .mineList ol li.way span { color: var(--dim); }
+  .mineList ol li.drop, .mineList > li.drop { box-shadow: inset 0 2px 0 var(--hot); }
+  .mineList button.x { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; cursor: pointer; }
+  .mineList button.x:hover { color: var(--text); }
+  .mineList .none { color: var(--dim); font-size: 0.85rem; padding: 0.3rem 0; }
+  #mineSay { color: var(--dim); font-size: 0.88rem; margin-top: 0.4rem; }
+  #mineSay[hidden] { display: none; }
   .doit .bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .doit .bulk[hidden] { display: none; }
   .doit .bulk select { padding: 8px 10px; font-size: 14.5px; max-width: 190px; }
@@ -573,6 +597,9 @@
   .cePlRow.on { background: #2a1520; box-shadow: inset 3px 0 0 var(--hot); }
   .cePlRow.bold { font-weight: 700; color: #fff; } .cePlRow.bold .pT b { font-weight: 800; }  /* ⌘B: a song shown in bold */
   .cePlRow > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cePlRow .pDots { position: absolute; right: 4px; top: 3px; opacity: 0; background: #1b1b25; font-size: 15px; padding: 2px 7px; }
+  .cePlRow:hover .pDots, .cePlRow.on .pDots, .cePlRow .pDots[aria-expanded="true"], .cePlRow .pDots:focus-visible { opacity: 1; }
+  .cePlRow.on .pDots { background: #2a1520; }
   .cePlRow .pN { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
   .cePlRow .pN.deck { color: var(--hot); font-weight: 700; }
   .cePlRow .pCov { width: 26px; height: 26px; border-radius: 3px; background: #23232e; overflow: hidden; }
@@ -849,6 +876,25 @@
   </div>
   <div class="note" id="note" role="status"></div>
 
+  <div class="hd gap"><b>My playlists</b>
+    <button class="q" data-help="hMine" aria-expanded="false" aria-label="How your playlists work">?</button></div>
+  <div class="help" id="hMine" hidden>
+    <p>Your own playlists go to your decks and USB in a folder of their own, <b>My playlists</b>. Add songs from a song's &#8943;, from the ticked songs, or from a deck in the Cue Editor. Drag to reorder.</p>
+    <p>Paste a SoundCloud, Spotify or Apple Music playlist link and press <b>Make playlist</b>: it is made in the same order. Songs you don't have yet are got the usual way and join it when they land.</p>
+  </div>
+  <div class="mineTop">
+    <button class="ghost" id="mineNew">New playlist</button>
+    <input id="mineLink" type="url" placeholder="Paste a SoundCloud, Spotify or Apple Music playlist link" aria-label="Playlist link" autocomplete="off">
+    <button class="ghost go" id="mineMake">Make playlist</button>
+  </div>
+  <div class="addrow" id="mineNameRow" hidden>
+    <input id="mineName" maxlength="80" placeholder="Playlist name" aria-label="New playlist name" autocomplete="off">
+    <button id="mineNameGo">Make</button>
+    <button class="ghost" id="mineNameNo">Cancel</button>
+  </div>
+  <ul class="mineList" id="mineList"></ul>
+  <div id="mineSay" role="status" hidden></div>
+
   <div class="hd gap"><b>Songs</b>
     <button class="q" data-help="hSongs" aria-expanded="false" aria-label="How the song list's buttons work">?</button></div>
   <div class="help" id="hSongs" hidden>
@@ -872,6 +918,7 @@
       <select id="bulkTo" aria-label="Genre for the ticked songs"></select>
       <button class="ghost" id="bulkAdd" title="Keeps their other genres">Add to genre</button>
       <button class="ghost go" id="bulkMove" title="Becomes their only genre">Move to genre</button>
+      <span id="bulkList"></span>
       <button class="ghost" id="bulkSmart" title="In their empty pads, even where they have cues of yours">Add smart cues</button>
       <button class="ghost" id="bulkRedo">Redo auto cues</button>
       <button class="ghost" id="bulkUsb">Remove from USB</button>
@@ -901,6 +948,7 @@
 </main>
 
 <script src="/songmenu.js"></script>
+<script src="/mylists.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 // A PROBLEM line as the page says it (app.plain, sent as S.plain), and what its one button does.
@@ -1072,6 +1120,7 @@ function toast(text, bad, undo) {
   if (undo) t.append(link('Undo', () => { toast(''); undo.click(); }));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : undo ? 8000 : 4000);
 }
+window.crateToast = toast;  // (the Cue Editor's playlist box says its ✓ the same way)
 // One small confirm for anything that overwrites or removes what you have: what changes, how many, whether Undo
 // brings it back. go (optional) runs with a spinner on the yes button. Resolves true on yes, false on Cancel.
 function askFirst({ title, text, list, note, yes = 'OK', working, go }) {
@@ -1755,7 +1804,8 @@ const NODL = (typeof document !== 'undefined' && !!document.documentElement?.cla
 const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (NODL ? 'Throw it back? It goes to the Trash and this file is never taken again.' : 'Throw it back? It goes to the Trash, this file is never taken again, and Soulseek is asked for another copy.') + leaves(),
   run: () => throwAway(song, NODL ? 'In the Trash.' : 'In the Trash. Soulseek is being asked for another copy.') });
 // a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
-const deckItems = song => song.only === 'usb' ? removeItems(song) : [badItem(song), ...removeItems(song)];
+const listItem = song => globalThis.myLists && song.only !== 'usb' && myLists.menu([song.file], t => toast(t));  // Add to playlist ▸
+const deckItems = song => song.only === 'usb' ? removeItems(song) : [...(listItem(song) ? [listItem(song), '-'] : []), badItem(song), ...removeItems(song)];
 
 function menu(song) {
   if (song.only === 'usb') return removeItems(song);  // only on the USB now: nothing else to do with it here
@@ -1763,6 +1813,7 @@ function menu(song) {
   const usb = leaves();
   const undo = (txt, tip, path, body) => ({ label: 'Undo: ' + txt, hint: tip, run: () => post(path, body) });
   return [
+    listItem(song),
     S.rbApp && { label: 'Open in rekordbox', hint: 'rekordbox comes to the front with this song; its name is copied for rekordbox\'s search',
       run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
         if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
@@ -2266,6 +2317,11 @@ function drawDoit(rows, songs) {
   // ticked songs into a genre: Add keeps their other genres, Move makes it their only one
   const bt = $('bulkTo'), keep = bt.value, names = [...new Set([...S.list, ...songs.flatMap(s => s.genres)])];
   $('bulk').hidden = !on.length;
+  if (window.myLists && on.length) {  // the ticked songs into one of your playlists (mylists.js)
+    const lb = songMenu('bulk-list', 'Add to playlist', () => myLists.pick(on.filter(s => s.only !== 'usb').map(s => s.file), t => { picks.clear(); draw(); toast(t); }));
+    lb.className = 'ghost'; lb.textContent = 'Add to playlist'; lb.title = '';
+    $('bulkList').replaceChildren(lb);
+  } else $('bulkList').replaceChildren();
   fillSelect(bt, [['', 'Pick a genre'], ...names.map(g => [g, g]), [' new', '+ New genre…']], keep);
   const bulk = how => async () => {
     let name = bt.value;
@@ -2837,6 +2893,116 @@ $('addName').onkeydown = $('addWords').onkeydown = e => { if (e.key === 'Enter')
 document.addEventListener('visibilitychange', load);
 const firstLoad = load(true); if (window.crateLoading) crateLoading.until(firstLoad, 'Preparing your decks…');
 firstLoad.then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
+
+// ---- My playlists (myplaylists.py through mylists.js): make, rename, delete, reorder; add and take songs out --------
+const mine = { open: new Set(), drag: null, timer: 0, shown: '' };
+function mineChip(p) {  // one chip: how far it is, or how many songs
+  if (p.state === 'reading') return ['Reading the playlist…', 'on'];
+  if (p.state === 'error') return [p.error || "Couldn't read that playlist.", 'bad'];
+  if (p.coming) return [num(p.n) + ' of ' + num(p.N) + ' songs in, ' + num(p.coming) + ' on the way', 'on'];
+  return [songsWord(p.N), ''];
+}
+function mineDraw(all) {
+  if (!all) return;
+  const key = JSON.stringify([all, [...mine.open]]);
+  if (key === mine.shown && !mine.drag) return; mine.shown = key;
+  const byFile = new Map(((S && S.songs) || []).map(s => [s.file, s]));
+  const ul = $('mineList');
+  if (!all.length) { ul.replaceChildren(el('li', { className: 'none', textContent: 'No playlists yet.' })); return; }
+  ul.replaceChildren(...all.map(p => {
+    const [chip, cls] = mineChip(p), isOpen = mine.open.has(p.id);
+    const name = el('button', { className: 'mlName', textContent: p.name, title: p.name });
+    name.setAttribute('aria-expanded', isOpen);
+    name.onclick = () => { isOpen ? mine.open.delete(p.id) : mine.open.add(p.id); mineDraw(myLists.now); };
+    const dots = songMenu('mine:' + p.id, p.name, () => [
+      { label: 'Rename', yes: 'Rename', form: [{ name: 'name', label: 'Name', value: p.name }],
+        run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }) },
+      { label: 'Delete playlist', yes: 'Delete', ask: 'Delete "' + p.name + '"? Its songs stay in your library and on your USB.',
+        run: () => myLists.change({ op: 'delete', id: p.id }).then(() => toast('Deleted ' + p.name + '.')) },
+    ]);
+    dots.title = 'Playlist options';
+    const grip = el('span', { className: 'grip', textContent: '⋮⋮', title: 'Drag to reorder' });
+    const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: chip }), dots);
+    const li = el('li', {}, row);
+    li.dataset.id = p.id; li.draggable = true;
+    mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }));
+    if (isOpen) {
+      const ol = el('ol');
+      p.items.forEach(it => {
+        const s = it.rel && byFile.get(it.rel);
+        const text = it.rel ? (s ? s.title : it.rel.split('/').pop()) : it.title;
+        const who = it.rel ? (s && s.artist) || '' : it.artist;
+        const x = el('button', { className: 'x', textContent: '×', title: 'Take it out of ' + p.name });
+        x.setAttribute('aria-label', 'Take ' + text + ' out of ' + p.name);
+        x.onclick = () => myLists.change({ op: 'remove', id: p.id, keys: [it.key] }).catch(e => toast(e.message, true));
+        const sl = el('li', { className: it.rel ? '' : 'way', title: it.rel ? '' : 'On the way' },
+          el('span', {}, text || '?', who ? el('small', { textContent: ' · ' + who }) : ''), x);
+        sl.dataset.key = it.key; sl.draggable = true;
+        mineDragging(sl, 'song:' + p.id, it.key, keys => myLists.change({ op: 'move', id: p.id, keys }));
+        ol.append(sl);
+      });
+      if (!p.items.length) ol.append(el('li', { className: 'none', textContent: 'No songs yet. Add them from a song\'s ⋯.' }));
+      li.append(ol);
+    }
+    return li;
+  }));
+}
+// drag a playlist (or a song inside one) onto another's place: it goes there
+function mineDragging(node, kind, id, save) {
+  node.ondragstart = e => { e.stopPropagation(); mine.drag = { kind, id }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); };
+  node.ondragend = () => { mine.drag = null; document.querySelectorAll('.mineList .drop').forEach(n => n.classList.remove('drop')); };
+  node.ondragover = e => { if (!mine.drag || mine.drag.kind !== kind) return; e.preventDefault(); e.stopPropagation(); node.classList.add('drop'); };
+  node.ondragleave = () => node.classList.remove('drop');
+  node.ondrop = e => {
+    if (!mine.drag || mine.drag.kind !== kind) return;
+    e.preventDefault(); e.stopPropagation(); node.classList.remove('drop');
+    const from = mine.drag.id; mine.drag = null;
+    if (from === id) return;
+    const sibs = [...node.parentNode.children].map(n => n.dataset.id || n.dataset.key).filter(Boolean);
+    const out = sibs.filter(k => k !== from); out.splice(out.indexOf(id), 0, from);
+    save(out).catch(err => toast(err.message, true));
+  };
+}
+function mineSay() {  // while one is being read: a quiet line (the app does it; keep it open)
+  const all = myLists.now || [], reading = all.filter(p => p.state === 'reading');
+  const s = $('mineSay');
+  s.hidden = !reading.length;
+  s.textContent = reading.length ? 'Making ' + reading.map(p => p.name).join(', ') + '… Keep The Crate open.' : '';
+  clearTimeout(mine.timer);  // asked again soon while one is read, now and then while songs are on the way
+  const wait = reading.length || myLists.busy.length ? 3000 : all.some(p => p.coming) ? 20000 : 0;
+  if (wait) mine.timer = setTimeout(() => myLists.get(true).catch(() => {}), wait);
+}
+addEventListener('mylists', e => { mineDraw(e.detail); mineSay(); });
+$('mineNew').onclick = () => { $('mineNameRow').hidden = false; $('mineName').focus(); };
+$('mineNameNo').onclick = () => { $('mineNameRow').hidden = true; };
+$('mineName').onkeydown = e => { if (e.key === 'Enter') $('mineNameGo').click(); if (e.key === 'Escape') $('mineNameNo').click(); };
+$('mineNameGo').onclick = async () => {
+  const b = $('mineNameGo'), v = $('mineName').value.trim();
+  if (!v) { $('mineName').focus(); return; }
+  b.disabled = true;
+  try { const j = await myLists.change({ op: 'create', name: v }); $('mineName').value = ''; $('mineNameRow').hidden = true; mine.open.add(j.made); mineDraw(myLists.now); toast('Made ' + j.name + '.'); }
+  catch (e) { toast(e.message, true); }  // (what you typed stays in the box)
+  b.disabled = false;
+};
+$('mineLink').onkeydown = e => { if (e.key === 'Enter') $('mineMake').click(); };
+$('mineMake').onclick = async () => {
+  const b = $('mineMake'), url = $('mineLink').value.trim();
+  if (!url) { $('mineLink').focus(); return; }
+  b.disabled = true; b.prepend(el('span', { className: 'spin' }));
+  try { const j = await myLists.change({ op: 'import', url }); $('mineLink').value = ''; mine.open.add(j.made); myLists.busy = [j.made]; mineDraw(myLists.now); mineSay(); }
+  catch (e) { toast(e.message, true); }  // (the link stays in the box)
+  b.disabled = false; const sp = b.querySelector('.spin'); if (sp) sp.remove();
+};
+// a playlist done reading: its line once ("12 of 15 songs in, 3 on the way")
+let mineWas = {};
+addEventListener('mylists', e => {
+  for (const p of e.detail || []) {
+    if (mineWas[p.id] === 'reading' && p.state === 'done') toast(p.name + ': ' + (p.coming ? mineChip(p)[0] : songsWord(p.N) + ' in') + '.');
+    if (mineWas[p.id] === 'reading' && p.state === 'error') toast(p.name + ': ' + (p.error || "couldn't read that playlist."), true);
+  }
+  mineWas = Object.fromEntries((e.detail || []).map(p => [p.id, p.state]));
+});
+myLists.get(true).catch(() => { $('mineList').replaceChildren(el('li', { className: 'none', textContent: "Your playlists didn't load. They're asked for again in a moment." })); setTimeout(() => myLists.get(true).catch(() => {}), 10000); });
 </script>
 <script src="/keys.js"></script>
 <script src="/cueeditor.js"></script>

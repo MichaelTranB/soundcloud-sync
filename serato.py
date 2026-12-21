@@ -300,10 +300,11 @@ def deck_names(app, at, kept):
     return names_of(app, rels=[r for r in at if r not in mine], songs=kept)
 
 
-def write(usb, songs, lists, app=None, src=None):
+def write(usb, songs, lists, app=None, src=None, mine=()):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
-    crates, and a crate of The Crate's he deleted all stay as he left them."""
+    crates, and a crate of The Crate's he deleted all stay as he left them. `mine`: your own playlists
+    (myplaylists.deck: [(id, name, [rels])]), as crates in their own "My playlists" crate (ledger.mine)."""
     import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
     if not usbroles.guard(app or os.path.dirname(os.path.abspath(__file__)), usb, "Serato"):
         return ""
@@ -392,11 +393,13 @@ def write(usb, songs, lists, app=None, src=None):
         return k if k in there else "path:" + p
     out_path = lambda k: k[5:] if k.startswith("path:") else path(at[k])
     try:
-        mine = sorted(f for f in os.listdir(folder) if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%")))
+        made = sorted(os.listdir(folder))
     except OSError:
-        mine = []
-    raw, current = {}, []
-    for f in mine:
+        made = []
+    crates = [f for f in made if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%"))]
+    own_files = [f for f in made if f.endswith(".crate") and f.startswith(ledger.MINE + "%%")]
+    raw, current, own_now = {}, [], []
+    for f in crates + own_files:
         try:
             with open(os.path.join(folder, f), "rb") as fh:
                 raw[f] = fh.read()
@@ -409,7 +412,7 @@ def write(usb, songs, lists, app=None, src=None):
                 continue
             if k.startswith("path:") or k not in keys:
                 keys.append(k)
-        current.append((f, keys))
+        (own_now if f in own_files else current).append((f, keys))
     seen = set(lib.get("seen", [])) if "seen" in lib else {k for _, ks in current for k in ks}
     seen |= {swaps[k] for k in seen if k in swaps}  # (a song renamed: the same song, not new here)
     fresh = {r for _, rs in want for r in rs if r not in seen}  # a song no crate of The Crate's had: new here
@@ -420,10 +423,11 @@ def write(usb, songs, lists, app=None, src=None):
     for f in delete:  # a crate The Crate made that has nothing left in it, nothing of his
         os.remove(os.path.join(folder, f))
         gone += 1
-    for f, keys in lists_now:
+
+    def put(f, keys):
         paths = [out_path(k) for k in keys]
         if f in raw and tracks(raw[f]) == paths:
-            continue
+            return 0
         os.makedirs(folder, exist_ok=True)
         if f in raw:  # his columns and sorting stay: only the track lines change
             body = b"".join(field(n, v) for n, v in fields(raw[f]) if n != "otrk")
@@ -434,11 +438,31 @@ def write(usb, songs, lists, app=None, src=None):
         with open(file + ".tmp", "wb") as fh:
             fh.write(data)
         os.replace(file + ".tmp", file)
-        wrote += 1
+        return 1
+    for f, keys in lists_now:
+        wrote += put(f, keys)
+    # your own playlists: crates inside "My playlists", the same as in The Crate (renamed, deleted, in order)
+    own = [(i, f"{ledger.MINE}%%{safe(n)}.crate", [r for r in rels if r in there]) for i, n, rels in mine]
+    own_final = []
+    if own or own_now:
+        own_final, own_gone, renames = ledger.mine(lib.setdefault("mine", {}), own_now, own, hold)
+        for old, new in renames:
+            if not os.path.exists(os.path.join(folder, new)):
+                os.replace(os.path.join(folder, old), os.path.join(folder, new))
+                raw[new] = raw.pop(old)
+                wrote += 1
+        for f in own_gone:
+            os.remove(os.path.join(folder, f))
+            gone += 1
+        for f, keys in own_final:
+            wrote += put(f, keys)
+        if own and ledger.MINE + ".crate" not in made:  # (the crate they sit in)
+            wrote += put(ledger.MINE + ".crate", [])
     if app:
         # (a place written before whose song the records still find, its line maybe waiting for it: kept)
         lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},
-                        **{path(at[r]): r for _, rs in lists_now for r in rs if not r.startswith("path:") and r in at}}
+                        **{path(at[r]): r for _, rs in lists_now + own_final for r in rs
+                           if not r.startswith("path:") and r in at}}
         if library(usb) != name:  # (the library was made just now: its record goes under its own name)
             name = library(usb)
         ledger.keep(led, name, lib, was)
