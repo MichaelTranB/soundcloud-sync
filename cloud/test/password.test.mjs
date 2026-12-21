@@ -48,11 +48,11 @@ test('Create account waits for Approve; then email and password sign in and the 
   // waiting: the Mac hears pending; signing in says not yet, only to someone with the password
   assert.equal((await mac('/join/wait', {ticket: asked.data.ticket})).data.error, 'pending');
   const early = await c('/auth/password', {method: 'POST', json: {email: 'alex@example.com', password: 'alex-secret-1'}, headers: ip()});
-  assert.equal(early.status, 403);
+  assert.deepEqual([early.status, early.data.error], [403, 'Waiting for Michael to approve you.']);
   assert.equal((await c('/auth/password', {method: 'POST', json: {email: 'alex@example.com', password: 'wrong-one-1'}, headers: ip()})).data.error, WRONG);
   const ok = await approve('alex@example.com');
   assert.equal(ok.data.account, true);
-  assert.equal(ok.data.link, null);
+  assert.equal('link' in ok.data, false);
   assert.match(await pwOf('alex@example.com'), /^pbkdf2-sha256\$/);
   assert.equal((await env.db.prepare("SELECT pw FROM join_requests WHERE email = 'alex@example.com'").first()).pw, null);
   // the Mac: its token, once
@@ -177,7 +177,7 @@ test('Approve never sets a password on an account that exists: shown as an exist
     assert.equal(list.find(r => r.email === email).existing, true);
     assert.match((await boss('/link')).data, /existing account/);
     const ok = await approve(email);
-    assert.deepEqual([ok.data.existing, ok.data.account, ok.data.link], [true, undefined, null]);
+    assert.deepEqual([ok.data.existing, ok.data.account, 'link' in ok.data], [true, undefined, false]);
     assert.equal(await pwOf(email), null);
     assert.equal((await mac('/auth/password', {email, password: 'mallory-pass', mac: true})).status, 401);
     const w = await mac('/join/wait', {ticket: t.data.ticket});

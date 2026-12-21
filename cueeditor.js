@@ -858,7 +858,7 @@
     if (!D.song || !g || !(g.bpm >= 20 && g.bpm <= 400)) return say(D, 'A tempo between 20 and 400 BPM.', true);
     D.grid = gnorm(g); D.gridEdited = true; D.gridRev = (D.gridRev || 0) + 1; D.dirty = true;
     // (a cue named for its bar, "Drop (17.1)", takes its bar on the new grid; its time never moves)
-    const fix = c => c && renumber(c, D.grid);  // (an auto cue stays auto: its own name follows the grid too)
+    const fix = c => c && barBeat(c.s, D.grid) ? renumber(c, D.grid) : c;  // (before bar 1: the name stays)  // (an auto cue stays auto: its own name follows the grid too)
     if (D.ready && [...D.pads, ...D.mem].some(c => c && fix(c) !== c)) change(D, () => { D.pads = D.pads.map(fix); D.mem = D.mem.map(fix); });
     drawHead(D); drawGridRow(D);
     clearTimeout(D.gridT); D.gridT = setTimeout(() => sendGrid(D), 700);

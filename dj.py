@@ -419,7 +419,7 @@ def library(dir, src):
     settled = tempo.load(dir)  # the tempo each song is shown and written with (tempo.py)
     tapped = tempo.taps(dir)  # your x2, /2 and Keep on the "check tempo" list
     came, lists_of = friend.load(dir), {}  # what was copied in from another USB (friend.py)
-    for n, l in came["lists"].items():
+    for n, l in came_lists(dir).items():  # (and the SoundCloud playlists brought in, scimport.py)
         for r in l.get("rels", []):
             lists_of.setdefault(r, []).append(n)
     out = []
@@ -487,6 +487,20 @@ def library(dir, src):
         song["grid"] = tempo.grid_said(settled, song) or song["own_grid"]
         song["check"] = tempo.check(song)
     out.sort(key=lambda s: (s["artist"].lower(), s["title"].lower()))
+    return out
+
+
+def came_lists(dir):
+    """The playlists the decks get besides yours: the ones copied in from another USB (friend.py), then the
+    SoundCloud playlists brought in (scimport.py), each under SoundCloud's own title (" (SoundCloud)" after it when
+    a list from another USB already has that name). {name: {"rels": [...]}}"""
+    out = dict(friend.load(dir)["lists"])
+    try:
+        import scimport
+        for name, l in scimport.lists(dir).items():
+            out[name + " (SoundCloud)" if name in out else name] = l
+    except Exception as e:  # never silent: the page shows the last lines of dj.log
+        log(dir, f"LIST PROBLEM: the SoundCloud playlists brought in couldn't be read ({e!r})"[:300])
     return out
 
 
@@ -850,9 +864,14 @@ def _once(dir, src, volumes, usb, keep, stick):
     off, kept = removed.off_usb(dir), [s for s in removed.kept(dir) if unicodedata.normalize("NFC", s["rel"]) not in have] if stick else []
     place(dir, songs + kept, stick, usb, file=True)  # then each into its folder (a song whose genre changed moves)
     kept = [s for s in kept if os.path.isfile(os.path.join(fold.folder(stick), s.get("at") or s["rel"]))] if stick else []
-    lists = playlists(songs, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"], liked.folder(dir))
+    try:  # which file each track of a SoundCloud playlist brought in is (scimport.py), before the lists are made
+        import scimport
+        scimport.settle(dir, src, songs)
+    except Exception as e:
+        log(dir, f"LIST PROBLEM: the SoundCloud playlists brought in couldn't be matched ({e!r})"[:300])
+    lists = playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
     deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
-    deck_lists = playlists(deck, genres.load(dir), friend.load(dir)["lists"], layout.load(dir)["other"],
+    deck_lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"],
                            liked.folder(dir)) if off or kept else lists
     try:  # a SoundCloud list never loses songs it still has in one run (a listing cut short): held, said loudly
         lists, (deck_lists,) = keeplists.hold(dir, src, songs, lists, [(deck_lists, deck)], SOUNDCLOUD,

@@ -231,6 +231,8 @@ def reset(dir, rel):
         if not isinstance(e, dict):
             return None
         if not e.get("base"):
+            if e.get("bpm"):  # (what it held goes to the history first, as every change: Undo can still bring it back)
+                _keep(dir, history(dir) + [{"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "you"}])
             del edits[rel]
             save(dir, edits)
             return {}

@@ -32,7 +32,7 @@
   #signin[hidden] { display: none; }
   #siF { width: 100%; max-width: 340px; display: grid; gap: 10px; }
   #siF h1 { margin: 0 0 14px; font-size: 28px; } #siF h1 span { color: var(--hot); }
-  .siErr { color: #ff4d6a; font-size: 14px; margin: 0; }
+  .siErr { color: #ff4d6a; font-size: 14px; margin: 0; } #siF input[hidden] { display: none; }
   .siAlt { display: block; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }
   header h1 { margin: 0; font-size: 20px; }
   header h1 span { color: var(--hot); }
@@ -80,6 +80,9 @@
   .wait button { min-height: 34px; padding: 4px 12px; }
   .nudge { display: flex; gap: 8px; }
   #macLine { padding: 6px 12px; }
+  .macRow { display: flex; align-items: center; padding-right: 12px; }
+  #macWhy { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 99px; font-size: 13px; color: var(--dim); }
+  #macWhy[hidden] { display: none; }
   #notes, #asks, #joins { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
@@ -91,7 +94,8 @@
   /* the bell (the cloud's messages) and the administrator's panel */
   #bell, #adminOpen { position: relative; min-height: 34px; padding: 4px 10px; line-height: 0; }
   #adminOpen { line-height: 1; font-size: 13px; }
-  #bell svg { width: 18px; height: 18px; }
+  #bell svg, #scOpen svg { width: 18px; height: 18px; }
+  #scOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
   dialog.sheet { width: min(96vw, 560px); max-height: 86vh; overflow: auto; padding: 10px 12px; }
   dialog.sheet button { width: auto; margin: 0; min-height: 32px; padding: 3px 9px; font-size: 13px; }
@@ -146,6 +150,10 @@
   .swatches[hidden] { display: none; }
   dialog .swatches button { margin: 0; padding: 0; border: 2px solid transparent; background: var(--c); }
   dialog .swatches button.on { border-color: #fff; }
+  #scRows .r { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+  #scRows .r b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
+  #scRows .st { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  #scRows .st.ok { color: #9be36b; border-color: #9be36b; } #scRows .st.bad { color: #ffc24a; border-color: #ffc24a; }
 </style>
 </head>
 <body>
@@ -153,12 +161,13 @@
   <h1>The <span>Crate</span></h1>
   <input id="siEmail" type="email" autocomplete="username" maxlength="254" placeholder="Email" aria-label="Email" required>
   <input id="siPw" type="password" autocomplete="current-password" maxlength="200" placeholder="Password" aria-label="Password" required>
+  <input id="siPw2" type="password" autocomplete="new-password" maxlength="200" placeholder="Type it again" aria-label="Type it again" hidden>
   <button class="go" id="siGo">Sign in</button>
   <p class="siErr" id="siErr" role="alert" hidden></p>
   <a class="siAlt" id="siCreate" href="/">Create account</a>
 </form></section>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:40%"></select>
@@ -168,7 +177,7 @@
   <div id="joins"></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
-  <div id="macLine" class="dim one" hidden></div>
+  <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
   <footer class="bar">
     <div class="grow dim one" id="store">…</div>
     <button id="later" hidden>Not now</button>
@@ -212,15 +221,19 @@
 </section>
 
 <div id="toast"><span class="grow" id="toastText"></span><button id="toastBtn"></button></div>
-<dialog id="helpBox"><p>Your songs are already on this phone. No need to plug in your USB.</p>
+<dialog id="helpBox"><p>Your Mac sends each song once. Keep it on until it's done. After that a song saved here plays with no Mac and no signal.</p>
+  <p>No need to plug in your USB.</p>
   <p>Cue edits made here, even with no signal, go to your Mac and your USB by themselves.</p>
   <p>Add to Home Screen to keep songs offline.</p><button id="helpOk">OK</button></dialog>
 <dialog id="inbox" class="sheet" aria-label="Messages"><div class="top"><b>Messages</b><button id="inboxAll">Mark all read</button><button data-close aria-label="Close">✕</button></div><div id="msgs"></div></dialog>
 <dialog id="acct" class="sheet" aria-label="Your account"><div class="top"><b>Your account</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
-  <p><button id="acctSongs">Songs on this phone</button></p>
+  <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button></p>
   <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+<dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
+  <form class="arow" id="scF"><input id="scIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud playlist link" aria-label="SoundCloud playlist link" required><button id="scGo">Add</button></form>
+  <div class="dim" id="scSay" role="status" aria-live="polite"></div><div id="scRows"></div></dialog>
 <dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close id="pickX" aria-label="Close">✕</button></div>
   <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
   <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
@@ -295,10 +308,12 @@ const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e
 let skew = 0;
 const stamp = rows => Math.max((Date.now() + skew) / 1000, ...rows.map(e => (e.t || 0) + 0.001));
 // (a Mac asleep or away over Tailscale never answers: after a while it counts as not there, never a hang)
+let leaving = false;  // (the page going away: a send then finishes even so, keepalive, when small enough)
 async function api(path, body, wait = 20000) {
-  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait), b = body ? JSON.stringify(body) : null;
   try {
-    const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+    const r = await fetch(API + path, {signal: ac.signal, keepalive: !!(leaving && b && b.length < 60000),
+      ...(b ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: b} : {})});
     if (r.status === 401 && !path.startsWith('/auth/')) signedOut();  // (the cloud: signed out, its form here)
     const at = Date.parse(r.headers.get('Date') || '');  // (the phone's clock against the server's: edits are dated by it)
     if (at) { const d = at - Date.now(); skew = Math.abs(d) < 2000 ? 0 : d; put('kv', skew, 'skew').catch(() => {}); }
@@ -409,15 +424,20 @@ $('#asks').onclick = async e => {
 };
 // The Mac sending the songs up (cloud.py): one line while it is, or, when the cloud hasn't heard from it for half an
 // hour and it hadn't finished, to open it. While it sends, the list comes fresh as songs arrive, so saving takes them.
-let macBusy = false, macAway = false, macN = -1, macAt = 0;
+// Songs chosen for this phone the cloud has no sound for yet (coming, counted by storeLine) can only come from the Mac:
+// the line says how many and to keep the Mac on (or open it), with a "?" to the help.
+let macBusy = false, macAway = false, macN = -1, macAt = 0, macMe = null, coming = 0;
 const many = n => Number(n || 0).toLocaleString('en-US');
 function macLine(me) {
+  if (me) macMe = me; else me = macMe;  // (storeLine asks again with the last word from the cloud)
   const m = me && me.mac, el = $('#macLine');
   if (!me || HOME !== 'the cloud' || !('mac' in me)) return;
-  const away = macAway = m ? m.ago > 1800 && (m.sending || !m.n) && m.n < m.N : !songs.length;
-  macBusy = !!(m && m.sending && !away && m.n < m.N);
-  el.textContent = away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
-  el.hidden = !el.textContent;
+  const late = !m || m.ago > 1800, n = coming;
+  const away = macAway = (m ? late && (m.sending || !m.n) && m.n < m.N : !songs.length) || (late && n > 0);
+  macBusy = !away && (!!(m && m.sending && m.n < m.N) || n > 0);
+  el.textContent = n > 0 ? (away ? `${many(n)} ${n === 1 ? 'song waits' : 'songs wait'} on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
+    : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
+  el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0);
   if (m && m.n !== macN) { if (macN >= 0) { listAt = 0; freshList(); } macN = m.n; }
 }
 async function macCheck() {  // (only while the Mac sends or is away, online, the cloud asked at most once a minute)
@@ -475,19 +495,12 @@ $('#pickSave').onclick = async () => {
 $('#joins').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   const row = b.closest('.note');
-  if (b.dataset.link) {
-    const link = b.dataset.link;
-    if (navigator.share) { try { return await navigator.share({text: 'Your link to join The Crate (it works once): ' + link}); } catch (x) { if (x.name === 'AbortError') return; } }
-    try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch (x) { prompt('Copy the link', link); }
-    return;
-  }
   for (const x of row.querySelectorAll('button')) x.disabled = true;
   try {
     const r = await api('/api/admin/request', {op: b.dataset.join, id: b.dataset.id});
     if (b.dataset.join === 'decline') return row.remove();
-    row.innerHTML = r.account ? `<span class="grow">${esc(r.name)} · can sign in now</span>` :
-      r.existing ? `<span class="grow">${esc(r.name)} · existing account: send them a reset link</span>` :
-      `<span class="grow">${esc(r.name)}${r.mailed ? ' · emailed' : ''}</span><button data-link="${esc(r.link)}">Send link</button>`;
+    // (let in: they sign in on the usual page; emailed too, with a mail service)
+    row.innerHTML = `<span class="grow">${esc(r.name)} · ${r.existing ? 'has an account' : 'let in'}${r.mailed ? ' · emailed' : ''}</span>`;
   } catch (x) { for (const y of row.querySelectorAll('button')) y.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
 // ---- the bell and the administrator's panel (the cloud only: its messages for this account, kept in D1) ----------
@@ -557,15 +570,29 @@ function signedOut() {
   ($('#siEmail').value ? $('#siPw') : $('#siEmail')).focus();
 }
 $('#siF').onsubmit = async e => {
-  e.preventDefault(); const go = $('#siGo'), err = $('#siErr'), email = $('#siEmail').value.trim();
-  go.disabled = true; go.textContent = 'Signing in…'; err.hidden = true;
+  // (an address Michael let in before the form asked for a password: its first sign-in creates one, typed twice)
+  const siCreate = !!$('#siF').create;
+  e.preventDefault(); const go = $('#siGo'), err = $('#siErr'), email = $('#siEmail').value.trim(), label = siCreate ? 'Create password' : 'Sign in';
+  go.disabled = true; go.textContent = siCreate ? 'Saving…' : 'Signing in…'; err.hidden = true;
   try {
-    await api('/auth/password', {email, password: $('#siPw').value});
+    await api('/auth/password', {email, password: $('#siPw').value, ...(siCreate ? {create: true, confirm: $('#siPw2').value} : {})});
     try { localStorage.setItem('crate.email', email); } catch (_) {}
-    $('#siPw').value = ''; go.textContent = 'Signed in'; location.reload();
+    $('#siPw').value = $('#siPw2').value = ''; go.textContent = 'Signed in'; location.reload();
   } catch (x) {
+    if (x.data && x.data.create && !siCreate) {
+      $('#siF').create = true; const p = $('#siPw'), p2 = $('#siPw2');
+      p.value = ''; p.placeholder = 'New password'; p.autocomplete = 'new-password'; p.minLength = 8;
+      p2.hidden = false; p2.required = true; p2.minLength = 8; $('#siEmail').readOnly = true;
+      go.disabled = false; go.textContent = 'Create password'; err.textContent = x.message; err.hidden = false; p.focus();
+      return;
+    }
+    if (siCreate && x.status === 401) {  // (claimed meanwhile: back to the usual sign-in)
+      $('#siF').create = false; const p = $('#siPw'), p2 = $('#siPw2');
+      p.value = p2.value = ''; p.placeholder = 'Password'; p.autocomplete = 'current-password'; p.minLength = 0;
+      p2.hidden = true; p2.required = false; $('#siEmail').readOnly = false;
+    }
     err.textContent = x.status ? x.message : 'Signing in needs the cloud: try again online.'; err.hidden = false;
-    go.disabled = false; go.textContent = 'Sign in';
+    go.disabled = false; go.textContent = siCreate && x.status === 401 ? 'Sign in' : label;
   }
 };
 async function openInbox() {
@@ -822,6 +849,19 @@ function goneNow(at, keep) {
     console.warn(`${gone.length} of ${n} saved songs missing from the library: kept for now`); return []; }
   return gone;
 }
+// In the cloud a song is listed with its version (v) once its sound is up: one without is still on the Mac, so it isn't
+// asked for (no 404, nothing put off) and is saved as soon as it comes. The Mac's own page makes the sound when asked.
+const soundUp = s => HOME !== 'the cloud' || !!(s && (s.v || s.v2));
+// the chosen songs (all where none are chosen): how many, how many saved, how many the Mac hasn't sent yet (coming)
+async function chosenCount() {
+  const want = chosenSongs(await askedChoice()), mine = want ? songs.filter(s => want.has(s.f)) : songs;
+  return {mine, all: mine.filter(s => !s.big || s.f in taken).length, kept: mine.filter(s => s.f in taken).length,
+          coming: mine.filter(s => !(s.f in taken) && !soundUp(s) && !s.big).length};  // (big: never sent, not waited for)
+}
+// a song that got no sound copy waits RETRY, unless its version changed since (its sound came, or a new one)
+const missedNow = (m, s, now) => { if (!m) return false; const [at, v] = typeof m === 'number' ? [m, ''] : [m.at, m.v || ''];
+  return now - at < RETRY && v === shortV(s && (s.v || s.v2)); };
+const missMark = s => ({at: Date.now(), v: shortV(s && (s.v || s.v2))});
 const pinned = async () => { const p = new Set((await all('edits')).map(e => e.f)); if (cur) p.add(cur.s.f); return p; };
 // what could be made to go for a song ranked `than` (the bytes): checked before any goes, so none goes for nothing
 async function freeable(at, than) {
@@ -917,9 +957,12 @@ async function saveSongs(gen) {
       while (used + need > cap) { const freed = await dropOne(at, rank); if (!freed) return false; used -= freed; }
       return true;
     };
+    const byF = new Map(songs.map(x => [x.f, x]));
     for (const [f, rank] of at) {
       if (gen !== fillGen || !isOn || document.hidden || !onWifi()) break;
-      if (f in taken || now - (missed[f] || 0) < RETRY) continue;  // (no sound copy yet a while ago: tried again later)
+      const s = byF.get(f);
+      if (f in taken || !soundUp(s)) continue;  // (still on the Mac: saved once the cloud has its sound)
+      if (missedNow(missed[f], s, now)) continue;  // (no sound copy yet a while ago: tried again later)
       if (!(await fits(sizeOf(f), rank))) { fillWhy = 'full'; break; }  // (nothing made to go before it's here)
       let kept = false;  // (its sound and its line in the list both written down: only then is it saved)
       try {
@@ -928,13 +971,12 @@ async function saveSongs(gen) {
         const r = await fetch(aacUrl(f));
         if ([402, 429, 503].includes(r.status)) {
           const e = new Error((await r.json().catch(() => ({}))).error || ''); e.status = r.status; throw e; }
-        if (!r.ok) { missed[f] = Date.now(); await put('kv', missed, 'missed'); continue; }
+        if (!r.ok) { missed[f] = missMark(s); await put('kv', missed, 'missed'); continue; }
         const b = await r.blob();  // (its real size, whatever the headers say: kept, so it isn't fetched again to no end)
         sizes.set(f, b.size);
         if (!(await room(b.size, rank))) { fillWhy = 'full'; break; }
         await c.put(aacUrl(f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
-        const s = songs.find(x => x.f === f);  // (its version first: the list's line is written last, once all else is down)
-        if (s && (s.v || s.v2)) {
+        if (s && (s.v || s.v2)) {  // (its version first: the list's line is written last, once all else is down)
           const v = await kv('takenV', {}), v2 = await kv('takenV2', {});
           v[f] = shortV(s.v || s.v2); if (longV(s)) v2[f] = longV(s); else delete v2[f];
           await put('kv', v2, 'takenV2'); await put('kv', v, 'takenV');
@@ -949,7 +991,7 @@ async function saveSongs(gen) {
         if (full(e)) { if (!(await dropOne(at, rank))) { fillWhy = 'full'; break; } continue; }
         if ([402, 429, 503].includes(e.status)) { fillWhy = e.message || 'more later'; break; }  // (the cloud's limit for now)
         if (!e.status && !e.slow) { online(false); break; }
-        missed[f] = Date.now(); await put('kv', missed, 'missed');  // (that one song: on to the next)
+        missed[f] = missMark(s); await put('kv', missed, 'missed');  // (that one song: on to the next)
       }
     }
   } finally { filling = false; if (Object.keys(taken).sort().join('\n') !== was) shown(); else storeLine(); }
@@ -959,12 +1001,13 @@ async function played(f) {  // a song played: first in line to be kept, and kept
   await put('kv', Object.fromEntries(Object.entries(p).sort((a, b) => b[1] - a[1]).slice(0, 3000)), 'played');
   if (!(f in taken)) fill();
 }
-async function storeLine() {  // "X of Y songs on this phone", and what the saving is doing (or, once, the question)
-  const have = new Set(songs.map(s => s.f)), n = Object.keys(taken).filter(f => have.has(f)).length, on = await fillOn();
+async function storeLine() {  // "X of Y songs on this phone" (Y: those chosen for it), what the saving is doing (or, once, the question)
+  const {mine, all: total, kept: n, coming: wait} = await chosenCount(), on = await fillOn();
+  coming = wait; macLine();
   $('#later').hidden = on !== null;
   if (keeping) return;
   if (on === null && songs.length) {
-    const {cap} = await space(), gb = Math.max(0.1, Math.min(songs.reduce((a, s) => a + sizeOf(s.f), 0), cap) / 1024 ** 3);
+    const {cap} = await space(), gb = Math.max(0.1, Math.min(mine.reduce((a, s) => a + sizeOf(s.f), 0), cap) / 1024 ** 3);
     $('#store').textContent = `Save your songs to this phone? About ${gb.toFixed(1)} GB.`;
     $('#take').textContent = 'Save'; $('#take').hidden = false;
     return;
@@ -972,8 +1015,8 @@ async function storeLine() {  // "X of Y songs on this phone", and what the savi
   const why = !on ? '' : filling ? 'saving more' : fillWhy === 'full' ? "this phone's share of space is used" :
     fillWhy || (!isOn ? '' : !onWifi() ? 'more on Wi-Fi' : '');
   $('#store').textContent = !songs.length ? 'Nothing on this phone yet' : on && !homeApp() ? 'Add to Home Screen to keep songs offline.'
-    : `${n} of ${songs.length} songs on this phone` + (why ? ' · ' + why : '');
-  $('#take').textContent = on ? 'Pause' : 'Save'; $('#take').hidden = !songs.length || (on && n === songs.length);
+    : `${many(n)} of ${many(total)} songs on this phone` + (why ? ' · ' + why : '');
+  $('#take').textContent = on ? 'Pause' : 'Save'; $('#take').hidden = !songs.length || (on && n === total);
 }
 $('#take').onclick = async () => {
   const on = await fillOn(); await put('kv', on !== true, 'fill');
@@ -1011,8 +1054,9 @@ async function openSong(i) {
   if (cur !== opened) return;  // (closed meanwhile, as another account signed in, or another song opened: left as it is)
   if (url) URL.revokeObjectURL(url), url = null;
   if (blob) url = URL.createObjectURL(blob);
-  A.src = url || (isOn ? API + '/play?f=' + enc(s.f) : '');
-  $('#state').textContent = hit ? 'On this phone' : isOn ? '' : 'No sound on this phone';
+  const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
+  A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
+  $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still coming from your Mac') : isOn ? '' : 'No sound on this phone';
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k].filter(Boolean).join(' · ');
   $('#ok').classList.toggle('go', !!s.ok);
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
@@ -1091,7 +1135,8 @@ $('#undo').onclick = () => undo();
 $('#loops').onclick = e => { const b = e.target.closest('button'); if (!b || !cur) return;
   if (b.dataset.b) beatLoop(+b.dataset.b); else loopSize(+b.dataset.x); };
 A.ontimeupdate = () => loopKeep();
-$('#play').onclick = () => { if (!A.src) return toast("This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
+$('#play').onclick = () => { if (!A.src) return toast(cur && !soundUp(cur.s) && !cur.s.big ? (macAway ? 'Still on your Mac: open The Crate there to send it.'
+  : 'Still coming from your Mac. Keep the Mac on.') : "This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
 A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
@@ -1541,7 +1586,8 @@ async function send(retry = true) {
       const held = new Set((await editTx((s, rows) => rows.filter(e => e.held && mine(e)))).map(e => e.f));  // (sent at last: said no more)
       await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
       if (r.undo.length) toast('Cues sent to ' + HOME + '.', 'Undo', async () => {
-        try { for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); } toast('Put back.'); }
+        try { let kept = false; for (const id of [...r.undo].reverse()) { const u = await api('/m/api/undo', {id}); takePacks(u.packs); kept = kept || !!(u.kept || []).length; }
+          toast(kept ? 'Put back. The newer grid from your Mac stays.' : 'Put back.'); }
         catch (e) { toast(e.message); } });
     }
     if (talked) online(true);
@@ -1555,7 +1601,7 @@ async function takePacks(packs) {
   }
 }
 const USBLINE = 'Your songs are already on this phone. No need to plug in your USB.';
-$('#help').onclick = () => $('#helpBox').showModal(); $('#helpOk').onclick = () => $('#helpBox').close();
+$('#help').onclick = $('#macWhy').onclick = () => $('#helpBox').showModal(); $('#helpOk').onclick = () => $('#helpBox').close();
 async function notes() {
   const ns = await kv('notices', []), hint = !(await kv('usbHint', false));  // (said once, at the first run)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
@@ -1678,10 +1724,10 @@ function gridFlush() {  // the grid change waiting, into the queue now (a song c
   if (cur && cur === gridSong) change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
   gridSong = null;
 }
-function regrid(c) {  // "Drop (17.1)": the bar on the new grid (before bar 1: the bar comes off); an auto cue stays auto
+function regrid(c) {  // "Drop (17.1)": only its bar, on the new grid (before bar 1: the name stays); an auto cue stays auto
   if (!c || !cur.grid) return; const [base, tail] = partSplit(c.name || ''); if (!tail) return;
   const at = c.s >= firstDown(cur.grid) - 0.02 ? barBeat(c.s, cur.grid) : '', was = (/\d+\.\d+/.exec(tail) || [''])[0];
-  if (at !== was) c.name = at ? (base ? base + ' ' : '') + tail.replace(/\d+\.\d+/, at) : base;
+  if (at && at !== was) c.name = (base ? base + ' ' : '') + tail.replace(/\d+\.\d+/, at);
 }
 function drawGridRow() {
   const on = !!(cur && cur.gridOn), g = cur && cur.grid;
@@ -1729,8 +1775,10 @@ $('#gridBpm').onchange = () => { if (!cur) return; const v = parseFloat($('#grid
   if (g && Math.abs(v - g.bpm) < 0.001) return;
   g ? setGrid(retempo(g, v)) : setGrid({ bpm: BPM2(v), t0: A.currentTime, b0: 1 }); };
 $('#gridBpm').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#gridBpm').blur(); } };
-addEventListener('pagehide', gridFlush);
-document.addEventListener('visibilitychange', () => { if (document.hidden) gridFlush(); });
+const leave = () => { leaving = true; gridFlush(); };  // (the grid waiting goes now, and its send outlives the page)
+addEventListener('pagehide', leave);
+addEventListener('pageshow', () => { leaving = false; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else leaving = false; });
 // ---- start ---------------------------------------------------------------------------------------------------------
 quantShow();
 addEventListener('online', () => { online(true); flush(); fill(); rebell(); });
@@ -1751,6 +1799,53 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
     if (i >= 0) openSong(i); }
+})();
+</script>
+<script>
+// SoundCloud to USB (scimport.py on the Mac): a playlist link pasted here is brought onto the USB as its own playlist,
+// with its name and order, at the Mac's next sync (away from home, the cloud keeps it for the Mac). Its songs then
+// come to this phone like any other playlist's.
+(() => {
+  let timer = 0;
+  const word = p => p.state === 'error' ? [p.error || "Couldn't read this playlist.", 'bad']
+    : p.state === 'reading' ? ['Reading…', ''] : p.state === 'done' ? [p.N ? 'All ' + p.N + ' here' : 'Empty', 'ok']
+    : [[p.n + ' of ' + p.N, p.coming ? p.coming + ' coming' : '', p.unsure ? p.unsure + ' not sure' : '',
+        p.missing ? p.missing + ' not found' : ''].filter(Boolean).join(' · '), p.unsure ? 'bad' : ''];
+  function paint(v) {
+    const have = new Set((v.imports || []).map(p => p.url));
+    const rows = [...(v.asks || []).filter(a => a.waiting && !have.has(a.url)).map(a => ({title: a.url, w: ['Waiting for your Mac', '']})),
+      ...(v.asks || []).filter(a => a.error).map(a => ({title: a.url, w: [a.error, 'bad'], id: a.id})),
+      ...(v.imports || []).map(p => ({title: p.title || p.url, w: word(p)}))];
+    $('#scRows').innerHTML = rows.map(r => `<div class="r"><b title="${esc(r.title)}">${esc(r.title)}</b><span class="st ${r.w[1]}">${esc(r.w[0])}</span>${r.id ? `<button type="button" class="x" data-id="${+r.id}" aria-label="Clear">×</button>` : ''}</div>`).join('');
+    return rows.some(r => r.w[0] === 'Reading…' || r.w[0] === 'Waiting for your Mac' || / coming/.test(r.w[0]));
+  }
+  async function load() {
+    clearTimeout(timer);
+    try { if (paint(await api('/m/api/sc')) && $('#scSheet').open) timer = setTimeout(load, 15000); }
+    catch (e) { $('#scSay').textContent = e.status === 404 ? 'Update The Crate on your Mac first.' : e.status ? e.message : 'No connection. Try again with signal.'; }
+  }
+  const open = () => { if ($('#acct').open) $('#acct').close(); $('#scSay').textContent = ''; if (!$('#scSheet').open) $('#scSheet').showModal(); load(); };
+  $('#acctSc').onclick = open; $('#scOpen').onclick = open;
+  $('#scSheet').addEventListener('close', () => clearTimeout(timer));
+  $('#scRows').onclick = async e => {  // the gray x on a link the Mac couldn't add
+    const b = e.target.closest('button.x');
+    if (!b) return;
+    b.disabled = true;
+    try { paint(await api('/m/api/sc/clear', {id: +b.dataset.id})); }
+    catch (err) { b.disabled = false; $('#scSay').textContent = err.status ? err.message : 'No connection. Try again with signal.'; }
+  };
+  $('#scF').onsubmit = async e => {
+    e.preventDefault();
+    const url = $('#scIn').value.trim(), b = $('#scGo');
+    if (!url) return;
+    b.disabled = true; b.textContent = 'Adding';
+    try {
+      const v = await api('/m/api/sc', {url});
+      $('#scIn').value = ''; $('#scSay').textContent = 'Added. Its songs come in at your Mac\'s next sync.';
+      paint(v); timer = setTimeout(load, 15000);
+    } catch (err) { $('#scSay').textContent = err.status ? err.message : 'No connection. Try again with signal.'; }
+    finally { b.disabled = false; b.textContent = 'Add'; }
+  };
 })();
 </script>
 </body>

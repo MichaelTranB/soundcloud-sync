@@ -10,6 +10,7 @@ import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, lay
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
+import scimport
 import searchname
 import download_status, file_convert
 import signin_first
@@ -1261,6 +1262,33 @@ def resync(svc=""):
         print(f"couldn't start the sync after signing in: {e!r}", file=sys.stderr)
 
 
+def start_sync():
+    """A sync now, unless one is running (then what was just asked for is read at the next one)."""
+    if sync_running() or not read("playlist.txt"):
+        return False
+    try:  # its own session: restarting the page (an update) never stops a sync halfway
+        subprocess.Popen([os.path.join(DIR, "sync.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError as e:
+        print(f"couldn't start a sync: {e!r}", file=sys.stderr)
+        return False
+
+
+def sc_import(url):
+    """A SoundCloud playlist to bring onto the USB as its own (scimport.py), read at a sync started now: (error)."""
+    if not EDITION["downloads"]:
+        return "This version of The Crate doesn't read SoundCloud."
+    if not read("playlist.txt"):
+        return "Add your playlist link first."
+    item, err = scimport.add(DIR, url)
+    if err:
+        return err
+    if not item.get("checked"):
+        start_sync()
+    return None
+
+
 def problem():
     """One plain line when the last sync could not sign in or reach SoundCloud; empty when fine."""
     if not EDITION["downloads"]:  # a paid edition reads no playlist and signs in nowhere
@@ -1607,7 +1635,7 @@ def _state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "scImports": scimport.status(DIR), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -2720,6 +2748,13 @@ class PhoneGrid:
     @staticmethod
     def lost(rel, g):
         gridedit.lost(DIR, rel, *gridedit.from_page(g["bpm"], g["t0"], g["b0"], pad_shift(rel)))
+
+    @staticmethod
+    def clear(rel):
+        """Back to no grid of yours (a phone's Undo where the song had none): each library's own counts again."""
+        e = gridedit.reset(DIR, rel)
+        smart_follow(rel, e or None)
+        dj_change("grid", 8)
 
 
 def pad_keyed(rel, pads, mem):
@@ -4244,6 +4279,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "wrong origin"})
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
+        if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
+            return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -4282,15 +4319,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "not found"})
             phone.review(DIR, rel, bool(body.get("ok", True)))
             return self.send(200, {"ok": True})
+        if self.path == "/m/api/sc":  # "Add a SoundCloud playlist" from the phone, at home
+            err = sc_import(str(body.get("url", "")))
+            if err:
+                return self.send(400, {"error": err})
+            return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
+        if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
+            return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
             got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel, grid=PhoneGrid)
         elif self.path in ("/m/api/undo", "/m/api/swap"):
-            id = str(body.get("id", ""))
-            rel = phone.undo(DIR, id, pad_current, PhoneGrid) if self.path == "/m/api/undo" else \
+            id, kept = str(body.get("id", "")), []
+            rel = phone.undo(DIR, id, pad_current, PhoneGrid, kept) if self.path == "/m/api/undo" else \
                 phone.swap(DIR, id, str(body.get("key", "")), pad_current, PhoneGrid)
             if not rel:
                 return self.send(400, {"error": "That can't be taken back any more."})
-            got = {"files": [rel], "songs": [rel]}
+            got = {"files": [rel], "songs": [rel], "kept": kept}
         else:
             return self.send(404, {"error": "not found"})
         if got["files"]:
@@ -4451,6 +4495,13 @@ class Handler(BaseHTTPRequestHandler):
             if url not in known:
                 return self.send(400, {"error": "Pick one of your playlists."})
             remember(url, known[url])
+        elif self.path == "/api/sc-import":  # a SoundCloud playlist onto the USB as its own
+            err = sc_import(str(body.get("url", "")))
+            if err:
+                return self.send(400, {"error": err})
+        elif self.path == "/api/sc-import/forget":  # only the playlist goes: its songs stay
+            if scimport.remove(DIR, str(body.get("id", ""))):
+                dj_change("list", 2)
         elif self.path == "/api/forget":
             url = str(body.get("url", ""))
             with _lists:
@@ -5031,7 +5082,7 @@ def watch_downloads():
 def deck_lists():
     """The decks' playlists in their order, each with its songs' paths (the Cue Editor's box, the phone's filter)."""
     g, lib = genres.load(DIR), dj.library(DIR, OUT)
-    lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+    lists = dj.playlists(lib, g, dj.came_lists(DIR), layout.load(DIR)["other"], liked.folder(DIR))
     try:  # the same lists the decks were given: one held by keeplists.py is shown as held (only a look)
         lists = keeplists.hold(DIR, OUT, lib, lists, [], dj.SOUNDCLOUD, rows=dj.listing(DIR), save_it=False)[0]
     except Exception:
@@ -5046,7 +5097,9 @@ def cloud_extra(rel):
         return None
     sc, shift = song_cues(rel), pad_shift(rel)
     gr, _ = song_grid(rel, shift)
-    return {"path": p, "shift": shift, "grid": gr, "smart": sc["smart"],
+    e = gridedit.load(DIR).get(rel)  # (when the grid was set here: the cloud dates the grid by it, as a cue's slot)
+    return {"path": p, "shift": shift, "grid": gr, "gridT": float(e.get("t") or 0) if isinstance(e, dict) and e.get("bpm") else 0.0,
+            "smart": sc["smart"],
             "wave": lambda: phone.lite(waveform.get(DIR, p, True))}  # (the phone's half-detail one, as over Tailscale)
 
 
@@ -5054,11 +5107,46 @@ _cloud_now = threading.Event()
 
 
 def cloud_once():
-    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid):
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import):
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
 CLOUD_FIRST = 30  # seconds after start: the first send (the page and the USB come first)
+
+
+def cloud_awake(c, connected):
+    """True while this Mac still has songs' sound to send to the cloud (saved progress n < N), so it stays awake until
+    they're up (a sleeping Mac left the phone with songs it couldn't play); never when the cloud is off, signed out
+    (401), out of space or stopped by any other problem (read-only, resting at the limit)."""
+    p = c.get("progress") or {}
+    if not (c.get("on") and connected) or c.get("full") or c.get("error"):
+        return False
+    return int(p.get("n") or 0) < int(p.get("N") or 0)
+
+
+_awake = None  # (the one caffeinate this app started: `-w` ends it with the app too)
+
+
+def cloud_keep_awake(starting=False):
+    """starting: a run is about to begin (one can last hours), so awake whenever the cloud is on and connected;
+    after it, only while cloud_awake says sound is still to send."""
+    global _awake
+    try:
+        c, connected = cloud.load(DIR), bool(cloud.token(DIR))
+        want = bool(c.get("on") and connected) if starting else cloud_awake(c, connected)
+    except Exception:
+        want = False
+    on = _awake is not None and _awake.poll() is None
+    if want and not on and os.path.exists("/usr/bin/caffeinate"):
+        _awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif on and not want:
+        _awake.terminate()
+        try:
+            _awake.wait(5)  # (no zombie left)
+        except subprocess.TimeoutExpired:
+            pass
+        _awake = None
 
 
 def cloud_loop():
@@ -5073,11 +5161,13 @@ def cloud_loop():
         _cloud_now.wait(wait)
         wait = 600
         _cloud_now.clear()
+        cloud_keep_awake(starting=True)
         try:
             cloud_once()
         except Exception as e:  # never stop the page; the error goes to cloud.log and the Options line
             with open(os.path.join(DIR, "cloud.log"), "a") as f:
                 f.write(f"{time.strftime('%F %R')}  CLOUD PROBLEM: {e!r}\n")
+        cloud_keep_awake()
 
 
 def cloud_post(body):
@@ -5091,10 +5181,13 @@ def cloud_post(body):
                 c["on"] = op == "on"
             if op == "on":
                 _cloud_now.set()
+            else:
+                cloud_keep_awake()
         elif op == "now":
             _cloud_now.set()
         elif op == "leave":
             cloud.disconnect(DIR)
+            cloud_keep_awake()
         elif op == "ask":  # (Ask for more: kept in the cloud for its administrator)
             cloud.ask(DIR)
         elif op == "give":  # (the administrator's Give $5 more)

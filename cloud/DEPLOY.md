@@ -32,9 +32,12 @@ the site; it never remakes the keys (that would sign everyone out).
 ## Friends
 
 - The cloud's front page (its address, `/`) is **Ask to join**: a name and an email. Each request shows on your
-  phone and on Your account with **Approve** and **Decline**. Approve makes the same one-use link as `deploy.sh invite`
-  and shows **Send link** (the share sheet; with a mail service set up it's emailed too). The form allows 5 tries an
+  phone and on Your account with **Approve** and **Decline**. Approve lets them in, with no link to send: they sign in
+  on the usual page with the email and password they asked with (an address that asked before the form had a password
+  sets one there the first time, once). With a mail service set up they're emailed "You're in". The form allows 5 tries an
   hour from one address, 30 an hour in all and 50 waiting, and answers the same whether an email has an account or not.
+- Email (free, optional): make a free Brevo account (brevo.com, 300 emails a day), verify your own address as a sender,
+  create an API key, then run `./deploy.sh mail`. Without it nothing is emailed and Approve still lets them in.
 - `./deploy.sh invite "Sam"` prints a link (one use, 14 days). Sam opens it **on the iPhone** and taps Join, and lands
   on **Your crate** (then Share > Add to Home Screen).
 - Their Mac: The Crate > Options > Connect, paste the cloud's address; the Mac shows a code to type on Your crate.

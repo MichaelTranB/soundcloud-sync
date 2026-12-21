@@ -63,3 +63,43 @@ test('signed out (401) shows the form, never a page to leave to', () => {
   assert.ok(!html.includes("'/signin?next=/m/'"));
   assert.match(html, /<section id="signin" hidden><form id="siF">/);
 });
+
+test('an approved address with no password: the form turns into Create password, typed twice, then signs in', async () => {
+  const el = {}, $ = id => (el[id] ||= {hidden: true, value: '', textContent: '', disabled: false, focus() {}});
+  const calls = [], location = {reloaded: 0, reload() { this.reloaded++; }};
+  $('#siEmail').value = 'new@example.com'; $('#siPw').value = 'a guess';
+  const api = async (path, body) => {
+    calls.push(body);
+    if (!body.create) { const e = new Error('Create your password.'); e.status = 409; e.data = {error: 'Create your password.', create: true}; throw e; }
+    return {ok: true};
+  };
+  new Function('$', 'api', 'location', 'localStorage', cut("$('#siF').onsubmit", 'async function openInbox()'))($, api, location, {setItem() {}});
+  await $('#siF').onsubmit({preventDefault() {}});
+  assert.deepEqual([$('#siPw2').hidden, $('#siPw').value, $('#siGo').textContent, $('#siErr').textContent], [false, '', 'Create password', 'Create your password.']);
+  assert.equal(location.reloaded, 0);
+  $('#siPw').value = $('#siPw2').value = 'new-secret-1';
+  await $('#siF').onsubmit({preventDefault() {}});
+  assert.deepEqual(calls[1], {email: 'new@example.com', password: 'new-secret-1', create: true, confirm: 'new-secret-1'});
+  assert.equal(location.reloaded, 1);
+});
+
+test('Create password refused (claimed meanwhile): back to the usual sign-in form', async () => {
+  const el = {}, $ = id => (el[id] ||= {hidden: true, value: '', textContent: '', disabled: false, focus() {}});
+  $('#siEmail').value = 'new@example.com'; $('#siPw').value = 'a guess';
+  const api = async (path, body) => {
+    const e = new Error(body.create ? "That email and password don't match." : 'Create your password.');
+    e.status = body.create ? 401 : 409; e.data = body.create ? {} : {create: true}; throw e;
+  };
+  new Function('$', 'api', 'location', 'localStorage', cut("$('#siF').onsubmit", 'async function openInbox()'))($, api, {reload() {}}, {setItem() {}});
+  await $('#siF').onsubmit({preventDefault() {}});
+  $('#siPw').value = $('#siPw2').value = 'new-secret-1';
+  await $('#siF').onsubmit({preventDefault() {}});
+  assert.deepEqual([$('#siF').create, $('#siPw2').hidden, $('#siEmail').readOnly, $('#siGo').textContent, $('#siPw').placeholder],
+    [false, true, false, 'Sign in', 'Password']);
+  assert.match($('#siErr').textContent, /don't match/);
+});
+
+test('Approve shows no link to send anywhere: the phone page and Your account', () => {
+  const both = html + readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(both, /Send link|data-link|r\.link\b/);
+});

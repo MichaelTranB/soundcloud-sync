@@ -281,14 +281,14 @@ cur.pads[0] = { s: %s, ms: 0, name: 'Build-up 1 (17.1)' }; cur.pads[1] = { s: %s
         regrid = PHONE[PHONE.index("function regrid("):PHONE.index("function drawGridRow(")]
         got = self.phone("""
 %s
-cur.pads[2] = { s: 64, ms: 0, name: 'Vocal' }; cur.mem = [{ s: 40, ms: 0, name: 'Drop (21.1)', smart: true }];
+cur.pads[2] = { s: 64, ms: 0, name: 'Vocal' }; cur.mem = [{ s: 40, ms: 0, name: 'Drop (21.1)', smart: true }, { s: 0.2, ms: 0, name: 'Intro (1.1)' }];
 cur.grid = gnorm({ ...cur.grid, t0: 1 }); change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
-const one = [cur.pads.map(c => c && c.name), cur.mem[0].name, cur.mem[0].smart, cur.pads[0].s, queued];
+const one = [cur.pads.map(c => c && c.name), cur.mem[0].name, cur.mem[0].smart, cur.pads[0].s, queued, cur.mem[1].name];
 cur.grid = retempo(cur.grid, 240); change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
 console.log(JSON.stringify([one, cur.pads[0].name, cur.pads[1].s]));
 """ % regrid)
         self.assertEqual(got[0], [["Build-up 1 (16.3)", "Build-up 2 (56.3)", "Vocal", None, None, None, None, None],
-                                  "Drop (20.3)", True, bar(17), 1])
+                                  "Drop (20.3)", True, bar(17), 1, "Intro (1.1)"])  # (before bar 1: its name stays)
         self.assertEqual(got[1:], ["Build-up 1 (33.1)", bar(57)])  # twice the tempo: twice the bars (bar 1 back at 0); times stay
 
     def test_the_phone_grid_goes_in_the_same_edit_as_the_cues(self):
@@ -303,12 +303,13 @@ console.log(JSON.stringify([one, cur.pads[0].name, cur.pads[1].s]));
 
     def test_the_mac_grid_change_renames_bar_tags_in_one_edit(self):
         set_grid = JS[JS.index("  function setGrid(D, g, why)"):JS.index("  function sendGrid(D)")]
-        self.assertIn("const fix = c => c && renumber(c, D.grid);", set_grid)
+        self.assertIn("const fix = c => c && barBeat(c.s, D.grid) ? renumber(c, D.grid) : c;", set_grid)
         self.assertIn("change(D, () => { D.pads = D.pads.map(fix); D.mem = D.mem.map(fix); })", set_grid)
-        got = editor("D.pads[0] = cue(32, 'Drop (17.1)'); D.mem = [cue(16, 'Intro (9.1)', { smart: true })];",
-                     ["D.grid = { bpm: 120, t0: 0.5, b0: 1 }; const f = c => c && renumber(c, D.grid);"
+        got = editor("D.pads[0] = cue(32, 'Drop (17.1)'); D.pads[1] = cue(0.1, 'Count-in (1.1)');"
+                     " D.mem = [cue(16, 'Intro (9.1)', { smart: true })];",
+                     ["D.grid = { bpm: 120, t0: 0.5, b0: 1 }; const f = c => c && barBeat(c.s, D.grid) ? renumber(c, D.grid) : c;"
                       " change(D, () => { D.pads = D.pads.map(f); D.mem = D.mem.map(f); });"])
-        self.assertEqual(got["out"][0][0][0], "Drop (16.4)")
+        self.assertEqual(got["out"][0][0][:2], ["Drop (16.4)", "Count-in (1.1)"])  # (before bar 1: its name stays)
         self.assertEqual(got["out"][0][1], ["Intro (8.4)"])
         self.assertEqual(got["pads"][0]["s"], 32)
 
