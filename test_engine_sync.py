@@ -9,7 +9,8 @@ import os, shutil, tempfile, unittest, wave
 
 import numpy as np
 
-import cues, cuescore, naming, rownames, smartcues, smartedit
+import cues, cuescore, naming, rownames, smartcues, smartedit, test_cue_redo
+from test_smartcues import Fake
 
 
 def sound(spans, n=96):
@@ -67,6 +68,7 @@ class Fill(unittest.TestCase):
             s = self.rec(**kw)
             smartedit.backfill(s)
             self.assertNotIn("fill", s, kw)
+            self.assertNotIn("wf", s, kw)  # (its record as it is)
         s = self.rec()
         s["points"][1].update({"you": 1, "was": [[5.0, "P1"]], "s": 12.0})  # (one you moved)
         smartedit.backfill(s)
@@ -125,6 +127,18 @@ class Swaps(unittest.TestCase):
         self.assertEqual((tags.get("artist"), tags.get("title")), ("Weekend", "Mac Miller (GRiZ flip)"))
         self.assertEqual(naming.recheck(d, src, {rel: {}}), 0)  # (once)
 
+    def test_recheck_passes_a_file_that_is_gone(self):
+        d, src = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(shutil.rmtree, src, True)
+        rec = naming.load(d)
+        for rel in ("gone.wav", "unlisted.wav"):
+            rec["fixed"][rel] = {"artist": ["Weekend", "Mac Miller (GRiZ flip)"],
+                                 "title": ["Mac Miller (GRiZ flip)", "Weekend"], "at": 0}
+        naming.save(d, rec)
+        self.assertEqual(naming.recheck(d, src, {"gone.wav": {}}), 0)  # (no error: the names job goes on)
+        self.assertEqual(set(naming.load(d)["fixed"]), {"gone.wav", "unlisted.wav"})
+
 
 class Rows(unittest.TestCase):
     """rownames: a row still showing the file's own name was never typed (it follows the song); a name typed in
@@ -141,6 +155,18 @@ class Rows(unittest.TestCase):
         todo = rownames.plan(self.d, [s], shown)
         self.assertEqual(set(todo["rekordbox"][rel]["follow"]), {"artist", "title"})
         self.assertFalse(rownames.load(self.d)["hand"].get("rekordbox", {}).get(rel))
+
+    def test_a_name_you_typed_stays_even_if_it_is_the_file_name(self):
+        rel = "Mac Miller - Snooze.mp3"
+        s = {"rel": rel, "artist": "AG, Mac Miller", "title": "Snooze (AG Flip)"}
+        rec = rownames.load(self.d)
+        rec["hand"]["rekordbox"] = {rel: {"artist": "Mac Miller", "title": "Snooze"}}  # (typed before)
+        rownames.save(self.d, rec)
+        shown = {"rekordbox": {rel: ["Mac Miller", "Snooze"]}, "engine@X": {rel: ["Mac Miller", "Snooze"]}}
+        todo = rownames.plan(self.d, [s], shown)
+        self.assertEqual(rownames.load(self.d)["hand"]["rekordbox"][rel], {"artist": "Mac Miller", "title": "Snooze"})
+        self.assertEqual(sorted(todo["rekordbox"][rel]["hand"]), ["artist", "title"])
+        self.assertFalse(todo["rekordbox"][rel]["follow"])
 
     def test_a_typed_name_goes_to_every_library(self):
         rel = "TR3NVHN - the pump.mp3"
@@ -166,6 +192,29 @@ class Score(unittest.TestCase):
         song = {"F": sound([(0, -20, -20, -30), (16, -3, -2, -5)]), "parts": [(16, "Drop")]}
         self.assertGreaterEqual(cuescore.conf_drop(song, 16), 0.9)
         self.assertLess(cuescore.conf_drop(song, 40), cuescore.UNSURE)
+
+
+class UsbAway(unittest.TestCase):
+    """A song's waiting parts (its "fill") go on no pad while the USB is away: cues of yours only there can't be
+    seen yet (cues.sync, the same wait as smart_start's)."""
+    setUp, tearDown = test_cue_redo.Redo.setUp, test_cue_redo.Redo.tearDown
+    sync, placed, by_name = test_cue_redo.Redo.sync, test_cue_redo.Redo.placed, test_cue_redo.Redo.by_name
+
+    def waiting(self):
+        data = smartcues.load(self.dir)
+        song = data["songs"]["pure.mp3"]
+        song["points"].append({"id": "9", "s": test_cue_redo.at(65), "label": "Outro"})
+        song["fill"] = ["9"]
+        smartcues.save(self.dir, data)
+
+    def test_the_fill_waits_for_the_usb(self):
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed()
+        self.waiting()
+        self.sync([mac])  # (only rekordbox on this Mac: the USB away)
+        self.assertNotIn("Outro", " ".join(self.by_name(mac, "pure.mp3")))
+        self.sync([mac, usb])
+        self.assertIn("Outro", " ".join(self.by_name(mac, "pure.mp3")))
 
 
 if __name__ == "__main__":

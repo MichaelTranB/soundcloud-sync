@@ -520,16 +520,19 @@ def backfill(song):
     put. True when the song changed."""
     if song.get("wf") or not isinstance(song.get("points"), list) or not song.get("done"):
         return False
-    song["wf"] = 1
     if song.get("fill") or song.get("off") or song.get("old") or song.get("cut") or song.get("again") == "mine" or \
-            any(his(song, p) for p in ids(song)):  # (one of its cues changed by you: as it is; "gone" is no
-        # sign of you, an earlier work-out's cues it moved are there too)
-        return True
-    mine = placed(song)
-    wait = sorted(p["id"] for p in ids(song) if p["id"] not in mine)
-    if wait:
-        song["fill"] = wait
-        song.pop("filled", None)
+            any(his(song, p) for p in song["points"] if "id" in p):  # (one of its cues changed by you: its record
+        # as it is, not even a note; "gone" is no sign of you, an earlier work-out's cues it moved are there too)
+        return False
+    if "put" not in song:  # (cued before "put" was noted: all of them went on its deck)
+        return False
+    mine = set(song["put"])
+    wait = sorted(p["id"] for p in song["points"] if "id" in p and p["id"] not in mine)
+    if not wait:  # (nothing waiting: its record as it is)
+        return False
+    song["wf"] = 1
+    song["fill"] = wait
+    song.pop("filled", None)
     return True
 
 

@@ -261,6 +261,8 @@ def recheck(d, src, songs=None):
         heard = _heard(songs[rel]) if rel in songs else []
         if swap_right(old, new, heard) is not False:
             continue
+        if rel not in songs or not os.path.isfile(os.path.join(src, rel)):  # (its file gone: nothing to put back)
+            continue
         if undo(d, src, rel):
             n += 1
             if any(_matches(old, a, t) for a, t in heard):

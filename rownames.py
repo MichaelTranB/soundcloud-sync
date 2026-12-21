@@ -124,8 +124,8 @@ def plan(d, songs, shown):
                     if field in mine:  # the song's own name again: no longer yours alone
                         mine.pop(field)
                     continue
-                if fold(there) in filed[i]:  # (the file's own name, as The Crate first brought it in: its own,
-                    mine.pop(field, None)  # never typed, Dec 20: 61 rows in rekordbox were kept as yours so)
+                if fold(there) in filed[i] and field not in mine:  # (the file's own name, as The Crate first
+                    # brought it in: its own, never typed. One you typed before stays yours, whatever it is)
                     out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["follow"][field] = now[i]
                     continue
                 if field in mine and nfc(mine[field]) == there:
@@ -181,7 +181,7 @@ ORDER = ("rekordbox", "rekordbox-usb", "engine")  # (a name you typed in two lib
 def carry(hand, shown, out):
     """A name you typed in one library is the song's name in every other one too (Michael, Dec 20: "everything
     needs to be synced properly across all platforms"): each other library's row takes it ("to"), unless you typed
-    another one there. Its copy there is the typed one's, not yours apart: it follows a new one you type."""
+    another one there (that one stays yours). Its copy there is the typed one's: it follows a new one you type."""
     rank = lambda lib: next((i for i, k in enumerate(ORDER) if lib == k or lib.startswith(k + "@")), len(ORDER))  # noqa: E731
     libs = sorted(hand, key=rank)
     for lib in libs:
@@ -193,11 +193,7 @@ def carry(hand, shown, out):
                         continue
                     theirs = (hand.get(other) or {}).get(rel) or {}
                     if field in theirs:
-                        if nfc(theirs[field]) != nfc(name) or rank(other) < rank(lib):
-                            continue  # (another typed there: that one is yours there)
-                        theirs.pop(field)  # (the same name: this one's copy)
-                        if not theirs:
-                            hand[other].pop(rel, None)
+                        continue  # (one typed there too: that one is yours there, never lost)
                     t = out.setdefault(other, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(rows[rel])})
                     if field in t["hand"]:
                         t["hand"].remove(field)

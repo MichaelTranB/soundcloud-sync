@@ -2385,6 +2385,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     problems = []
     unread = set()
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, unread=unread)
+    if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind != "mac" for p in places)):
+        refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
+        # the same wait as smart_start's)
     try:
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits, holds = {}, [], set(), {}
