@@ -2195,16 +2195,12 @@ def rb_dead():
                       "artist": r.get("artist") or ""} for r in rows[:30]], "n": len(rows), "queued": queued}
 
 
-def grid_check(plugged):
+def grid_check(at, plugged):
     """The self-check of the beat grids on the USB (gridedit.check, after each run): how many songs aren't on the
-    same beat in every app there, and how many were moved by hand in two apps (the newest kept)."""
-    try:
-        with open(os.path.join(DIR, gridedit.CHECK)) as f:
-            c = json.load(f)
-    except (OSError, ValueError):
-        return {"differ": 0, "both": 0}
-    c = c if isinstance(c, dict) else {}
-    return {"differ": len(c.get("differ") or []) if plugged else 0, "both": len(c.get("both") or [])}
+    same beat in every app on the USB plugged in now (at), and how many were moved by hand in two apps."""
+    c = gridedit._read(DIR, gridedit.CHECK)
+    here = plugged and bool(at) and str(c.get("usb") or "").rstrip("/") == at.rstrip("/")
+    return {"differ": len(c.get("differ") or []) if here else 0, "both": len(c.get("both") or [])}
 
 
 def dj_state():
@@ -2296,7 +2292,7 @@ def dj_state():
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
             "rbWait": waiting.view(DIR, rb_open),
             "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
-            "grids": grid_check(plugged),
+            "grids": grid_check(at, plugged),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -3739,14 +3735,23 @@ def dj_post(path, body):
         return cloud_post(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen"}:  # (not the decks'; "helper" is the free run's)
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp"}:  # (not the decks'; "helper" is the free run's)
             dj_run(0)
-        return err
-    if path == "/api/dj/grid-both-clear":  # Got it: the songs moved in two apps (the newest was kept everywhere)
-        with gridedit._lock(DIR):
-            c = gridedit._read(DIR, gridedit.CHECK)
-            c["both"] = []
-            gridedit._save(DIR, gridedit.CHECK, c)
+        return err  # (Main app only sets it: its grids go to the other apps at Match them, gridedit.CHECK "match")
+    if path == "/api/dj/grid-match":  # Match them: the main app's beat grid into every other app, at the next run
+        gridedit.check_put(DIR, match=True)
+        dj_run(0)
+        return None
+    if path == "/api/dj/grid-both":  # the songs moved in two apps: Undo (each back to its grid before) or X (as is)
+        c = gridedit._read(DIR, gridedit.CHECK)
+        if body.get("undo"):
+            for b in c.get("both") or []:
+                rel = str(b.get("rel") or "")
+                if rel and gridedit.undo(DIR, rel) is not None:
+                    smart_follow(rel, gridedit.load(DIR).get(rel))
+        gridedit.check_put(DIR, both=[])
+        if body.get("undo"):
+            dj_change("grid", 8)
         return None
     if path == "/api/dj/dead-clear":  # Clear: rekordbox's rows whose song is gone for good leave it once it's closed
         n = dj.clear_dead(DIR, undo=bool(body.get("undo")))

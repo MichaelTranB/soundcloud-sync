@@ -55,6 +55,10 @@
   .alert { margin-top: var(--stack); padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); }
   .alert button { margin: 0; padding: 8px 16px; font-size: 15px; }
   .alert[hidden] { display: none; }
+  .alert.hot { border-color: var(--hot); color: var(--text); background: rgba(200, 16, 46, .12); }
+  .alert.hot > span { flex: 1 1 auto; }
+  .alert.hot button:not(.x) { background: var(--hot); color: #fff; border: 0; }
+  .alert.hot button.x { background: none; border: 0; color: var(--dim); font-size: 18px; padding: 2px 6px; cursor: pointer; }
   /* Send to decks: the app's red, at the normal size, in the row with the way back, and one status chip beside it */
   .runAt { display: contents; }  /* (the button and its chip wrap as whole items of the row, never mid-label) */
   #run { white-space: nowrap; }
@@ -752,7 +756,7 @@
 
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
-  <div class="alert" id="gridAlert" role="status" hidden></div>
+  <div class="alert hot" id="gridAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -998,10 +1002,12 @@ function gridAlert(G) {
   if (a.hidden || a.dataset.k === key) return;
   a.dataset.k = key;
   const s = n => num(n) + ' song' + (n === 1 ? '' : 's');
-  a.replaceChildren(...(d ? [el('span', { textContent: s(d) + ' aren\'t on the same beat in every app' }),
-    el('button', { textContent: 'Match them', onclick: () => $('run').click() })]
-    : [el('span', { textContent: s(b) + ' had the grid moved in two apps. The newest is used everywhere.' }),
-      el('button', { textContent: 'Got it', onclick: () => post('/api/dj/grid-both-clear', {}).then(ok => ok && load()) })]));
+  const x = el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => post('/api/dj/grid-both', {}).then(ok => ok && load()) });
+  x.setAttribute('aria-label', 'Hide');
+  a.replaceChildren(...(d ? [el('span', { textContent: s(d) + (d === 1 ? ' isn\'t' : ' aren\'t') + ' on the same beat in every app' }),
+    el('button', { textContent: 'Match them', onclick: () => post('/api/dj/grid-match', {}).then(ok => ok && (say('Matching the beat grids in every app.'), load())) })]
+    : [el('span', { textContent: s(b) + ' had the grid moved in two apps' }),
+      el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]));
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
@@ -2491,7 +2497,12 @@ function drawOpts() {
   const ma = el('span', { className: 'seg' }); ma.setAttribute('role', 'group'); ma.setAttribute('aria-label', 'Main app');
   [['rekordbox', 'rekordbox'], ['engine', 'Engine DJ'], ['serato', 'Serato']].forEach(([v, t]) => {
     const b = el('button', { textContent: t }); b.setAttribute('aria-pressed', o.mainApp === v);
-    b.onclick = () => { if (o.mainApp !== v) setOpt({ mainApp: v }, 'Every app plays ' + t + '\'s beat grids now.'); };
+    b.onclick = async () => {
+      if (o.mainApp === v || !await askFirst({ title: 'Use ' + t + '\'s beat grids everywhere?', yes: 'Use ' + t,
+        text: 'Songs you haven\'t set a grid for get ' + t + '\'s grid in your other apps at the next update.',
+        note: 'Grids you set in the Cue Editor stay. Undo there brings back any grid this replaces.' })) return;
+      if (await post('/api/dj/options', { mainApp: v }) && await post('/api/dj/grid-match', {})) say('Every app plays ' + t + '\'s beat grids at the next update.');
+    };
     ma.append(b); });
   line('Main app', '', ma);
   // Claude or Codex: which one does the clicking on The Crate's page (index.html asks once when both are installed)

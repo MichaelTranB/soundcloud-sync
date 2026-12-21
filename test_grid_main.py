@@ -145,9 +145,16 @@ class Main(unittest.TestCase):
         said = self.go()
         self.assertFalse([l for l in said if "PROBLEM" in l], said)
         self.assertEqual(self.mac["written"], [])  # (rekordbox is the source: never written)
-        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 131.0)))
-        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 131.0)))
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 131.0)))  # (the deck's own analysis)
         self.assertTrue(any(f.startswith("USB-m-") for f in os.listdir(os.path.join(self.d, "dj-backups"))))
+        # Serato's grid may have been moved there by hand before The Crate kept track: never replaced unasked
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))
+        self.assertIn("grid: 1 song in serato@USB kept as it is until you press Match them", said)
+        self.assertEqual(self.check()["differ"], [self.rel])
+        gridedit.check_put(self.d, match=True)  # Match them
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 131.0)))
+        self.assertNotIn("match", self.check())  # (asked once)
         why = {r["why"] for r in gridedit.history(self.d)}
         self.assertTrue({"engine@USB", "serato@USB"} <= why, why)  # (what each held is kept)
         with open(os.path.join(self.d, gridedit.CARRY)) as f:
@@ -156,12 +163,30 @@ class Main(unittest.TestCase):
         self.assertTrue(gridedit.same(held["was"]["engine@USB"], (120.0, 231.0)))
         self.assertEqual(gridedit.load(self.d), {})  # (no grid of yours made up)
         db, song = T.Run.read(self, self.db), T.Run.read(self, self.song)
-        self.assertEqual([l for l in self.go() if "set in" in l], [])
+        self.assertEqual([l for l in self.go() if "set in" in l or "kept as" in l], [])
         self.assertEqual((T.Run.read(self, self.db), T.Run.read(self, self.song)), (db, song))
         self.assertEqual(self.check()["differ"], [])
+        # every grid it replaced comes back by Undo: Serato's (the newest), then the deck's analysis
+        self.assertTrue(gridedit.can_undo(self.d, self.rel))
+        u = gridedit.undo(self.d, self.rel)
+        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 331.0)), u)
+        self.assertTrue(gridedit.same(u["base"], (120.0, 131.0)))  # (Reset: rekordbox's again)
+        self.go()
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 331.0)))
+        u = gridedit.undo(self.d, self.rel)
+        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 231.0)), u)
+
+    def test_the_crates_own_grid_in_serato_is_replaced_unasked(self):
+        serato.set_grid(self.song, 120.0, 0.081, same_size=True)  # (what serato.py wrote: The Crate's own grid)
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 131.0)))
 
     def test_main_engine_reaches_rekordbox(self):
         self.job["main"] = "engine"
+        self.go()
+        self.assertEqual(self.mac["written"], [])  # (rekordbox's may be moved by hand: asked first)
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))
+        gridedit.check_put(self.d, match=True)  # (picking Engine DJ in Options, then Use Engine DJ)
         self.go()
         self.assertEqual(len(self.mac["written"]), 1)
         self.assertTrue(gridedit.same(self.mac["written"][0][1:], (120.0, 231.0)))
@@ -169,7 +194,7 @@ class Main(unittest.TestCase):
         self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 231.0)))  # (the source, untouched)
 
     def test_main_engine_waits_for_rekordbox_to_close(self):
-        self.job["main"], self.job["is_open"] = "engine", lambda: True
+        self.job["main"], self.job["is_open"], self.job["match"] = "engine", lambda: True, True
         self.go()
         self.assertEqual(self.mac["written"], [])
 
@@ -188,6 +213,8 @@ class Main(unittest.TestCase):
 
     def test_moved_in_two_apps_the_newest_wins_and_is_listed(self):
         self.go()
+        gridedit.check_put(self.d, match=True)
+        self.go()
         st = os.stat(self.song)
         serato.set_grid(self.song, 120.0, 0.4 + beats.LATE, same_size=True)  # moved in Serato: 431 ms, earlier
         os.utime(self.song, (st.st_atime, time.time() - 100))
@@ -199,6 +226,8 @@ class Main(unittest.TestCase):
         both = self.check()["both"]
         self.assertEqual([(b["rel"], b["kept"]) for b in both], [(self.rel, "engine@USB")])
         self.assertEqual(sorted(both[0]["places"]), ["engine@USB", "serato@USB"])
+        u = gridedit.undo(self.d, self.rel)  # (the alert's Undo: rekordbox's back)
+        self.assertTrue(gridedit.same((u["bpm"], u["ms"]), (120.0, 131.0)), u)
 
     def test_the_crates_own_engine_rows_are_left_to_engine_py(self):
         blob = engine.pack(engine.beat_blob(G, 44100, 20 * 44100)[0])
@@ -218,6 +247,9 @@ class Main(unittest.TestCase):
         con = sqlite3.connect(self.db)
         con.execute("DELETE FROM PerformanceData")
         con.commit(), con.close()
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))  # (Serato's: asked first)
+        gridedit.check_put(self.d, match=True)
         self.go()
         self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 81.0)))  # (The Crate's own: first 0.05)
 

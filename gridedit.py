@@ -200,26 +200,46 @@ def _put(dir, rel, bpm, ms, was, why, t=None):
     return e
 
 
+def replaced(r):
+    """A history row of the grid an app held before The Crate put the main app's there (why: "mac",
+    "serato@Lexar", ...; "main": carry()): Undo brings it back too, after your own changes."""
+    w = r.get("why")
+    return bool(r.get("main")) and isinstance(w, str) and (w == "mac" or "@" in w)
+
+
+def _undo_row(rows, rel):
+    for kind in (lambda r: r.get("why") in UNDO, replaced):
+        for i in range(len(rows) - 1, -1, -1):
+            if rows[i].get("rel") == rel and kind(rows[i]):
+                return i
+    return None
+
+
 def undo(dir, rel):
-    """Your last grid for the song back (the one the last change replaced); None when there's nothing to undo."""
+    """Your last grid for the song back (the one the last change replaced); then, one by one, the grid each app held
+    before The Crate put the main app's there (it becomes the song's grid, so every app plays it). None when there's
+    nothing to undo."""
     with _lock(dir):
         rows = history(dir)
-        for i in range(len(rows) - 1, -1, -1):
-            r = rows[i]
-            if r.get("rel") == rel and r.get("why") in UNDO:
-                edits = load(dir)
-                e = edits.get(rel)
-                if not isinstance(e, dict):
-                    return None
-                e.update(bpm=r["bpm"], ms=r["ms"], t=time.time())
-                save(dir, edits)
-                _keep(dir, rows[:i] + rows[i + 1:])
-                return e
-        return None
+        i = _undo_row(rows, rel)
+        if i is None:
+            return None
+        r, edits = rows[i], load(dir)
+        e = edits.get(rel)
+        if not isinstance(e, dict):
+            if not replaced(r):
+                return None
+            was = (_read(dir, CARRY).get(rel) or {}).get("grid")  # (the main app's: Reset goes back to it)
+            e = edits[rel] = {"base": list(norm(*was)) if isinstance(was, list) and len(was) == 2 else None,
+                              "by": r["why"]}
+        e.update(bpm=r["bpm"], ms=r["ms"], t=time.time())
+        save(dir, edits)
+        _keep(dir, rows[:i] + rows[i + 1:])
+        return e
 
 
 def can_undo(dir, rel):
-    return any(r.get("rel") == rel and r.get("why") in UNDO for r in history(dir))
+    return _undo_row(history(dir), rel) is not None
 
 
 def reset(dir, rel):
@@ -634,7 +654,8 @@ MAIN_APPS = ("rekordbox", "engine", "serato")
 CARRY = "grid-carry.json"  # {rel: {"from": the place its grid came from, "grid": [bpm, ms], "seen": {place: the grid
 #                           last seen or written there, on its own clock}, "was": {place: the grid it held before The
 #                           Crate first wrote one there}}}: songs you set no grid for
-CHECK = "grid-check.json"  # {"at", "usb", "differ": [rel], "both": [{"rel", "places", "kept", "t"}]}
+CHECK = "grid-check.json"  # {"at", "usb", "differ": [rel], "both": [{"rel", "places", "kept", "t"}], "match": the
+#                           next run puts the main app's grid over every other app's, asked or not (Match them)}
 
 
 def main_of(job):
@@ -691,6 +712,36 @@ def carried(dir):
     return out
 
 
+def check_put(dir, **kv):
+    """Changes CHECK under the lock (a run's end, the page's buttons): None removes a key."""
+    with _lock(dir):
+        c = _read(dir, CHECK)
+        for k, v in kv.items():
+            if v is None:
+                c.pop(k, None)
+            else:
+                c[k] = v
+        _save(dir, CHECK, c)
+        return c
+
+
+def known(p, rel, g, b, h, cdj, song):
+    """Whether the grid an app holds may be replaced by the main app's unasked: a deck's own analysis in Engine DJ
+    (not moved by hand: engine.moved), the USB's copy of this Mac's rekordbox not moved on a CDJ, what The Crate saw
+    or put there last (unmoved since), or The Crate's own grid (beats.py, what serato.py writes). Anything else may
+    be a grid moved by hand before The Crate kept track: it stays until you press Match them (check lists it)."""
+    if app_of(p.name) == "engine":
+        return rel not in (getattr(p, "moved", None) or ())
+    if b:
+        return same(p.own(rel, g), b)
+    if p.name.startswith("usb@") and cdj is not None:
+        return rel not in cdj
+    if isinstance(h.get("grid"), list) and same(g[:2], h["grid"]):
+        return True
+    own = target(rel, song, [], "")
+    return bool(own) and same(g[:2], own[:2])
+
+
 def usb_moved(job, places, dats):
     """{rel} whose grid was moved in rekordbox on the USB itself, or on a CDJ (rekordbox_usb.edited); None when
     rekordbox isn't on this Mac (the USB's library is then rekordbox's own, the one to follow)."""
@@ -724,7 +775,8 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
     held = _read(dir, CARRY)
     follow = bool(job.get("follow"))
     cdj = usb_moved(job, places, dats) if not follow else None
-    both = []
+    match = bool(job.get("match") or _read(dir, CHECK).get("match"))
+    both, kept = [], {}
     for rel in sorted(every):
         if rel in edits:
             continue
@@ -771,14 +823,22 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 continue
             if not may_write(p, rel, main, places):
                 continue
+            if g and not match and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
+                kept[p.name] = kept.get(p.name, 0) + 1  # (maybe moved by hand: never replaced unasked)
+                continue
             writes.setdefault(p.name, {})[rel] = {"bpm": mine[0], "ms": mine[1]}
             if g:
                 h.setdefault("was", {}).setdefault(p.name, list(g[:2]))
-                was[(p.name, rel)] = {"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name}
+                was[(p.name, rel)] = {"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name,
+                                      "main": True}
+    for name, n in sorted(kept.items()):
+        lines.append(f"grid: {n} song{'s' if n != 1 else ''} in {name} kept as {'they are' if n != 1 else 'it is'} "
+                     "until you press Match them")
     if both:
-        c = _read(dir, CHECK)
-        c["both"] = [b for b in c.get("both") or [] if b.get("rel") not in {x["rel"] for x in both}] + both
-        _save(dir, CHECK, c)
+        with _lock(dir):
+            c = _read(dir, CHECK)
+            c["both"] = [b for b in c.get("both") or [] if b.get("rel") not in {x["rel"] for x in both}] + both
+            _save(dir, CHECK, c)
     return held
 
 
@@ -835,9 +895,7 @@ def check(job):
             if not same(g[:2], t[:2]):
                 differ.append(rel)
                 break
-    c = _read(dir, CHECK)
-    c.update(at=time.time(), usb=usb, differ=differ)
-    _save(dir, CHECK, c)
+    check_put(dir, at=time.time(), usb=usb, differ=differ)
     return f"grid check: {len(differ)} song{'s' if len(differ) != 1 else ''} not on the same beat in every app" \
         if differ else ""
 
@@ -960,6 +1018,8 @@ def run(job):
                 problems.append(f"{p.name} couldn't take the beat grid: {ex}"[:300])
         if held is not None:
             _save(dir, CARRY, held)
+            if any("@" in p.name for p in places) and _read(dir, CHECK).get("match"):  # (asked once: done, on a USB)
+                check_put(dir, match=None)
         with _lock(dir):  # (the page may have saved meanwhile: its newer grid stays, and goes out next run)
             now = load(dir)
             for rel, e in edits.items():
