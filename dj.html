@@ -997,8 +997,8 @@ const hurtN = n => num(n) + ' damaged song' + (n === 1 ? '' : 's');
 // the beat grids' self-check after each run (gridedit.check): songs not on the same beat in every app on the USB,
 // or moved by hand in two apps (the newest was kept)
 function gridAlert(G) {
-  const a = $('gridAlert'), d = G.differ || 0, b = G.both || 0, key = d + '/' + b + (S.busy ? '/busy' : '');
-  a.hidden = !(d || b) || !!S.busy;
+  const a = $('gridAlert'), d = G.differ || 0, b = G.both || 0, n = G.analyse || 0, key = d + '/' + b + '/' + n + (S.busy ? '/busy' : '');
+  a.hidden = !(d || b || n) || !!S.busy;
   if (a.hidden || a.dataset.k === key) return;
   a.dataset.k = key;
   const s = n => num(n) + ' song' + (n === 1 ? '' : 's');
@@ -1006,8 +1006,10 @@ function gridAlert(G) {
   x.setAttribute('aria-label', 'Hide');
   a.replaceChildren(...(d ? [el('span', { textContent: s(d) + (d === 1 ? ' isn\'t' : ' aren\'t') + ' on the same beat in every app' }),
     el('button', { textContent: 'Match them', onclick: () => post('/api/dj/grid-match', {}).then(ok => ok && (say('Matching the beat grids in every app.'), load())) })]
-    : [el('span', { textContent: s(b) + ' had the grid moved in two apps' }),
-      el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]));
+    : b ? [el('span', { textContent: s(b) + ' had the grid moved in two apps' }),
+      el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]
+    : [el('span', { textContent: s(n) + ' need' + (n === 1 ? 's' : '') + ' analysing in rekordbox' }),
+      el('button', { textContent: 'Open in rekordbox', onclick: () => post('/api/dj/grid-analyse', {}).then(ok => ok && say('rekordbox is opening them. Select them, then right-click > Analyze Track.')) })]));
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;

@@ -249,6 +249,7 @@ def undo(dir, rel):
         if not back:
             return None
         keep = c.setdefault("keep", {})
+        c["kept_at"] = list(c.get("grid") or [])  # (the main app's grid then: moved since, every app follows it)
         for place, ix in back.items():
             r = rows[ix[-1]]  # (the grid it held just before The Crate's last write there)
             keep[place] = list(norm(r["bpm"], r["ms"]))
@@ -281,6 +282,7 @@ def keep_lost(dir, rel, lost):
         if not isinstance(held.get(rel), dict):
             return False
         held[rel].setdefault("keep", {}).update(lost)
+        held[rel]["kept_at"] = list(held[rel].get("grid") or [])
         _save(dir, CARRY, held)
         return True
 
@@ -857,6 +859,10 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 held.pop(rel, None)
                 lines.append(f"grid: {rel} follows the grid moved in {p.name}")
                 continue
+        at = h.get("kept_at")
+        if h.get("keep") and not (at and len(at) == 2 and same(mine, at)):  # (the main app's grid moved since Undo)
+            h.pop("keep", None), h.pop("kept_at", None)
+            lines.append(f"grid: {rel} follows the grid moved in {t[2]}")
         h.update({"from": t[2], "grid": list(mine)})
         keep = h.get("keep") or {}
         for p in places:
@@ -916,7 +922,8 @@ def check(job):
         places.append(mp)
         closers.append(extra[0].close)
         dats = extra[1]
-    clock = clocks(dir, src, every, dats)
+    whys = {}
+    clock = clocks(dir, src, every, dats, whys=whys)
     try:
         up = usb_place(job, every, problems, is_open)
         if up:
@@ -935,18 +942,24 @@ def check(job):
                 c()
             except Exception:
                 pass
-    differ, untimed, held = [], [], _read(dir, CARRY)
+    differ, untimed, analyse, held = [], [], [], _read(dir, CARRY)
     for rel in sorted(every):
         e = edits.get(rel)
         t = (e["bpm"], e["ms"], "") if isinstance(e, dict) and e.get("bpm") else target(rel, every[rel], places, main)
         if not t:
             continue
-        keep = (e if isinstance(e, dict) else held.get(rel) if isinstance(held.get(rel), dict) else {}).get("keep") or {}
+        c = e if isinstance(e, dict) else held.get(rel) if isinstance(held.get(rel), dict) else {}
+        keep = c.get("keep") or {}
+        if keep and c is not e and not same(t[:2], c.get("kept_at") or (0, 0)):
+            keep = {}  # (the main app's grid moved since Undo: every app should follow it)
         on = [p for p in places if p.have.get(rel)]
         if rel.lower().endswith(".mp3") and rel not in clock and any(app_of(p.name) == "engine" for p in on) and \
                 any(app_of(p.name) == "rekordbox" for p in on):
-            untimed.append(rel)  # (its start in Engine DJ not measured: rekordbox's grid can't be put there exactly)
-            differ.append(rel)
+            if rel in whys:  # (rekordbox's analysis of it is missing, or of another copy: only rekordbox can fix it)
+                analyse.append(rel)
+            else:  # (not measured yet: the next sync, Match them, measures it)
+                untimed.append(rel)
+                differ.append(rel)
             continue
         for p in on:
             g = p.have[rel]
@@ -955,12 +968,15 @@ def check(job):
             if not same(g[:2], tuple(keep[p.name]) if p.name in keep else t[:2]):  # (kept: its own, by Undo)
                 differ.append(rel)
                 break
-    check_put(dir, at=time.time(), usb=usb, differ=differ, untimed=untimed)
-    return f"grid check: {len(differ)} song{'s' if len(differ) != 1 else ''} not on the same beat in every app" \
-        + (f" ({len(untimed)} not timed for Engine DJ)" if untimed else "") if differ else ""
+    check_put(dir, at=time.time(), usb=usb, differ=differ, untimed=untimed, analyse=analyse)
+    said = [f"{len(differ)} song{'s' if len(differ) != 1 else ''} not on the same beat in every app"
+            + (f" ({len(untimed)} not timed for Engine DJ yet)" if untimed else "")] if differ else []
+    if analyse:
+        said.append(f"{len(analyse)} song{'s' if len(analyse) != 1 else ''} to analyse in rekordbox for Engine DJ")
+    return "grid check: " + "; ".join(said) if said else ""
 
 
-def clocks(dir, src, songs, dats, budget=0.0):
+def clocks(dir, src, songs, dats, budget=0.0, whys=None):
     """{rel: an MP3's measured start in Engine} as cues.py keeps them (mp3-clock.json): one not measured yet is
     measured now, within budget seconds, against rekordbox's analysis of it on this Mac, else the USB's own export."""
     try:
@@ -969,7 +985,9 @@ def clocks(dir, src, songs, dats, budget=0.0):
         for r, s in songs.items():
             a = dats.get(r) or (s.get("anlz") if isinstance(s, dict) else "") or ""
             ext[r] = a[:-3] + "EXT" if a.endswith(".DAT") and os.path.isfile(a[:-3] + "EXT") else ""
-        got, _ = mp3clock.clocks(dir, src, ext, budget=budget)
+        got, why = mp3clock.clocks(dir, src, ext, budget=budget)
+        if whys is not None:
+            whys.update(why)  # (why each that can't be measured can't: rekordbox's analysis missing or of another copy)
         return got
     except Exception:
         return {}
@@ -1003,7 +1021,8 @@ def run(job):
         places.append(mp)
         closers.append(extra[0].close)
         dats = extra[1]
-    clock = clocks(dir, src, lib, dats, float(job.get("budget", 60.0)))  # (one not measured yet: measured now)
+    clock = clocks(dir, src, lib, dats, float(job.get("budget", 600.0 if job.get("match") or
+                                                      _read(dir, CHECK).get("match") else 60.0)))  # (measured now)
     if usb and os.path.isdir(usb):
         up = usb_place(job, lib, problems, is_open)
         if up:
@@ -1087,9 +1106,12 @@ def run(job):
                 problems.append(f"{p.name} couldn't take the beat grid: {ex}"[:300])
         if held is not None:
             with _lock(dir):  # (an Undo saved meanwhile: its "keep" stays)
-                for rel, c in _read(dir, CARRY).items():
-                    if isinstance(c, dict) and c.get("keep") and isinstance(held.get(rel), dict):
-                        held[rel]["keep"] = dict(held[rel].get("keep") or {}, **c["keep"])
+                for rel, c in _read(dir, CARRY).items():  # (only a keep made against the main app's grid now)
+                    h = held.get(rel)
+                    if isinstance(c, dict) and c.get("keep") and isinstance(h, dict) and \
+                            len(c.get("kept_at") or []) == 2 and len(h.get("grid") or []) == 2 and \
+                            same(c["kept_at"], h["grid"]):
+                        h["keep"], h["kept_at"] = dict(h.get("keep") or {}, **c["keep"]), c["kept_at"]
                 _save(dir, CARRY, held)
             if any("@" in p.name for p in places) and _read(dir, CHECK).get("match"):  # (asked once: done, on a USB)
                 check_put(dir, match=None)

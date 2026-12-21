@@ -183,6 +183,16 @@ class Main(unittest.TestCase):
         gridedit.check_put(self.d, match=True)  # (Match them again: still yours, never taken back unasked)
         self.go()
         self.assertEqual((T.Run.read(self, self.db), T.Run.read(self, self.song)), (db, song))
+        # rekordbox's grid moved since Undo: told at once, and every app follows it
+        self.mac["have"][self.rel] = (120.0, 181.0, time.time())
+        self.assertEqual(self.check()["differ"], [self.rel])
+        said = self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 181.0)), said)
+        self.assertTrue(gridedit.same(T.engine_grid(self.db)[0], (120.0, 181.0)))
+        self.assertEqual(self.mac["written"], [])
+        self.assertEqual(self.check()["differ"], [])
+        with open(os.path.join(self.d, gridedit.CARRY)) as f:
+            self.assertNotIn("keep", json.load(f)[self.rel])
 
     def test_the_crates_own_grid_in_serato_is_replaced_unasked(self):
         serato.set_grid(self.song, 120.0, 0.081, same_size=True)  # (what serato.py wrote: The Crate's own grid)
@@ -290,12 +300,16 @@ class Untimed(unittest.TestCase):
         have = {"a.mp3": (120.0, 131.0, 0), "b.wav": (120.0, 131.0, 0)}
         self.places = [gridedit.Place("mac", dict(have), None), gridedit.Place("engine@USB", dict(have), None)]
 
-    def check(self, clock):
+    def check(self, clock, whys=None):
+        def clocks(*a, whys=None, **k):
+            whys is not None and whys.update(why or {})
+            return clock
+        why = whys
         with mock.patch.object(gridedit, "mac_place", lambda *a: (self.places[0], (mock.Mock(), {}))), \
                 mock.patch.object(gridedit, "usb_place", lambda *a: None), \
                 mock.patch.object(gridedit, "engine_place", lambda *a: self.places[1]), \
                 mock.patch.object(gridedit, "serato_place", lambda *a: None), \
-                mock.patch.object(gridedit, "clocks", lambda *a: clock):
+                mock.patch.object(gridedit, "clocks", clocks):
             said = gridedit.check(dict(self.job))
         return said, gridedit._read(self.d, gridedit.CHECK)
 
@@ -305,6 +319,13 @@ class Untimed(unittest.TestCase):
         self.assertIn("1 not timed for Engine DJ", said)
         said, c = self.check({"a.mp3": 0.05})
         self.assertEqual((c["differ"], c["untimed"], said), ([], [], ""))
+
+    def test_one_only_rekordbox_can_fix_has_its_own_chip(self):
+        said, c = self.check({}, {"a.mp3": "rekordbox analysed another copy of this song"})
+        self.assertEqual((c["differ"], c["untimed"], c["analyse"]), ([], [], ["a.mp3"]))  # (not under Match them)
+        self.assertIn("1 song to analyse in rekordbox", said)
+        said, c = self.check({"a.mp3": 0.05})
+        self.assertEqual((c["differ"], c["analyse"], said), ([], [], ""))
 
     def test_measured_against_the_usbs_own_analysis(self):
         dat = os.path.join(self.d, "USB", "ANLZ0000.DAT")

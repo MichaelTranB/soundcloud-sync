@@ -2200,7 +2200,8 @@ def grid_check(at, plugged):
     same beat in every app on the USB plugged in now (at), and how many were moved by hand in two apps."""
     c = gridedit._read(DIR, gridedit.CHECK)
     here = plugged and bool(at) and str(c.get("usb") or "").rstrip("/") == at.rstrip("/")
-    return {"differ": len(c.get("differ") or []) if here else 0, "both": len(c.get("both") or [])}
+    return {"differ": len(c.get("differ") or []) if here else 0, "both": len(c.get("both") or []),
+            "analyse": len(c.get("analyse") or []) if here else 0}
 
 
 def dj_state():
@@ -3770,6 +3771,18 @@ def dj_post(path, body):
             subprocess.Popen(["/usr/bin/osascript", "-e", 'tell application id "com.pioneerdj.rekordboxdj" to quit'],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
+        return None
+    if path == "/api/dj/grid-analyse":  # the MP3s whose start in Engine DJ needs rekordbox's analysis: all opened in
+        rb = rekordbox_app()  # rekordbox, to analyse there; measured at the next sync once it has
+        if not rb:
+            return "rekordbox isn't on this Mac."
+        files = [p for p in (song_path(str(r)) for r in gridedit._read(DIR, gridedit.CHECK).get("analyse") or []) if p]
+        if not files:
+            return "Those songs aren't on your Mac any more."
+        if dj.busy(DIR):
+            return "The USB is being written: try again once it's done."
+        subprocess.Popen(["open", "-a", rb, *files], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
         return None
     if path == "/api/dj/rekordbox":  # the song handed to rekordbox, which comes to the front. Not while the decks'
         p, rb = song_path(body.get("file", "")), rekordbox_app()  # libraries are written: rekordbox's needs it closed.
