@@ -293,3 +293,6 @@ whatsnew-seen.json
 whatsnew-seen.json.*
 *.lock.want
 *.lock.want.*.tmp
+tags.json
+tags.json.damaged-*
+.tags.lock

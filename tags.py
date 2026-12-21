@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Your own tags on songs (tags.json): tag groups (Mood, Set, Venue, or your own) with tags in them, put on one song
+or many at once, renamed, deleted, and used to filter the song list and to make Smartlists (myplaylists.py).
+
+A song is known by its key (the same as its genre pick: genres.py), so a tag follows the song through a better copy
+or a new file name (follow()). Picking tags to filter: tags in one group combine with OR, groups with AND (Lexicon's
+way): Mood Dark + Mood Deep + Set Peak is (Dark or Deep) and Peak.
+
+A file that won't read is never taken as no tags: a copy is kept beside it and every change is refused until it is
+put right (as myplaylists.py).
+
+Standard library only.
+"""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import unicodedata
+
+FILE = "tags.json"
+LOCK = ".tags.lock"
+NAME_MAX = 40
+MAX_GROUPS = 30
+MAX_TAGS = 200       # in one group
+MAX_ON_SONG = 60     # on one song
+MAX_KEYS = 20000     # songs in one change
+# (a first look: three groups to start from, saved once you change anything; rename or delete them as you like)
+DEFAULT = [{"id": "mood", "name": "Mood", "tags": []}, {"id": "set", "name": "Set", "tags": []},
+           {"id": "venue", "name": "Venue", "tags": []}]
+_lock = threading.Lock()
+
+
+def nfc(s):
+    return unicodedata.normalize("NFC", str(s or ""))
+
+
+def clean_name(name):
+    """The name as typed: control characters and runs of spaces out, cut to NAME_MAX."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", nfc(name))).strip()[:NAME_MAX]
+
+
+class Damaged(Exception):
+    """The tags file can't be read: nothing is changed (a copy of it was kept) until it is put right."""
+
+
+def _bad(d, raw):
+    name = f"{FILE}.damaged-{hashlib.sha1(raw).hexdigest()[:8]}"
+    out = os.path.join(d, name)
+    if not os.path.exists(out):
+        with open(out + ".tmp", "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(out + ".tmp", out)
+    return name
+
+
+def _fresh():
+    return {"groups": [dict(g, tags=[]) for g in DEFAULT], "songs": {}}
+
+
+def load(d):
+    """{"groups": [{id, name, tags: [{id, name}]}], "songs": {song key: [tag id]}}. A file that won't read:
+    "damaged" names the copy kept of it, and _edit refuses every change."""
+    try:
+        with open(os.path.join(d, FILE), "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return _fresh()
+    except OSError:
+        return {"groups": [], "songs": {}, "damaged": FILE}
+    try:
+        v = json.loads(raw.decode("utf-8"))
+        if not isinstance(v, dict) or not isinstance(v.get("groups", []), list) or not isinstance(v.get("songs", {}), dict):
+            raise ValueError("not a record")
+    except ValueError:
+        try:
+            return {"groups": [], "songs": {}, "damaged": _bad(d, raw)}
+        except OSError:
+            return {"groups": [], "songs": {}, "damaged": FILE}
+    groups = []
+    for g in v.get("groups") or []:
+        if isinstance(g, dict) and isinstance(g.get("id"), str) and isinstance(g.get("name"), str):
+            g["tags"] = [t for t in g.get("tags") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)
+                         and isinstance(t.get("name"), str)]
+            groups.append(g)
+    known = {t["id"] for g in groups for t in g["tags"]}
+    songs = {}
+    for k, ids in (v.get("songs") or {}).items():
+        if isinstance(ids, list):
+            ids = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i in known]
+            if ids:
+                songs[nfc(k)] = ids
+    v["groups"], v["songs"] = groups, songs
+    v.pop("damaged", None)
+    return v
+
+
+def damaged(v):
+    return (f"Your tags file can't be read, so nothing was changed. A copy was kept as {v['damaged']}."
+            if v.get("damaged") else "")
+
+
+def problem(d):
+    return damaged(load(d))
+
+
+def _save(d, v):
+    tmp = os.path.join(d, FILE + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(v, f, ensure_ascii=False, indent=0)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(d, FILE))
+
+
+@contextlib.contextmanager
+def _edit(d):
+    """One change at a time (the page, the phone, the decks' run): yields the record, saved after if it changed."""
+    os.makedirs(d, exist_ok=True)
+    with _lock, open(os.path.join(d, LOCK), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        v = load(d)
+        if v.get("damaged"):
+            raise Damaged(damaged(v))
+        before = json.dumps(v, sort_keys=True)
+        yield v
+        if json.dumps(v, sort_keys=True) != before:
+            _save(d, v)
+
+
+def fresh(d):
+    """After a file that won't read: start again with no tags (the copy kept of it stays beside it). None when done
+    (or nothing was wrong), else why not."""
+    os.makedirs(d, exist_ok=True)
+    with _lock, open(os.path.join(d, LOCK), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        v = load(d)
+        if not v.get("damaged"):
+            return None
+        if v["damaged"] == FILE or not os.path.exists(os.path.join(d, v["damaged"])):  # (no copy could be kept)
+            return "Your tags file can't be opened. Check the disk, then try again."
+        _save(d, _fresh())
+    return None
+
+
+def group_of(v, tag_id):
+    return next((g for g in v["groups"] for t in g["tags"] if t["id"] == tag_id), None)
+
+
+def tag_of(v, tag_id):
+    return next((t for g in v["groups"] for t in g["tags"] if t["id"] == tag_id), None)
+
+
+def count(v, tag_id):
+    """How many songs have this tag."""
+    return sum(1 for ids in v["songs"].values() if tag_id in ids)
+
+
+def _taken(names, name, skip=None):
+    return any(nfc(n).casefold() == name.casefold() for i, n in names if i != skip)
+
+
+# ---- groups and tags --------------------------------------------------------------------------------------------
+
+def group_add(d, name):
+    """A new group, last: (its id, None) or (None, why not)."""
+    name = clean_name(name)
+    if not name:
+        return None, "Type a name for the group."
+    with _edit(d) as v:
+        if len(v["groups"]) >= MAX_GROUPS:
+            return None, f"Up to {MAX_GROUPS} groups."
+        if _taken([(g["id"], g["name"]) for g in v["groups"]], name):
+            return None, f"You already have a group called {name}."
+        g = {"id": secrets.token_hex(4), "name": name, "tags": []}
+        v["groups"].append(g)
+        return g["id"], None
+
+
+def group_rename(d, gid, name):
+    name = clean_name(name)
+    if not name:
+        return "Type a name for the group."
+    with _edit(d) as v:
+        g = next((x for x in v["groups"] if x["id"] == gid), None)
+        if not g:
+            return "That group is gone."
+        if _taken([(x["id"], x["name"]) for x in v["groups"]], name, skip=gid):
+            return f"You already have a group called {name}."
+        g["name"] = name
+    return None
+
+
+def group_delete(d, gid):
+    """The group and its tags go (off every song): how many songs lost a tag, or None if there is no such group."""
+    with _edit(d) as v:
+        g = next((x for x in v["groups"] if x["id"] == gid), None)
+        if not g:
+            return None
+        ids = {t["id"] for t in g["tags"]}
+        n = 0
+        for k in list(v["songs"]):
+            left = [i for i in v["songs"][k] if i not in ids]
+            if len(left) != len(v["songs"][k]):
+                n += 1
+                if left:
+                    v["songs"][k] = left
+                else:
+                    del v["songs"][k]
+        v["groups"].remove(g)
+        return n
+
+
+def tag_add(d, gid, name):
+    """A new tag in a group: (its id, None) or (None, why not). A name the group already has gives that tag."""
+    name = clean_name(name)
+    if not name:
+        return None, "Type a name for the tag."
+    with _edit(d) as v:
+        g = next((x for x in v["groups"] if x["id"] == gid), None)
+        if not g:
+            return None, "That group is gone."
+        same = next((t for t in g["tags"] if nfc(t["name"]).casefold() == name.casefold()), None)
+        if same:
+            return same["id"], None
+        if len(g["tags"]) >= MAX_TAGS:
+            return None, f"Up to {MAX_TAGS} tags in a group."
+        t = {"id": secrets.token_hex(5), "name": name}
+        g["tags"].append(t)
+        return t["id"], None
+
+
+def tag_rename(d, tid, name):
+    name = clean_name(name)
+    if not name:
+        return "Type a name for the tag."
+    with _edit(d) as v:
+        g = group_of(v, tid)
+        if not g:
+            return "That tag is gone."
+        if _taken([(t["id"], t["name"]) for t in g["tags"]], name, skip=tid):
+            return f"{g['name']} already has a tag called {name}."
+        tag_of(v, tid)["name"] = name
+    return None
+
+
+def tag_delete(d, tid):
+    """The tag goes, off every song: how many songs lost it, or None if there is no such tag."""
+    with _edit(d) as v:
+        g = group_of(v, tid)
+        if not g:
+            return None
+        n = 0
+        for k in list(v["songs"]):
+            if tid in v["songs"][k]:
+                n += 1
+                v["songs"][k] = [i for i in v["songs"][k] if i != tid]
+                if not v["songs"][k]:
+                    del v["songs"][k]
+        g["tags"] = [t for t in g["tags"] if t["id"] != tid]
+        return n
+
+
+# ---- tags on songs ----------------------------------------------------------------------------------------------
+
+def put(d, keys, add=(), remove=()):
+    """These tags onto (add) and off (remove) every song in keys: (how many songs changed, None) or (None, why)."""
+    keys = list(dict.fromkeys(nfc(k) for k in keys if k))[:MAX_KEYS]
+    with _edit(d) as v:
+        known = {t["id"] for g in v["groups"] for t in g["tags"]}
+        add = [i for i in dict.fromkeys(add) if i in known]
+        remove = {i for i in remove if i in known}
+        if not add and not remove:
+            return None, "That tag is gone."
+        n = 0
+        for k in keys:
+            was = v["songs"].get(k, [])
+            now = [i for i in was if i not in remove] + [i for i in add if i not in was and i not in remove]
+            if len(now) > MAX_ON_SONG:
+                return None, f"Up to {MAX_ON_SONG} tags on a song."
+            if now != was:
+                n += 1
+                if now:
+                    v["songs"][k] = now
+                else:
+                    v["songs"].pop(k, None)
+        return n, None
+
+
+def follow(d, pairs):
+    """Songs known by a new key now ({old key: new key}: a better copy, a new file name): their tags go with them."""
+    pairs = {nfc(a): nfc(b) for a, b in pairs.items() if a and b and a != b}
+    if not pairs:
+        return
+    try:
+        with _edit(d) as v:
+            for a, b in pairs.items():
+                if a in v["songs"]:
+                    ids = v["songs"].pop(a)
+                    v["songs"][b] = list(dict.fromkeys(v["songs"].get(b, []) + ids))
+    except Damaged:
+        pass  # (the file is kept as it is: the page says so)
+
+
+# ---- reading ----------------------------------------------------------------------------------------------------
+
+def matches(v, ids, picked):
+    """A song's tag ids against the tags picked: OR within a group, AND across groups ([] picked: every song)."""
+    by = {}
+    for p in picked:
+        g = group_of(v, p)
+        if g:
+            by.setdefault(g["id"], set()).add(p)
+    have = set(ids or ())
+    return all(have & want for want in by.values())
+
+
+def names(v, ids):
+    """["Mood: Dark", ...] for a song's tag ids (the phone and the decks' comment show these)."""
+    out = []
+    for i in ids or ():
+        g = group_of(v, i)
+        if g:
+            out.append(f"{g['name']}: {tag_of(v, i)['name']}")
+    return out
+
+
+def view(d):
+    """For the pages: {groups: [{id, name, tags: [{id, name, n}]}], songs: {key: [ids]}, problem}."""
+    v = load(d)
+    n = {}
+    for ids in v["songs"].values():
+        for i in ids:
+            n[i] = n.get(i, 0) + 1
+    return {"groups": [{"id": g["id"], "name": g["name"],
+                        "tags": [{"id": t["id"], "name": t["name"], "n": n.get(t["id"], 0)} for t in g["tags"]]}
+                       for g in v["groups"]],
+            "songs": v["songs"], "problem": damaged(v)}
+
+
+def do(d, body, keys_here):
+    """One change from the Mac page or the phone ({op, ...}): (what to say, None) or (None, why not).
+    keys_here: the song keys in the library (a song not here any more is never tagged)."""
+    op = str(body.get("op", ""))
+    if op == "fresh":  # (the one button beside "can't be read")
+        err = fresh(d)
+        return (None, err) if err else ({"say": "Started your tags fresh."}, None)
+    try:
+        if op == "group":
+            gid, err = group_add(d, body.get("name"))
+            return (None, err) if err else ({"made": gid, "say": f"Made {clean_name(body.get('name'))}."}, None)
+        if op == "group-rename":
+            err = group_rename(d, str(body.get("id", "")), body.get("name"))
+            return (None, err) if err else ({"say": f"Renamed to {clean_name(body.get('name'))}."}, None)
+        if op == "group-delete":
+            n = group_delete(d, str(body.get("id", "")))
+            return (None, "That group is gone.") if n is None else ({"say": "Deleted." + (f" {n} song{'s' * (n != 1)} lost a tag." if n else "")}, None)
+        if op == "tag":
+            tid, err = tag_add(d, str(body.get("group", "")), body.get("name"))
+            if err:
+                return None, err
+            keys = [k for k in map(nfc, body.get("keys") or []) if k in keys_here] if isinstance(body.get("keys"), list) else []
+            if keys:
+                n, err = put(d, keys, add=[tid])
+                if err:
+                    return None, err
+            return {"made": tid, "say": f"Made {clean_name(body.get('name'))}." + (f" On {len(keys)} song{'s' * (len(keys) != 1)}." if keys else "")}, None
+        if op == "tag-rename":
+            err = tag_rename(d, str(body.get("id", "")), body.get("name"))
+            return (None, err) if err else ({"say": f"Renamed to {clean_name(body.get('name'))}."}, None)
+        if op == "tag-delete":
+            n = tag_delete(d, str(body.get("id", "")))
+            return (None, "That tag is gone.") if n is None else ({"say": "Deleted." + (f" {n} song{'s' * (n != 1)} lost it." if n else "")}, None)
+        if op == "count":  # (the delete's confirm: how many songs lose it)
+            v = load(d)
+            gid = str(body.get("group", ""))
+            if gid:
+                g = next((x for x in v["groups"] if x["id"] == gid), None)
+                ids = {t["id"] for t in g["tags"]} if g else set()
+                return {"n": sum(1 for x in v["songs"].values() if ids & set(x))}, None
+            return {"n": count(v, str(body.get("id", "")))}, None
+        if op == "put":
+            if not isinstance(body.get("keys"), list):
+                return None, "Pick songs first."
+            keys = [k for k in map(nfc, body["keys"]) if k in keys_here]
+            if not keys:
+                return None, "Those songs aren't on your Mac any more."
+            add = [str(i) for i in body.get("add") or []] if isinstance(body.get("add", []), list) else []
+            rem = [str(i) for i in body.get("remove") or []] if isinstance(body.get("remove", []), list) else []
+            n, err = put(d, keys, add=add, remove=rem)
+            if err:
+                return None, err
+            v, songs = load(d), f"{len(keys)} song{'s' * (len(keys) != 1)}"
+            what = ", ".join(tag_of(v, i)["name"] for i in add + rem if tag_of(v, i))
+            say = (f"Added {what} to {songs}." if add and not rem else f"Took {what} off {songs}." if rem and not add
+                   else f"Changed tags on {songs}.")
+            return {"n": n, "say": say}, None
+    except Damaged as e:
+        return None, str(e)
+    return None, "bad request"

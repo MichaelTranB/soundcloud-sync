@@ -24,7 +24,7 @@
   // the playlists to put `files` in, and a new one; `done(line)` is told what happened
   function pick(files, done) {
     const say = done || (() => {});
-    return get().then(all => [
+    return get().then(lists => lists.filter(p => !p.smart)).then(all => [  // (a Smartlist fills itself from its rules)
       ...all.map(p => ({ label: p.name, hint: songs(p.n), run: () => change({ op: 'add', id: p.id, keys: files })
         .then(j => say(j.n ? (files.length > 1 ? songs(j.n) + ' added to ' : 'Added to ') + p.name + '.' : 'Already in ' + p.name + '.')) })),
       all.length ? '-' : null,

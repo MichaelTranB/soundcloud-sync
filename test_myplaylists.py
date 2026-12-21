@@ -625,7 +625,7 @@ class Fixes(Temp):
         got = dj.spelt_as([{"rel": nfd}, {"rel": "b.mp3"}], mine)
         self.assertEqual(got, [("p1", "Set", [nfd, "gone.mp3"])])
         self.assertEqual(got[0][2][0].encode(), nfd.encode())  # (byte for byte, as the decks look it up)
-        self.assertIn("spelt_as(songs + kept, myplaylists.deck(dir))", read("dj.py"))
+        self.assertIn("spelt_as(songs + kept, myplaylists.deck(dir, songs))", read("dj.py"))
 
     def test_the_page_says_so_when_the_file_cant_be_read(self):
         import app

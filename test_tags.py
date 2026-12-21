@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Your own tags (tags.py) and Smartlists (myplaylists.py): the store, a file that won't read, the filter's
+OR-within-a-group / AND-across-groups, the page's calls, the rules, and the pages that show them."""
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import myplaylists as mp  # noqa: E402
+import tags  # noqa: E402
+
+NODE = shutil.which("node")
+TRASH = os.path.expanduser("~/.Trash")
+
+
+def read(name):
+    with open(os.path.join(HERE, name), encoding="utf-8") as f:
+        return f.read()
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="crate-tags-")
+
+    def tearDown(self):
+        shutil.move(self.d, os.path.join(TRASH, os.path.basename(self.d)))
+
+    def tag(self, group, name):
+        tid, err = tags.tag_add(self.d, group, name)
+        self.assertIsNone(err)
+        return tid
+
+
+class Store(Temp):
+    def test_starts_with_mood_set_and_venue(self):
+        v = tags.view(self.d)
+        self.assertEqual([g["name"] for g in v["groups"]], ["Mood", "Set", "Venue"])
+        self.assertEqual(v["songs"], {})
+        self.assertEqual(v["problem"], "")
+        self.assertFalse(os.path.exists(os.path.join(self.d, tags.FILE)))  # (nothing written till a change)
+
+    def test_groups_and_tags_made_renamed_deleted(self):
+        g, err = tags.group_add(self.d, "  Crowd   size ")
+        self.assertIsNone(err)
+        self.assertEqual(tags.group_add(self.d, "crowd SIZE"), (None, "You already have a group called crowd SIZE."))
+        self.assertEqual(tags.group_add(self.d, " "), (None, "Type a name for the group."))
+        big = self.tag(g, "Big")
+        self.assertEqual(tags.tag_add(self.d, g, "big"), (big, None))  # (the same name: that tag)
+        small = self.tag(g, "Small")
+        self.assertEqual(tags.tag_rename(self.d, small, "Big"), "Crowd size already has a tag called Big.")
+        self.assertIsNone(tags.tag_rename(self.d, small, "Tiny"))
+        self.assertIsNone(tags.group_rename(self.d, g, "Crowd"))
+        self.assertEqual(tags.group_rename(self.d, g, "mood"), "You already have a group called mood.")
+        v = tags.view(self.d)
+        self.assertEqual([(x["name"], [t["name"] for t in x["tags"]]) for x in v["groups"]][-1], ("Crowd", ["Big", "Tiny"]))
+        self.assertEqual(tags.put(self.d, ["k1", "k2"], add=[big, small]), (2, None))
+        self.assertEqual(tags.tag_delete(self.d, small), 2)
+        self.assertEqual(tags.view(self.d)["songs"], {"k1": [big], "k2": [big]})
+        self.assertIsNone(tags.tag_delete(self.d, small))
+        self.assertEqual(tags.group_delete(self.d, g), 2)
+        self.assertEqual(tags.view(self.d)["songs"], {})  # (a song with no tags left is gone from the file)
+        self.assertIsNone(tags.group_delete(self.d, g))
+
+    def test_put_on_and_off_many_songs(self):
+        dark, deep = self.tag("mood", "Dark"), self.tag("mood", "Deep")
+        self.assertEqual(tags.put(self.d, ["a", "b", "a"], add=[dark]), (2, None))
+        self.assertEqual(tags.put(self.d, ["a", "b"], add=[dark]), (0, None))  # (already on: nothing changed)
+        self.assertEqual(tags.put(self.d, ["b"], add=[deep], remove=[dark]), (1, None))
+        self.assertEqual(tags.view(self.d)["songs"], {"a": [dark], "b": [deep]})
+        self.assertEqual(tags.put(self.d, ["a"], add=["gone"]), (None, "That tag is gone."))
+        self.assertEqual([t["n"] for t in tags.view(self.d)["groups"][0]["tags"]], [1, 1])
+
+    def test_the_file_is_written_whole(self):
+        tid = self.tag("set", "Peak")
+        tags.put(self.d, ["https://soundcloud.com/a/b"], add=[tid])
+        with open(os.path.join(self.d, tags.FILE), encoding="utf-8") as f:
+            v = json.load(f)
+        self.assertEqual(v["songs"], {"https://soundcloud.com/a/b": [tid]})
+        self.assertFalse(os.path.exists(os.path.join(self.d, tags.FILE + ".tmp")))
+
+    def test_a_tag_follows_its_song_to_a_new_key(self):
+        tid = self.tag("mood", "Dark")
+        other = self.tag("set", "Peak")
+        tags.put(self.d, ["file:Old"], add=[tid])
+        tags.put(self.d, ["file:New"], add=[other])
+        tags.follow(self.d, {"file:Old": "file:New"})
+        self.assertEqual(tags.view(self.d)["songs"], {"file:New": [other, tid]})
+
+    def test_filter_or_in_a_group_and_across_groups(self):
+        dark, deep, peak = self.tag("mood", "Dark"), self.tag("mood", "Deep"), self.tag("set", "Peak")
+        v = tags.load(self.d)
+        self.assertTrue(tags.matches(v, [], []))  # (nothing picked: every song)
+        self.assertTrue(tags.matches(v, [deep], [dark, deep]))
+        self.assertFalse(tags.matches(v, [deep], [dark, deep, peak]))
+        self.assertTrue(tags.matches(v, [deep, peak], [dark, deep, peak]))
+        self.assertFalse(tags.matches(v, [], [dark]))
+        self.assertEqual(tags.names(v, [deep, peak, "gone"]), ["Mood: Deep", "Set: Peak"])
+
+
+class Damaged(Temp):
+    def bad(self):
+        with open(os.path.join(self.d, tags.FILE), "wb") as f:
+            f.write(b'{"groups": [ broken')
+
+    def test_kept_and_every_change_refused(self):
+        self.bad()
+        v = tags.view(self.d)
+        self.assertIn("Your tags file can't be read, so nothing was changed. A copy was kept as tags.json.damaged-", v["problem"])
+        copies = [n for n in os.listdir(self.d) if n.startswith(tags.FILE + ".damaged-")]
+        self.assertEqual(len(copies), 1)
+        with open(os.path.join(self.d, copies[0]), "rb") as f:
+            self.assertEqual(f.read(), b'{"groups": [ broken')
+        with self.assertRaises(tags.Damaged):
+            tags.group_add(self.d, "Crowd")
+        with self.assertRaises(tags.Damaged):
+            tags.put(self.d, ["a"], add=["x"])
+        got, err = tags.do(self.d, {"op": "group", "name": "Crowd"}, set())
+        self.assertIsNone(got)
+        self.assertIn("can't be read", err)
+        tags.follow(self.d, {"a": "b"})  # (quietly: the page says so)
+        with open(os.path.join(self.d, tags.FILE), "rb") as f:
+            self.assertEqual(f.read(), b'{"groups": [ broken')  # (never written over)
+
+    def test_start_fresh_keeps_the_copy(self):
+        self.bad()
+        tags.view(self.d)
+        self.assertEqual(tags.do(self.d, {"op": "fresh"}, set()), ({"say": "Started your tags fresh."}, None))
+        self.assertEqual(tags.view(self.d)["problem"], "")
+        self.assertEqual(len([n for n in os.listdir(self.d) if n.startswith(tags.FILE + ".damaged-")]), 1)
+        self.assertEqual(tags.group_add(self.d, "Crowd")[1], None)
+        self.assertIsNone(tags.fresh(self.d))  # (nothing wrong: nothing done)
+        self.assertEqual(len(tags.view(self.d)["groups"]), 4)
+
+
+class Do(Temp):
+    def test_each_call(self):
+        here = {"k1", "k2"}
+        got, err = tags.do(self.d, {"op": "group", "name": "Crowd"}, here)
+        self.assertEqual(got["say"], "Made Crowd.")
+        g = got["made"]
+        got, err = tags.do(self.d, {"op": "tag", "group": g, "name": "Big", "keys": ["k1", "gone"]}, here)
+        self.assertEqual(got["say"], "Made Big. On 1 song.")
+        big = got["made"]
+        self.assertEqual(tags.do(self.d, {"op": "put", "keys": ["k1", "k2"], "add": [big]}, here)[0],
+                         {"n": 1, "say": "Added Big to 2 songs."})
+        self.assertEqual(tags.do(self.d, {"op": "put", "keys": ["k2"], "remove": [big]}, here)[0]["say"], "Took Big off 1 song.")
+        self.assertEqual(tags.do(self.d, {"op": "put", "keys": ["nope"], "add": [big]}, here), (None, "Those songs aren't on your Mac any more."))
+        self.assertEqual(tags.do(self.d, {"op": "put", "add": [big]}, here), (None, "Pick songs first."))
+        self.assertEqual(tags.do(self.d, {"op": "count", "id": big}, here)[0], {"n": 1})
+        self.assertEqual(tags.do(self.d, {"op": "count", "group": g}, here)[0], {"n": 1})
+        self.assertEqual(tags.do(self.d, {"op": "tag-rename", "id": big, "name": "Huge"}, here)[0]["say"], "Renamed to Huge.")
+        self.assertEqual(tags.do(self.d, {"op": "tag-delete", "id": big}, here)[0]["say"], "Deleted. 1 song lost it.")
+        self.assertEqual(tags.do(self.d, {"op": "tag-delete", "id": big}, here), (None, "That tag is gone."))
+        self.assertEqual(tags.do(self.d, {"op": "group-rename", "id": g, "name": "Room"}, here)[0]["say"], "Renamed to Room.")
+        self.assertEqual(tags.do(self.d, {"op": "group-delete", "id": g}, here)[0]["say"], "Deleted.")
+        self.assertEqual(tags.do(self.d, {"op": "what"}, here), (None, "bad request"))
+
+
+class Endpoints(Temp):
+    def setUp(self):
+        super().setUp()
+        import app
+        self.app = app
+        self.changed = []
+        self.lib = [{"rel": "a.mp3", "key": "https://sc/a", "genres": ["House"], "bpm": 124, "musical_key": "Am", "mtime": time.time()},
+                    {"rel": "b.mp3", "key": "file:b", "genres": ["Techno"], "bpm": 132, "musical_key": "8A", "mtime": time.time() - 90 * 86400}]
+        for p in (mock.patch.object(app, "DIR", self.d), mock.patch.object(app, "OUT", self.d),
+                  mock.patch.object(app.dj, "library", lambda d, o: self.lib),
+                  mock.patch.object(app, "dj_change", lambda *a: self.changed.append(a))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_pages_tick_by_file_and_tags_go_by_key(self):
+        dark = self.tag("mood", "Dark")
+        got, err = self.app.tags_do({"op": "put", "files": ["a.mp3", "b.mp3", "gone.mp3"], "add": [dark]})
+        self.assertIsNone(err)
+        self.assertEqual(got["say"], "Added Dark to 2 songs.")
+        self.assertEqual(got["tags"]["songs"], {"https://sc/a": [dark], "file:b": [dark]})
+        got, err = self.app.tags_do({"op": "tag", "group": "set", "name": "Peak", "files": ["b.mp3"]})
+        self.assertEqual(got["tags"]["songs"]["file:b"], [dark, got["made"]])
+        self.assertEqual(self.changed, [])  # (no Smartlist goes by tags: nothing for the decks)
+        self.assertEqual(self.app.tags_do([1]), (None, "bad request"))
+
+    def test_a_tag_change_goes_to_the_decks_when_a_smartlist_uses_tags(self):
+        dark = self.tag("mood", "Dark")
+        got, err = self.app.my_lists_do({"op": "smart", "name": "Dark ones", "rules": {"rules": [{"f": "tag", "is": [dark]}]}})
+        self.assertIsNone(err)
+        self.changed.clear()
+        self.app.tags_do({"op": "put", "files": ["a.mp3"], "add": [dark]})
+        self.assertEqual(self.changed, [("list", 15)])
+        self.assertEqual(self.app.my_lists_view()[0]["items"], [{"key": "a.mp3", "rel": "a.mp3"}])
+
+    def test_smartlists_through_the_playlists_call(self):
+        got, err = self.app.my_lists_do({"op": "smart", "name": "", "rules": {"rules": [{"f": "genre", "is": ["house"]}]}})
+        self.assertIsNone(err)
+        sid = got["made"]
+        self.assertEqual(got["name"], "New smartlist")
+        p = got["lists"][0]
+        self.assertTrue(p["smart"])
+        self.assertEqual((p["N"], p["items"]), (1, [{"key": "a.mp3", "rel": "a.mp3"}]))
+        for op in ("add", "remove", "move"):
+            self.assertEqual(self.app.my_lists_do({"op": op, "id": sid, "keys": ["b.mp3"]}), (None, "A smartlist fills itself from its rules."))
+        self.assertEqual(self.app.my_lists_do({"op": "preview", "rules": {"match": "any", "rules": [
+            {"f": "genre", "is": ["House"]}, {"f": "bpm", "min": 130, "max": 135}]}})[0], {"n": 2})
+        self.assertEqual(self.app.my_lists_do({"op": "preview", "rules": {"rules": []}}), (None, "Add a rule first."))
+        got, err = self.app.my_lists_do({"op": "rules", "id": sid, "rules": {"rules": [{"f": "key", "is": ["8A"]}]}})
+        self.assertIsNone(err)
+        self.assertEqual([i["rel"] for i in got["lists"][0]["items"]], ["a.mp3", "b.mp3"])  # (Am is 8A; newest first)
+        self.assertEqual(self.app.my_lists_do({"op": "rename", "id": sid, "name": "Eights"})[0]["name"], "Eights")
+        # the decks: in My playlists, by name, with the songs its rules pick
+        with mock.patch.object(self.app.dj, "playlists", lambda *a, **k: [("House", [{"rel": "a.mp3"}])]):
+            out = self.app.deck_lists()
+        self.assertEqual(out[0], {"name": "House", "files": ["a.mp3"]})  # (the decks' own, as they were)
+        self.assertEqual([(l["name"], l["files"]) for l in out if l.get("mine")], [("My playlists / Eights", ["a.mp3", "b.mp3"])])
+        self.assertEqual(self.app.my_lists_do({"op": "rules", "id": "nope", "rules": {"rules": [{"f": "key", "is": ["8A"]}]}}),
+                         (None, "That smartlist is gone."))
+        self.assertEqual(self.app.my_lists_do({"op": "delete", "id": sid})[0]["lists"], [])
+
+
+class Rules(Temp):
+    def songs(self):
+        now = time.time()
+        return [
+            {"rel": "new.mp3", "key": "k-new", "genres": ["House"], "bpm": 124.0, "musical_key": "Am", "mtime": now - 86400, "lists": ["Friday"]},
+            {"rel": "old.mp3", "key": "k-old", "genres": ["Tech House", "House"], "bpm": 128.04, "musical_key": "10A", "mtime": now - 400 * 86400, "playlist": "Liked"},
+            {"rel": "dnb.mp3", "key": "k-dnb", "genres": ["Drum & Bass"], "bpm": 174.0, "musical_key": "Fm", "mtime": now - 10 * 86400},
+        ]
+
+    def rels(self, rules):
+        clean, err = mp.clean_rules(rules)
+        self.assertIsNone(err, rules)
+        return mp.smart_rels(clean, mp._smart_ctx(self.d, mp.load(self.d), self.songs()))
+
+    def test_checked_as_sent(self):
+        bad = [({}, "Add a rule first."), ({"rules": [{"f": "rating"}]}, "That rule isn't one The Crate knows."),
+               ({"rules": [{"f": "bpm"}]}, "Type a BPM range."), ({"rules": [{"f": "added", "days": 0}]}, "Type how many days."),
+               ({"rules": [{"f": "genre", "is": [" "]}]}, "Pick a genre."), ({"rules": [{"f": "key", "is": ["H#"]}]}, "Pick a key."),
+               ({"rules": [{"f": "list", "is": ["x:nope"]}]}, "Pick a playlist."),
+               ({"rules": [{"f": "genre", "is": ["A"]}] * 21}, "Up to 20 rules.")]
+        for raw, why in bad:
+            self.assertEqual(mp.clean_rules(raw), (None, why), raw)
+        got, _ = mp.clean_rules({"match": "any", "rules": [{"f": "bpm", "min": "130", "max": 120}, {"f": "key", "is": ["am", "Am", "8a"], "not": 1}]})
+        self.assertEqual(got, {"match": "any", "rules": [{"f": "bpm", "min": 120.0, "max": 130.0}, {"f": "key", "is": ["8A"], "not": True}]})
+
+    def test_each_kind_of_rule(self):
+        self.assertEqual(self.rels({"rules": [{"f": "genre", "is": ["house"]}]}), ["new.mp3", "old.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "genre", "is": ["House"], "not": True}]}), ["dnb.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "bpm", "min": 120, "max": 128}]}), ["new.mp3", "old.mp3"])  # (128.04 rounds in)
+        self.assertEqual(self.rels({"rules": [{"f": "bpm", "min": 170}]}), ["dnb.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "key", "is": ["8A", "Fm"]}]}), ["new.mp3", "dnb.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "added", "days": 30}]}), ["new.mp3", "dnb.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "added", "days": 30, "not": True}]}), ["old.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "list", "is": ["p:Friday", "p:Liked"]}]}), ["new.mp3", "old.mp3"])
+        mine, _ = mp.create(self.d, "Warm up", ["dnb.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "list", "is": ["m:" + mine["id"]]}]}), ["dnb.mp3"])
+        self.assertEqual(self.rels({"match": "all", "rules": [{"f": "genre", "is": ["House"]}, {"f": "added", "days": 30}]}), ["new.mp3"])
+        self.assertEqual(self.rels({"match": "any", "rules": [{"f": "genre", "is": ["Drum & Bass"]}, {"f": "key", "is": ["10A"]}]}), ["dnb.mp3", "old.mp3"])
+
+    def test_tag_rules_or_in_a_group_and_across(self):
+        dark, deep, peak = self.tag("mood", "Dark"), self.tag("mood", "Deep"), self.tag("set", "Peak")
+        tags.put(self.d, ["k-new"], add=[dark, peak])
+        tags.put(self.d, ["k-old"], add=[deep])
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark, deep]}]}), ["new.mp3", "old.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark, deep, peak]}]}), ["new.mp3"])
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark], "not": True}]}), ["dnb.mp3", "old.mp3"])
+        tags.tag_delete(self.d, dark)
+        tags.tag_delete(self.d, deep)
+        tags.tag_delete(self.d, peak)
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark]}]}), [])  # (a deleted tag picks nothing)
+        self.assertTrue(mp.smart_create(self.d, "x", {"rules": [{"f": "tag", "is": ["t"]}]})[0])
+        self.assertTrue(mp.uses_tags(self.d))
+
+    def test_a_smartlist_is_never_a_list_you_add_to(self):
+        p, err = mp.smart_create(self.d, "Fresh", {"rules": [{"f": "added", "days": 30}]})
+        self.assertIsNone(err)
+        self.assertIsNone(mp.add(self.d, p["id"], ["old.mp3"]))
+        self.assertIsNone(mp.remove(self.d, p["id"], ["new.mp3"]))
+        self.assertIsNone(mp.move(self.d, p["id"], ["new.mp3"]))
+        self.assertTrue(mp.is_smart(self.d, p["id"]))
+        self.assertEqual(mp.deck(self.d, self.songs()), [(p["id"], "Fresh", ["new.mp3", "dnb.mp3"])])
+        self.assertEqual(mp.deck(self.d), [])  # (no library given: left out, never written empty)
+        v = mp.view(self.d, self.songs())[0]
+        self.assertEqual((v["smart"], v["N"], v["rules"]["rules"][0]["days"]), (True, 2, 30))
+
+    def test_the_decks_are_given_the_library(self):
+        dj = read("dj.py")
+        self.assertIn("myplaylists.deck(dir, songs)", dj)
+        self.assertNotIn("/api/dj/rebuild", read("tags.js") + read("smartlists.js"))
+
+
+def run(code):
+    r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-1200:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+STUB = """
+const window = globalThis; const sent = []; const fired = [];
+const node = () => ({ append() {}, appendChild() {}, setAttribute() {}, replaceChildren() {}, classList: { add() {} }, style: {}, dataset: {} });
+globalThis.document = { createElement: () => node(), head: node(), activeElement: null };
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+globalThis.dispatchEvent = e => fired.push(e.type); globalThis.CustomEvent = function (type, o) { this.type = type; this.detail = o && o.detail; };
+globalThis.requestAnimationFrame = () => {};
+"""
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Page(unittest.TestCase):
+    def test_tags_filter_menu_and_ticked_songs(self):
+        got = run(STUB + """
+const V = { groups: [{ id: 'mood', name: 'Mood', tags: [{ id: 'd', name: 'Dark' }, { id: 'p', name: 'Deep' }] },
+                     { id: 'set', name: 'Set', tags: [{ id: 'k', name: 'Peak' }] }, { id: 'venue', name: 'Venue', tags: [] }],
+            songs: { A: ['d', 'k'], B: ['p'] }, problem: '' };
+globalThis.fetch = async (url, o) => { sent.push([url, JSON.parse(o.body)]); return { ok: true, json: async () => ({ say: 'Added Dark to 2 songs.', tags: V }) }; };
+%s
+crateTags.set(V);
+crateTags.hook({ songs: () => [{ file: 'a.mp3', key: 'A' }, { file: 'b.mp3', key: 'B' }] });
+const A = { key: 'A' }, B = { key: 'B' }, C = { key: 'C' };
+const all = [crateTags.match(A), crateTags.match(C)];
+(async () => {
+  const one = await crateTags.pick(['a.mp3']);
+  const said = []; const both = await crateTags.pick(['a.mp3', 'b.mp3'], t => said.push(t));
+  await both[1].run();
+  console.log(JSON.stringify([all, crateTags.menu(['a.mp3']).label, one.map(x => x === '-' ? '-' : x.note ? 'note:' + x.note : x.label),
+    both.map(x => x === '-' ? '-' : x.note ? 'note:' + x.note : x.label), sent, fired, crateTags.names(A)]));
+})();
+""" % read("tags.js"))
+        self.assertEqual(got[0], [True, True])  # (nothing picked: every song)
+        self.assertEqual(got[1], "Tags ▸")
+        self.assertEqual(got[2], ["note:Mood", "✓ Dark", "Deep", "note:Set", "✓ Peak", "-", "New tag…"])
+        self.assertEqual(got[3], ["note:Mood", "Dark", "Deep", "note:Set", "Peak", "-", "New tag…"])  # (✓ only where all have it)
+        self.assertEqual(got[4], [["/api/tags", {"op": "put", "files": ["a.mp3", "b.mp3"], "add": ["d"]}]])
+        self.assertEqual(got[5], ["cratetags"])
+        self.assertEqual(got[6], [["Mood", "Dark"], ["Set", "Peak"]])
+
+    def test_the_filter_is_or_in_a_group_and_across_groups(self):
+        got = run(STUB + """
+const V = { groups: [{ id: 'mood', name: 'Mood', tags: [{ id: 'd', name: 'Dark' }, { id: 'p', name: 'Deep' }] },
+                     { id: 'set', name: 'Set', tags: [{ id: 'k', name: 'Peak' }] }], songs: { A: ['d', 'k'], B: ['p'], C: ['k'] } };
+let on = '["d","p"]';
+globalThis.localStorage = { getItem: () => on, setItem(k, v) { on = v; } };
+%s
+crateTags.set(V);
+const m = () => ['A', 'B', 'C'].filter(k => crateTags.match({ key: k }));
+const one = m();
+console.log(JSON.stringify([one, crateTags.picked]));
+""" % read("tags.js"))
+        self.assertEqual(got[0], ["A", "B"])
+        self.assertEqual(sorted(got[1]), ["d", "p"])
+
+    def test_the_smartlist_line_in_a_few_words(self):
+        got = run(STUB + """
+%s
+const ctx = { songs: () => [{ genres: ['House'], lists: ['Friday'] }] };
+console.log(JSON.stringify([crateSmart.sum({ match: 'all', rules: [{ f: 'genre', is: ['House'], not: false }, { f: 'bpm', min: 120, max: 128 }] }, ctx),
+  crateSmart.sum({ match: 'any', rules: [{ f: 'added', days: 30 }, { f: 'list', is: ['p:Friday'], not: true }, { f: 'bpm', min: 170, max: null }] }, ctx)]));
+""" % read("smartlists.js"))
+        self.assertEqual(got[0], "Genre is House · BPM 120 to 128")
+        self.assertEqual(got[1], "Added in the last 30 days · or Playlist is not Friday · or BPM 170 and up")
+
+    def test_add_to_playlist_never_offers_a_smartlist(self):
+        got = run("""
+const window = globalThis; globalThis.dispatchEvent = () => {}; globalThis.CustomEvent = function () {};
+const lists = [{ id: 'p1', name: 'Warm up', n: 3 }, { id: 's1', name: 'Fresh', n: 9, smart: true }];
+globalThis.fetch = async () => ({ ok: true, json: async () => ({ lists }) });
+%s
+myLists.pick(['a.mp3']).then(sub => console.log(JSON.stringify(sub.map(x => x === '-' ? '-' : x && x.label))));
+""" % read("mylists.js"))
+        self.assertEqual(got, ["Warm up", "-", "New playlist…"])
+
+
+class Wiring(unittest.TestCase):
+    def test_the_library_manager(self):
+        page = read("dj.html")
+        for s in ('<script src="/tags.js"></script>', '<script src="/smartlists.js"></script>', 'id="tagBar"',
+                  'id="bulkTags"', 'id="smartNew">New smartlist</button>', 'id="smartEd"'):
+            self.assertIn(s, page)
+        self.assertLess(page.index('/mylists.js'), page.index('/tags.js'))
+        deck = page[page.index("const deckItems = song =>"):].split("\n")[0]
+        self.assertIn("tagItem(song)", deck)
+        menu = page[page.index("function menu(song)"):page.index("function row(song)")]
+        self.assertIn("tagItem(song),", menu)
+        self.assertIn("crateTags.chips(song)", page[page.index("function row(song)"):page.index("function row(song)") + 900])
+        self.assertIn("tg.match(s)", page)  # (the bar filters the list)
+        self.assertIn("crateTags.pick(on.filter", page)  # (the ticked songs, all at once)
+        mine = page[page.index("function mineDraw(all)"):page.index("function mineDragging(")]
+        self.assertIn("!p.smart && el('button', { className: 'x'", mine)  # (no × in a Smartlist)
+        self.assertIn("if (!p.smart) { sl.draggable = true;", mine)
+        self.assertIn("'Edit rules'", mine)
+        for name in ("/tags.js", "/smartlists.js"):
+            self.assertIn('"%s"' % name, read("app.py"))
+
+    def test_the_cue_editor_and_the_phone(self):
+        cue, phone = read("cueplaylist.js"), read("m.html")
+        self.assertIn("window.crateTags.menu([s.file], say)", cue)
+        self.assertIn("const these = adding ? all.filter(p => !p.smart) : all;", phone)  # (never Add to a Smartlist)
+        self.assertIn("p.smart ? '' : `<button type=\"button\" class=\"x\" data-out", phone)
+        self.assertIn("if (f.startsWith('tg:'))", phone)
+        self.assertIn("${tagChips(s)}", phone)
+
+    def test_compact_with_no_explainers(self):
+        js = read("tags.js") + read("smartlists.js")
+        for word in ("orange", "<p>", "help"):
+            self.assertNotIn(word, js.lower())
+        page = read("dj.html")
+        part = page[page.index('<b>Tags</b>'):page.index('<b>My playlists</b>')]
+        self.assertNotIn("<p", part)  # (the bar itself: no paragraph above it)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,6 +12,7 @@ import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools,
 import slskshare
 import scimport
 import myplaylists
+import tags
 import searchname
 import download_status, file_convert
 import signin_first
@@ -1366,19 +1367,61 @@ def _my_lists_do(body):
         myplaylists.order(DIR, [i for i in ids if isinstance(i, str)])
         out = {}
     elif op in ("add", "remove", "move"):
+        if myplaylists.is_smart(DIR, id):
+            return None, "A smartlist fills itself from its rules."
         n = getattr(myplaylists, op)(DIR, id, keys)
         if n is None:
             return None, "That playlist is gone."
         out = {"n": n}
+    elif op == "smart":  # a Smartlist: a playlist that fills itself from its rules (myplaylists.clean_rules)
+        got, err = myplaylists.smart_create(DIR, str(body.get("name", "")), body.get("rules"))
+        if err:
+            return None, err
+        out = {"made": got["id"], "name": got["name"]}
+    elif op == "rules":
+        err = myplaylists.smart_set(DIR, id, body.get("rules"))
+        if err:
+            return None, err
+        out = {}
+    elif op == "preview":  # (nothing saved: how many songs the rules pick, as they are typed)
+        n, err = myplaylists.preview(DIR, body.get("rules"), dj.library(DIR, OUT))
+        return (None, err) if err else ({"n": n}, None)
     elif op == "import":
         got, err = my_import(body.get("url"))
         if err:
             return None, err
-        return {"made": got["id"], "lists": myplaylists.view(DIR)}, None
+        return {"made": got["id"], "lists": my_lists_view()}, None
     else:
         return None, "bad request"
     dj_change("list", 2)
-    return {**out, "lists": myplaylists.view(DIR)}, None
+    return {**out, "lists": my_lists_view()}, None
+
+
+def my_lists_view():
+    """Your playlists for the pages (myplaylists.view): a Smartlist's songs worked out from the library, which is
+    only read when there is one."""
+    smart = any(p.get("rules") for p in myplaylists.load(DIR)["lists"])
+    return myplaylists.view(DIR, dj.library(DIR, OUT) if smart else None)
+
+
+def tags_do(body):
+    """One change to your tags (tags.py), from the Library Manager, the Cue Editor or the phone: (answer, error).
+    A song not in the library is never tagged; a tags file that can't be read is never written over. When a
+    Smartlist goes by tags, the change goes on to the decks too."""
+    if not isinstance(body, dict):
+        return None, "bad request"
+    op, nfc = str(body.get("op", "")), lambda x: unicodedata.normalize("NFC", x)
+    lib = dj.library(DIR, OUT) if isinstance(body.get("keys"), list) or isinstance(body.get("files"), list) else []
+    here = {nfc(s["key"]) for s in lib}
+    if isinstance(body.get("files"), list):  # (the pages tick songs by their file: tags go by the song's key)
+        by = {nfc(s["rel"]): s["key"] for s in lib}
+        body = {**body, "keys": [by[nfc(f)] for f in body["files"][:tags.MAX_KEYS] if isinstance(f, str) and nfc(f) in by]}
+    got, err = tags.do(DIR, body, here)
+    if err:
+        return None, err
+    if op != "count" and myplaylists.uses_tags(DIR):
+        dj_change("list", 15)
+    return {**got, "tags": tags.view(DIR)}, None
 
 
 def problem():
@@ -2405,6 +2448,7 @@ def dj_state():
         b["n"] += 1
     last = lambda *words: last_line(log, *words)
     out = {"songs": songs, "list": g["list"], "words": g.get("words", {}), "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
+           "tags": tags.view(DIR),  # your tags (tags.py): the tag bar, each song's chips
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
@@ -2958,9 +3002,11 @@ def phone_songs():
     sm = smartedit.view(DIR)
     smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     seen = phone.reviewed(DIR)
+    tv = tags.load(DIR)  # (a song's tags: "tg" their names, "ti" their ids, only when it has some)
+    tg = lambda s: {"tg": tags.names(tv, ids), "ti": ids} if (ids := tv["songs"].get(unicodedata.normalize("NFC", s["key"]))) else {}
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
-                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0),
+                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), **tg(s),
                        # (the sound's version: a song replaced at the same path lets the phone's saved sound go; a
                        # tag edit doesn't. v stays its first part, the form every page reads; v2 the whole, read only
                        # by a page that knows it)
@@ -4296,7 +4342,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, tour_state())
         if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
             return self.send(200, whatsnew.state(DIR, DIR, VERSION))
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/tags.js", "/smartlists.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -4357,7 +4403,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+        if self.path == "/api/tags":  # your tags (tags.py): the Library Manager, the Cue Editor
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self.send(403, {"error": "wrong origin"})
+            return self.send(200, {"tags": tags.view(DIR)})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -4459,7 +4509,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+        if path == "/m/api/tags":  # your tags, at home
+            return self.send(200, {"tags": tags.view(DIR)})
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/pack":
@@ -4507,6 +4559,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/my-playlists":  # make, rename, delete, add to or take from your playlists, at home
             got, err = my_lists_do(body)
+            return self.send(400, {"error": err}) if err else self.send(200, got)
+        if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
+            got, err = tags_do(body)
             return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
@@ -4563,7 +4618,8 @@ class Handler(BaseHTTPRequestHandler):
             cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review",
                                  "/api/dj/redo", "/api/dj/redo-count") else \
                 200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues",
-                                         "/api/my-playlists", "/m/api/my-playlists") else \
+                                         "/api/my-playlists", "/m/api/my-playlists", "/api/tags", "/m/api/tags",
+                                         "/api/dj/genres") else \
                 2_000_000 if self.path == "/m/api/sync" else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
@@ -4584,6 +4640,11 @@ class Handler(BaseHTTPRequestHandler):
             if urllib.parse.urlparse(origin).netloc not in HOSTS:
                 return self.send(403, {"error": "wrong origin"})
             got, err = my_lists_do(body)
+            return self.send(400, {"error": err}) if err else self.send(200, got)
+        if self.path == "/api/tags":  # your tags (tags_do)
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            got, err = tags_do(body)
             return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
             if not isinstance(body, dict) or not isinstance(body.get("page"), str) or not body["page"]:
@@ -5322,7 +5383,7 @@ def deck_lists():
     out = [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
     try:  # then your own (myplaylists.py), as the decks have them: in their own folder, so a name never clashes
         out += [{"name": f"{myplaylists.MINE_PREFIX}{n}", "label": n, "mine": i, "files": rels}
-                for i, n, rels in myplaylists.deck(DIR)]
+                for i, n, rels in myplaylists.deck(DIR, lib)]
     except Exception:
         pass
     return out

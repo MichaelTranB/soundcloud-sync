@@ -202,7 +202,7 @@ def add(d, id, rels):
     """Songs onto the end of a playlist, each once: how many went in (None: no such playlist)."""
     with _edit(d) as v:
         p = find(v, id)
-        if not p:
+        if not p or p.get("rules"):  # (a Smartlist fills itself from its rules)
             return None
         have = {key(i) for i in p["items"]}
         n = 0
@@ -219,7 +219,7 @@ def remove(d, id, keys):
     keys = {nfc(k) for k in keys}
     with _edit(d) as v:
         p = find(v, id)
-        if not p:
+        if not p or p.get("rules"):
             return None
         n = len(p["items"])
         p["items"] = [i for i in p["items"] if key(i) not in keys]
@@ -231,7 +231,7 @@ def move(d, id, keys):
     keys = [nfc(k) for k in keys]
     with _edit(d) as v:
         p = find(v, id)
-        if not p:
+        if not p or p.get("rules"):
             return None
         at = {key(i): i for i in p["items"]}
         first = [at[k] for k in dict.fromkeys(keys) if k in at]
@@ -239,13 +239,21 @@ def move(d, id, keys):
         return True
 
 
-def deck(d):
-    """For the decks: [(id, name, [rels])] in your order, the songs here only, each once."""
+def deck(d, songs=None):
+    """For the decks: [(id, name, [rels])] in your order, the songs here only, each once. A Smartlist is filled
+    from its rules over `songs` (the library: dj.library) and left out when no songs are given."""
     v = load(d)
     if v.get("damaged"):  # (never taken as no playlists: that would empty every deck's folder of them)
         raise Damaged(damaged(v))
-    return [(p["id"], p["name"], list(dict.fromkeys(i["rel"] for i in p["items"] if i.get("rel"))))
-            for p in v["lists"]]
+    ctx = _smart_ctx(d, v, songs) if songs is not None and any(p.get("rules") for p in v["lists"]) else None
+    out = []
+    for p in v["lists"]:
+        if p.get("rules"):
+            if ctx is not None:
+                out.append((p["id"], p["name"], smart_rels(p["rules"], ctx)))
+        else:
+            out.append((p["id"], p["name"], list(dict.fromkeys(i["rel"] for i in p["items"] if i.get("rel")))))
+    return out
 
 
 def coming(d):
@@ -253,11 +261,20 @@ def coming(d):
     return {key(i) for p in load(d)["lists"] for i in p["items"] if not i.get("rel")}
 
 
-def view(d):
+def view(d, songs=None):
     """The playlists for the Mac page and the phone: [{id, name, n (here), N (in it), coming, state, error, from,
-    items: [{key, rel} or {key, artist, title} on the way]}]."""
+    items: [{key, rel} or {key, artist, title} on the way]}]. A Smartlist has smart: true and its rules, its songs
+    worked out from `songs` (the library) when given."""
     out = []
-    for p in load(d)["lists"]:
+    v = load(d)
+    ctx = _smart_ctx(d, v, songs) if songs is not None and any(p.get("rules") for p in v["lists"]) else None
+    for p in v["lists"]:
+        if p.get("rules"):
+            rels = smart_rels(p["rules"], ctx) if ctx is not None else []
+            out.append({"id": p["id"], "name": p["name"], "n": len(rels), "N": len(rels), "coming": 0, "state": "",
+                        "error": "", "from": "", "url": "", "smart": True, "rules": p["rules"],
+                        "items": [{"key": r, "rel": r} for r in rels]})
+            continue
         items = [{"key": key(i), "rel": i["rel"]} if i.get("rel") else
                  {"key": key(i), "artist": i.get("artist", ""), "title": i.get("title", "")} for i in p["items"]]
         f = p.get("from") or {}
@@ -266,6 +283,182 @@ def view(d):
                     "state": f.get("state", ""), "error": f.get("error", ""), "from": f.get("service", ""),
                     "url": f.get("url", ""), "items": items})
     return out
+
+
+# ---- Smartlists: playlists that fill themselves from rules ------------------------------------------------------
+# {"match": "all" | "any", "rules": [rule]}, a rule one of:
+#   {"f": "genre", "is": [genre names], "not": bool}    the song has one of these genres (or none of them)
+#   {"f": "tag", "is": [tag ids], "not": bool}           its tags (tags.py): OR within a group, AND across groups
+#   {"f": "bpm", "min": n, "max": n}                     its BPM in the range (either end may be left open)
+#   {"f": "key", "is": ["8A", ...], "not": bool}         its key on the mixing wheel (Camelot)
+#   {"f": "added", "days": n, "not": bool}               came in the last n days (or longer ago)
+#   {"f": "list", "is": ["m:<id>" | "p:<name>"], "not": bool}  on one of your playlists, or a playlist it came from
+# Songs newest first. Rating and energy aren't read from any file yet, so there is no rule for them.
+
+FIELDS = ("genre", "tag", "bpm", "key", "added", "list")
+MAX_RULES = 20
+MAX_VALUES = 200
+WHEEL = {"C": "8B", "G": "9B", "D": "10B", "A": "11B", "E": "12B", "B": "1B", "F#": "2B", "C#": "3B", "Ab": "4B",
+         "Eb": "5B", "Bb": "6B", "F": "7B", "Am": "8A", "Em": "9A", "Bm": "10A", "F#m": "11A", "C#m": "12A",
+         "Abm": "1A", "Ebm": "2A", "Bbm": "3A", "Fm": "4A", "Cm": "5A", "Gm": "6A", "Dm": "7A"}
+_SAME = {"Db": "C#", "Gb": "F#", "G#": "Ab", "D#": "Eb", "A#": "Bb", "Cb": "B", "E#": "F", "Fb": "E", "B#": "C"}
+
+
+def wheel(k):
+    """A key as the mixing wheel's number ("8A"), from "Am", "A minor", "G#m", "8A" or "08A"; "" when unknown."""
+    k = str(k or "").strip()
+    m = re.fullmatch(r"0?(\d{1,2})\s*([ABab])", k)
+    if m and 1 <= int(m.group(1)) <= 12:
+        return f"{int(m.group(1))}{m.group(2).upper()}"
+    m = re.fullmatch(r"([A-Ga-g])\s*([#♯b♭]?)\s*(m|min|minor|maj|major|M)?", k)
+    if not m:
+        return ""
+    root = m.group(1).upper() + {"♯": "#", "♭": "b"}.get(m.group(2), m.group(2))
+    root = _SAME.get(root, root)
+    minor = (m.group(3) or "") in ("m", "min", "minor")
+    return WHEEL.get(root + ("m" if minor else ""), "")
+
+
+def _num(x):
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return x if 0 < x < 1000 else None
+
+
+def clean_rules(raw):
+    """The rules as the page sent them, checked: (rules, None) or (None, why not)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("rules"), list):
+        return None, "Add a rule first."
+    out = []
+    for r in raw["rules"][:MAX_RULES + 1]:
+        if not isinstance(r, dict) or r.get("f") not in FIELDS:
+            return None, "That rule isn't one The Crate knows."
+        f, neg = r["f"], bool(r.get("not"))
+        if f == "bpm":
+            lo, hi = _num(r.get("min")), _num(r.get("max"))
+            if lo is None and hi is None:
+                return None, "Type a BPM range."
+            if lo is not None and hi is not None and lo > hi:
+                lo, hi = hi, lo
+            out.append({"f": f, "min": lo, "max": hi})
+            continue
+        if f == "added":
+            try:
+                days = int(r.get("days"))
+            except (TypeError, ValueError):
+                days = 0
+            if not 1 <= days <= 3650:
+                return None, "Type how many days."
+            out.append({"f": f, "days": days, "not": neg})
+            continue
+        vals = r.get("is") if isinstance(r.get("is"), list) else []
+        vals = list(dict.fromkeys(nfc(x).strip() for x in vals if isinstance(x, str) and x.strip()))[:MAX_VALUES]
+        if f == "key":
+            vals = list(dict.fromkeys(w for w in map(wheel, vals) if w))
+        if f == "list":
+            vals = [x for x in vals if re.fullmatch(r"(m:[0-9a-f]{6,20}|p:.{1,200})", x)]
+        if not vals:
+            return None, {"genre": "Pick a genre.", "tag": "Pick a tag.", "key": "Pick a key.",
+                          "list": "Pick a playlist."}[f]
+        out.append({"f": f, "is": vals, "not": neg})
+    if not out:
+        return None, "Add a rule first."
+    if len(out) > MAX_RULES:
+        return None, f"Up to {MAX_RULES} rules."
+    return {"match": "any" if raw.get("match") == "any" else "all", "rules": out}, None
+
+
+def _smart_ctx(d, v, songs):
+    """What the rules are checked against: the songs, their tags, your playlists' songs."""
+    import tags as tagstore
+    try:
+        tv = tagstore.load(d)
+    except Exception:
+        tv = {"groups": [], "songs": {}}
+    mine = {p["id"]: {nfc(i["rel"]) for i in p["items"] if i.get("rel")} for p in v["lists"] if not p.get("rules")}
+    return {"songs": songs, "tags": tv, "mine": mine, "now": time.time()}
+
+
+def _rule_ok(r, s, ctx):
+    f = r["f"]
+    if f == "bpm":
+        b = _num(s.get("bpm"))
+        return b is not None and (r["min"] is None or b >= r["min"] - 0.05) and (r["max"] is None or b <= r["max"] + 0.05)
+    if f == "added":
+        hit = (ctx["now"] - float(s.get("mtime") or 0)) <= r["days"] * 86400
+    elif f == "genre":
+        want = {x.casefold() for x in r["is"]}
+        hit = any(nfc(g).casefold() in want for g in s.get("genres") or [])
+    elif f == "tag":
+        import tags as tagstore
+        tv = ctx["tags"]
+        hit = tagstore.matches(tv, tv["songs"].get(nfc(s.get("key")), []), r["is"]) and \
+            any(tagstore.group_of(tv, i) for i in r["is"])
+    elif f == "key":
+        hit = wheel(s.get("musical_key")) in r["is"]
+    else:  # list
+        rel = nfc(s.get("rel"))
+        came = {nfc(x) for x in s.get("lists") or []} | ({nfc(s["playlist"])} if s.get("playlist") else set())
+        hit = any(rel in ctx["mine"].get(x[2:], ()) if x.startswith("m:") else x[2:] in came for x in r["is"])
+    return hit != r.get("not", False)
+
+
+def smart_rels(rules, ctx):
+    """A Smartlist's songs: [rel], newest first, at most MAX_SONGS."""
+    rs, any_ = rules.get("rules") or [], rules.get("match") == "any"
+    if not rs or ctx is None:
+        return []
+    hits = [s for s in ctx["songs"] if s.get("rel") and
+            (any if any_ else all)(_rule_ok(r, s, ctx) for r in rs)]
+    hits.sort(key=lambda s: (-float(s.get("mtime") or 0), str(s.get("rel"))))
+    return list(dict.fromkeys(s["rel"] for s in hits))[:MAX_SONGS]
+
+
+def smart_create(d, name, rules):
+    """A new Smartlist at the top of the list: (it, None) or (None, why not)."""
+    rules, err = clean_rules(rules)
+    if err:
+        return None, err
+    with _edit(d) as v:
+        if len(v["lists"]) >= MAX_LISTS:
+            return None, f"You have {MAX_LISTS} playlists. Delete one first."
+        p = {"id": secrets.token_hex(5), "name": unique(v, name or "New smartlist"), "items": [], "rules": rules,
+             "made": int(time.time())}
+        v["lists"].insert(0, p)
+        return dict(p), None
+
+
+def smart_set(d, id, rules):
+    """A Smartlist's new rules: None when done, else why not."""
+    rules, err = clean_rules(rules)
+    if err:
+        return err
+    with _edit(d) as v:
+        p = find(v, id)
+        if not p or not p.get("rules"):
+            return "That smartlist is gone."
+        p["rules"] = rules
+    return None
+
+
+def is_smart(d, id):
+    p = find(load(d), id)
+    return bool(p and p.get("rules"))
+
+
+def preview(d, rules, songs):
+    """How many songs these rules pick, before they are saved: (n, None) or (None, why not)."""
+    rules, err = clean_rules(rules)
+    if err:
+        return None, err
+    return len(smart_rels(rules, _smart_ctx(d, load(d), songs))), None
+
+
+def uses_tags(d):
+    """Does a Smartlist go by tags (then a tag change goes to the decks too)?"""
+    return any(r.get("f") == "tag" for p in load(d)["lists"] for r in (p.get("rules") or {}).get("rules", []))
 
 
 # ---- making one from a playlist link ----------------------------------------------------------------------------

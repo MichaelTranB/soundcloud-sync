@@ -49,6 +49,7 @@
   .tag { border-radius: 6px; padding: 1px 6px; background: var(--panel); color: var(--dim); }
   .tag.ok { color: var(--ok); }
   .tag.auto { color: var(--warn); }
+  .tag.tg { max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   footer { border-top: 1px solid var(--line); }
   /* one song */
   #song { display: none; flex-direction: column; height: 100%; }
@@ -731,7 +732,7 @@ function fillFilter() {
   if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
     sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
       '<optgroup label="Playlists">' + lists.filter(l => !l.mine).map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>' +
-      (lists.some(l => l.mine) ? '<optgroup label="My playlists">' + lists.filter(l => l.mine).map(l => opt('l:' + l.name, l.label)).join('') + '</optgroup>' : '');
+      (lists.some(l => l.mine) ? '<optgroup label="My playlists">' + lists.filter(l => l.mine).map(l => opt('l:' + l.name, l.label)).join('') + '</optgroup>' : '') + tagGroup(opt);
     const old = {all: 'All songs', liked: likedName}[was] || (/^(pl|g):/.test(was) ? was.slice(was.indexOf(':') + 1) : null);
     const want = old ? 'l:' + old : was;  // (a pick from before the decks' lists came)
     sel.value = [...sel.options].some(o => o.value === want) ? want : 'review';
@@ -741,11 +742,16 @@ function fillFilter() {
   for (const s of songs) { if (s.pl) pls.add('pl:' + s.pl); for (const l of s.lists || []) pls.add('pl:' + l); for (const g of s.g || []) gs.add(g); }
   sel.innerHTML = opt('review', 'Needs review') + opt('all', 'All songs') + opt('phone', 'On this phone') + opt('liked', likedName) +
     (pls.size ? '<optgroup label="Playlists">' + [...pls].sort().map(p => opt(p, p.slice(3))).join('') + '</optgroup>' : '') +
-    (gs.size ? '<optgroup label="Genres">' + [...gs].sort().map(g => opt('g:' + g, g)).join('') + '</optgroup>' : '');
+    (gs.size ? '<optgroup label="Genres">' + [...gs].sort().map(g => opt('g:' + g, g)).join('') + '</optgroup>' : '') + tagGroup(opt);
   sel.value = [...sel.options].some(o => o.value === was) ? was : 'review';
+}
+function tagGroup(opt) {  // your own tags (tags.py on the Mac): "Mood: Dark", one pick each
+  const ts = [...new Set(songs.flatMap(s => s.tg || []))].sort((a, b) => a.localeCompare(b));
+  return ts.length ? '<optgroup label="Tags">' + ts.map(t => opt('tg:' + t, t)).join('') + '</optgroup>' : '';
 }
 function pick(f) {
   if (f === 'review') return needs;
+  if (f.startsWith('tg:')) { const t = f.slice(3); return s => (s.tg || []).includes(t); }
   if (f === 'phone') return s => s.f in taken;
   if (f === 'liked') return s => s.liked;
   if (f.startsWith('pl:')) { const p = f.slice(3); return s => s.pl === p || (s.lists || []).includes(p); }
@@ -763,7 +769,8 @@ const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '
   Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
 const wheelOf = k => WHEEL[k] || (/^\d{1,2}[AB]$/i.test(k || '') ? k.toUpperCase() : '');
 const wheelNo = k => { const w = wheelOf(k); return w ? parseInt(w) * 2 + (w.endsWith('B') ? 1 : 0) : 999; };
-const hay = s => [s.t, s.a, s.k, wheelOf(s.k), s.bpm && Math.round(s.bpm), s.bpm && Math.round(s.bpm * 10) / 10].filter(Boolean).join(' ').toLowerCase();
+const hay = s => [s.t, s.a, s.k, wheelOf(s.k), s.bpm && Math.round(s.bpm), s.bpm && Math.round(s.bpm * 10) / 10, ...(s.tg || []).map(t => t.split(': ').pop())].filter(Boolean).join(' ').toLowerCase();
+const tagChips = s => { const t = s.tg || []; return t.slice(0, 2).map(x => `<span class="tag tg" title="${esc(t.join(', '))}">${esc(x.split(': ').pop())}</span>`).join('') + (t.length > 2 ? `<span class="tag">+${t.length - 2}</span>` : ''); };
 const byText = k => (a, b) => String(a[k] || '').localeCompare(String(b[k] || ''), undefined, {sensitivity: 'base'});
 const SORTS = { bpm: (a, b) => (a.bpm || 999) - (b.bpm || 999), key: (a, b) => wheelNo(a.k) - wheelNo(b.k) || (a.bpm || 999) - (b.bpm || 999),
   artist: (a, b) => byText('a')(a, b) || byText('t')(a, b), title: byText('t') };
@@ -777,7 +784,7 @@ function render() {
   view = found(inOrder(f), q, $('#sort').value);
   $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
-      <div class="tags">${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
+      <div class="tags">${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
     : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
@@ -1897,22 +1904,23 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   const why = e => e.status && e.status !== 404 ? e.message : AWAY;
   const name = f => { const x = songs.find(s => s.f === f); return x ? [x.t || f.split('/').pop(), x.a || ''] : [f.split('/').pop(), '']; };
   const chip = p => p.state === 'reading' ? ['Reading…', 'on'] : p.state === 'error' ? [p.error || "Couldn't read it", 'bad']
-    : p.coming ? [p.n + ' of ' + p.N + ' in, ' + p.coming + ' on the way', 'on'] : [p.N === 1 ? '1 song' : p.N + ' songs', ''];
+    : p.coming ? [p.n + ' of ' + p.N + ' in, ' + p.coming + ' on the way', 'on'] : [(p.smart ? 'Smart · ' : '') + (p.N === 1 ? '1 song' : p.N + ' songs'), ''];
   function paint() {
     $('#mlHead').textContent = adding ? 'Add to playlist' : 'My playlists';
     $('#mlF').hidden = !!adding || off; $('#mlNew').hidden = off; if (off) $('#mlNameF').hidden = true;
     if (off) { $('#mlRows').innerHTML = ''; return say(AWAY); }  // (only that line: nothing to press until it is)
-    if (!all.length) { $('#mlRows').innerHTML = '<div class="dim" style="padding:8px 0">No playlists yet.</div>'; return; }
-    $('#mlRows').innerHTML = all.map(p => {
+    const these = adding ? all.filter(p => !p.smart) : all;  // (a Smartlist fills itself from its rules)
+    if (!these.length) { $('#mlRows').innerHTML = '<div class="dim" style="padding:8px 0">No playlists yet.</div>'; return; }
+    $('#mlRows').innerHTML = these.map(p => {
       const [w, c] = chip(p), on = !adding && openId === p.id;
       const head = `<div class="r"><button type="button" class="nm" data-open="${esc(p.id)}" aria-expanded="${on}">${esc(p.name)}</button>` +
         (adding ? `<button type="button" data-add="${esc(p.id)}">Add</button>` : `<span class="st ${c}">${esc(w)}</span>`) + '</div>';
       if (!on) return head;
       const rows = p.items.map(it => { const [t, a] = it.rel ? name(it.rel) : [it.title, it.artist];
-        return `<div class="s${it.rel ? '' : ' way'}"><span>${esc(t)}${a ? ' <small class="dim">· ' + esc(a) + '</small>' : ''}</span><button type="button" class="x" data-out="${esc(it.key)}" aria-label="Take it out">×</button></div>`; }).join('');
+        return `<div class="s${it.rel ? '' : ' way'}"><span>${esc(t)}${a ? ' <small class="dim">· ' + esc(a) + '</small>' : ''}</span>${p.smart ? '' : `<button type="button" class="x" data-out="${esc(it.key)}" aria-label="Take it out">×</button>`}</div>`; }).join('');
       return head + `<div class="in"><form class="arow" data-rename="${esc(p.id)}"><input value="${esc(p.name)}" maxlength="80" aria-label="Playlist name" required><button>Rename</button>` +
         `<button type="button" class="${sure === p.id ? 'danger' : ''}" data-del="${esc(p.id)}">${sure === p.id ? 'Delete it' : 'Delete'}</button></form>` +
-        (rows || '<div class="dim">No songs yet. Add one with + on a song.</div>') + '</div>';
+        (rows || `<div class="dim">${p.smart ? 'No songs meet its rules yet.' : 'No songs yet. Add one with + on a song.'}</div>`) + '</div>';
     }).join('');
   }
   const got = v => { all = v.lists || []; if (v.problem || off) say(v.problem || ''); off = false; paint(); clearTimeout(timer);
