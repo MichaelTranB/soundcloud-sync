@@ -171,6 +171,10 @@ class FakeGrid:
     def lost(self, rel, g):
         self.lost_.append((rel, g))
 
+    def clear(self, rel):
+        self.g, self.t = None, 0.0
+        self.puts.append((rel, None, "clear"))
+
 
 G1, G2, G3 = {"bpm": 124.0, "t0": 0.1, "b0": 1}, {"bpm": 124.0, "t0": 0.25, "b0": 1}, {"bpm": 126.0, "t0": 0.3, "b0": 2}
 
@@ -190,6 +194,24 @@ class GridSync(unittest.TestCase):
         self.assertEqual(g.puts, [("song.aiff", G2, "phone")])
         self.assertEqual(phone.undo(self.dir, "e1", self.current, g), "song.aiff")  # Undo puts the Mac's back
         self.assertEqual(g.g, G1)
+
+    def test_a_grid_decided_in_the_cloud_takes_the_same_winner_here(self):
+        g = FakeGrid(G3, time.time())  # (the Mac's newer by its own clock: the cloud's word still goes, as the phone was told)
+        got = phone.sync(self.dir, [{**self.gedit("e1", G2, G1, time.time() - 60), "gwon": True}], self.current, keyed, grid=g)
+        self.assertEqual((got["conflicts"], g.g, g.puts), ([], G2, [("song.aiff", G2, "phone")]))
+        g = FakeGrid(G3, 1.0)  # (older here: lost all the same, kept in grid history)
+        got = phone.sync(self.dir, [{**self.gedit("e2", G2, G1), "gwon": False}], self.current, keyed, grid=g)
+        self.assertEqual((got["conflicts"], g.g, g.lost_), ([], G3, [("song.aiff", G2)]))
+
+    def test_undo_where_the_song_had_no_grid_leaves_none(self):
+        g = FakeGrid(None)
+        phone.sync(self.dir, [self.gedit("e1", G2, None)], self.current, keyed, grid=g)
+        self.assertEqual(g.g, G2)
+        self.assertEqual(phone.undo(self.dir, "e1", self.current, g), "song.aiff")
+        self.assertEqual((g.g, g.puts[-1]), (None, ("song.aiff", None, "clear")))
+        g = FakeGrid(G2)  # (a cloud Undo back to none comes as gclear)
+        phone.sync(self.dir, [{**self.edit("e2", pads(A=A), pads(A=A)), "gclear": True}], self.current, keyed, grid=g)
+        self.assertIsNone(g.g)
 
     def test_the_same_grid_a_bar_on_is_no_change(self):
         g = FakeGrid(G1)

@@ -882,7 +882,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None):
         got = api(dir, "GET", f"/api/mac/edits?since={seq}")
         edits = got.get("edits") or []
         if edits or held:
-            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem", "grid", "gbase")}
+            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem", "grid", "gbase", "gwon", "gclear")}
                              for e in edits]
             bad = set()
             try:
@@ -1128,6 +1128,8 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None):
                 try:
                     when = phone.mac_times(dir, rel)  # (when the Mac really changed each slot: the cloud dates them so)
                     item["times"] = {k: when(k) for k in body["cues"] if when(k)}
+                    if (x.get("gridT") or 0) > 0:  # (when the grid was set here, so the cloud's newer-wins is right)
+                        item["times"]["grid"] = x["gridT"]
                 except Exception as e:
                     _log(dir, f"CLOUD PROBLEM: {rel!r}: the Mac's cue times could not be read ({e!r})")
                     item["times"] = {}

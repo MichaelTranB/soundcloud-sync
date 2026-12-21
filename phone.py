@@ -377,12 +377,26 @@ def _grid(rec, e, t, grid, rel):
     """The phone's beat grid merged in, one slot like a cue's: the Mac's grid still the one the phone started from
     (gbase) takes it; both changed: the newer edit wins and the other goes to grid-history.json, a conflict the phone
     can Swap. Returns the conflicts (and notes the grid before and after on rec, for Undo)."""
+    if e.get("gclear") is True and grid is not None:  # (a cloud Undo back to no grid)
+        cur, _ = grid.now(rel)
+        if cur is not None:
+            grid.clear(rel)
+            rec["grid"] = {"before": cur, "after": None}
+        return []
     mine = page_grid(e.get("grid"))
     if not mine or grid is None:
         return []
     base = page_grid(e.get("gbase"))
     cur, mac_t = grid.now(rel)
     if same_grid(mine, cur):
+        return []
+    won = e.get("gwon")
+    if isinstance(won, bool):  # (decided in the cloud, which told the phone: the same winner here, so its notice and Swap hold)
+        if won:
+            grid.put(rel, mine, "phone", t)
+            rec["grid"] = {"before": cur, "after": mine}
+        else:
+            grid.lost(rel, mine)
         return []
     out = []
     if cur is None or (base and same_grid(cur, base)):
@@ -487,9 +501,12 @@ def _undo(dir, rec, current, grid=None):
     if cur is None:
         return None
     _put(dir, rec["f"], cur, {**cur, **back})
-    g = page_grid((rec.get("grid") or {}).get("before"))
-    if g and grid is not None:
-        grid.put(rec["f"], g, "phone")
+    if rec.get("grid") and grid is not None:
+        g = page_grid(rec["grid"].get("before"))
+        if g:
+            grid.put(rec["f"], g, "phone")
+        else:  # (the song had no grid before it: none again, each library's own counts)
+            grid.clear(rec["f"])
     return rec["f"]
 
 

@@ -2721,6 +2721,13 @@ class PhoneGrid:
     def lost(rel, g):
         gridedit.lost(DIR, rel, *gridedit.from_page(g["bpm"], g["t0"], g["b0"], pad_shift(rel)))
 
+    @staticmethod
+    def clear(rel):
+        """Back to no grid of yours (a phone's Undo where the song had none): each library's own counts again."""
+        e = gridedit.reset(DIR, rel)
+        smart_follow(rel, e or None)
+        dj_change("grid", 8)
+
 
 def pad_keyed(rel, pads, mem):
     """A song's pads (8, A-H) and memory cues as the page sends them, as {key: cue} on rekordbox's clock (None when
@@ -5046,7 +5053,9 @@ def cloud_extra(rel):
         return None
     sc, shift = song_cues(rel), pad_shift(rel)
     gr, _ = song_grid(rel, shift)
-    return {"path": p, "shift": shift, "grid": gr, "smart": sc["smart"],
+    e = gridedit.load(DIR).get(rel)  # (when the grid was set here: the cloud dates the grid by it, as a cue's slot)
+    return {"path": p, "shift": shift, "grid": gr, "gridT": float(e.get("t") or 0) if isinstance(e, dict) and e.get("bpm") else 0.0,
+            "smart": sc["smart"],
             "wave": lambda: phone.lite(waveform.get(DIR, p, True))}  # (the phone's half-detail one, as over Tailscale)
 
 

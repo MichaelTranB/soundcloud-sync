@@ -273,10 +273,12 @@ const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e
 let skew = 0;
 const stamp = rows => Math.max((Date.now() + skew) / 1000, ...rows.map(e => (e.t || 0) + 0.001));
 // (a Mac asleep or away over Tailscale never answers: after a while it counts as not there, never a hang)
+let leaving = false;  // (the page going away: a send then finishes even so, keepalive, when small enough)
 async function api(path, body, wait = 20000) {
-  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait);
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), wait), b = body ? JSON.stringify(body) : null;
   try {
-    const r = await fetch(API + path, {signal: ac.signal, ...(body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {})});
+    const r = await fetch(API + path, {signal: ac.signal, keepalive: !!(leaving && b && b.length < 60000),
+      ...(b ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: b} : {})});
     if (r.status === 401 && !path.startsWith('/auth/')) signedOut();  // (the cloud: signed out, its form here)
     const at = Date.parse(r.headers.get('Date') || '');  // (the phone's clock against the server's: edits are dated by it)
     if (at) { const d = at - Date.now(); skew = Math.abs(d) < 2000 ? 0 : d; put('kv', skew, 'skew').catch(() => {}); }
@@ -1440,10 +1442,10 @@ function gridFlush() {  // the grid change waiting, into the queue now (a song c
   if (cur && cur === gridSong) change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
   gridSong = null;
 }
-function regrid(c) {  // "Drop (17.1)": the bar on the new grid (before bar 1: the bar comes off); an auto cue stays auto
+function regrid(c) {  // "Drop (17.1)": only its bar, on the new grid (before bar 1: the name stays); an auto cue stays auto
   if (!c || !cur.grid) return; const [base, tail] = partSplit(c.name || ''); if (!tail) return;
   const at = c.s >= firstDown(cur.grid) - 0.02 ? barBeat(c.s, cur.grid) : '', was = (/\d+\.\d+/.exec(tail) || [''])[0];
-  if (at !== was) c.name = at ? (base ? base + ' ' : '') + tail.replace(/\d+\.\d+/, at) : base;
+  if (at && at !== was) c.name = (base ? base + ' ' : '') + tail.replace(/\d+\.\d+/, at);
 }
 function drawGridRow() {
   const on = !!(cur && cur.gridOn), g = cur && cur.grid;
@@ -1491,8 +1493,10 @@ $('#gridBpm').onchange = () => { if (!cur) return; const v = parseFloat($('#grid
   if (g && Math.abs(v - g.bpm) < 0.001) return;
   g ? setGrid(retempo(g, v)) : setGrid({ bpm: BPM2(v), t0: A.currentTime, b0: 1 }); };
 $('#gridBpm').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#gridBpm').blur(); } };
-addEventListener('pagehide', gridFlush);
-document.addEventListener('visibilitychange', () => { if (document.hidden) gridFlush(); });
+const leave = () => { leaving = true; gridFlush(); };  // (the grid waiting goes now, and its send outlives the page)
+addEventListener('pagehide', leave);
+addEventListener('pageshow', () => { leaving = false; });
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else leaving = false; });
 // ---- start ---------------------------------------------------------------------------------------------------------
 addEventListener('online', () => { online(true); flush(); fill(); rebell(); });
 addEventListener('offline', () => online(false));

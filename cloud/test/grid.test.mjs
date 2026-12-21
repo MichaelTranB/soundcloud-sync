@@ -71,3 +71,44 @@ test('phone grid: into the song for other phones, to the Mac with its base, kept
   const sent = last.filter(e => e.source === 'swap')[0];
   assert.deepEqual([sent.grid, sent.gbase], [G3, G1]);
 });
+
+test('the Mac grid time counts: a Mac grid set after the phone edit wins, and the Mac is told the same verdict', async () => {
+  const web = await signIn(env, 'gridt@example.com'), mac = await connectMac(env, web), now = Date.now() / 1000;
+  const push = (h, grid, times, ack) => mac('/api/mac/songs', {method: 'POST',
+    json: {...(ack ? {ack} : {}), songs: [{f: 'T.mp3', hash: h, cues: {'hot:A': pad(1000, 'A')}, grid, ...(times ? {times} : {})}]}});
+  const base = {pads: pads8(pad(1000, 'A')), mem: []};
+  const edit = (id, grid, gbase, t) => ({id, f: 'T.mp3', t, base, pads: base.pads, mem: [], grid, gbase});
+  const gt = async () => JSON.parse((await env.db.prepare("SELECT times FROM songs WHERE f = 'T.mp3'").first()).times).grid;
+  await push('h', G1);
+  await push('h1', G3, {grid: now - 10});  // (set on the Mac 10 s ago: its own time, not the push's)
+  assert.equal(await gt(), now - 10);
+  const lose = await web('/m/api/sync', {method: 'POST', json: {edits: [edit('t1', G2, G1, now - 60)]}});
+  assert.deepEqual(lose.data.conflicts.map(x => [x.key, x.mine, x.kept]), [['grid', false, G3]]);
+  assert.deepEqual(lose.data.packs['T.mp3'].grid, G3);
+  const win = await web('/m/api/sync', {method: 'POST', json: {edits: [edit('t2', G2, G1, now)]}});
+  assert.deepEqual(win.data.conflicts.map(x => [x.key, x.mine]), [['grid', true]]);
+  const eds = (await mac('/api/mac/edits?since=0')).data.edits;
+  assert.deepEqual(eds.map(e => [e.id, e.gwon]), [['t1', false], ['t2', true]]);
+  // a Mac push with no grid time but a changed grid: dated now, so an older phone edit loses
+  await push('h2', G1, null, 999999);
+  assert.ok(await gt() >= Math.floor(now));
+  const late = await web('/m/api/sync', {method: 'POST', json: {edits: [edit('t3', G3, G2, now - 5)]}});
+  assert.deepEqual(late.data.conflicts.map(x => x.mine), [false]);
+});
+
+test('Undo of the first grid set on the phone: no grid again, here and on the Mac', async () => {
+  const web = await signIn(env, 'gridn@example.com'), mac = await connectMac(env, web);
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'N.mp3', hash: 'h', cues: {'hot:A': pad(1000, 'A')}}]}});
+  const base = {pads: pads8(pad(1000, 'A')), mem: []};
+  const set = await web('/m/api/sync', {method: 'POST', json: {edits: [{id: 'n1', f: 'N.mp3', t: Date.now() / 1000, base,
+    pads: base.pads, mem: [], grid: G1, gbase: null}]}});
+  assert.deepEqual(set.data.packs['N.mp3'].grid, G1);
+  const un = await web('/m/api/undo', {method: 'POST', json: {id: 'n1'}});
+  assert.equal(un.data.packs['N.mp3'].grid ?? null, null);
+  assert.equal((await env.db.prepare("SELECT grid FROM songs WHERE f = 'N.mp3'").first()).grid, null);
+  const sent = (await mac('/api/mac/edits?since=0')).data.edits.filter(e => e.source !== 'phone');
+  assert.deepEqual(sent.map(e => e.gclear), [true]);
+  // the Mac pushes its old no-grid before it took the undo: still none, not the phone's grid back
+  await mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'N.mp3', hash: 'h1', cues: {'hot:A': pad(1000, 'A')}, grid: G1}]}});
+  assert.equal((await web('/m/api/pack?f=N.mp3')).data.cues.grid ?? null, null);
+});

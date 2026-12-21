@@ -414,6 +414,28 @@ class Cloud(unittest.TestCase):
         self.assertTrue(phone.reviewed(self.dir).get("two.aiff"))
         self.assertFalse(self.run_once())  # taken once: never merged twice
 
+    def test_the_macs_grid_time_goes_up_and_the_clouds_verdict_comes_back(self):
+        self.connect()
+        g, gt = {"bpm": 124.0, "t0": 0.1, "b0": 1}, time.time() - 30
+        base = self.extra
+        self.extra = lambda rel: {**base(rel), "grid": g, "gridT": gt} if rel == "song.aiff" else base(rel)
+        self.run_once()
+        self.assertEqual(self.fake.songs["song.aiff"]["times"]["grid"], gt)  # (when it was set here, not when sent)
+        self.assertNotIn("grid", self.fake.songs["two.aiff"]["times"])
+        got = []
+
+        class Grid:  # (phone.sync's grid: what it was handed)
+            def now(self, rel): return g, gt
+            def put(self, rel, mine, why, t=0.0): got.append(("put", mine))
+            def lost(self, rel, mine): got.append(("lost", mine))
+            def clear(self, rel): got.append(("clear", None))
+        mine = {"bpm": 124.0, "t0": 0.25, "b0": 1}
+        self.fake.edits = [{"seq": 8, "id": "g1", "f": "song.aiff", "source": "phone", "t": time.time() + 60,
+                            "base": {"pads": pads(), "mem": []}, "pads": pads(), "mem": [], "grid": mine,
+                            "gbase": {"bpm": 120.0, "t0": 0, "b0": 1}, "gwon": False}]
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
+        self.assertEqual(got, [("lost", mine)])  # (newer by its own clock, but the cloud kept the Mac's: so does the Mac)
+
     def test_an_odd_edit_never_holds_up_the_rest(self):
         self.connect()
         self.run_once()
