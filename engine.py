@@ -10,6 +10,9 @@ The library is the SQLite file <USB>/Engine Library/Database2/m.db that the deck
     (tempo.py says which tempo); on rows the deck analysed, or where you changed the grid on a deck, only the genre
     (the deck's own tempo, key, grid, cues and loops are never touched). Which analyses are The Crate's is kept on
     the Mac (dj-engine-grids.json: a fingerprint of each grid it wrote);
+  - gives each track its own cover, the picture in the song's tags (the one rekordbox shows), as Engine 4.5 and later
+    keep covers: one AlbumArt row per picture (its SHA-1) and the picture in Engine Library/Artwork; a row whose
+    cover is missing or wrong is put right, a song without one points at the "no cover" row;
   - keeps one playlist folder, "The Crate", in step. Nothing outside that folder is read or changed. What The Crate
     put in each list is kept on the Mac (ledger.py), so a song you added to or took out of a list, a list you
     reordered or deleted, stays as you left it: The Crate only adds its new songs and takes out only its own.
@@ -19,7 +22,7 @@ missing. A file you moved or renamed there is found by its size (and name) and i
 one that can't be found keeps its row, with a PROBLEM line in the log. Before any change
 the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the library version it knows
 (3.x); anything else is left alone with a line in the log. Standard library only."""
-import hashlib, json, math, os, shutil, sqlite3, struct, time, unicodedata, zlib
+import base64, hashlib, json, math, os, shutil, sqlite3, struct, subprocess, tempfile, time, unicodedata, zlib
 
 import beats, layout, ledger, naming, place, usbcopy
 
@@ -71,6 +74,95 @@ def row(song, usb_file, music):
         "key": KEYS.get(song.get("musical_key") or ""),
         "fileType": KINDS.get(ext, ext[1:]),
     }
+
+
+ART = "dj-engine-art.json"  # each USB song's cover, as last read: {path on the USB: [size, mtime_ns, hash hex]}
+ART_PX = 500  # the cover's size in Engine Library/Artwork (px across at most)
+
+
+def art_file(usb, h):
+    """Where Engine (4.5 and later) keeps the cover of an AlbumArt row: Engine Library/Artwork/<its hash, base64url
+    without padding>.jpg. The row itself holds only the hash: 20 bytes, the SHA-1 of the picture in the song's tags
+    (what the deck writes for a song it adds itself), and no picture."""
+    return os.path.join(usb, "Engine Library", "Artwork", base64.urlsafe_b64encode(h).rstrip(b"=").decode() + ".jpg")
+
+
+def jpeg(pic):
+    """The picture as a plain JPEG at most ART_PX across (macOS's sips), or None when it can't be made."""
+    if not pic.startswith((b"\xff\xd8\xff", b"\x89PNG")):  # (only JPEG and PNG go on: the file may be anyone's)
+        return None
+    tmp = tempfile.mkdtemp(prefix="crate-engine-art-")
+    src, out = os.path.join(tmp, "in"), os.path.join(tmp, "out.jpg")
+    try:
+        with open(src, "wb") as f:
+            f.write(pic)
+        r = subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", str(ART_PX),
+                            src, "--out", out], capture_output=True, timeout=60)
+        if r.returncode or not os.path.isfile(out):
+            return None
+        with open(out, "rb") as f:
+            return f.read() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        for p in (src, out):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        try:
+            os.rmdir(tmp)
+        except OSError:
+            pass
+
+
+def covers_of(backups):
+    try:
+        with open(os.path.join(os.path.dirname(backups), ART)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_covers(backups, seen):
+    p = os.path.join(os.path.dirname(backups), ART)
+    with open(p + ".tmp", "w") as f:
+        json.dump(seen, f, sort_keys=True)
+    os.replace(p + ".tmp", p)
+
+
+def cover(usb, usb_file, at, was, seen):
+    """(the SHA-1 of the cover in a song's tags, the SHA-1 it had last time) for the song's file on the USB, with its
+    picture in Engine Library/Artwork; (None, ...) for a song without one, or one whose picture can't be put there.
+    The tags are read again only when the file changed (seen/was: covers_of)."""
+    try:
+        st = os.stat(usb_file)
+    except OSError:
+        return None, None
+    old = was.get(at) if isinstance(was.get(at), list) and len(was[at]) == 3 else None
+    before = bytes.fromhex(old[2]) if old and old[2] else None
+    if old and old[:2] == [st.st_size, st.st_mtime_ns] and (not before or os.path.isfile(art_file(usb, before))):
+        seen[at] = old
+        return before, before
+    import covers
+    pic = covers.picture(usb_file)
+    h = hashlib.sha1(pic).digest() if pic else None
+    if h and not os.path.isfile(art_file(usb, h)):
+        made = jpeg(pic)
+        if not made:
+            h = None
+        else:
+            dest = art_file(usb, h)
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest + ".tmp", "wb") as f:
+                    f.write(made)
+                os.replace(dest + ".tmp", dest)
+            except OSError:  # (a full USB: no cover this time, tried again next run)
+                return None, before
+    seen[at] = [st.st_size, st.st_mtime_ns, h.hex() if h else ""]
+    return h, before
 
 
 MARK = "dj-engine-grids.json"  # fingerprints of the analyses The Crate wrote (beside dj-backups/)
@@ -336,6 +428,23 @@ def write(usb, songs, lists, backups):
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
+        was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
+
+        def art_id(h):
+            """The AlbumArt row of a cover (by its hash, as the deck keeps it: one row for each picture)."""
+            if h not in art_ids:
+                no_cover()  # (first: in a new library the first picture would take id 1, the "no cover" row's)
+                got = con.execute("SELECT id FROM AlbumArt WHERE hash=? ORDER BY id LIMIT 1", (h,)).fetchone()
+                art_ids[h] = got[0] if got else con.execute(
+                    "INSERT INTO AlbumArt (hash, albumArt) VALUES (?, NULL)", (h,)).lastrowid
+            return art_ids[h]
+
+        def no_cover():
+            """The "no cover" row (id 1, empty), which a library the deck has only just made doesn't have yet (the
+            deck adds it with its first track); every track without a cover points at it."""
+            if not con.execute("SELECT 1 FROM AlbumArt WHERE id=1").fetchone():
+                con.execute("INSERT INTO AlbumArt (id, hash, albumArt) VALUES (1, NULL, NULL)")
+            return 1
 
         def analyse(tid, s, fresh):
             """The Crate's analysis into the row: all of it on a row no deck has analysed, only the grid, length and
@@ -381,9 +490,17 @@ def write(usb, songs, lists, backups):
                 con.execute("UPDATE Track SET path=?, filename=?, fileType=?, fileBytes=?, bitrate=COALESCE(?, bitrate) "
                             "WHERE id=?", (r["path"], r["filename"], r["fileType"], r["fileBytes"], r["bitrate"], have[old][0]))
                 have[r["path"]] = have.pop(old)
+            pic, pic_was = cover(usb, usb_file, s.get("at") or s["rel"], was_covers, seen_covers)
             if r["path"] in have:
                 tid, done = have[r["path"]]
                 ids[s["rel"]] = tid
+                # its cover, the one in the song's tags (as rekordbox shows it): a row pointing at another picture,
+                # or at none, is put right; one whose cover left the song's tags goes back to "no cover"
+                art = con.execute("SELECT t.albumArtId, a.hash FROM Track t LEFT JOIN AlbumArt a ON a.id = t.albumArtId "
+                                  "WHERE t.id=?", (tid,)).fetchone()
+                want = art_id(pic) if pic else (no_cover() if pic_was and art[1] == pic_was else art[0])
+                if want != art[0]:
+                    con.execute("UPDATE Track SET albumArtId=? WHERE id=?", (want, tid))
                 by_deck += 1 if done else 0
                 if not done:
                     ready += analyse(tid, s, tid not in ours)
@@ -401,11 +518,7 @@ def write(usb, songs, lists, backups):
                 if diff:
                     con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in diff)} WHERE id=?", (*diff.values(), tid))
                 continue
-            if not added and not con.execute("SELECT 1 FROM AlbumArt WHERE id=1").fetchone():
-                # a library the deck has only just made has no "no cover" row yet (the deck adds it with its first
-                # track, as id 1 with nothing in it); every track without a cover points at it
-                con.execute("INSERT INTO AlbumArt (id, hash, albumArt) VALUES (1, NULL, NULL)")
-            r.update({"albumArtId": 1, "rating": 0, "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1,
+            r.update({"albumArtId": art_id(pic) if pic else no_cover(), "rating": 0, "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1,
                       "dateCreated": s.get("mtime") or now, "dateAdded": now, "isMetadataOfPackedTrackChanged": 0,
                       "isPerfomanceDataOfPackedTrackChanged": 0, "isMetadataImported": 1, "pdbImportKey": 0,
                       "isBeatGridLocked": 0, "streamingFlags": 0, "explicitLyrics": 0, "lastEditTime": now,
@@ -477,6 +590,8 @@ def write(usb, songs, lists, backups):
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (FOLDER, now)).lastrowid
         lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap) if top else 0
         changed = con.total_changes - before
+        if seen_covers != was_covers:
+            keep_covers(backups, seen_covers)
         if kept != was_kept:
             remember(backups, kept)  # (before the change is kept: a fingerprint too many does no harm, one missing would)
         if not changed:
