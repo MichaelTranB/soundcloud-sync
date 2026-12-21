@@ -178,6 +178,20 @@ class Rows(unittest.TestCase):
         self.assertFalse(todo["rekordbox"][rel]["follow"])
         self.assertEqual(rownames.load(self.d)["hand"]["rekordbox"][rel], {"artist": "Mac Miller", "title": "Snooze"})
 
+    def test_an_empty_row_is_never_typed_or_carried(self):
+        rel = "Kai - Light Up.mp3"
+        s = {"rel": rel, "artist": "Kai", "title": "Light Up (VIP)"}
+        rownames.remember(self.d, {"engine@X": {rel: ["Kai", "Light Up (VIP)"]}})
+        shown = {"engine@X": {rel: ["", ""]}, "rekordbox": {rel: ["Kai", "Light Up (VIP)"]}}
+        todo = rownames.plan(self.d, [s], shown)
+        self.assertFalse(rownames.load(self.d)["hand"].get("engine@X", {}).get(rel))
+        self.assertNotIn("to", (todo.get("rekordbox") or {}).get(rel) or {})
+        rec = rownames.load(self.d)  # (one stored empty before: never carried either)
+        rec["hand"] = {"engine@X": {rel: {"artist": "", "title": ""}}}
+        rownames.save(self.d, rec)
+        todo = rownames.plan(self.d, [s], {"engine@X": {rel: ["", ""]}, "rekordbox": {rel: ["Kai", "Light Up (VIP)"]}})
+        self.assertNotIn("to", (todo.get("rekordbox") or {}).get(rel) or {})
+
     def carried(self, at):
         rel = "Kai - Light Up.mp3"
         s = {"rel": rel, "artist": "Kai", "title": "Light Up"}

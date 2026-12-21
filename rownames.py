@@ -127,7 +127,7 @@ def plan(d, songs, shown):
                     continue
                 last = (seen or {}).get(rel)
                 went_ = {nfc(x) for x in went.get(field) or []}
-                typed = last is not None and there != nfc(last[i]) and there not in went_ and \
+                typed = bool(there) and last is not None and there != nfc(last[i]) and there not in went_ and \
                     not (placeholder and field == "artist")  # (changed there since The Crate last wrote it: you)
                 if fold(there) in filed[i] and field not in mine and not typed:  # (the file's own name, as The Crate first
                     # brought it in: its own, never typed. One you typed before stays yours, whatever it is)
@@ -200,7 +200,8 @@ def carry(hand, shown, out, at=None):
     for lib, rows in hand.items():
         for rel, typed in (rows or {}).items():
             for field, name in typed.items():
-                names.setdefault((rel, field), []).append(lib)
+                if nfc(name).strip():  # (an empty artist or title is never carried anywhere)
+                    names.setdefault((rel, field), []).append(lib)
     for (rel, field), libs in names.items():
         when = [((at.get(lib) or {}).get(rel) or {}).get(field) or 0 for lib in libs]
         newest = max(when)
