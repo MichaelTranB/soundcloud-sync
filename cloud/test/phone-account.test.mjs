@@ -100,6 +100,9 @@ test('Create password refused (claimed meanwhile): back to the usual sign-in for
 });
 
 test('Approve shows no link to send anywhere: the phone page and Your account', () => {
-  const both = html + readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(both, /Send link|data-link|r\.link\b/);
+  // (the one link on Your account is Forgot their password's Send new sign-in link, on purpose: its handler left out)
+  const auth = readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
+  const rest = auth.replace(/for \(const b of document\.querySelectorAll\('\[data-reset\]'\)\)[\s\S]*?\n    \};\n/, '');
+  assert.ok(rest.length < auth.length, 'the reset handler');
+  assert.doesNotMatch(html + rest, /Send link|data-link|r\.link\b/);
 });

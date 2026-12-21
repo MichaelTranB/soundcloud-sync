@@ -16,7 +16,8 @@ export async function unread(env, userId) {
 
 /**
  * GET: {unread, messages}: every unread one, then the newest read ones, 50 in all (id, at, kind, text, read, and for a
- * request for more still open, the account it's from: answered anywhere, its Give $5 more goes).
+ * request for more still open, the account it's from: answered anywhere, its Give $5 more goes; for a forgotten
+ * password, the account its Send new sign-in link is for).
  */
 export async function messages(env, user) {
   const {results} = await env.DB.prepare(`SELECT id, at, kind, text, ref, read,
@@ -25,7 +26,7 @@ export async function messages(env, user) {
       FROM inbox WHERE user_id = ? ORDER BY read, id DESC LIMIT 50`).bind(user.id).all();
   results.sort((a, b) => b.id - a.id);
   return json({unread: await unread(env, user.id), messages: results.map(m => ({id: m.id, at: m.at, kind: m.kind, text: m.text,
-    read: !!m.read, ...(m.open && m.ref ? {from: m.ref.split(':')[0]} : {})}))});
+    read: !!m.read, ...((m.open || m.kind === 'forgot') && m.ref ? {from: m.ref.split(':')[0]} : {})}))});
 }
 
 /** POST {id} or {all: true}: opened, so read. {unread} back. */

@@ -367,9 +367,10 @@ def set_password(dir, password, current=None):
 
 
 def admin_reset(dir, id):
-    """The administrator: a one-time link for that account to set a new password (a day). Only shown, never kept."""
+    """The administrator: a one-time link for that account to set a new password (a day), and whether the cloud emailed
+    it to them (with a mail service). Only shown, never kept."""
     r = api(dir, "POST", "/api/mac/admin/reset", {"id": id})
-    return {"link": str(r.get("link") or "")}
+    return {"link": str(r.get("link") or ""), "mailed": r.get("mailed") is True}
 
 
 def disconnect(dir):

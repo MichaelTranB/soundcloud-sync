@@ -5470,7 +5470,7 @@ def cloud_post(body):
 def signin_first_post(body):
     """The sign-in screen (signin_first.py): {op: signin, email, password} | {op: create, name, email, password} |
     {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Other ways: the code) | {op: open} |
-    {op: later}. None, or what went wrong. A password is passed on to the cloud only, never kept or logged."""
+    {op: forgot} (the cloud's Forgot password? page, in the browser) | {op: later}. None, or what went wrong. A password is passed on to the cloud only, never kept or logged."""
     op = body.get("op")
     s = lambda k, n: str(body.get(k) or "")[:n]
     if op == "signin":
@@ -5491,6 +5491,8 @@ def signin_first_post(body):
         return signin_first.start(DIR, s("email", signin_first.EMAIL_MAX), on_connected=_cloud_now.set)
     if op == "open":
         return signin_first.reopen(DIR)
+    if op == "forgot":
+        return signin_first.forgot(DIR)
     if op == "later":
         signin_first.later(DIR)
         return None
