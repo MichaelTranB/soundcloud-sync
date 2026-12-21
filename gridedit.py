@@ -978,7 +978,8 @@ def check(job):
 
 
 def untimeable(whys):
-    """MP3s no measurement and no header can time: Engine DJ keeps its own analysis of them, counted as on the beat."""
+    """MP3s with no header nothing can time (no MP3 sound, unreadable): Engine DJ keeps its own analysis of them.
+    Any MP3 with a header gets a start (mp3clock: measured, else the header's) and stays synced and checked."""
     import mp3clock
     return {r for r, w in whys.items() if r.lower().endswith(".mp3") and not mp3clock_in_rekordbox(w)
             and w != mp3clock.DISPUTED}  # (disputed: under Match them, which measures more of it)

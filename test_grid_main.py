@@ -336,7 +336,7 @@ class Untimed(unittest.TestCase):
     def test_a_disputed_start_is_under_match_them_until_settled(self):
         said, c = self.check({}, {"a.mp3": mp3clock.DISPUTED})
         self.assertEqual((c["differ"], c["untimed"], c["analyse"]), (["a.mp3"], ["a.mp3"], []))
-        said, c = self.check({}, {"a.mp3": mp3clock.SETTLED})  # (after Match them's further stretches)
+        said, c = self.check({"a.mp3": 2257 / 44100})  # (after Match them: the header's start, synced)
         self.assertEqual((c["differ"], c["untimed"], c["analyse"], said), ([], [], [], ""))
 
     def test_match_them_measures_more_stretches(self):

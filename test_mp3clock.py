@@ -218,7 +218,10 @@ class Clocks(unittest.TestCase):
         self.assertEqual((self.calls, why["a.mp3"]), ([], mp3clock.DISPUTED))  # (kept until Match them)
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, more=True)
         self.assertEqual(len(self.calls), 1 + len(mp3clock.STRETCHES + mp3clock.MORE))
-        self.assertEqual((got, why["a.mp3"]), ({}, mp3clock.SETTLED))
+        self.assertEqual(why, {})  # (still none agree: the start its header says, synced like any other)
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        kept = mp3clock.load(self.dir)["a.mp3"]
+        self.assertEqual((kept["said"], kept["was"]), (1, mp3clock.SETTLED))
         self.fake(d=1105, again={mp3clock.MORE[1]: 1105})
         os.utime(self.ext, (5, 5))
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext}, more=True)

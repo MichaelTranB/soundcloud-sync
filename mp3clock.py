@@ -180,7 +180,7 @@ def measure(path, ext, head=None, at=0):
 
 
 DISPUTED = "its start couldn't be confirmed (the file's header and a second measurement disagree)"
-SETTLED = "its start couldn't be confirmed on any stretch: Engine DJ keeps its own analysis of it"
+SETTLED = "its start couldn't be confirmed on any stretch"  # (then: the start its header says)
 STRETCHES = (AGAIN, 2 * AGAIN)  # (seconds in: where each further stretch starts)
 MORE = (AGAIN // 2, AGAIN + AGAIN // 2, 3 * AGAIN // 2 + AGAIN, 3 * AGAIN)  # (Match them: more stretches)
 
@@ -188,7 +188,7 @@ MORE = (AGAIN // 2, AGAIN + AGAIN // 2, 3 * AGAIN // 2 + AGAIN, 3 * AGAIN)  # (M
 def confirm(path, ext, head, d, more=False):
     """A start the file's header doesn't say: measured again on other stretches; a start is taken only when two
     readings agree (two stretches, or a stretch and the header). None agree: DISPUTED, or after Match them's further
-    stretches, SETTLED (Engine DJ keeps its own analysis)."""
+    stretches, SETTLED, and clocks() takes the start the header says."""
     seen = [d]
     for at in STRETCHES + (MORE if more else ()):
         try:
@@ -311,7 +311,7 @@ def clocks(dir, src, songs, budget=120.0, more=False):
                     old = kept
                 except Exception as e:  # (an odd file: it stays apart, said by name)
                     old = dict(now, why=str(e) or type(e).__name__, v=V)
-                if old.get("why") and not in_rekordbox(old["why"]) and old["why"] not in (DISPUTED, SETTLED) and head:
+                if old.get("why") and not in_rekordbox(old["why"]) and old["why"] != DISPUTED and head:
                     # (not measurable, though rekordbox analysed it: the start its header says, right on 1,157 of
                     # 1,169 measured tagged songs and 79 of 79 untagged ones, which start at 0)
                     d = expected(head)
