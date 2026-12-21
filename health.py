@@ -532,6 +532,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     usb_name = usbroles.main_name(dir, volumes)
     usb = os.path.join(volumes, usb_name) if usb_name and os.path.isdir(os.path.join(volumes, usb_name)) else ""
     usb = usb if usb and usbroles.guard(dir, usb, "The USB check", volumes, role="main") else ""
+    usb = usb if usb and usbroles.may_sync(dir, usb, volumes) else ""  # (Auto sync off: only your press checks it)
     uid = usbroles.which(dir, usb, volumes)[0] if usb else ""
     is_open = (lambda: rb_open) if rb_open is not None else cues.running
 

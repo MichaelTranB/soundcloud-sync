@@ -1720,10 +1720,20 @@ def dj_change(kind, wait=0):
     dj_run(max(wait, autodecks.QUIET))
 
 
-def pressed():
-    """The environment for a run that is your press (Send to decks, Copy Now): it writes a USB whose Syncs when
-    plugged in is off too (usbroles.may_sync). Any other run leaves that USB alone."""
-    return dict(os.environ, **{usbroles.PRESS: "1"})
+def pressed(uid=""):
+    """The environment for a run that is your press: it writes a USB whose Syncs when plugged in is off too
+    (usbroles.may_sync). Send to decks and Copy Now: every USB of yours; uid: that one USB alone (a yes or a fix for
+    it). Any other run leaves that USB alone."""
+    return dict(os.environ, **{usbroles.PRESS: uid or "1"})
+
+
+def main_press():
+    """Main's id, for a press for Main alone ("-" when it can't be read: then no off USB goes on)."""
+    try:
+        at = usb_plugged()
+        return (usbroles.which(DIR, at)[0] if at else "") or "-"
+    except (OSError, ValueError):
+        return "-"
 
 
 def dj_run(wait=0, press=False):
@@ -1795,8 +1805,8 @@ def usb_mend(seen):
     (rekordbox_usb.py mend), so a song never shows blank on a deck. Only analysis files; the library waits."""
     usb = read("usb.txt")
     stick = usb_plugged()  # (your main USB by its id: another stick under its name is never mended)
-    if not (stick and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick)):
-        return
+    if not (stick and os.path.exists(dj.PY) and usb_ask.ready(DIR, stick) and usbroles.may_sync(DIR, stick)):
+        return  # (Auto sync off: left as it is until your press)
     lib = os.path.join(stick, "PIONEER", "rekordbox", "exportLibrary.db")
     stamp = max([os.path.getmtime(f) for f in (lib, lib + "-wal") if os.path.isfile(f)] or [0])
     if not stamp or seen.get(stick) == stamp or time.time() - stamp < 60:
@@ -1890,8 +1900,9 @@ def usb_answer(yes, uid=None):
         usb_ask.answer(DIR, at, bool(yes))
     except OSError:
         return "Couldn't write on that drive. Is it locked or full?"
-    if yes:  # (your yes: a press, so a USB whose Syncs when plugged in is off goes on too)
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed())
+    if yes:  # (your yes: a press for that USB alone, so it goes on even with Syncs when plugged in off)
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+                         env=pressed(usbroles.which(DIR, at)[0] or "-"))
     return None
 
 
@@ -2291,7 +2302,8 @@ def dj_state():
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
             "decks": autodecks.status(DIR, plugged, next((x["label"] for x in roles["sticks"] if x["role"] == "main" and x["clash"]), usb),
-                                      new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done")),  # (as usbBehind)
+                                      new_songs=bool(usb) and newer("safety-ok.tsv", ".usb-done"),  # (as usbBehind)
+                                      auto=next((x.get("auto", True) for x in roles["sticks"] if x["role"] == "main"), True)),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
                     "mp3": mp3.load(DIR)["on"], "to": lossless_to(rec), "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
@@ -2476,9 +2488,9 @@ def problem_fix(body):
             dj_post("/api/dj/rekordbox-quit", {})
         else:
             dj_run(0)
-    elif do == "usb":
+    elif do == "usb":  # (a press for Main alone)
         subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         stdin=subprocess.DEVNULL, start_new_session=True, env=pressed())
+                         stdin=subprocess.DEVNULL, start_new_session=True, env=pressed(main_press()))
     elif do == "copy":
         try:
             with open(os.path.join(DIR, ".copy-last.json")) as f:
@@ -3437,7 +3449,7 @@ def fix_post(path, body):
         if not usb or not os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)):
             return f"Plug in {usb or 'your USB'} first."
         subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, env=pressed())
+                         start_new_session=True, env=pressed(main_press()))  # (Put back: Main alone)
         return None
     if not os.path.exists(dj.PY):
         return "The DJ tools aren't set up on this Mac yet."
@@ -4867,7 +4879,10 @@ def usb_follow():
     again = os.path.join(DIR, ".usb-again")
     if usb_copy():
         return
-    mount = usb and os.path.isdir(f"/Volumes/{usb}") and usb_plugged()  # (your main one, by its id)
+    main = usb_plugged()  # (your main one, by its id)
+    if main and not usbroles.may_sync(DIR, main):  # (Auto sync off: it waits for Send to decks, never retried)
+        return
+    mount = usb and os.path.isdir(f"/Volumes/{usb}") and main
     if not mount:
         with contextlib.suppress(OSError):  # (Main went: the copy that waited is moot, and a left one would keep
             os.remove(again)                 # the next plug-in's copy from ejecting)
@@ -4987,9 +5002,10 @@ def usb_weekly(now=None):
         # stick's id: another USB with its name never counts for it; a file from before ids were kept, by its name)
         with open(os.path.join(DIR, "health.json")) as f:
             h = json.load(f)
-        by_id = h.get("fullById")
-        last = int((by_id.get(usbroles.which(DIR, usb_plugged())[0]) if isinstance(by_id, dict) else
-                    (h.get("full") or {}).get(os.path.basename(usb_plugged()))) or 0)
+        by_id = h.get("fullById") if isinstance(h.get("fullById"), dict) else {}
+        uid = usbroles.which(DIR, usb_plugged())[0]  # (a stick not by id yet, from before ids were kept: its name,
+        named = (h.get("full") or {}).get(os.path.basename(usb_plugged()))  # unless that check was another stick's)
+        last = int((by_id[uid] if uid in by_id else named if named not in by_id.values() else 0) or 0)
     except (OSError, ValueError, TypeError, AttributeError):
         last = 0
     tried = os.path.getmtime(os.path.join(DIR, ".usb-weekly")) if os.path.exists(os.path.join(DIR, ".usb-weekly")) \
@@ -5004,13 +5020,16 @@ def usb_weekly(now=None):
 
 
 def sync_fix_usb():
-    """Send to decks: with your main USB plugged in, the plug-in run now (usb.sh: the copy, the decks' libraries in step,
-    then the full check and its repairs); without it, the decks' libraries on this Mac (dj.py, and its check)."""
-    if usb_plugged() and not rebuilding():
+    """Send to decks: with your main USB or one you keep up to date plugged in, the plug-in run now (usb.sh: the copy,
+    the decks' libraries in step, then the full check and its repairs, for each of them, Syncs when plugged in off
+    too); without Main, the decks' libraries on this Mac as well (dj.py, and its check)."""
+    main = usb_plugged()
+    if (main or usb_mine()) and not rebuilding():
         if not usb_copy():
             subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return
+        if main:
+            return
     dj_run(0, press=True)
 
 

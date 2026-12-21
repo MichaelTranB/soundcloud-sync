@@ -223,5 +223,122 @@ class Wiring(unittest.TestCase):
         self.assertEqual(got[B], {"name": "Lexar", "role": "off"})
 
 
+class ReviewFixes(Twins):
+    """Main itself switched off is left alone by every run nobody pressed; a press for one USB reaches it alone."""
+
+    def main_off(self):
+        self.unplug("Lexar 1")
+        self.assertTrue(usbroles.set_auto(self.dir, A, False))
+
+    def test_the_check_leaves_an_off_main_alone(self):
+        import health
+        self.main_off()
+        run = lambda: health.run(self.dir, os.path.join(self.t.name, "music"), self.vol, rb_open=False, workers=2,
+                                 master_db=os.path.join(self.t.name, "no-master.db"))["usb"]
+        os.makedirs(os.path.join(self.t.name, "music"), exist_ok=True)
+        self.assertEqual(run(), "")  # (no double trashed, no song replaced, no analysis file mended)
+        with mock.patch.dict(os.environ, {usbroles.PRESS: A}):
+            self.assertEqual(run(), "Lexar")
+
+    def test_the_mend_leaves_an_off_main_alone(self):
+        import app
+        self.main_off()
+        lib = os.path.join(self.a, "PIONEER", "rekordbox", "exportLibrary.db")
+        os.makedirs(os.path.dirname(lib))
+        open(lib, "w").close()
+        os.utime(lib, (time.time() - 120,) * 2)
+        ran = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.os.path, "exists", lambda p: True), \
+                mock.patch.object(app.usb_ask, "ready", lambda *a: True), \
+                mock.patch.object(app.subprocess, "run",
+                                  lambda *a, **k: ran.append(a) or subprocess.CompletedProcess(a, 0, "{}", "")):
+            app.usb_mend({})
+            self.assertEqual(ran, [])
+            usbroles.set_auto(self.dir, A, True)
+            with mock.patch.object(app.decklock, "acquire", lambda *a, **k: None), \
+                    mock.patch.object(app.decklock, "release", lambda *a: None):
+                app.usb_mend({})
+            self.assertEqual(len(ran), 1)
+
+    def started(self, fn, *a):
+        import app
+        got = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
+                mock.patch.object(app, "rebuilding", lambda: False), \
+                mock.patch.object(app, "dj_run", lambda *a, **k: got.append(("dj", k.get("press")))), \
+                mock.patch.object(app.subprocess, "Popen",
+                                  lambda cmd, **k: got.append((os.path.basename(cmd[0]), (k.get("env") or {}).get(usbroles.PRESS)))):
+            out = getattr(app, fn)(*a)
+        return got, out
+
+    def test_send_to_decks_with_only_an_off_kept_usb_in(self):
+        self.unplug("Lexar")
+        got, _ = self.started("sync_fix_usb")
+        self.assertIn(("usb.sh", "1"), got)  # (its copy and decks: your press reaches every USB of yours)
+        self.assertIn(("dj", True), got)  # (and the Mac's own libraries, Main being out)
+
+    def test_a_yes_reaches_that_usb_alone(self):
+        with mock.patch("usb_ask.answer", lambda *a: None):
+            got, out = self.started("usb_answer", True, B)
+        self.assertIsNone(out)
+        self.assertEqual(got, [("usb.sh", B)])
+        with mock.patch.dict(os.environ, {usbroles.PRESS: B}):
+            self.assertTrue(usbroles.may_sync(self.dir, self.b))
+            self.assertTrue(usbroles.may_sync(self.dir, self.a))  # (A: on by itself)
+            usbroles.set_auto(self.dir, A, False)
+            self.assertFalse(usbroles.may_sync(self.dir, self.a))  # (B's press never reaches A)
+        with mock.patch.dict(os.environ, {usbroles.PRESS: "-"}):  # (an id that couldn't be read: none)
+            self.assertFalse(usbroles.may_sync(self.dir, self.b))
+
+    def test_fix_and_put_back_reach_main_alone(self):
+        with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertEqual(src.count("env=pressed(main_press())"), 2)  # (a problem's fix, Put back)
+        self.assertEqual(len(re.findall(r"env=pressed\(\)[,)]", src)), 2)  # (Send to decks and Copy Now alone: every USB of yours)
+        import app
+        with mock.patch.object(app, "DIR", self.dir):
+            self.assertEqual(app.main_press(), A)
+
+    def test_the_chip_and_the_follow_when_main_is_off(self):
+        import app, autodecks
+        autodecks.mark(self.dir)
+        autodecks.mark(self.dir)
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Sending in a moment")
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar", auto=False)["say"], "2 changes wait for Send to decks")
+        self.main_off()
+        ran = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
+                mock.patch.object(app, "sync_running", lambda: True), mock.patch.object(app, "newer", lambda *a: True), \
+                mock.patch.object(app, "read", lambda n: "Lexar" if n == "usb.txt" else ""), \
+                mock.patch.object(app.subprocess, "Popen", lambda *a, **k: ran.append(a)):
+            app.usb_follow()
+        self.assertEqual(ran, [])  # (never started again every 30 s)
+
+    def test_the_weekly_check_after_the_upgrade(self):
+        import app
+        self.unplug("Lexar 1")
+        now = time.time()
+        with open(os.path.join(self.dir, "health.json"), "w") as f:  # (the first check after the update: by name only)
+            json.dump({"at": now, "full": {"Lexar": now}, "fullById": {}}, f)
+        started = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
+                mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: started.append(cmd)):
+            self.assertFalse(app.usb_weekly(now + 60))
+        self.assertEqual(started, [])
+
+
+class OwnSection(unittest.TestCase):
+    def test_auto_sync_is_its_own_section_with_its_state_in_words(self):
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        at, fold = page.index('<section class="club" id="autoSync"'), page.index('<details class="fold" id="moreUsb">')
+        self.assertLess(at, fold)  # (never inside the folded part)
+        js = page[page.index("const au = $('autoSync')"):page.index("// the health check (health.py)")]
+        for say in ("'Syncs when plugged in'", "'Only with Send to decks'", "aria-pressed"):
+            self.assertIn(say, js)
+        self.assertNotIn("\u27f3", js)
+        self.assertNotIn("⟳", js)
+
+
 if __name__ == "__main__":
     unittest.main()

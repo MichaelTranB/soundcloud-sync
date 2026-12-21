@@ -406,9 +406,12 @@
   .club .auto { display: flex; align-items: center; gap: .75rem; padding: .4rem 0; font-size: .9375rem; }
   .club .auto .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .club .auto small { color: var(--dim); font-size: .875rem; margin-left: .5rem; }
-  .club .auto button.ico { flex-shrink: 0; width: 2rem; height: 2rem; padding: 0; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--dim); font-size: 1rem; line-height: 1; cursor: pointer; opacity: .55; }
-  .club .auto button.ico[aria-pressed="true"] { color: var(--ok); border-color: var(--ok); opacity: 1; }
-  .club .auto button.ico:disabled { cursor: default; opacity: .25; }
+  /* its state, in words, is the button: a lit dot when it syncs when plugged in, a hollow one when it waits */
+  .club .auto .st { flex-shrink: 0; display: inline-flex; align-items: center; gap: .45rem; padding: .3rem .75rem; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--dim); font-size: .875rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+  .club .auto .st::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; }
+  .club .auto .st[aria-pressed="true"] { color: var(--ok); border-color: var(--ok); }
+  .club .auto .st[aria-pressed="true"]::before { background: currentColor; }
+  .club .auto span.st { cursor: default; opacity: .6; }
   @media (max-width: 820px) { .strip { gap: 8px 18px; } }
   /* the tabs, and the Cue Editor tab (cueeditor.js): two decks, close to a DJ app's */
   .ceTabs { display: flex; gap: 4px; margin: var(--stack) 0 0; border-bottom: 1px solid var(--line); }
@@ -809,9 +812,9 @@
   </section>
   <section class="setup" id="usbAsk" hidden aria-live="polite"></section>
   <section class="setup" id="smartAsk" hidden aria-labelledby="smartAskHead"></section>
+  <section class="club" id="autoSync" hidden aria-label="Auto sync"></section>
   <details class="fold" id="moreUsb">
   <summary><b>USB folders, checks &amp; backup</b></summary>
-  <div class="club" id="autoSync" hidden></div>
   <div class="hd"><b>USB folders</b>
     <button class="q" data-help="hFolders" aria-expanded="false" aria-label="How USB folders work">?</button></div>
   <div class="help" id="hFolders" hidden>
@@ -1983,12 +1986,15 @@ function draw() {
   // USB is never written by itself. Picking only sets it; Send to decks writes them all the same.
   const au = $('autoSync'), known = (S.sticks || []).filter(x => x.role);
   au.hidden = !known.length; au.textContent = '';
-  if (known.length) au.append(el('h2', {}, 'Auto sync', el('small', { textContent: 'Syncs when plugged in' })));
+  if (known.length) au.append(el('h2', {}, 'Auto sync'));
   for (const x of known) {
-    const can = x.role === 'main' || x.role === 'keep';
-    const b = el('button', { className: 'ico', textContent: '⟳', disabled: !can, title: can ? (x.auto ? 'Syncs when plugged in' : 'Only with Send to decks') : 'Left alone' });
-    b.setAttribute('aria-pressed', !!(can && x.auto)); b.setAttribute('aria-label', 'Syncs when plugged in: ' + x.name);
-    if (can) b.onclick = () => setOpt({ id: x.id, on: !x.auto }, '"' + x.name + '": ' + (x.auto ? 'only with Send to decks.' : 'syncs when plugged in.'), '/api/dj/usb-auto').then(load);
+    const can = x.role === 'main' || x.role === 'keep', on = !!(can && x.auto);
+    const say = on ? 'Syncs when plugged in' : can ? 'Only with Send to decks' : 'Left alone';
+    const b = el(can ? 'button' : 'span', { className: 'st', textContent: say });
+    if (can) {
+      b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', x.name + ': ' + say);
+      b.onclick = () => setOpt({ id: x.id, on: !on }, '"' + x.name + '": ' + (on ? 'only with Send to decks.' : 'syncs when plugged in.'), '/api/dj/usb-auto').then(load);
+    }
     const more = x.in ? 'Plugged in' : x.seen || '';  // (the label tells same-named ones apart: size, then ID)
     au.append(el('div', { className: 'auto' }, el('span', { className: 'nm', title: x.label }, x.label, more ? el('small', { textContent: more }) : ''), b));
   }

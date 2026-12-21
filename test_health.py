@@ -706,6 +706,7 @@ class Banner(unittest.TestCase):
         with mock.patch.object(app, "usb_copy", lambda: busy[0]), \
                 mock.patch.object(app, "usb_plugged", lambda: "/Volumes/Stick"), \
                 mock.patch.object(app.usbroles, "migrate", lambda d: {"sticks": {"U-1": {"role": "main"}}}), \
+                mock.patch.object(app.usbroles, "may_sync", lambda *a: True), \
                 mock.patch.object(app, "sync_running", lambda: False), \
                 mock.patch.object(app.os.path, "isdir", lambda p: p == "/Volumes/Stick" or real_isdir(p)), \
                 mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(k.get("env") or {})):
@@ -736,6 +737,7 @@ class Banner(unittest.TestCase):
         with mock.patch.object(app, "usb_copy", lambda: False), \
                 mock.patch.object(app, "usb_plugged", lambda: "/Volumes/Stick" if plugged[0] else ""), \
                 mock.patch.object(app.usbroles, "migrate", lambda d: {"sticks": {"U-1": {"role": "main"}}}), \
+                mock.patch.object(app.usbroles, "may_sync", lambda *a: True), \
                 mock.patch.object(app, "sync_running", lambda: False), \
                 mock.patch.object(app.os.path, "isdir", lambda p: p == "/Volumes/Stick" or real_isdir(p)), \
                 mock.patch.object(app.subprocess, "Popen", lambda a, **k: started.append(k.get("env") or {})):

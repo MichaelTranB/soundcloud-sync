@@ -214,9 +214,10 @@ def standing(dir, rec):
     return max(left, key=lambda f: f.get("at") or 0) if left else None
 
 
-def status(dir, main_in, main="", new_songs=0):
+def status(dir, main_in, main="", new_songs=0, auto=True):
     """The page's one status chip beside Send to decks, and the alert when an update failed: {"say", "busy", "fail",
-    "tip"} (tip: the chip's hover, when there is more to it)."""
+    "tip"} (tip: the chip's hover, when there is more to it). auto: Main's Syncs when plugged in (off: what waits,
+    waits for your press, never "in a moment")."""
     rec = load(dir)
     n = int(rec.get("n") or 0)
     if rec.get("running") and time.time() - float(rec["running"].get("at") or 0) < 3600:
@@ -232,6 +233,11 @@ def status(dir, main_in, main="", new_songs=0):
         one = what in ("1 change", "1 new song")  # (one thing waits; "new songs", or two of them, wait)
         return {"say": f"{what[:1].upper() + what[1:]} wait{'s' if one else ''} for {main or 'your USB'}", "busy": False,
                 "fail": "", "tip": "They go on the next time you plug it in"}
+    if (n or songs) and not auto:
+        what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
+        one = what in ("1 change", "1 new song")
+        return {"say": f"{what[:1].upper() + what[1:]} wait{'s' if one else ''} for Send to decks", "busy": False,
+                "fail": "", "tip": "Syncs when plugged in is off for " + (main or "your USB")}
     if n:
         return {"say": "Sending in a moment", "busy": False, "fail": "", "tip": ""}
     if rec.get("rb"):
