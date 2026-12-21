@@ -168,6 +168,41 @@ class Rows(unittest.TestCase):
         self.assertEqual(sorted(todo["rekordbox"][rel]["hand"]), ["artist", "title"])
         self.assertFalse(todo["rekordbox"][rel]["follow"])
 
+    def test_a_name_typed_now_stays_even_if_it_is_the_file_name(self):
+        rel = "Mac Miller - Snooze.mp3"
+        s = {"rel": rel, "artist": "AG, Mac Miller", "title": "Snooze (AG Flip)"}
+        rownames.remember(self.d, {"rekordbox": {rel: ["AG, Mac Miller", "Snooze (AG Flip)"]}})  # (The Crate wrote it)
+        shown = {"rekordbox": {rel: ["Mac Miller", "Snooze"]}}  # (then you typed the file's own name over it)
+        todo = rownames.plan(self.d, [s], shown)
+        self.assertEqual(sorted(todo["rekordbox"][rel]["hand"]), ["artist", "title"])
+        self.assertFalse(todo["rekordbox"][rel]["follow"])
+        self.assertEqual(rownames.load(self.d)["hand"]["rekordbox"][rel], {"artist": "Mac Miller", "title": "Snooze"})
+
+    def carried(self, at):
+        rel = "Kai - Light Up.mp3"
+        s = {"rel": rel, "artist": "Kai", "title": "Light Up"}
+        rec = rownames.load(self.d)
+        rec["hand"] = {"rekordbox": {rel: {"title": "Light Up (VIP)"}}, "engine@X": {rel: {"title": "Light Up VIP"}}}
+        rec["at"] = at(rel)
+        rownames.save(self.d, rec)
+        shown = {"rekordbox": {rel: ["Kai", "Light Up (VIP)"]}, "engine@X": {rel: ["Kai", "Light Up VIP"]},
+                 "rekordbox-usb@X": {rel: ["Kai", "Light Up"]}}
+        todo = rownames.plan(self.d, [s], shown)
+        row = {x["rel"]: x for x in rownames.ahead([s], todo.get("rekordbox-usb@X"))}[rel]
+        self.assertEqual(rownames.load(self.d)["hand"]["engine@X"][rel], {"title": "Light Up VIP"})  # (both kept)
+        return row["title"]
+
+    def test_two_typed_names_the_newest_wins(self):
+        self.assertEqual(self.carried(lambda rel: {"rekordbox": {rel: {"title": 100}},
+                                                   "engine@X": {rel: {"title": 200}}}), "Light Up VIP")
+        self.assertEqual(self.carried(lambda rel: {"rekordbox": {rel: {"title": 300}},
+                                                   "engine@X": {rel: {"title": 200}}}), "Light Up (VIP)")
+
+    def test_two_typed_names_times_unknown_or_the_same_rekordbox_wins(self):
+        self.assertEqual(self.carried(lambda rel: {}), "Light Up (VIP)")
+        self.assertEqual(self.carried(lambda rel: {"rekordbox": {rel: {"title": 200}},
+                                                   "engine@X": {rel: {"title": 200}}}), "Light Up (VIP)")
+
     def test_a_typed_name_goes_to_every_library(self):
         rel = "TR3NVHN - the pump.mp3"
         s = {"rel": rel, "artist": "Mart & Under Sanctions, TR3NVHN", "title": "Pump up the Volume"}
