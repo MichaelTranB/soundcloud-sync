@@ -715,10 +715,11 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
-    when the file changed); lists(): the decks' playlists for the phone's filter. True when a song's cues changed here."""
+    when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
+    grid in). True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
     try:
@@ -726,7 +727,7 @@ def run(dir, songs, current, keyed, extra, lists=None):
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -847,7 +848,7 @@ def progress(dir, sent, here, sending):
             _log(dir, f"cloud: how far this Mac is wasn't told to the cloud ({e})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -881,16 +882,17 @@ def _run(dir, songs, current, keyed, extra, lists=None):
         got = api(dir, "GET", f"/api/mac/edits?since={seq}")
         edits = got.get("edits") or []
         if edits or held:
-            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem")} for e in edits]
+            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem", "grid", "gbase")}
+                             for e in edits]
             bad = set()
             try:
-                res = phone.sync(dir, batch, current, keyed)
+                res = phone.sync(dir, batch, current, keyed, grid=grid)
                 bad = set(res.get("bad") or [])
             except Exception:  # one odd edit never holds up the rest: each on its own, a bad one logged and passed
                 res = {"files": []}
                 for e in batch:
                     try:
-                        one = phone.sync(dir, [e], current, keyed)
+                        one = phone.sync(dir, [e], current, keyed, grid=grid)
                         res["files"] += one.get("files") or []
                         bad |= set(one.get("bad") or [])
                     except Exception as err:

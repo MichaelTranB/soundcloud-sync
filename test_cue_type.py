@@ -272,6 +272,45 @@ cur.pads[0] = { s: %s, ms: 0, name: 'Build-up 1 (17.1)' }; cur.pads[1] = { s: %s
 %s
 """ % (json.dumps(G), part, bar(17), bar(57), code))
 
+    def test_the_phone_and_the_mac_set_grids_alike(self):
+        a, b = "// ---- grid math", "// ---- end of grid math"
+        self.assertEqual(block(JS, a, b).replace("\n  ", "\n").lstrip(), block(PHONE, a, b))
+
+    def test_a_phone_grid_change_renames_bar_tags_and_never_moves_a_cue(self):
+        regrid = PHONE[PHONE.index("function regrid("):PHONE.index("function drawGridRow(")]
+        got = self.phone("""
+%s
+cur.pads[2] = { s: 64, ms: 0, name: 'Vocal' }; cur.mem = [{ s: 40, ms: 0, name: 'Drop (21.1)', smart: true }];
+cur.grid = gnorm({ ...cur.grid, t0: 1 }); change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
+const one = [cur.pads.map(c => c && c.name), cur.mem[0].name, cur.mem[0].smart, cur.pads[0].s, queued];
+cur.grid = retempo(cur.grid, 240); change(() => { cur.pads.forEach(regrid); cur.mem.forEach(regrid); });
+console.log(JSON.stringify([one, cur.pads[0].name, cur.pads[1].s]));
+""" % regrid)
+        self.assertEqual(got[0], [["Build-up 1 (16.3)", "Build-up 2 (56.3)", "Vocal", None, None, None, None, None],
+                                  "Drop (20.3)", True, bar(17), 1])
+        self.assertEqual(got[1:], ["Build-up 1 (33.1)", bar(57)])  # twice the tempo: twice the bars (bar 1 back at 0); times stay
+
+    def test_the_phone_grid_goes_in_the_same_edit_as_the_cues(self):
+        change = PHONE[PHONE.index("async function change(fn)"):PHONE.index("async function send(")]
+        self.assertIn("wasDirty || (last && !last.sent && last.grid) ? {grid} : {}", change)
+        self.assertIn("gbase: clone((last && last.grid) || song.cues.grid || null)", change)
+        send = PHONE[PHONE.index("async function send("):]
+        self.assertIn("...(grid ? {grid, gbase: gbase || null} : {})", send[:3000])
+        for k in ("down", "early", "late", "narrow", "widen", "x2", "h2", "tap", "cue"):
+            self.assertIn('data-g="%s"' % k, PHONE)
+        self.assertIn("#gridRow button { flex: 1 0 auto;", PHONE)  # (44px tall: every button's min-height)
+
+    def test_the_mac_grid_change_renames_bar_tags_in_one_edit(self):
+        set_grid = JS[JS.index("  function setGrid(D, g, why)"):JS.index("  function sendGrid(D)")]
+        self.assertIn("const fix = c => c && renumber(c, D.grid);", set_grid)
+        self.assertIn("change(D, () => { D.pads = D.pads.map(fix); D.mem = D.mem.map(fix); })", set_grid)
+        got = editor("D.pads[0] = cue(32, 'Drop (17.1)'); D.mem = [cue(16, 'Intro (9.1)', { smart: true })];",
+                     ["D.grid = { bpm: 120, t0: 0.5, b0: 1 }; const f = c => c && renumber(c, D.grid);"
+                      " change(D, () => { D.pads = D.pads.map(f); D.mem = D.mem.map(f); });"])
+        self.assertEqual(got["out"][0][0][0], "Drop (16.4)")
+        self.assertEqual(got["out"][0][1], ["Intro (8.4)"])
+        self.assertEqual(got["pads"][0]["s"], 32)
+
     def test_the_phone_moves_and_renumbers_in_one_edit(self):
         got = self.phone("""
 menu({ pad: 1 }); const was = $('#menuBarIn').value; $('#menuBarIn').value = '9'; barMove();

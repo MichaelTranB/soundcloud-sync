@@ -217,6 +217,19 @@ def apply(data, ops):
                     songs[rel]["kept"] = True
             data["bothAsked"], data["both"] = True, []
             n += 1
+        elif kind == "grid":  # a beat grid you set (the Cue Editor, the phone): the bars its names count follow it
+            song = songs.get(op.get("f"))
+            try:
+                size, d = 240.0 / float(op["bpm"]), float(op["ms"]) / 1000.0
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                continue
+            if not song or not song.get("points") or not 20 <= float(op["bpm"]) <= 400:
+                continue
+            d %= size  # (bar() counts back to the first downbeat itself)
+            if abs(d - float(song.get("down") or -1)) < 0.0005 and abs(size - float(song.get("bar") or 0)) < 0.00001:
+                continue
+            song["down"], song["bar"] = round(d, 4), round(size, 6)
+            n += 1
         elif kind == "since":  # "New songs only" picked: songs from now on
             data["since"] = op.get("t", time.time())
             n += 1
