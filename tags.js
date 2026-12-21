@@ -38,7 +38,8 @@
     if (gone) keep();
   }
   const groupOf = id => data.groups.find(g => g.tags.some(t => t.id === id));
-  const idsOf = song => (song && data.songs[song.key]) || [];
+  const nfc = k => String(k || '').normalize('NFC');  // (keys are kept as NFC: tags.py)
+  const idsOf = song => (song && data.songs[nfc(song.key)]) || [];
 
   function match(song) {
     if (!on.size) return true;
@@ -79,8 +80,8 @@
   function pick(files, done) {
     const say = done || (() => {});
     if (data.problem) return Promise.resolve([{ note: data.problem }]);
-    const by = new Map((hooks.songs() || []).map(s => [s.file, s.key]));
-    const keys = files.map(f => by.get(f)).filter(Boolean);
+    const by = new Map((hooks.songs() || []).map(s => [nfc(s.file), nfc(s.key)]));
+    const keys = files.map(f => by.get(nfc(f))).filter(Boolean);
     const has = id => keys.length && keys.every(k => (data.songs[k] || []).includes(id));
     const out = [];
     for (const g of data.groups) {

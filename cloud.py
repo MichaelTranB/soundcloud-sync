@@ -907,6 +907,15 @@ def _tidy(dir, freed, held=False):
                     c["gc_due"] = True
 
 
+def _tag_names(dir):
+    """Your tags' names by id (tags.py), for the phone: {} when there are none or the file won't read."""
+    import tags
+    try:
+        return tags.name_map(tags.load(dir))
+    except Exception:
+        return {}
+
+
 def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
@@ -1257,9 +1266,10 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     # 3. the decks' playlists (the phone's filter), when they changed
     if decks is not None and not rest:
         try:
-            h = _sha(json.dumps(decks, sort_keys=True).encode())
+            names = _tag_names(dir)  # (with them, once: a song row carries only its tags' ids)
+            h = _sha(json.dumps([decks, names] if names else decks, sort_keys=True).encode())
             if h != st.get("lists"):
-                api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h})
+                api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, **({"tags": names} if names else {})})
         except CloudError as e:
             if e.status not in (413, 429, 503):
                 raise

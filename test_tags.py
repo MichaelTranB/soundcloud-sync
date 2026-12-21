@@ -72,6 +72,33 @@ class Store(Temp):
         self.assertEqual(tags.put(self.d, ["a"], add=["gone"]), (None, "That tag is gone."))
         self.assertEqual([t["n"] for t in tags.view(self.d)["groups"][0]["tags"]], [1, 1])
 
+    def test_a_put_that_cant_be_done_for_one_song_changes_none(self):
+        many = [self.tag("set", f"T{i}") for i in range(tags.MAX_ON_SONG)]
+        self.assertEqual(tags.put(self.d, ["file:s1"], add=many), (1, None))
+        x = self.tag("venue", "X")
+        before = tags.load(self.d)["songs"]
+        self.assertEqual(tags.put(self.d, ["file:s0", "file:s1"], add=[x]),
+                         (None, f"Up to {tags.MAX_ON_SONG} tags on a song. Nothing was changed."))
+        self.assertEqual(tags.load(self.d)["songs"], before)  # (s0 was checked fine, and still isn't tagged)
+        self.assertNotIn("file:s0", before)
+
+    def test_half_a_character_pair_is_cleaned_and_a_failed_save_leaves_nothing(self):
+        tid = self.tag("mood", "Dark\ud83d ")
+        self.assertEqual(tags.tag_of(tags.load(self.d), tid)["name"], "Dark")
+        g, err = tags.group_add(self.d, "\udc00Crowd")
+        self.assertEqual(tags.load(self.d)["groups"][-1]["name"], "Crowd")
+        with mock.patch.object(tags.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            got = tags.do(self.d, {"op": "tag", "group": "mood", "name": "Deep"}, set())
+        self.assertEqual(got, (None, "Your tags couldn't be saved, so nothing was changed. Try again."))
+        self.assertFalse(os.path.exists(os.path.join(self.d, tags.FILE + ".tmp")))
+        self.assertEqual([t["name"] for t in tags.load(self.d)["groups"][0]["tags"]], ["Dark"])
+        # (your playlists the same way)
+        self.assertEqual(mp.clean_name("Warm\udc00 up"), "Warm up")
+        with mock.patch.object(mp.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            self.assertRaises(mp.Refused, mp.create, self.d, "Warm up", [])
+        self.assertFalse(os.path.exists(os.path.join(self.d, mp.FILE + ".tmp")))
+        self.assertEqual(mp.load(self.d)["lists"], [])
+
     def test_the_file_is_written_whole(self):
         tid = self.tag("set", "Peak")
         tags.put(self.d, ["https://soundcloud.com/a/b"], add=[tid])
@@ -192,6 +219,49 @@ class Endpoints(Temp):
         self.assertEqual(self.changed, [("list", 15)])
         self.assertEqual(self.app.my_lists_view()[0]["items"], [{"key": "a.mp3", "rel": "a.mp3"}])
 
+    def test_the_library_is_read_again_only_when_it_changed(self):
+        calls = []
+        lib = lambda d, o: calls.append(1) or self.lib
+        music = tempfile.mkdtemp(prefix="crate-music-")
+        with mock.patch.object(self.app.dj, "library", lib), mock.patch.object(self.app, "OUT", music):
+            got, err = self.app.my_lists_do({"op": "smart", "name": "House", "rules": {"rules": [{"f": "genre", "is": ["House"]}]}})
+            self.assertIsNone(err)
+            n = len(calls)
+            self.assertEqual(n, 1)
+            for _ in range(5):  # (the page's poll and each keystroke of the rules)
+                self.assertEqual(self.app.my_lists_view()[0]["N"], 1)
+                self.assertEqual(self.app.my_lists_do({"op": "preview", "rules": {"rules": [{"f": "genre", "is": ["House"]}]}})[0], {"n": 1})
+            dark = self.tag("mood", "Dark")
+            self.assertIsNone(self.app.tags_do({"op": "put", "files": ["a.mp3"], "add": [dark]})[1])
+            self.assertEqual(len(calls), n)  # (your tags and playlists aren't what it reads)
+            with open(os.path.join(self.d, "safety-ok.tsv"), "w") as f:
+                f.write("a.mp3\n")
+            self.app.my_lists_view()
+            self.assertEqual(len(calls), n + 1)
+            self.app._kept_lib["at"] -= 61
+            self.app.my_lists_view()
+            self.assertEqual(len(calls), n + 2)  # (and never more than a minute old)
+            os.mkdir(os.path.join(music, "New folder"))
+            self.app.my_lists_view()
+            self.assertEqual(len(calls), n + 3)
+
+    def test_a_save_that_fails_says_so_plainly(self):
+        with mock.patch.object(mp.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.app.my_lists_do({"op": "create", "name": "Warm up", "keys": []}),
+                             (None, "Your playlists couldn't be saved, so nothing was changed. Try again."))
+
+    def test_the_phone_gets_tag_ids_and_their_names_once(self):
+        dark = self.tag("mood", "Dark")
+        tags.put(self.d, ["https://sc/a"], add=[dark])
+        lib = [dict(s, title="", artist="", playlist="", lists=[]) for s in self.lib]
+        with mock.patch.object(self.app.dj, "library", lambda *a: lib), \
+                mock.patch.object(self.app.smartedit, "view", lambda *a: {"songs": {}}), \
+                mock.patch.object(self.app.phone, "reviewed", lambda *a: {}), mock.patch.object(self.app, "sound_v", lambda s: ""):
+            rows = self.app.phone_songs()["songs"]
+        self.assertEqual([(r.get("ti"), "tg" in r) for r in rows], [([dark], False), (None, False)])
+        self.assertIn('names = tags.name_map(tags.load(DIR))', read("app.py"))  # (the Mac's own /api/dj/playlists)
+        self.assertEqual(tags.name_map(tags.load(self.d)), {dark: "Mood: Dark"})
+
     def test_smartlists_through_the_playlists_call(self):
         got, err = self.app.my_lists_do({"op": "smart", "name": "", "rules": {"rules": [{"f": "genre", "is": ["house"]}]}})
         self.assertIsNone(err)
@@ -265,12 +335,34 @@ class Rules(Temp):
         self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark, deep]}]}), ["new.mp3", "old.mp3"])
         self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark, deep, peak]}]}), ["new.mp3"])
         self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark], "not": True}]}), ["dnb.mp3", "old.mp3"])
-        tags.tag_delete(self.d, dark)
         tags.tag_delete(self.d, deep)
         tags.tag_delete(self.d, peak)
-        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [dark]}]}), [])  # (a deleted tag picks nothing)
-        self.assertTrue(mp.smart_create(self.d, "x", {"rules": [{"f": "tag", "is": ["t"]}]})[0])
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [deep]}]}), [])  # (a deleted tag picks nothing,
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [deep], "not": True}]}), [])  # its "is not" too)
+        self.assertEqual(self.rels({"rules": [{"f": "tag", "is": [deep, peak, dark]}]}), ["new.mp3"])  # (the one left)
+        self.assertEqual(mp.smart_create(self.d, "x", {"rules": [{"f": "tag", "is": ["t"]}]}), (None, "That tag is gone."))
+        p, err = mp.smart_create(self.d, "x", {"rules": [{"f": "tag", "is": ["t", dark]}]})
+        self.assertEqual(p["rules"]["rules"][0]["is"], [dark])  # (never kept: a tag that isn't one)
+        self.assertEqual(mp.smart_set(self.d, p["id"], {"rules": [{"f": "tag", "is": [deep]}]}), "That tag is gone.")
+        self.assertEqual(mp.preview(self.d, {"rules": [{"f": "tag", "is": [deep], "not": True}]}, self.songs()), (None, "That tag is gone."))
         self.assertTrue(mp.uses_tags(self.d))
+
+    def test_any_way_a_key_is_written(self):
+        for k, want in [("Am", "8A"), ("am", "8A"), ("AM", "8A"), ("A Minor", "8A"), ("a minor", "8A"), ("Amin", "8A"),
+                        ("8a", "8A"), ("08A", "8A"), ("8A", "8A"), ("1m", "8A"), ("1d", "8B"), ("8m", "3A"), ("8d", "3B"),
+                        ("12m", "7A"), ("6m", "1A"), ("C", "8B"), ("c major", "8B"), ("Bb major", "6B"), ("Ebmaj", "5B"),
+                        ("bbm", "3A"), ("G#m", "1A"), ("Db minor", "12A"), ("F♯m", "11A"), ("H", ""), ("Am7", ""), ("13A", ""), ("", "")]:
+            self.assertEqual(mp.wheel(k), want, k)
+        self.assertEqual(mp.clean_rules({"rules": [{"f": "key", "is": ["a minor", "1m", "AM"]}]})[0]["rules"][0]["is"], ["8A"])
+
+    def test_bpm_counts_half_and_double_time(self):
+        now = time.time()
+        songs = [{"rel": f"{b}.mp3", "key": f"k{b}", "bpm": b, "mtime": now - b} for b in (70, 140, 280, 100, 68)]
+        ctx = mp._smart_ctx(self.d, mp.load(self.d), songs)
+        pick = lambda r: sorted(mp.smart_rels(mp.clean_rules({"rules": [r]})[0], ctx), key=lambda x: int(x[:-4]))
+        self.assertEqual(pick({"f": "bpm", "min": 138, "max": 142}), ["70.mp3", "140.mp3", "280.mp3"])
+        self.assertEqual(pick({"f": "bpm", "min": 138}), ["140.mp3", "280.mp3"])
+        self.assertEqual(pick({"f": "bpm", "min": 136, "max": 138}), ["68.mp3"])  # (68 is 136 doubled)  # (an open end: as read)
 
     def test_a_smartlist_is_never_a_list_you_add_to(self):
         p, err = mp.smart_create(self.d, "Fresh", {"rules": [{"f": "added", "days": 30}]})
@@ -288,6 +380,57 @@ class Rules(Temp):
         dj = read("dj.py")
         self.assertIn("myplaylists.deck(dir, songs)", dj)
         self.assertNotIn("/api/dj/rebuild", read("tags.js") + read("smartlists.js"))
+
+
+class DeletedTags(Temp):
+    """A tag a Smartlist goes by never goes from under it: "is not Dark" never becomes every song (the review's
+    repro), and a Smartlist never grows from a few songs to the whole library."""
+    def songs(self):
+        return [{"rel": f"s{i}.mp3", "key": f"file:s{i}", "genres": ["House"], "bpm": 124, "musical_key": "Am",
+                 "mtime": time.time() - i, "playlist": "", "lists": []} for i in range(5)]
+
+    def deck(self):
+        return {name: rels for _, name, rels in mp.deck(self.d, self.songs())}
+
+    def test_not_dark_never_becomes_every_song(self):
+        dark, deep = self.tag("mood", "Dark"), self.tag("mood", "Deep")
+        tags.put(self.d, ["file:s0"], add=[dark])
+        p, err = mp.smart_create(self.d, "Not dark", {"rules": [{"f": "tag", "is": [dark], "not": True}]})
+        self.assertIsNone(err)
+        before = self.deck()["Not dark"]
+        self.assertEqual(before, ["s1.mp3", "s2.mp3", "s3.mp3", "s4.mp3"])
+        # the delete is refused, naming the Smartlist; nothing changed
+        self.assertEqual(tags.do(self.d, {"op": "tag-delete", "id": dark}, set()),
+                         (None, "Not dark goes by Dark. Change its rules first."))
+        self.assertEqual(tags.do(self.d, {"op": "group-delete", "id": "mood"}, set()),
+                         (None, "Not dark goes by tags in Mood. Change its rules first."))
+        mp.smart_create(self.d, "Dark too", {"rules": [{"f": "tag", "is": [dark]}]})
+        self.assertEqual(tags.do(self.d, {"op": "tag-delete", "id": dark}, set()),
+                         (None, "Dark too and 1 other smartlist go by Dark. Change their rules first."))
+        self.assertEqual(tags.load(self.d)["songs"], {"file:s0": [dark]})
+        self.assertEqual(self.deck()["Not dark"], before)
+        # a tag it names beside another of the same group can go: what it picks is the same, and the rule tidied
+        self.assertIsNone(mp.smart_set(self.d, p["id"], {"rules": [{"f": "tag", "is": [dark, deep], "not": True}]}))
+        self.assertEqual(tags.do(self.d, {"op": "tag-delete", "id": deep}, set())[0]["say"], "Deleted.")
+        self.assertEqual(mp.find(mp.load(self.d), p["id"])["rules"]["rules"][0]["is"], [dark])
+        self.assertEqual(self.deck()["Not dark"], before)
+
+    def test_tags_started_fresh_or_edited_by_hand_pick_nothing(self):
+        dark = self.tag("mood", "Dark")
+        tags.put(self.d, ["file:s0"], add=[dark])
+        p, _ = mp.smart_create(self.d, "Not dark", {"rules": [{"f": "tag", "is": [dark], "not": True}]})
+        mp.smart_create(self.d, "Fresh", {"rules": [{"f": "added", "days": 30}]})
+        with open(os.path.join(self.d, tags.FILE), "w") as f:  # (a damaged file, then Start fresh)
+            f.write("{")
+        self.assertEqual(tags.do(self.d, {"op": "fresh"}, set())[0]["say"], "Started your tags fresh.")
+        got = self.deck()
+        self.assertEqual(got["Not dark"], [])  # (never all 5)
+        self.assertEqual(len(got["Fresh"]), 5)  # (a Smartlist with no tag rule is as it was)
+        v = {x["name"]: x for x in mp.view(self.d, self.songs())}
+        self.assertEqual((v["Not dark"]["N"], v["Not dark"]["state"], v["Not dark"]["error"]),
+                         (0, "error", "A tag in its rules is gone. Edit its rules."))
+        self.assertEqual((v["Fresh"]["state"], v["Fresh"]["error"]), ("", ""))
+        self.assertEqual(mp.find(mp.load(self.d), p["id"])["rules"]["rules"][0]["is"], [dark])  # (your rules, kept)
 
 
 def run(code):
@@ -334,6 +477,20 @@ const all = [crateTags.match(A), crateTags.match(C)];
         self.assertEqual(got[4], [["/api/tags", {"op": "put", "files": ["a.mp3", "b.mp3"], "add": ["d"]}]])
         self.assertEqual(got[5], ["cratetags"])
         self.assertEqual(got[6], [["Mood", "Dark"], ["Set", "Peak"]])
+
+    def test_a_song_key_in_another_unicode_form_finds_its_tags(self):
+        got = run(STUB + """
+const V = { groups: [{ id: 'mood', name: 'Mood', tags: [{ id: 'd', name: 'Dark' }] }], songs: { 'file:Beyonc\\u00e9': ['d'] }, problem: '' };
+%s
+crateTags.set(V);
+crateTags.hook({ songs: () => [{ file: 'Beyonce\\u0301.mp3', key: 'file:Beyonce\\u0301' }] });
+(async () => {
+  const p = await crateTags.pick(['Beyonce\\u0301.mp3']);
+  console.log(JSON.stringify([crateTags.names({ key: 'file:Beyonce\\u0301' }), p.map(x => x === '-' ? '-' : x.note || x.label)]));
+})();
+""" % read("tags.js"))
+        self.assertEqual(got[0], [["Mood", "Dark"]])
+        self.assertIn("✓ Dark", got[1])
 
     def test_the_filter_is_or_in_a_group_and_across_groups(self):
         got = run(STUB + """
@@ -399,6 +556,8 @@ class Wiring(unittest.TestCase):
         self.assertIn("p.smart ? '' : `<button type=\"button\" class=\"x\" data-out", phone)
         self.assertIn("if (f.startsWith('tg:'))", phone)
         self.assertIn("${tagChips(s)}", phone)
+        self.assertIn("tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};", phone)  # (names once, by id)
+        self.assertIn("const tagsOf = s => s.tg || (s.ti || []).map(i => tagNames[i]).filter(Boolean);", phone)
 
     def test_compact_with_no_explainers(self):
         js = read("tags.js") + read("smartlists.js")

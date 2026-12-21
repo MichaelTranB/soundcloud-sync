@@ -1335,7 +1335,7 @@ def my_lists_do(body):
     that can't be read is never written over: the change is refused, saying where its copy was kept."""
     try:
         return _my_lists_do(body)
-    except myplaylists.Damaged as e:
+    except (myplaylists.Damaged, myplaylists.Refused) as e:
         return None, str(e)
 
 
@@ -1384,7 +1384,7 @@ def _my_lists_do(body):
             return None, err
         out = {}
     elif op == "preview":  # (nothing saved: how many songs the rules pick, as they are typed)
-        n, err = myplaylists.preview(DIR, body.get("rules"), dj.library(DIR, OUT))
+        n, err = myplaylists.preview(DIR, body.get("rules"), library_kept())
         return (None, err) if err else ({"n": n}, None)
     elif op == "import":
         got, err = my_import(body.get("url"))
@@ -1397,11 +1397,45 @@ def _my_lists_do(body):
     return {**out, "lists": my_lists_view()}, None
 
 
+_kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
+
+
+def library_kept():
+    """dj.library, read again only when something it reads changed: a file in the Crate's folder (your tags and
+    playlists aside: it reads neither) or a folder in the music folder; at most a minute old either way (a song
+    deleted deep in Finder). The Smartlists' counts on every poll and keystroke, and a tag put, use it."""
+    def mark():
+        out = [DIR, OUT, dj.library]
+        skip = (tags.FILE, tags.LOCK, myplaylists.FILE, myplaylists.LOCK)
+        for at, deep in ((DIR, False), (OUT, True)):
+            try:
+                with os.scandir(at) as it:
+                    for e in it:
+                        if e.name in skip or e.name.endswith((".log", ".tmp")):
+                            continue
+                        if deep and not e.is_dir(follow_symlinks=False):
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                        out.append((at == OUT, e.name, st.st_mtime_ns, st.st_size))
+                if deep:  # (a song added or gone at the top; the Crate's own folder changes on every save)
+                    out.append(os.stat(at).st_mtime_ns)
+            except OSError:
+                out.append(None)
+        return out
+    k = _kept_lib
+    with k["lock"]:
+        now = mark()
+        if k["lib"] is None or k["mark"] != now or time.time() - k["at"] > 60:
+            k["lib"] = dj.library(DIR, OUT)
+            k["mark"], k["at"] = mark(), time.time()  # (after: what the read itself wrote is no change)
+        return list(k["lib"])
+
+
 def my_lists_view():
     """Your playlists for the pages (myplaylists.view): a Smartlist's songs worked out from the library, which is
     only read when there is one."""
     smart = any(p.get("rules") for p in myplaylists.load(DIR)["lists"])
-    return myplaylists.view(DIR, dj.library(DIR, OUT) if smart else None)
+    return myplaylists.view(DIR, library_kept() if smart else None)
 
 
 def tags_do(body):
@@ -1411,7 +1445,7 @@ def tags_do(body):
     if not isinstance(body, dict):
         return None, "bad request"
     op, nfc = str(body.get("op", "")), lambda x: unicodedata.normalize("NFC", x)
-    lib = dj.library(DIR, OUT) if isinstance(body.get("keys"), list) or isinstance(body.get("files"), list) else []
+    lib = library_kept() if isinstance(body.get("keys"), list) or isinstance(body.get("files"), list) else []
     here = {nfc(s["key"]) for s in lib}
     if isinstance(body.get("files"), list):  # (the pages tick songs by their file: tags go by the song's key)
         by = {nfc(s["rel"]): s["key"] for s in lib}
@@ -3002,8 +3036,9 @@ def phone_songs():
     sm = smartedit.view(DIR)
     smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     seen = phone.reviewed(DIR)
-    tv = tags.load(DIR)  # (a song's tags: "tg" their names, "ti" their ids, only when it has some)
-    tg = lambda s: {"tg": tags.names(tv, ids), "ti": ids} if (ids := tv["songs"].get(unicodedata.normalize("NFC", s.get("key") or ""))) else {}
+    tv = tags.load(DIR)  # (a song's tags: "ti" their ids, only when it has some. Their names come once, with the
+    # playlists (/api/dj/playlists "tags"), so a renamed tag rewrites no song in the cloud)
+    tg = lambda s: {"ti": ids} if (ids := tv["songs"].get(unicodedata.normalize("NFC", s.get("key") or ""))) else {}
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
                        "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), **tg(s),
@@ -4399,7 +4434,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box (and the phone's): the decks' playlists, in order
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
-            return self.send(200, {"lists": deck_lists()})
+            names = tags.name_map(tags.load(DIR))  # (your tags' names by id, as the cloud keeps them: only when some)
+            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {})})
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})

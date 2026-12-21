@@ -401,6 +401,7 @@ async function syncNow() {
 let HOME = 'the Mac', listAt = 0;  // (listAt: when the song list last came fresh)
 const cap = w => w[0].toUpperCase() + w.slice(1);
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
+let tagNames = {};  // {tag id: "Mood: Dark"}, sent once with the playlists: a song carries only its tags' ids (ti)
 let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
@@ -737,7 +738,8 @@ async function loadLists() {
   try { d = await api('/api/dj/playlists'); await put('kv', d, 'lists'); }
   catch (e) { d = await kv('lists', null); }
   if (!d || !Array.isArray(d.lists)) return;
-  lists = d.lists; fillFilter(); if (!document.body.classList.contains('song')) render();
+  lists = d.lists; tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};
+  fillFilter(); if (!document.body.classList.contains('song')) render();
 }
 function fillFilter() {
   const sel = $('#filter'), was = localStorage.getItem('crate-filter') || sel.value || 'review';
@@ -759,12 +761,12 @@ function fillFilter() {
   sel.value = [...sel.options].some(o => o.value === was) ? was : 'review';
 }
 function tagGroup(opt) {  // your own tags (tags.py on the Mac): "Mood: Dark", one pick each
-  const ts = [...new Set(songs.flatMap(s => s.tg || []))].sort((a, b) => a.localeCompare(b));
+  const ts = [...new Set(songs.flatMap(tagsOf))].sort((a, b) => a.localeCompare(b));
   return ts.length ? '<optgroup label="Tags">' + ts.map(t => opt('tg:' + t, t)).join('') + '</optgroup>' : '';
 }
 function pick(f) {
   if (f === 'review') return needs;
-  if (f.startsWith('tg:')) { const t = f.slice(3); return s => (s.tg || []).includes(t); }
+  if (f.startsWith('tg:')) { const t = f.slice(3); return s => tagsOf(s).includes(t); }
   if (f === 'phone') return s => s.f in taken;
   if (f === 'liked') return s => s.liked;
   if (f.startsWith('pl:')) { const p = f.slice(3); return s => s.pl === p || (s.lists || []).includes(p); }
@@ -782,8 +784,9 @@ const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '
   Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
 const wheelOf = k => WHEEL[k] || (/^\d{1,2}[AB]$/i.test(k || '') ? k.toUpperCase() : '');
 const wheelNo = k => { const w = wheelOf(k); return w ? parseInt(w) * 2 + (w.endsWith('B') ? 1 : 0) : 999; };
-const hay = s => [s.t, s.a, s.k, wheelOf(s.k), s.bpm && Math.round(s.bpm), s.bpm && Math.round(s.bpm * 10) / 10, ...(s.tg || []).map(t => t.split(': ').pop())].filter(Boolean).join(' ').toLowerCase();
-const tagChips = s => { const t = s.tg || []; return t.slice(0, 2).map(x => `<span class="tag tg" title="${esc(t.join(', '))}">${esc(x.split(': ').pop())}</span>`).join('') + (t.length > 2 ? `<span class="tag">+${t.length - 2}</span>` : ''); };
+const tagsOf = s => s.tg || (s.ti || []).map(i => tagNames[i]).filter(Boolean);  // (a song's tag names: by id, from the playlists)
+const hay = s => [s.t, s.a, s.k, wheelOf(s.k), s.bpm && Math.round(s.bpm), s.bpm && Math.round(s.bpm * 10) / 10, ...tagsOf(s).map(t => t.split(': ').pop())].filter(Boolean).join(' ').toLowerCase();
+const tagChips = s => { const t = tagsOf(s); return t.slice(0, 2).map(x => `<span class="tag tg" title="${esc(t.join(', '))}">${esc(x.split(': ').pop())}</span>`).join('') + (t.length > 2 ? `<span class="tag">+${t.length - 2}</span>` : ''); };
 const byText = k => (a, b) => String(a[k] || '').localeCompare(String(b[k] || ''), undefined, {sensitivity: 'base'});
 const SORTS = { bpm: (a, b) => (a.bpm || 999) - (b.bpm || 999), key: (a, b) => wheelNo(a.k) - wheelNo(b.k) || (a.bpm || 999) - (b.bpm || 999),
   artist: (a, b) => byText('a')(a, b) || byText('t')(a, b), title: byText('t') };

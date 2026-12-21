@@ -475,7 +475,12 @@ export async function putLists(req, env, user) {
       return fail(400, 'bad request');
     clean.push({name: l.name, files: l.files.filter(okPath)});
   }
-  const text = JSON.stringify({lists: clean}), n = new TextEncoder().encode(text).byteLength, L = limits(env);
+  // (your tags' names by id, sent once here: each song row carries only its tags' ids, so a rename is one write)
+  const tg = b.tags, tags = {};
+  if (tg !== undefined && (!tg || typeof tg !== 'object' || Array.isArray(tg) || Object.keys(tg).length > 20000)) return fail(400, 'bad request');
+  for (const [id, name] of Object.entries(tg || {}))
+    if (/^[0-9a-f]{1,20}$/.test(id) && typeof name === 'string' && name.length <= 200) tags[id] = name;
+  const text = JSON.stringify(Object.keys(tags).length ? {lists: clean, tags} : {lists: clean}), n = new TextEncoder().encode(text).byteLength, L = limits(env);
   // (its size in bytes_used, as the files': a smaller copy always fits, a larger one only within both ceilings; the
   // larger of the old and new counted until the put is done. One copy on its way at a time (lists_busy), so the size
   // counted is always the copy R2 keeps)

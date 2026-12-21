@@ -39,12 +39,19 @@ def nfc(s):
 
 
 def clean_name(name):
-    """The name as typed: control characters and runs of spaces out, cut to NAME_MAX."""
-    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", nfc(name))).strip()[:NAME_MAX]
+    """The name as typed: control characters, half a character pair (a broken emoji: it can't be saved) and runs of
+    spaces out, cut to NAME_MAX."""
+    name = re.sub(r"[\ud800-\udfff]", "", nfc(name))
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", name)).strip()[:NAME_MAX]
 
 
 class Damaged(Exception):
     """The tags file can't be read: nothing is changed (a copy of it was kept) until it is put right."""
+
+
+class Refused(Exception):
+    """A change that wasn't made, saying why in plain words (a smartlist goes by that tag; the file couldn't be
+    saved). Nothing was changed."""
 
 
 def _bad(d, raw):
@@ -110,12 +117,20 @@ def problem(d):
 
 
 def _save(d, v):
+    """Written whole or not at all: a record that can't be written (a broken character) or a disk that refuses
+    leaves the file as it was and no temp file behind."""
     tmp = os.path.join(d, FILE + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(v, f, ensure_ascii=False, indent=0)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, os.path.join(d, FILE))
+    try:
+        raw = json.dumps(v, ensure_ascii=False, indent=0).encode("utf-8")
+        with open(tmp, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, os.path.join(d, FILE))
+    except (OSError, ValueError) as e:  # (UnicodeEncodeError is a ValueError)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise Refused("Your tags couldn't be saved, so nothing was changed. Try again.") from e
 
 
 @contextlib.contextmanager
@@ -196,13 +211,52 @@ def group_rename(d, gid, name):
     return None
 
 
+def _in_use(d, v, ids, what):
+    """A smartlist whose rules would mean something else without these tags (a rule left with none of its tags in
+    a group: "is not Dark" would pick every song) stops the delete, named. Refused, or None."""
+    import myplaylists
+    try:
+        lists = myplaylists.load(d)["lists"]
+    except Exception:
+        lists = []
+    hit = []
+    for p in lists:
+        for r in (p.get("rules") or {}).get("rules") or []:
+            if r.get("f") != "tag":
+                continue
+            by = {}
+            for i in r.get("is") or []:
+                g = group_of(v, i)
+                if g:
+                    by.setdefault(g["id"], set()).add(i)
+            if any(want and not want - ids for want in by.values()):
+                hit.append(p["name"])
+                break
+    if not hit:
+        return None
+    more = len(hit) - 1
+    return Refused(f"{hit[0]}{f' and {more} other smartlist' + 's' * (more != 1) if more else ''} "
+                   f"{'go' if more else 'goes'} by {what}. Change {'their' if more else 'its'} rules first.")
+
+
+def _tidy_rules(d, ids):
+    """Deleted tags out of the smartlists' rules (each rule still has a tag of every group it named: _in_use)."""
+    import myplaylists
+    with contextlib.suppress(Exception):  # (a playlists file that won't read keeps them: unknown tags are skipped)
+        myplaylists.drop_tags(d, ids)
+
+
 def group_delete(d, gid):
-    """The group and its tags go (off every song): how many songs lost a tag, or None if there is no such group."""
+    """The group and its tags go (off every song): how many songs lost a tag, or None if there is no such group.
+    Refused when a smartlist goes by its tags."""
     with _edit(d) as v:
         g = next((x for x in v["groups"] if x["id"] == gid), None)
         if not g:
             return None
         ids = {t["id"] for t in g["tags"]}
+        stop = _in_use(d, v, ids, "tags in " + g["name"])
+        if stop:
+            raise stop
         n = 0
         for k in list(v["songs"]):
             left = [i for i in v["songs"][k] if i not in ids]
@@ -213,7 +267,8 @@ def group_delete(d, gid):
                 else:
                     del v["songs"][k]
         v["groups"].remove(g)
-        return n
+    _tidy_rules(d, ids)
+    return n
 
 
 def tag_add(d, gid, name):
@@ -250,11 +305,15 @@ def tag_rename(d, tid, name):
 
 
 def tag_delete(d, tid):
-    """The tag goes, off every song: how many songs lost it, or None if there is no such tag."""
+    """The tag goes, off every song: how many songs lost it, or None if there is no such tag. Refused when a
+    smartlist goes by it alone."""
     with _edit(d) as v:
         g = group_of(v, tid)
         if not g:
             return None
+        stop = _in_use(d, v, {tid}, tag_of(v, tid)["name"])
+        if stop:
+            raise stop
         n = 0
         for k in list(v["songs"]):
             if tid in v["songs"][k]:
@@ -263,13 +322,15 @@ def tag_delete(d, tid):
                 if not v["songs"][k]:
                     del v["songs"][k]
         g["tags"] = [t for t in g["tags"] if t["id"] != tid]
-        return n
+    _tidy_rules(d, {tid})
+    return n
 
 
 # ---- tags on songs ----------------------------------------------------------------------------------------------
 
 def put(d, keys, add=(), remove=()):
-    """These tags onto (add) and off (remove) every song in keys: (how many songs changed, None) or (None, why)."""
+    """These tags onto (add) and off (remove) every song in keys: (how many songs changed, None) or (None, why).
+    All or nothing: every song is checked before any is changed."""
     keys = list(dict.fromkeys(nfc(k) for k in keys if k))[:MAX_KEYS]
     with _edit(d) as v:
         known = {t["id"] for g in v["groups"] for t in g["tags"]}
@@ -277,19 +338,20 @@ def put(d, keys, add=(), remove=()):
         remove = {i for i in remove if i in known}
         if not add and not remove:
             return None, "That tag is gone."
-        n = 0
+        new = {}
         for k in keys:
             was = v["songs"].get(k, [])
             now = [i for i in was if i not in remove] + [i for i in add if i not in was and i not in remove]
             if len(now) > MAX_ON_SONG:
-                return None, f"Up to {MAX_ON_SONG} tags on a song."
+                return None, f"Up to {MAX_ON_SONG} tags on a song. Nothing was changed."
             if now != was:
-                n += 1
-                if now:
-                    v["songs"][k] = now
-                else:
-                    v["songs"].pop(k, None)
-        return n, None
+                new[k] = now
+        for k, now in new.items():
+            if now:
+                v["songs"][k] = now
+            else:
+                v["songs"].pop(k, None)
+        return len(new), None
 
 
 def follow(d, pairs):
@@ -303,7 +365,7 @@ def follow(d, pairs):
                 if a in v["songs"]:
                     ids = v["songs"].pop(a)
                     v["songs"][b] = list(dict.fromkeys(v["songs"].get(b, []) + ids))
-    except Damaged:
+    except (Damaged, Refused):
         pass  # (the file is kept as it is: the page says so)
 
 
@@ -330,6 +392,12 @@ def names(v, ids):
     return out
 
 
+def name_map(v):
+    """{tag id: "Mood: Dark"}: sent once with the playlists, so the phone's songs carry only their tags' ids and a
+    renamed tag changes one file in the cloud, not every song it is on."""
+    return {t["id"]: f"{g['name']}: {t['name']}" for g in v["groups"] for t in g["tags"]}
+
+
 def view(d):
     """For the pages: {groups: [{id, name, tags: [{id, name, n}]}], songs: {key: [ids]}, problem}."""
     v = load(d)
@@ -347,10 +415,10 @@ def do(d, body, keys_here):
     """One change from the Mac page or the phone ({op, ...}): (what to say, None) or (None, why not).
     keys_here: the song keys in the library (a song not here any more is never tagged)."""
     op = str(body.get("op", ""))
-    if op == "fresh":  # (the one button beside "can't be read")
-        err = fresh(d)
-        return (None, err) if err else ({"say": "Started your tags fresh."}, None)
     try:
+        if op == "fresh":  # (the one button beside "can't be read")
+            err = fresh(d)
+            return (None, err) if err else ({"say": "Started your tags fresh."}, None)
         if op == "group":
             gid, err = group_add(d, body.get("name"))
             return (None, err) if err else ({"made": gid, "say": f"Made {clean_name(body.get('name'))}."}, None)
@@ -400,6 +468,6 @@ def do(d, body, keys_here):
             say = (f"Added {what} to {songs}." if add and not rem else f"Took {what} off {songs}." if rem and not add
                    else f"Changed tags on {songs}.")
             return {"n": n, "say": say}, None
-    except Damaged as e:
+    except (Damaged, Refused) as e:  # (said plainly: nothing was changed)
         return None, str(e)
     return None, "bad request"
