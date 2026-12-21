@@ -246,6 +246,16 @@ def reopen(dir, opener=_open, on_connected=None):
     return None
 
 
+def forgot(dir, opener=_open):
+    """Forgot password?: the cloud's page that asks Michael for a new sign-in link, in the browser. None, or what went wrong."""
+    url = cloud.find(dir)
+    if not url:
+        _change(dir, error=AWAY)
+        return AWAY
+    opener(url.rstrip("/") + "/forgot")
+    return None
+
+
 def later(dir):
     """Use offline for now: the app opens; the screen comes back after LATER_DAYS (the code is still kept good meanwhile,
     so Michael's yes still connects this Mac)."""
