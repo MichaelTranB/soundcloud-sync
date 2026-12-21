@@ -310,6 +310,7 @@ def blocks(F, a0, r, full=3.0, ends=(), drops=()):
     alive = bass[loud > loud.max() - 30]
     top = float(np.percentile(alive, 85)) if len(alive) else float(bass.max())
     ltop = float(np.percentile(loud[loud > loud.max() - 30], 85))
+    lit = _lit(F)
     out, L = [], a0 + r
     while L < n - 2:
         i = int(np.ceil(L - 1e-6))
@@ -332,10 +333,76 @@ def blocks(F, a0, r, full=3.0, ends=(), drops=()):
         head, lv2 = max(head, float(np.median(two[:2]))), max(lv, float(np.median(two)))
         rb = any(abs(x - i) < 0.5 for x in drops) and head >= top - w and head - float(np.median(bass[max(0, j - 4):j] if j else head)) >= 4
         # (rekordbox's Drop phrase starts on this line, the bass steps up 4 dB to near full there: "Throttle - Cities"'s 9)
-        on = lv >= top - full or up or lv >= top - w and bool(out) and out[-1].get("up", False) or lv2 >= top - w and rb
-        out.append({"L": L, "full": on, "hit": L + hit if hit else None, "dead": lv < top - 35 or tail, "up": bool(up)})
+        low = lv >= top - full or up or lv >= top - w and bool(out) and out[-1].get("up", False) or lv2 >= top - w and rb
+        on = low and lit(j)  # (and the whole sound is up there too, not the bass alone: _lit())
+        if on and hit is None:
+            hit = _lifts(F, i, ltop)
+        out.append({"L": L, "full": on, "hit": L + hit if hit else None, "dead": lv < top - 35 or tail, "up": bool(up),
+                    "bass": bool(low)})  # (the bass alone: flat() asks it)
         L += 8  # (the lines never move off 8 bars: a late hit is a Drop hit cue, not a new line)
     return out
+
+
+def _lifts(F, i, ltop):
+    """Bars into a drop's block where the full drop really lands, 2 to 4, when its first bars are a fake-out: the
+    loudness steps up 1 dB or more there and holds at the song's own (within 1 dB, 4 bars), the highs no lower
+    (Michael, Dec 20, "Name Drop": "it's gonna fake out ... a go, bam, bam, bam, bam, and then drop": the drop's line
+    on 45, its 4 hits, the full drop on 49, a "Drop 1 Hit" there). None when it comes in whole."""
+    n, loud, high = len(F), F[:, 0], F[:, 2]
+    best, at = 1.0, None
+    for k in (2, 3, 4):
+        if i + k + 4 > n:
+            break
+        a, b = float(np.median(loud[i:i + k])), float(np.median(loud[i + k:i + k + 4]))
+        if b - a >= best and b >= ltop - 1.0 and float(np.median(high[i + k:i + k + 4])) >= float(np.median(high[i:i + k])) - 0.5:
+            best, at = b - a, k
+    return at
+
+
+SWITCH = 1.0  # (dB: the sound changes this much on a long drop's line for its "Drop Hit" there, _switch())
+
+
+def _switch(F, run):
+    """A long drop's switch-up (32 bars or more of full sound with no late hit): the 8-bar line inside it, 16 bars in
+    or later and 8 or more before its end, where the sound changes most (loudness, bass and highs, the 4 bars after
+    against the 4 before), when that is SWITCH dB or more; None else. It takes a pad only when one is left free, as a
+    Drop Hit does (lines()): Michael, Dec 20, "Why are not all 8 filled up?"."""
+    if len(run) < 4:
+        return None
+    n, best, at = len(F), SWITCH, None
+    for b in run[2:-1]:
+        x = int(b["L"])
+        if x < 4 or x + 4 > n:
+            continue
+        d = float(np.mean(np.abs(np.median(F[x:x + 4, :3], axis=0) - np.median(F[x - 4:x, :3], axis=0))))
+        if np.isfinite(d) and d >= best:
+            best, at = d, b["L"]
+    return at
+
+
+LIT = (2.5, 4.0)  # (dB: a drop's 8 bars are within this much of the song's loudest, or its highs of their brightest)
+
+
+def _lit(F):
+    """Whether the 8 bars from bar j sound like a drop as a whole, not the bass alone: their loudness within 2.5 dB of
+    the song's own (its 85th percentile), or their highs within 4 dB (LIT). The bars before a dubstep drop often carry
+    its full bass already, under a thin top and a quieter mix (Michael, Dec 20, "Excision & Wooli - Name Drop": "the
+    drop isn't actually until ... 49", not 38: the bass was in from 37, the drop's loudness and highs from 45; on the
+    songs you cued, every real drop is within 1 dB loudness and 3.2 dB highs of the song's own, Name Drop's 37 is 3
+    and 7 under)."""
+    loud, high = F[:, 0], F[:, 2]
+    if not len(F) or not np.isfinite(loud.max()):
+        return lambda j: True
+    m = loud > loud.max() - 30
+    ltop, htop = float(np.percentile(loud[m], 85)), float(np.percentile(high[m], 85))
+    n = len(F)
+
+    def ok(j, less=0.0):  # (less: dB closer than LIT that both must be)
+        j = max(0, min(int(j), n - 1))
+        seg = F[j:min(j + 8, n)]
+        lo, hi = float(np.median(seg[:, 0])) >= ltop - LIT[0] + less, float(np.median(seg[:, 2])) >= htop - LIT[1] + less
+        return (lo and hi) if less else (lo or hi)
+    return ok
 
 
 def _jump(F, j, top, ltop, full):
@@ -429,7 +496,7 @@ def phrased(song, step=None):
                             [x for x, name in parts if name == "Outro"], rbd)]
     while bl and bl[-1]["dead"]:
         bl.pop()
-    if flat(bl, a0):  # (the bass tells no parts apart: rekordbox's phrases or the highs may)
+    if flat([{**b, "full": b.get("bass", b["full"])} for b in bl], a0):  # (the bass tells no parts apart: rekordbox's phrases or the highs may)
         bl = relit(F, bl, parts, a0, st["full"])
     runs = []
     for b in bl:
@@ -447,7 +514,7 @@ def phrased(song, step=None):
         return f"{kind} {count[kind]}" if st["number"] else kind if count[kind] == 1 else f"{kind} {count[kind]}"
 
     pts = [(a0, "Start")]
-    drops = 0
+    drops, beat = 0, False
     for k, (full, run) in enumerate(runs):
         last = k == len(runs) - 1
         if full:
@@ -457,16 +524,20 @@ def phrased(song, step=None):
                 # 8, or where rekordbox starts its Drop, "SETH DAVID - KEYGLOCK26"'s 5)
                 if last and len(run) >= 2:  # (full all the way: the last 8 bars for the mix out)
                     pts.append((run[-1]["L"], "Outro"))
+                elif st["nine"] and len(run) >= 2:  # (the beat's next phrase, 9.1, its Intro; and the Outro where it
+                    pts.append((run[1]["L"], "Intro"))  # ends, though no drop follows: "GRiZ - Get Your Freak On"
+                    beat = True  # had 1.1 alone, Dec 20)
                 continue
             d = nm("Drop")
             pts.append((run[0]["L"], d))
-            if run[0]["hit"] is not None:
-                pts.append((run[0]["hit"], d.split(" ")[0] + f" {count['Drop']} Hit"))
+            hit = run[0]["hit"] if run[0]["hit"] is not None else _switch(F, run)
+            if hit is not None:
+                pts.append((hit, d.split(" ")[0] + f" {count['Drop']} Hit"))
             drops += 1
             if last and len(run) >= 2:
                 pts.append((run[-1]["L"], "Outro"))
         elif last:
-            if drops:
+            if drops or beat:
                 pts.append((run[0]["L"], "Outro"))
         elif not drops:
             if len(run) >= 2 or up(run) - max(a0, 0.0) >= 0.75:  # (the drop 9 bars in or more: its Build-up, a few bars
@@ -1191,7 +1262,7 @@ def rerun(have, got, lock=(), step=None, his=()):
     return out
 
 
-KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt")  # what stays when a song is worked out again
+KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt", "wf")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 
@@ -1313,6 +1384,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 changed = True
             continue
         have = songs.get(rel) or {}
+        if smartedit.backfill(have):  # (worked-out points never put on its deck: into its empty pads, once)
+            songs[rel] = have
+            changed = True
         if cued(have) and have.get("again") is True and not have.get("sure") and not smartedit.REDO_ON_DECK:
             have["again"] = "mine"  # (a Redo auto cues from before Dec 20 still waiting, never said yes to for this
             songs[rel] = have  # song on a deck: it's his, it stays exactly as it is, smartedit.on_deck)
@@ -1390,6 +1464,10 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             elif got and got["points"]:
                 song = {**{k: v for k, v in have.items() if k in KEEP + MOVE}, **remap(have, got)}
                 song["pst"], song["pgs"] = tag, gs
+                if song.get("done") and not song.get("cut"):  # (on a deck: the parts it hadn't had go in its empty
+                    wait = sorted(p["id"] for p in song["points"] if p["id"] not in set(song.get("put") or []))
+                    if wait:  # pads at the next run, as a redo's do, smartedit.backfill)
+                        song["fill"] = wait
                 if not song.get("put") and song.get("placed"):  # (none of the old ones matched: none on a deck now)
                     song["placed"] = 0
             else:  # (nothing found, or not now after TRIES runs: its cues stay as they were, not new work)

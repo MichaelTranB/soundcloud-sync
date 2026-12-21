@@ -116,12 +116,17 @@ def plan(d, songs, shown):
                 continue
             went = s.get("named") or {}
             placeholder = nobody(nfc(now[0]))  # (an artist "Promo" was written from a file, never typed: that field)
+            filed = files(rel)
             for i, field in enumerate(FIELDS):
                 want, there = nfc(s.get(field)), nfc(now[i])
                 mine = hand.setdefault(rel, {})
                 if not want or there == want:
                     if field in mine:  # the song's own name again: no longer yours alone
                         mine.pop(field)
+                    continue
+                if fold(there) in filed[i]:  # (the file's own name, as The Crate first brought it in: its own,
+                    mine.pop(field, None)  # never typed, Dec 20: 61 rows in rekordbox were kept as yours so)
+                    out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["follow"][field] = now[i]
                     continue
                 if field in mine and nfc(mine[field]) == there:
                     out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["hand"].append(field)
@@ -139,6 +144,7 @@ def plan(d, songs, shown):
                     out.setdefault(lib, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(now)})["hand"].append(field)
             if rel in hand and not hand[rel]:
                 hand.pop(rel)
+    carry(rec["hand"], shown, out)
     rec["hand"] = {k: v for k, v in rec["hand"].items() if v}
     save(d, rec)
     if first:
@@ -151,6 +157,55 @@ def plan(d, songs, shown):
             old.setdefault(lib, {}).update({r: v for r, v in rows.items() if r not in old.get(lib, {})})
         save(d, old, SWEEP)
     return out
+
+
+def fold(s):
+    """A name as compared with the file's: NFKC ("？" is "?"), spaces and case aside."""
+    return " ".join(unicodedata.normalize("NFKC", str(s or "")).split()).casefold()
+
+
+def files(rel):
+    """({artists}, {titles}) The Crate gives a row from the file's own name alone ("Mac Miller - Snooze": "Mac
+    Miller" and "Snooze", or the whole name as the title): never a name you typed. A name of three parts ("CHOU -
+    Good Things - Illenium") splits on its uploader: a row crediting them is kept (the song's details lost them)."""
+    stem = os.path.splitext(os.path.basename(rel))[0]
+    a, sep, t = stem.partition(" - ")
+    if " - " in t:
+        return set(), {fold(stem)}
+    return ({fold(a)} if sep else set()), ({fold(t), fold(stem)} if sep else {fold(stem)})
+
+
+ORDER = ("rekordbox", "rekordbox-usb", "engine")  # (a name you typed in two libraries: the first one's)
+
+
+def carry(hand, shown, out):
+    """A name you typed in one library is the song's name in every other one too (Michael, Dec 20: "everything
+    needs to be synced properly across all platforms"): each other library's row takes it ("to"), unless you typed
+    another one there. Its copy there is the typed one's, not yours apart: it follows a new one you type."""
+    rank = lambda lib: next((i for i, k in enumerate(ORDER) if lib == k or lib.startswith(k + "@")), len(ORDER))  # noqa: E731
+    libs = sorted(hand, key=rank)
+    for lib in libs:
+        for rel, typed in list((hand.get(lib) or {}).items()):
+            for field, name in typed.items():
+                i = FIELDS.index(field)
+                for other, rows in shown.items():
+                    if other == lib or rel not in rows:
+                        continue
+                    theirs = (hand.get(other) or {}).get(rel) or {}
+                    if field in theirs:
+                        if nfc(theirs[field]) != nfc(name) or rank(other) < rank(lib):
+                            continue  # (another typed there: that one is yours there)
+                        theirs.pop(field)  # (the same name: this one's copy)
+                        if not theirs:
+                            hand[other].pop(rel, None)
+                    t = out.setdefault(other, {}).setdefault(rel, {"follow": {}, "hand": [], "was": list(rows[rel])})
+                    if field in t["hand"]:
+                        t["hand"].remove(field)
+                    t.setdefault("to", {})[field] = name
+                    if nfc(rows[rel][i]) != nfc(name):
+                        t["follow"][field] = rows[rel][i]
+                    else:
+                        t["follow"].pop(field, None)
 
 
 def nobody(name):
@@ -194,10 +249,11 @@ def ahead(songs, todo):
         named = {f: list(v) for f, v in (s.get("named") or {}).items()}
         for f, v in t["follow"].items():
             named.setdefault(f, []).append(v)
+        to = {f: v for f, v in (t.get("to") or {}).items() if f in FIELDS}  # (a name you typed in another library)
         for f in t["hand"]:  # (the name you typed there is never taken for one the song went by)
             typed = nfc((t.get("was") or ["", ""])[FIELDS.index(f)])
             named[f] = [x for x in named.get(f) or [] if nfc(x) != typed]
-        out.append({**s, "named": named, **({"hand": sorted(t["hand"])} if t["hand"] else {})})
+        out.append({**s, **to, "named": named, **({"hand": sorted(t["hand"])} if t["hand"] else {})})
     return out
 
 

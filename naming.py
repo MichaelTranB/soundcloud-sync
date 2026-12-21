@@ -227,6 +227,47 @@ def _matches(way, artist, title):
     return same_artist(way["artist"], artist) and related(way["title"], title)
 
 
+def _versioned(t):
+    """A name with a version in brackets ("(GRiZ flip)", "(Steller Remix)"): a song's title, never an artist."""
+    return any(VERSION.search(b[1:-1]) for b in BRACKETS.findall(t or ""))
+
+
+def swap_right(old, new, heard=()):
+    """Is the file's details' artist and title the other way round (True: new is right), or right as they are
+    (False)? None: can't tell, it waits for your pick. Its sound recognised as one of the two says; else a version
+    in brackets sits on the title: on the details' artist, they are swapped; on their title alone, they are right.
+    A catalogue never says: it lists a song under its words, both orders match (Michael, Dec 20: "Mac Miller
+    (GRiZ flip)" written as the title of "Weekend", Mac Miller's, on a catalogue's word)."""
+    if any(_matches(new, a, t) for a, t in heard):
+        return True
+    if any(_matches(old, a, t) for a, t in heard):
+        return False
+    va, vt = _versioned(old.get("artist")), _versioned(old.get("title"))
+    return True if va and not vt else False if vt and not va else None
+
+
+def recheck(d, src, songs=None):
+    """The swaps of artist and title The Crate wrote before swap_right that it says were wrong: put back (undo),
+    and, where its sound says so, not asked about again. The number put back."""
+    rec, n = load(d), 0
+    songs = songs if songs is not None else _songs(d, src)
+    for rel, f in list(rec["fixed"].items()):
+        ar, ti = f.get("artist"), f.get("title")
+        if not ar or not ti or None in ar or None in ti:
+            continue
+        if not (related(ar[1], ti[0]) and related(ti[1], ar[0])):  # (not a swap)
+            continue
+        old, new = {"artist": ar[0], "title": ti[0]}, {"artist": ar[1], "title": ti[1]}
+        heard = _heard(songs[rel]) if rel in songs else []
+        if swap_right(old, new, heard) is not False:
+            continue
+        if undo(d, src, rel):
+            n += 1
+            if any(_matches(old, a, t) for a, t in heard):
+                fine(d, rel, old["artist"], old["title"])
+    return n
+
+
 def confirm(found, heard=(), ask=True):
     """The one way a second source agrees with (its place in the list), else None. heard: the names the song was
     recognised as by its sound; then the catalogues, when ask."""
@@ -464,7 +505,8 @@ def one(d, src, song, mine, ask=True, seen=None):
         return "fixed" if apply(d, src, song, found[0], seen=seen) else ""
     if l.get("swap") and l["kind"] == "fix":  # swapped in the file's details, or only in its file name?
         now = {"artist": song.get("artist") or "", "title": song.get("title") or ""}
-        hit = confirm([found[0], now], _heard(song), ask)
+        right = swap_right(now, found[0], _heard(song))  # (never a catalogue: one that has the song under both
+        hit = {True: 0, False: 1}.get(right)  # orders "confirmed" the wrong one, Dec 20, swap_right)
         if hit == 0:
             return "fixed" if apply(d, src, song, found[0], seen=seen) else ""
         if hit == 1:  # the details are right as they are: not looked at again
@@ -525,11 +567,14 @@ def auto(d, src):
     your pick isn't asked about again, and one whose fix you took back with Undo is yours: never fixed again by itself."""
     if not details.load(d)["auto"]:
         return None
-    songs, mine, rec = _songs(d, src), got(d, src), load(d)
+    songs, mine = _songs(d, src), got(d, src)
+    back = recheck(d, src, songs)  # (a wrong swap of artist and title from before: put back first)
+    rec = load(d)
     undone = {r for r in rec["was"] if r not in rec["fixed"]}
     todo = [r for r in sorted(songs)
             if r not in undone and (look(songs[r], r in mine, rec) or {}).get("kind") == "fix"]
-    return fix(d, src, todo[:AUTO_MAX]) if todo else None
+    out = fix(d, src, todo[:AUTO_MAX]) if todo else None
+    return {**(out or {"fixed": 0, "ask": 0}), "fixed": (out or {}).get("fixed", 0) + back} if back else out
 
 
 def pick(d, src, rel, n):

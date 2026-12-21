@@ -511,6 +511,28 @@ def moved(p):
                for w in p.get("was") or [])
 
 
+def backfill(song):
+    """Once per song (Dec 20, "wf"): the points worked out for a song already on a deck that never went on one (a
+    work-out that found more parts than its first: they waited for a Fill on the page, or a redo from before a lone
+    1.1 cue stopped counting as yours) go in its empty pads at the next run ("fill": cues.smart_refill, only in a song
+    with no cues of yours, never on a pad or within a bar of a cue there). Michael, Dec 20, "Ain't No Rest for the
+    Wicked": "only 4 cues ... Why are not all 8 filled up?", its Breakdown, Build-up 2 and Drop 2 worked out, never
+    put. True when the song changed."""
+    if song.get("wf") or not isinstance(song.get("points"), list) or not song.get("done"):
+        return False
+    song["wf"] = 1
+    if song.get("fill") or song.get("off") or song.get("old") or song.get("cut") or song.get("again") == "mine" or \
+            any(his(song, p) for p in ids(song)):  # (one of its cues changed by you: as it is; "gone" is no
+        # sign of you, an earlier work-out's cues it moved are there too)
+        return True
+    mine = placed(song)
+    wait = sorted(p["id"] for p in ids(song) if p["id"] not in mine)
+    if wait:
+        song["fill"] = wait
+        song.pop("filled", None)
+    return True
+
+
 def redo_due(song):
     """A song on a deck (on_deck, Dec 20): only a Redo auto cues he said yes to for it ("again" with "sure": the
     confirm's Not used yet, or Yours ticked) works its cues out again; never a raised VERSION. (Was: every song whose
