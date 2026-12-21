@@ -51,10 +51,13 @@ const packView = s => view(parse(s.cues, {}), {shift: s.shift, grid: parse(s.gri
 // ---- the phone ---------------------------------------------------------------------------------------------------
 
 export async function songs(env, user) {
-  // (v: the sound copy's version, so a phone drops a saved one replaced at the same path; who: the account, so edits
-  // held on a phone are only ever sent to the account that made them)
+  // (v: the sound copy's version, so a phone drops a saved one replaced at the same path, and only there once its sound
+  // is up: a song listed with no v is still on the Mac (the Mac's own v/v2 in its details are left out until then);
+  // who: the account, so edits held on a phone are only ever sent to the account that made them)
   const {results} = await env.DB.prepare('SELECT f, meta, max(ok, 0) ok, aac FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
-  return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0, ...(r.aac ? {v: r.aac.slice(0, 16)} : {})})),
+  const noV = ({v, v2, ...m}) => m;
+  return json({songs: results.map(r => ({...(r.aac ? parse(r.meta, {}) : noV(parse(r.meta, {}))), f: r.f, ok: r.ok || 0,
+    ...(r.aac ? {v: r.aac.slice(0, 16)} : {})})),
     liked: user.liked || 'Liked Songs', cloud: true, who: user.id});
 }
 
@@ -560,7 +563,7 @@ export async function deleteAccount(env, user, first = []) {  // (first: stateme
         SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
         UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
           FROM users WHERE id = ?1 RETURNING key, until`).bind(user.id, t)].concat(
-    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets'].map(tb =>
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets', 'sc_asks'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
     ...forgetStyle(env, user.id),  // (its installs' shared cue styles, and their claims)

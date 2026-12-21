@@ -519,6 +519,9 @@ class Cloud(unittest.TestCase):
         self.run_once()
         self.assertEqual(aac_puts(), tries)
         self.assertEqual(cloud.status(self.dir)["error"], "")
+        # (marked too big in its details, so the phone doesn't wait for its sound; how far counts it, the same)
+        self.assertEqual({f: s["meta"].get("big") for f, s in self.fake.songs.items()}, {"song.aiff": 1, "two.aiff": 1})
+        self.assertEqual(self.fake.progress[-1], {"n": 2, "N": 2, "sending": False})
         # a full cloud: a changed file keeps the sound already up
         self.fake.big = False
         p = os.path.join(self.dir, "two.aiff")
@@ -608,6 +611,14 @@ class Cloud(unittest.TestCase):
         with mock.patch.object(cloud, "GONE_MAX", 0):  # (read again: the new choice goes, never "too many at once")
             run()
         self.assertFalse(self.fake.songs["song.aiff"]["aac"])
+
+    def test_how_far_counts_a_song_once_its_sound_is_up(self):
+        # (details sent before the phone's choice, sound still waiting on this Mac: not counted, so the phone isn't told
+        # all is up while its songs can't play; one too big for the cloud counts, it never goes)
+        self.connect()
+        sent = {"a": "h", "b": "h", "c": "h"}
+        cloud.progress(self.dir, sent, ["a", "b", "c", "d"], True, {"a": {"aac": "x"}, "b": {}, "c": {"big": "s"}})
+        self.assertEqual(self.fake.progress[-1], {"n": 2, "N": 4, "sending": True})
 
     def test_a_held_mac_counts_only_the_chosen_songs(self):
         self.connect()
@@ -714,7 +725,8 @@ class Cloud(unittest.TestCase):
         for _ in range(3):  # (each 10-minute check: no uploads, no details; only the state read and the free tidying)
             cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
         self.assertEqual({c for c in self.fake.calls if c[1].startswith("/api/mac/")}
-                         - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits"), ("POST", "/api/mac/gc"), ("POST", "/api/mac/progress")}, set())
+                         - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits"), ("POST", "/api/mac/gc"), ("POST", "/api/mac/progress"),
+                            ("GET", "/api/mac/sc")}, set())  # (the phone's SoundCloud asks: still read, they cost no space)
         st = cloud.status(self.dir)
         self.assertEqual(st["error"], LIMIT)
         self.assertEqual(self.fake.songs, {})
@@ -1135,6 +1147,76 @@ class Automatic(unittest.TestCase):
         with mock.patch.object(cloud, "URL", "https://crate.example.workers.dev"), self.answer("https://other.example", calls):
             self.assertEqual(cloud.find(tempfile.mkdtemp()), "https://crate.example.workers.dev")
         self.assertEqual(calls, [])
+
+    def test_the_mac_stays_awake_only_while_sound_is_still_to_send(self):
+        import app
+        go = {"on": True, "progress": {"n": 10, "N": 224}}
+        self.assertTrue(app.cloud_awake(go, True))
+        for c, connected in [({**go, "progress": {"n": 224, "N": 224}}, True), ({**go, "on": False}, True), (go, False),
+                             ({**go, "error": cloud.SIGNED_OUT}, True), ({**go, "error": "read-only"}, True),
+                             ({**go, "full": True}, True), ({"on": True}, True)]:
+            self.assertFalse(app.cloud_awake(c, connected), c)
+        # one caffeinate, started once and stopped once it's all up
+        started, waited = [], []
+
+        class P:
+            def __init__(self, args, **kw):
+                self.args, self.done = args, None
+                started.append(self)
+
+            def poll(self):
+                return self.done
+
+            def terminate(self):
+                self.done = 0
+
+            def wait(self, t=None):
+                waited.append(t)
+                return self.done
+
+        state = {"c": go}
+        with mock.patch.object(app.subprocess, "Popen", P), mock.patch.object(app, "_awake", None), \
+                mock.patch.object(cloud, "load", lambda d: state["c"]), mock.patch.object(cloud, "token", lambda d: "t"), \
+                mock.patch.object(app.os.path, "exists", lambda p: True):
+            app.cloud_keep_awake()
+            app.cloud_keep_awake()
+            self.assertEqual(len(started), 1)
+            self.assertEqual(started[0].args, ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
+            state["c"] = {**go, "progress": {"n": 224, "N": 224}}
+            app.cloud_keep_awake()
+            self.assertEqual(started[0].done, 0)
+            self.assertEqual(len(waited), 1)  # (reaped)
+            self.assertIsNone(app._awake)
+            # a run about to begin (it can last hours): awake whenever the cloud is on and connected, even with all up
+            app.cloud_keep_awake(starting=True)
+            self.assertEqual(len(started), 2)
+            state["c"] = {**go, "on": False}
+            app.cloud_keep_awake()
+            app.cloud_keep_awake(starting=True)
+            self.assertEqual(len(started), 2)
+        # the loop starts it before each run and decides after it
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        class Ev:
+            n = 0
+
+            def wait(self, t):
+                Ev.n += 1
+                if Ev.n > 1:
+                    raise Stop
+
+            def clear(self):
+                pass
+
+        with mock.patch.object(app, "_cloud_now", Ev()), mock.patch.object(app, "cloud_once", lambda: calls.append("run")), \
+                mock.patch.object(app, "cloud_keep_awake", lambda starting=False: calls.append(starting)), \
+                mock.patch.object(cloud, "find", lambda d: None):
+            with self.assertRaises(Stop):
+                app.cloud_loop()
+        self.assertEqual(calls, [True, "run", False])
 
     def test_the_first_send_comes_half_a_minute_after_start(self):
         import app
