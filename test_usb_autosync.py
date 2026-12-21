@@ -450,6 +450,40 @@ class RoundThree(Twins):
             self.assertIs(app._dj["press"], True)  # (never lost to a later edit)
         app._dj["timer"], app._dj["press"] = None, False
 
+    def test_a_fix_that_waits_for_rekordbox_to_quit_still_presses_for_main(self):
+        import app
+        runs, posts = [], []
+        app._dj["after_quit"] = False
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "rb_running", lambda: True), \
+                mock.patch.object(app, "dj_post", lambda p, b: posts.append(p)), \
+                mock.patch.object(app, "dj_state", lambda: {}), mock.patch.object(app, "plains", lambda st: ["PROBLEM x"]), \
+                mock.patch.object(app, "plain", lambda l: {"do": "again", "label": "Quit rekordbox"}):
+            self.assertIsNone(app.problem_fix({"line": "PROBLEM x"}))
+        self.assertEqual(posts, ["/api/dj/rekordbox-quit"])
+        self.assertEqual(app._dj["after_quit"], A)
+        app.quit_then("-")  # (another, its stick unread: A stays; Send to decks meanwhile: every USB)
+        self.assertEqual(app._dj["after_quit"], A)
+        self.assertIs(app.together(A, True), True)
+        apps = iter([{"rekordbox"}, set()])
+
+        class Stop(Exception):
+            pass
+
+        def gone():
+            try:
+                return next(apps)
+            except StopIteration:
+                raise Stop
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "apps_open", gone), \
+                mock.patch.object(app.usbedit, "flush", lambda *a: None), \
+                mock.patch.object(app, "dj_run", lambda w=0, press=False: runs.append(press)), \
+                mock.patch.object(app.waiting, "still", lambda d: None), mock.patch.object(app, "usb_mend", lambda s: None), \
+                mock.patch.object(app.time, "sleep", lambda s: None):
+            with self.assertRaises(Stop):
+                app.rekordbox_closes()
+        self.assertEqual(runs, [A])  # (once it closed: the fix's press, then cleared)
+        self.assertIs(app._dj["after_quit"], False)
+
     def test_the_chip_when_main_is_out_and_off(self):
         import autodecks
         autodecks.mark(self.dir)

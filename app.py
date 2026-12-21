@@ -1736,13 +1736,24 @@ def main_press():
         return "-"
 
 
+def together(*got):
+    """Presses put together (dj_run's, one waiting for rekordbox to quit): True (every USB) beats one USB's id; an id
+    that couldn't be read ("-") never replaces one that could. False when none."""
+    got = [x for x in got if x]
+    return True if True in got else next((x for x in got if x != "-"), got[0] if got else False)
+
+
+def quit_then(press):
+    """A fix that needs rekordbox to quit first: rekordbox_closes runs the decks with this press once it has closed."""
+    _dj["after_quit"] = together(_dj.get("after_quit"), press)
+
+
 def dj_run(wait=0, press=False):
     """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
     quiet moment. On its own, so a page restart never stops it halfway. press: True for Send to decks (every USB of
     yours), or one USB's id for a press for it alone (a fix for Main's problem: main_press()). A run waiting already
     takes it on: your press is never lost to a later edit's quiet minute (one for every USB wins over one for one)."""
-    both = [x for x in (press, _dj.get("press") if _dj["timer"] else False) if x]
-    press = True if True in both else next((x for x in both if x != "-"), both[0] if both else False)
+    press = together(press, _dj.get("press") if _dj["timer"] else False)
     _dj["press"] = press
 
     def go():
@@ -1789,8 +1800,9 @@ def rekordbox_closes():
             usbedit.flush(DIR, bool(was - now))
         except Exception as e:
             dj.log(DIR, f"USB CUES PROBLEM: kept edits not written ({e!r})"[:300])
-        if was - now:
-            dj_run(5)
+        if was - now:  # (with a fix's press that waited for rekordbox to quit, once)
+            press, _dj["after_quit"] = _dj.get("after_quit") or False, False
+            dj_run(5, press=press)
         elif "rekordbox" in now:
             try:
                 waiting.still(DIR)  # (Restart pressed but it didn't quit: not opened again later by itself)
@@ -2149,6 +2161,7 @@ def health_fix(body):
     if all(alone):
         return None
     if quit and rb_running():  # (rekordbox_closes runs the decks and the check once it has closed)
+        quit_then(main_press())  # (your press: it reaches Main even with its Syncs when plugged in off)
         dj_post("/api/dj/rekordbox-quit", {})  # (as the Quit rekordbox banner: rekordbox_closes runs the rest)
     else:
         dj_run(0, press=main_press())  # (your press: it reaches Main even with its Syncs when plugged in off)
@@ -2487,6 +2500,8 @@ def problem_fix(body):
         err = health_fix({})
     elif do == "again":
         if p["label"].startswith("Quit rekordbox"):  # (rekordbox_closes runs the decks once it has closed)
+            if rb_running():  # (your press, for Main alone: never one left waiting for a later close)
+                quit_then(main_press())
             dj_post("/api/dj/rekordbox-quit", {})
         else:
             dj_run(0, press=main_press())  # (your press, for Main alone)

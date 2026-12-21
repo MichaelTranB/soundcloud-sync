@@ -255,7 +255,7 @@ class Watch(unittest.TestCase):
             if len(runs) >= 2:
                 raise StopIteration
         with mock.patch.object(app, "apps_open", lambda: next(states)), \
-                mock.patch.object(app, "dj_run", lambda w=0: runs.append(w)), \
+                mock.patch.object(app, "dj_run", lambda w=0, **k: runs.append(w)), \
                 mock.patch.object(app, "usb_mend", lambda seen: None), mock.patch.object(app.time, "sleep", nap):
             with self.assertRaises(StopIteration):
                 app.rekordbox_closes()
