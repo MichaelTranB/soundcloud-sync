@@ -1387,6 +1387,14 @@ def same(a, b):
         return False
 
 
+def after_restore(dir, uid):
+    """The usual copy after Put it back (usb.sh), as your press for that very stick alone (its id UID, CRATE_PRESS):
+    it goes on even when its Syncs when plugged in is off, and never on another stick under its name."""
+    import usbroles
+    subprocess.call([os.path.join(dir, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=dict(os.environ, **{usbroles.PRESS: uid or "-"}))
+
+
 def restore(dir, usb, src, name, day, uid=""):
     """Puts the backup DAY of the USB called NAME back onto USB (see the top): only your main USB, and only the very
     stick you pressed it for (uid: its id then; checked again once every wait is over). Returns a line for the log."""
@@ -1669,7 +1677,7 @@ if __name__ == "__main__":
             line = restore(*a[1:])
             log(a[1], line)
             if "PROBLEM" not in line:  # the usual copy: your library's songs and its playlists go back on
-                subprocess.call([os.path.join(a[1], "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                after_restore(a[1], (a[6:7] or [""])[0])
         else:
             sys.exit(__doc__)
     except OSError as e:

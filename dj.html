@@ -403,6 +403,15 @@
   details.fold > summary:hover { border-color: var(--dim); }
   details.fold[open] > summary { margin-bottom: 18px; }
   details.fold .club { margin-bottom: 20px; }
+  .club .auto { display: flex; align-items: center; gap: .75rem; padding: .4rem 0; font-size: .9375rem; }
+  .club .auto .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .club .auto small { color: var(--dim); font-size: .875rem; margin-left: .5rem; }
+  /* its state, in words, is the button: a lit dot when it syncs when plugged in, a hollow one when it waits */
+  .club .auto .st { flex-shrink: 0; display: inline-flex; align-items: center; gap: .45rem; padding: .3rem .75rem; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--dim); font-size: .875rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+  .club .auto .st::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; }
+  .club .auto .st[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #ffffff; }
+  .club .auto .st[aria-pressed="true"]::before { background: currentColor; }
+  .club .auto span.st { cursor: default; opacity: .6; }
   @media (max-width: 820px) { .strip { gap: 8px 18px; } }
   /* the tabs, and the Cue Editor tab (cueeditor.js): two decks, close to a DJ app's */
   .ceTabs { display: flex; gap: 4px; margin: var(--stack) 0 0; border-bottom: 1px solid var(--line); }
@@ -803,6 +812,7 @@
   </section>
   <section class="setup" id="usbAsk" hidden aria-live="polite"></section>
   <section class="setup" id="smartAsk" hidden aria-labelledby="smartAskHead"></section>
+  <section class="club" id="autoSync" hidden aria-label="Auto sync"></section>
   <details class="fold" id="moreUsb">
   <summary><b>USB folders, checks &amp; backup</b></summary>
   <div class="hd"><b>USB folders</b>
@@ -1971,6 +1981,23 @@ function draw() {
       'Sticks fail: carry a second one. To fill it, choose it on The Crate\'s main page, let it copy, then choose this one again.']));
   checks.forEach(r => cl.append(el('div', { className: 'row' }, el('span', { className: 'dot' + (r.ok === true ? ' ok' : r.ok === false ? ' warn' : '') }),
     el('div', {}, r.say, r.do ? el('small', { textContent: r.do }) : ''))));
+
+  // Auto sync (usbroles.py): per USB, by its id, whether it syncs when plugged in. Main and kept ones only: any other
+  // USB is never written by itself. Picking only sets it; Send to decks writes them all the same.
+  const au = $('autoSync'), known = (S.sticks || []).filter(x => x.role);
+  au.hidden = !known.length; au.textContent = '';
+  if (known.length) au.append(el('h2', {}, 'Auto sync'));
+  for (const x of known) {
+    const can = x.role === 'main' || x.role === 'keep', on = !!(can && x.auto);
+    const say = on ? 'Syncs when plugged in' : can ? 'Only with Send to decks' : 'Left alone';
+    const b = el(can ? 'button' : 'span', { className: 'st', textContent: say });
+    if (can) {
+      b.setAttribute('aria-pressed', on); b.setAttribute('aria-label', x.name + ': ' + say);
+      b.onclick = () => setOpt({ id: x.id, on: !on }, '"' + x.name + '": ' + (on ? 'only with Send to decks.' : 'syncs when plugged in.'), '/api/dj/usb-auto').then(load);
+    }
+    const more = x.in ? 'Plugged in' : x.seen || '';  // (the label tells same-named ones apart: size, then ID)
+    au.append(el('div', { className: 'auto' }, el('span', { className: 'nm', title: x.label }, x.label, more ? el('small', { textContent: more }) : ''), b));
+  }
 
   // the health check (health.py): every song plays through, every analysis file and deck library reads, no row
   // points nowhere, no song twice on the USB. What The Crate put right is counted; the rest is listed with what to do

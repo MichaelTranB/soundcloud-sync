@@ -212,12 +212,30 @@ def release(token):
             pass
 
 
+PRESS = "CRATE_PRESS"  # (usbroles.PRESS: "1" your press for every USB, one USB's id for it alone, "-" none readable)
+
+
+def press(*got):
+    """Presses put together: one for every USB ("1") beats one for one USB; an id that couldn't be read ("-") never
+    replaces one that could. "" when none."""
+    got = [str(g) for g in got if g]
+    return "1" if "1" in got else next((g for g in got if g != "-"), got[0] if got else "")
+
+
 def hand_off(dir, src, volumes):
-    """A deck run that gave up on its wait: the run it was asked for is left to whoever lets go of .dj.lock last."""
+    """A deck run that gave up on its wait: the run it was asked for is left to whoever lets go of .dj.lock last.
+    Your press goes with it (CRATE_PRESS, put together with one handed off before): the run that starts later is
+    still yours, so it reaches a USB whose Syncs when plugged in is off."""
+    note = os.path.join(dir, HANDOFF)
+    try:
+        with open(note) as f:
+            was = json.load(f).get("press", "")
+    except (OSError, ValueError, AttributeError):
+        was = ""
     tmp = os.path.join(dir, f"{HANDOFF}.{os.getpid()}.tmp")
     with open(tmp, "w") as f:
-        json.dump({"src": src, "volumes": volumes}, f)
-    os.replace(tmp, os.path.join(dir, HANDOFF))
+        json.dump({"src": src, "volumes": volumes, "press": press(os.environ.get(PRESS), was)}, f)
+    os.replace(tmp, note)
 
 
 def follow(dir):
@@ -234,14 +252,18 @@ def follow(dir):
             job = json.load(f)
         os.remove(mine)
         if os.path.exists(os.path.join(dir, AGAIN)):
-            start(dir, str(job["src"]), str(job.get("volumes") or "/Volumes"))
+            start(dir, str(job["src"]), str(job.get("volumes") or "/Volumes"), str(job.get("press") or ""))
     except (OSError, ValueError, KeyError, TypeError) as e:
         log(dir, f"A deck run handed on couldn't start ({e!r}); the next run does it"[:300])
 
 
-def start(dir, src, volumes):
-    """A deck run of its own, apart from this process (it outlives it)."""
+def start(dir, src, volumes, pressed=""):
+    """A deck run of its own, apart from this process (it outlives it). pressed: the press it was handed off with,
+    put together with this process's own."""
     env = dict(os.environ, VOLUMES=volumes)
+    env.pop(PRESS, None)
+    if press(os.environ.get(PRESS), pressed):
+        env[PRESS] = press(os.environ.get(PRESS), pressed)
     with open(os.path.join(dir, "dj.log"), "a") as err:
         subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.py"), dir, src],
                          env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,

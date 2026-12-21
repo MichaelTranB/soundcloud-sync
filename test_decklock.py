@@ -408,8 +408,35 @@ class HandedOn(Base):
             start.assert_not_called()
             let_go.set()
             done.wait(10)
-        start.assert_called_once_with(os.path.realpath(self.dir), "/music", "/Vols")
+        start.assert_called_once_with(os.path.realpath(self.dir), "/music", "/Vols", "")
         self.assertFalse(os.path.exists(os.path.join(self.dir, ".dj-handoff")))
+
+    def test_a_pressed_run_handed_on_is_still_your_press(self):
+        import decklock, dj
+        let_go, done = self.hold_in_thread()
+        with mock.patch.object(decklock, "start") as start, mock.patch.object(dj, "once", lambda *a: None), \
+                mock.patch.dict(os.environ, {"CRATE_PRESS": "STICK-A"}):
+            self.assertIs(dj.run(self.dir, "/music", "/Vols", wait=True), False)
+            with mock.patch.dict(os.environ, {"CRATE_PRESS": "-"}):  # (a second one, its stick unread: A stays)
+                decklock.hand_off(os.path.realpath(self.dir), "/music", "/Vols")
+            os.environ.pop("CRATE_PRESS")
+            let_go.set()  # (the holder: no press of its own)
+            done.wait(10)
+        start.assert_called_once_with(os.path.realpath(self.dir), "/music", "/Vols", "STICK-A")
+        self.assertEqual(decklock.press("STICK-A", "1"), "1")  # (one for every USB beats one for one)
+        self.assertEqual(decklock.press("", ""), "")
+
+    def test_the_start_carries_the_press(self):
+        import decklock
+        with mock.patch("subprocess.Popen") as popen, mock.patch.dict(os.environ, {"CRATE_PRESS": "STICK-A"}):
+            decklock.start(self.dir, "/music", "/Vols", "1")
+            self.assertEqual(popen.call_args[1]["env"]["CRATE_PRESS"], "1")
+            decklock.start(self.dir, "/music", "/Vols", "")
+            self.assertEqual(popen.call_args[1]["env"]["CRATE_PRESS"], "STICK-A")  # (the holder's own, as before)
+        os.environ.pop("CRATE_PRESS", None)
+        with mock.patch("subprocess.Popen") as popen:
+            decklock.start(self.dir, "/music", "/Vols")
+            self.assertNotIn("CRATE_PRESS", popen.call_args[1]["env"])
 
     def test_a_deck_run_that_went_round_for_it_needs_no_second(self):
         import decklock, dj
@@ -487,8 +514,14 @@ class PlugInBackup(Base):
         at = sh.index('backup.py" run')
         stop = sh.index("exit 75 ;;", at)
         for later in ('"$DIR/usb_ask.py" check', '"$DIR/place.py" move', '"$DIR/usb_tidy.py"', "rsync -a --ignore",
-                      '"$DIR/dj.py" "$DIR"'):
+                      '"$DIR/dj.py" "$DIR" "$SRC" --wait 2>>"$DIR/dj.log"; DJ=$?'):
             self.assertLess(stop, sh.index(later), later)
+        # (the one deck run before it: Main's Syncs when plugged in off, the Mac's libraries alone, then it stops)
+        gate = sh.index('"$DIR/usbroles.py" auto "$DIR" "$DEST" || {')
+        off = sh[gate:sh.index("\n}\n", gate)]
+        self.assertEqual(sh[:at].count('"$DIR/dj.py"'), 1)
+        self.assertIn('"$DIR/dj.py"', off)
+        self.assertTrue(off.rstrip().endswith("exit 0"))
         branch = sh[at:stop]
         self.assertIn("75)", branch)
         self.assertIn("keep it plugged in", branch)

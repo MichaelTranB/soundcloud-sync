@@ -7,7 +7,8 @@
     "Clearer Send to decks button at the top of the Library Manager, with one short status beside it.",
     "Cloud accounts have a name: change it, see your devices and sign one out from Your account on your phone.",
     "Sign in with your email and password on your Mac and phone, or create an account right there.",
-    "Had an account before passwords? Options > Cloud > Set a password."
+    "Had an account before passwords? Options > Cloud > Set a password.",
+    "Auto sync: pick which USBs sync by themselves when you plug them in. Two USBs with the same name are never mixed up."
   ],
   "2026-12-20": [
     "Paste any SoundCloud playlist on your Mac or phone: it becomes a USB playlist of the same name, and only songs you don't have are fetched.",
