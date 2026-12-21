@@ -1130,10 +1130,11 @@ class Automatic(unittest.TestCase):
         go = {"on": True, "progress": {"n": 10, "N": 224}}
         self.assertTrue(app.cloud_awake(go, True))
         for c, connected in [({**go, "progress": {"n": 224, "N": 224}}, True), ({**go, "on": False}, True), (go, False),
-                             ({**go, "error": cloud.SIGNED_OUT}, True), ({**go, "full": True}, True), ({"on": True}, True)]:
+                             ({**go, "error": cloud.SIGNED_OUT}, True), ({**go, "error": "read-only"}, True),
+                             ({**go, "full": True}, True), ({"on": True}, True)]:
             self.assertFalse(app.cloud_awake(c, connected), c)
         # one caffeinate, started once and stopped once it's all up
-        started = []
+        started, waited = [], []
 
         class P:
             def __init__(self, args, **kw):
@@ -1146,6 +1147,10 @@ class Automatic(unittest.TestCase):
             def terminate(self):
                 self.done = 0
 
+            def wait(self, t=None):
+                waited.append(t)
+                return self.done
+
         state = {"c": go}
         with mock.patch.object(app.subprocess, "Popen", P), mock.patch.object(app, "_awake", None), \
                 mock.patch.object(cloud, "load", lambda d: state["c"]), mock.patch.object(cloud, "token", lambda d: "t"), \
@@ -1157,7 +1162,38 @@ class Automatic(unittest.TestCase):
             state["c"] = {**go, "progress": {"n": 224, "N": 224}}
             app.cloud_keep_awake()
             self.assertEqual(started[0].done, 0)
+            self.assertEqual(len(waited), 1)  # (reaped)
             self.assertIsNone(app._awake)
+            # a run about to begin (it can last hours): awake whenever the cloud is on and connected, even with all up
+            app.cloud_keep_awake(starting=True)
+            self.assertEqual(len(started), 2)
+            state["c"] = {**go, "on": False}
+            app.cloud_keep_awake()
+            app.cloud_keep_awake(starting=True)
+            self.assertEqual(len(started), 2)
+        # the loop starts it before each run and decides after it
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        class Ev:
+            n = 0
+
+            def wait(self, t):
+                Ev.n += 1
+                if Ev.n > 1:
+                    raise Stop
+
+            def clear(self):
+                pass
+
+        with mock.patch.object(app, "_cloud_now", Ev()), mock.patch.object(app, "cloud_once", lambda: calls.append("run")), \
+                mock.patch.object(app, "cloud_keep_awake", lambda starting=False: calls.append(starting)), \
+                mock.patch.object(cloud, "find", lambda d: None):
+            with self.assertRaises(Stop):
+                app.cloud_loop()
+        self.assertEqual(calls, [True, "run", False])
 
     def test_the_first_send_comes_half_a_minute_after_start(self):
         import app
