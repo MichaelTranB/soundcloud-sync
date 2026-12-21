@@ -6,7 +6,8 @@ import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto as crypto} from 'node:crypto';
 import {start, signIn, connectMac} from './harness.mjs';
-import {linkCode} from '../src/auth.js';
+import {linkCode, clientIp} from '../src/auth.js';
+import {forgot} from '../src/password.js';
 import {trouble} from '../src/index.js';
 import {GC_UNUSED} from '../src/library.js';
 
@@ -107,9 +108,19 @@ test('Forgot password?: on every sign-in page; the ask lands in the bell and on 
   assert.equal(bell[0].from, kim);
   assert.match(bell[0].text, /^Kim \(kim@example\.com\) forgot their password\.$/);
   assert.match((await boss('/link')).data, new RegExp(`Forgot their password[\\s\\S]*data-reset="${kim}">Send new sign-in link`));
-  // Send new sign-in link: emailed (the outbox here; shown with no mail service), and the ask is answered
-  const r = await boss('/api/admin/reset', {method: 'POST', json: {id: kim}});
+  // read is not answered: the bell tapped, or Mark all read, and the ask still waits on Your account and in the bell
+  assert.equal((await bossMac('/api/mac/inbox/read', {method: 'POST', json: {all: true}})).data.unread, 0);
+  assert.match((await boss('/link')).data, new RegExp(`data-reset="${kim}">Send new sign-in link`));
+  assert.equal((await bossMac('/api/mac/inbox')).data.messages.find(m => m.kind === 'forgot').from, kim);
+  // Send new sign-in link (from the bell): emailed (the outbox here; shown with no mail service), and the ask is answered
+  const r = await boss('/api/admin/reset', {method: 'POST', json: {id: kim, ask: true}});
   assert.deepEqual([r.status, r.data.mailed], [200, true]);
+  const answered = (await bossMac('/api/mac/inbox')).data.messages.filter(m => m.kind === 'forgot');
+  assert.deepEqual(answered.map(m => [m.from, m.sent]), [[undefined, true]]);  // (its button: Sent, off)
+  // a second press, here or on the Mac, never replaces the link already sent
+  const again = await boss('/api/admin/reset', {method: 'POST', json: {id: kim, ask: true}});
+  assert.deepEqual([again.status, again.data.error], [409, 'Already answered.']);
+  assert.equal((await bossMac('/api/mac/admin/reset', {method: 'POST', json: {id: kim, ask: true}})).status, 409);
   const out = await env.db.prepare("SELECT link FROM outbox WHERE email = 'kim@example.com' ORDER BY id DESC LIMIT 1").first();
   assert.equal(out.link, r.data.link);
   assert.equal((await bossMac('/api/mac/inbox')).data.messages.filter(m => m.kind === 'forgot' && !m.read).length, 0);
@@ -127,11 +138,36 @@ test('Forgot password?: on every sign-in page; the ask lands in the bell and on 
   assert.deepEqual([m.status, typeof m.data.link, m.data.mailed], [200, 'string', true]);
   // only the administrator; 5 asks an hour a network
   assert.equal((await c('/api/admin/reset', {method: 'POST', json: {id: kim}})).status, 403);
-  const net = {'CF-Connecting-IP': '203.0.113.77'};
+  const net = {'CF-Connecting-IP': '203.0.113.77'}, key = `forgot-ip:${await clientIp(new Request('https://crate.test/', {headers: net}))}`;
   const codes = [];
-  for (let i = 0; i < 6; i++) codes.push((await env.client()('/forgot', {method: 'POST', form: {email: 'x@example.com'}, headers: net})).status);
-  assert.deepEqual(codes, [200, 200, 200, 200, 200, 429]);
+  for (let i = 0; i < 7; i++) codes.push((await env.client()('/forgot', {method: 'POST', form: {email: 'x@example.com'}, headers: net})).status);
+  assert.deepEqual(codes, [200, 200, 200, 200, 200, 429, 429]);
+  // (a refused try is never counted: it doesn't push its own lock-out further)
+  assert.equal((await env.db.prepare('SELECT count(*) n FROM throttle WHERE key = ?').bind(key).first()).n, 5);
+  // asked again after the answer (the same day too): a new ask, with its button
+  await env.client()('/forgot', {method: 'POST', form: {email: 'kim@example.com'}, headers: ip()});
+  const fresh = (await bossMac('/api/mac/inbox')).data.messages.filter(m => m.kind === 'forgot');
+  assert.deepEqual(fresh.map(m => [m.from, m.sent]), [[kim, undefined], [undefined, true]]);
+  assert.match((await boss('/link')).data, new RegExp(`data-reset="${kim}"`));
   assert.equal((await env.client()('/forgot', {method: 'POST', form: {email: 'not an address'}, headers: ip()})).status, 400);
+});
+
+test('Forgot password?: the same statements for an account and a stranger, and the bell note after the answer', async () => {
+  const ask = async email => {
+    const sql = [], later = [];
+    const st = q => ({bind: () => st(q), run: async () => (sql.push(q), {meta: {}}),
+      first: async () => (sql.push(q), /FROM users/.test(q) ? (email === 'kim@example.com' ? {id: 'a'.repeat(32), name: 'Kim'} : null) : {n: 0})});
+    const req = new Request('https://crate.test/forgot', {method: 'POST', body: new URLSearchParams({email}).toString(),
+      headers: {'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': '198.51.100.9'}});
+    const res = await forgot(req, {DB: {prepare: st}, ADMIN_EMAIL: 'boss@example.com'}, {waitUntil: p => later.push(p)});
+    const after = sql.length;
+    await Promise.all(later);
+    return {status: res.status, text: await res.text(), sql: sql.filter(q => !q.startsWith('DELETE FROM throttle')), after, later: later.length};
+  };
+  const known = await ask('kim@example.com'), stranger = await ask('nobody@example.com');
+  assert.deepEqual(stranger, known);
+  assert.equal(known.later, 1);  // (the bell's note: after the answer, so its time says nothing)
+  assert.equal(known.sql.filter(q => /INSERT INTO inbox/.test(q)).length, 1);
 });
 
 test('Ask to join, Approve, then signed in everywhere: the web, the phone and the Mac that asked', async () => {
@@ -173,6 +209,25 @@ test("the cloud's day of reads used up: plain words, when it's back, a Try again
   const api = trouble(new Request('https://crate.test/auth/password', {method: 'POST'}), limit);
   assert.equal(api.status, 503);
   assert.match((await api.json()).error, /today's limit/);
+  // a form sent from a page (sign in, join, forgot, reset): the page too, its Try again back to the form's page
+  const form = {'Content-Type': 'application/x-www-form-urlencoded'};
+  for (const [path, headers, back] of [
+    ['/auth/password', {...form, Accept: 'text/html,*/*', Referer: 'https://crate.test/signin?next=%2Fm%2F'}, '/signin?next=%2Fm%2F'],
+    ['/join', {...form, Referer: 'https://crate.test/join?c=abc'}, '/join?c=abc'],
+    ['/forgot', {...form, Accept: 'text/html', Referer: 'https://elsewhere.test/forgot'}, '/signin'],  // (never another site)
+    ['/reset', {'Content-Type': 'multipart/form-data; boundary=x', Accept: 'text/html'}, '/signin']]) {
+    const p = trouble(new Request('https://crate.test' + path, {method: 'POST', headers}), limit);
+    assert.deepEqual([path, p.status, p.headers.get('Content-Type')], [path, 503, 'text/html; charset=utf-8']);
+    const body = await p.text();
+    assert.match(body, /The cloud hit today's limit/);
+    assert.ok(body.includes(`href="${back.replace(/&/g, '&amp;')}">Try again`), `${path}: ${body}`);
+  }
+  // the phone's and the Mac's calls: JSON (a JSON body, or the API), whatever they accept
+  for (const [path, headers] of [['/auth/password', {'Content-Type': 'application/json', Accept: 'text/html,*/*'}],
+    ['/api/admin/reset', {...form, Accept: 'text/html'}], ['/api/mac/gc', {}]]) {
+    const j = trouble(new Request('https://crate.test' + path, {method: 'POST', headers}), limit);
+    assert.deepEqual([path, j.status, (await j.json()).error.slice(0, 30)], [path, 503, "The cloud hit today's limit. I"]);
+  }
   const other = trouble(new Request('https://crate.test/signin', {headers: {Accept: 'text/html'}}), new Error('D1_ERROR: no such table'));
   assert.deepEqual([other.status, (await other.json()).error], [500, 'Something went wrong. Try again.']);
 });
@@ -192,5 +247,10 @@ test('gc keeps every file a song uses and removes the rest, reading each table o
   assert.deepEqual(results.map(r => r.sha).sort(), [sh(4), sh(5)]);
   const plan = (await env.db.prepare('EXPLAIN QUERY PLAN ' + GC_UNUSED).bind(u, t - 600, t - 86400).all()).results.map(r => r.detail).join('\n');
   assert.doesNotMatch(plan, /CORRELATED/);  // (the songs list is built once, not once per file)
+  // and each song read once for all three of its files (not once a kind): about songs + files rows, whatever the size
+  await env.db.batch(Array.from({length: 60}, (_, i) => env.db.prepare("INSERT INTO songs (user_id, f, meta, aac, wave, cover, updated) VALUES (?, ?, '{}', ?, ?, ?, ?)")
+    .bind(u, `s${i}.mp3`, sh(100 + i), sh(200 + i), sh(300 + i), t)));
+  const {meta} = await env.db.prepare(GC_UNUSED).bind(u, t - 600, t - 86400).all();
+  assert.ok(meta.rows_read <= 62 + 2 * blobs.length, `read ${meta.rows_read} rows for 62 songs and ${blobs.length} files`);
   await env.db.batch([env.db.prepare('DELETE FROM blobs WHERE user_id = ?').bind(u), env.db.prepare('DELETE FROM songs WHERE user_id = ?').bind(u)]);
 });

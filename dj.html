@@ -2729,7 +2729,7 @@ $('faqOpen').onclick = () => $('faq').showModal();
 async function cloudCall(body) {
   const r = await fetch('/api/cloud/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => null);
-  if (!r.ok || !j) throw new Error((j && j.error) || 'The cloud didn\'t answer. Try again in a moment.');
+  if (!r.ok || !j) { const e = new Error((j && j.error) || 'The cloud didn\'t answer. Try again in a moment.'); e.status = r.status; throw e; }
   return j;
 }
 const ago = t => { const s = Date.now() / 1000 - t; return !t ? '' : s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };
@@ -2758,9 +2758,10 @@ async function openInbox() {
       g.onclick = async e => { e.stopPropagation(); g.disabled = true; try { await cloudCall({ call: 'act', op: 'give', id: m.from, ask: true }); g.textContent = 'Given'; open(); } catch (x) { g.disabled = false; toast(x.message, true); } };
       li.append(g);
     }
-    if (m.kind === 'forgot' && m.from && S.cloud.admin) {  // (forgot their password: a new one-time link for them)
+    if (m.kind === 'forgot' && m.sent && S.cloud.admin) li.append(el('button', { className: 'ghost mini', textContent: 'Sent', disabled: true }));
+    else if (m.kind === 'forgot' && m.from && S.cloud.admin) {  // (forgot their password: a new one-time link for them, once)
       const g = el('button', { className: 'ghost mini', textContent: 'Send new sign-in link' });
-      g.onclick = async e => { e.stopPropagation(); if (await resetPw({ id: m.from, name: '' }, g)) { g.textContent = 'Sent'; open(); } };
+      g.onclick = async e => { e.stopPropagation(); if (await resetPw({ id: m.from, name: '' }, g, true)) { g.textContent = 'Sent'; g.disabled = true; open(); } };
       li.append(g);
     }
     box.append(li);
@@ -2828,16 +2829,20 @@ function drawAdmin(P) {
 }
 // Reset password (and the bell's Send new sign-in link): a one-time link (a day) for that person to set a new one;
 // emailed by the cloud when it has mail, else copied to send by hand; never kept here. True once made.
-async function resetPw(u, b) {
+// (from the bell (ask): only while their ask is unanswered; sent, its button stays Sent, never a second link)
+async function resetPw(u, b, ask = false) {
   b.disabled = true;
   try {
-    const j = await cloudCall({ call: 'reset', id: u.id });
+    const j = await cloudCall(ask ? { call: 'reset', id: u.id, ask } : { call: 'reset', id: u.id });
     const who = u.name ? ' for ' + u.name : '';
     if (j.mailed) toast('Emailed ' + (u.name || 'them') + ' a new sign-in link.');
     else try { await navigator.clipboard.writeText(j.link); toast('Sign-in link' + who + ' copied. Send it to them; it works once, for a day.'); }
     catch (_) { prompt('Sign-in link' + who + ' (works once, for a day)', j.link); }
-    b.disabled = false; return true;
-  } catch (e) { toast(e.message, true); }
+    b.disabled = ask; return true;
+  } catch (e) {
+    if (ask && e.status === 409) { b.textContent = 'Sent'; return false; }  // (answered elsewhere meanwhile)
+    toast(e.message, true);
+  }
   b.disabled = false; return false;
 }
 async function askDelete(u, b) {

@@ -10,7 +10,7 @@ import * as style from './style.js';
 import * as profile from './profile.js';
 import * as signup from './signup.js';
 import * as password from './password.js';
-import {json, fail, cookie} from './util.js';
+import {json, fail, cookie, esc} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
   "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
@@ -55,7 +55,7 @@ async function route(req, env, ctx) {
   if (path === '/auth/signout' && m === 'POST') return auth.signOut(req, env);
   if (path === '/auth/password' && m === 'POST') return password.signIn(req, env);
   if (path === '/reset') return m === 'POST' ? password.resetUse(req, env) : password.resetPage(req, env);
-  if (path === '/forgot') return m === 'POST' ? password.forgot(req, env) : password.forgotPage();
+  if (path === '/forgot') return m === 'POST' ? password.forgot(req, env, ctx) : password.forgotPage();
   if (path === '/join' && m === 'GET') return auth.joinPage(req, env);
   if (path === '/join' && m === 'POST') return auth.joinUse(req, env);
   if (path === '/join/ask' && m === 'POST') return signup.ask(req, env);
@@ -146,19 +146,32 @@ async function mac(req, env, path, m) {
 }
 
 // D1's day of reads (or writes) used up: every query fails until midnight UTC, when it starts again (Dec 21: sign-in
-// answered "Something went wrong" all day). Said plainly, with when it's back: a page to a browser, else JSON.
+// answered "Something went wrong" all day). Said plainly, with when it's back: a page to a browser (a page opened, or
+// a form sent: sign in, join, forgot, reset), JSON to the apps and fetch calls (the API, or a JSON body).
 const D1_DAY = /exceeded D1's free tier daily|daily row (read|write) limit/i;
+const FORM = /application\/x-www-form-urlencoded|multipart\/form-data/i;
 export function trouble(req, err) {
   if (!D1_DAY.test(String(err && err.message || err))) return fail(500, 'Something went wrong. Try again.');
   const hours = Math.max(1, Math.ceil((86400 - Date.now() / 1000 % 86400) / 3600));
   const words = `The cloud hit today's limit. It's back in about ${hours} hour${hours === 1 ? '' : 's'}. Songs on your Mac and phone still play.`;
   const headers = {'Retry-After': String(hours * 3600)};
-  if (req.method === 'GET' && /text\/html/.test(req.headers.get('Accept') || '')) {
-    return auth.page('Back soon', `<p>${words}</p><a class="btn go" href="/signin">Try again</a>`, 503, headers);
+  const url = new URL(req.url), ct = req.headers.get('Content-Type') || '';
+  if (!url.pathname.startsWith('/api/') && !/json/i.test(ct) && (/text\/html/.test(req.headers.get('Accept') || '') || FORM.test(ct))) {
+    return auth.page('Back soon', `<p>${words}</p><a class="btn go" href="${esc(again(req, url))}">Try again</a>`, 503, headers);
   }
   const res = fail(503, words);
   res.headers.set('Retry-After', headers['Retry-After']);
   return res;
+}
+
+// (Try again: the same page; after a form, the page the form was on, never another site's)
+function again(req, url) {
+  if (req.method === 'GET') return url.pathname + url.search;
+  try {
+    const r = new URL(req.headers.get('Referer') || '');
+    if (r.origin === url.origin) return r.pathname + r.search;
+  } catch (_) { /* (no Referer, or not a URL) */ }
+  return '/signin';
 }
 
 export default {

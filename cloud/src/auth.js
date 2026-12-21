@@ -6,6 +6,7 @@ import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, co
 import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
 import {form as pwForm, signupLine, forgotLine, hasPw, PW_MIN, PW_MAX} from './password.js';
+import {ANSWERED} from './inbox.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10;
 export const INVITE_DAYS = 14;
@@ -457,8 +458,9 @@ async function nearby(req, env) {
 
 /** The administrator's unanswered Forgot your password? asks (the bell's, password.js forgot): the account and its line. */
 async function forgotAsks(env, admin) {
-  const {results} = await env.DB.prepare(`SELECT text, ref FROM inbox WHERE user_id = ? AND kind = 'forgot' AND read = 0
-    ORDER BY id DESC LIMIT 20`).bind(admin.id).all();
+  // (answered: its link sent (inbox.js ANSWERED); only read (the bell tapped, Mark all read) still waits here)
+  const {results} = await env.DB.prepare(`SELECT text, ref FROM inbox WHERE user_id = ? AND kind = 'forgot'
+    AND instr(ref, '${ANSWERED}') = 0 ORDER BY id DESC LIMIT 20`).bind(admin.id).all();
   const seen = new Set();
   return results.map(r => ({id: String(r.ref || '').split(':')[0], text: r.text}))
     .filter(r => /^[0-9a-f]{32}$/.test(r.id) && !seen.has(r.id) && seen.add(r.id));
@@ -542,7 +544,8 @@ export async function linkPage(req, env, user, joins = null) {
     };
     // (a one-time link to set a new password: emailed with a mail service, else shown here to send by hand)
     for (const b of document.querySelectorAll('[data-reset]')) b.onclick = async () => {
-      b.disabled = true; const r = await post('/api/admin/reset', {id: b.dataset.reset}), row = b.parentNode;
+      b.disabled = true; const r = await post('/api/admin/reset', {id: b.dataset.reset, ask: true}), row = b.parentNode;
+      if (r.error === 'Already answered.') { b.textContent = 'Sent'; return; }  // (answered elsewhere meanwhile: stays off)
       if (!r.ok) { b.disabled = false; b.textContent = r.error || 'Try again'; return; }
       if (r.mailed) { row.firstChild.textContent += ' · emailed'; return b.remove(); }
       const i = document.createElement('input'); i.readOnly = true; i.value = r.link; i.setAttribute('aria-label', 'Sign-in link'); i.style.cssText = 'margin:0;flex:1;min-width:0';

@@ -754,6 +754,37 @@ class Cloud(unittest.TestCase):
         self.assertNotIn("two.aiff", cloud.load(self.dir).get("sent") or {})
         self.assertEqual(cloud.status(self.dir)["error"], LIMIT)
 
+    def test_the_cloud_is_tidied_only_after_a_run_that_freed_a_file_or_once_a_day(self):
+        """Each tidy reads every song and file of the account (Dec 21: one every 10 minutes spent D1's day of reads)."""
+        self.connect()
+        tidied = lambda: self.fake.calls[calls:].count(("POST", "/api/mac/gc"))
+        calls = len(self.fake.calls)
+        self.run_once()
+        self.assertEqual(tidied(), 1)  # (the first run: none yet today)
+        for change in (lambda: None, lambda: self.mac.__setitem__("song.aiff", {"hot:A": A, "hot:B": B})):
+            change()  # (nothing, then only a cue: no file the cloud holds goes unused)
+            calls = len(self.fake.calls)
+            self.run_once()
+            self.assertEqual(tidied(), 0)
+        p = os.path.join(self.dir, "two.aiff")
+        with open(p, "wb") as f:
+            f.write(b"a new take of the song")
+        os.utime(p, (time.time() + 5, time.time() + 5))
+        calls = len(self.fake.calls)
+        self.run_once()
+        self.assertEqual(tidied(), 1)  # (its old sound, waveform and cover: unused now)
+        del self.mac["two.aiff"]
+        calls = len(self.fake.calls)
+        self.run_once()
+        self.assertEqual(tidied(), 1)  # (a song gone: its files)
+        calls = len(self.fake.calls)
+        self.run_once()
+        self.assertEqual(tidied(), 0)
+        with cloud.change(self.dir) as c:
+            c["gc_at"] -= cloud.GC_EVERY
+        self.run_once()
+        self.assertEqual(tidied(), 1)  # (a day on: once anyway)
+
     def test_a_full_cloud_sends_a_waiting_song_only_once_then_one_a_run_to_see_if_theres_room(self):
         self.connect()
         self.fake.full = True

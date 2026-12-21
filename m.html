@@ -640,7 +640,7 @@ async function openInbox() {
   let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }
   bell({unread: got.unread, admin: isAdmin});
   box.innerHTML = got.messages.length ? got.messages.map(m => `<div class="msg${m.read ? '' : ' new'}" data-id="${m.id}">
-    <span>${esc(m.text)}</span><small class="dim">${ago(m.at)}</small>${m.kind === 'ask' && m.from && isAdmin ? `<button data-give="${esc(m.from)}">Give $5 more</button>` : ''}${m.kind === 'forgot' && m.from && isAdmin ? `<button data-reset="${esc(m.from)}">Send new sign-in link</button>` : ''}</div>`).join('')
+    <span>${esc(m.text)}</span><small class="dim">${ago(m.at)}</small>${m.kind === 'ask' && m.from && isAdmin ? `<button data-give="${esc(m.from)}">Give $5 more</button>` : ''}${m.kind === 'forgot' && isAdmin ? (m.sent ? '<button disabled>Sent</button>' : m.from ? `<button data-reset="${esc(m.from)}">Send new sign-in link</button>` : '') : ''}</div>`).join('')
     : '<div class="msg dim">No messages.</div>';
 }
 $('#bell').onclick = openInbox;
@@ -649,7 +649,7 @@ $('#msgs').onclick = async e => {
   const g = e.target.closest('[data-give]');
   if (g) { g.disabled = true; try { await api('/api/admin/act', {op: 'give', id: g.dataset.give, ask: true}); g.textContent = 'Given'; } catch (x) { g.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); } }
   const rs = e.target.closest('[data-reset]');
-  if (rs && await sendLink(rs.dataset.reset, '', rs)) rs.textContent = 'Sent';
+  if (rs && await sendLink(rs.dataset.reset, '', rs, true)) rs.textContent = 'Sent';
   if (!row.classList.contains('new')) return;
   row.classList.remove('new');
   try { bell({unread: (await api('/api/inbox/read', {id: Number(row.dataset.id)})).unread, admin: isAdmin}); } catch (x) {}
@@ -687,18 +687,22 @@ $('#admRows').onclick = async e => {
   try { drawAdmin(await api('/api/admin/act', body)); } catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
 // Reset password (and the bell's Send new sign-in link): a one-time link (a day) for that person to set a new password,
-// emailed when the cloud has mail, else shared or copied from here; never kept.
+// emailed when the cloud has mail, else shared or copied from here; never kept. From the bell (ask): only while their
+// ask is unanswered, and once sent its button stays Sent (a second press would replace the link they already have).
 const resetPw = (u, b) => sendLink(u.id, u.name, b);
-async function sendLink(id, name, b) {
+async function sendLink(id, name, b, ask = false) {
   b.disabled = true;
   try {
-    const {link, mailed} = await api('/api/admin/reset', {id});
+    const {link, mailed} = await api('/api/admin/reset', ask ? {id, ask} : {id});
     const who = name ? ` for ${name}` : '';
     if (mailed) toast(name ? `Emailed ${name} a new sign-in link.` : 'Emailed them a new sign-in link.');
     else try { if (navigator.share) await navigator.share({title: 'The Crate', text: 'Set a new password for The Crate:', url: link}); else { await navigator.clipboard.writeText(link); toast(`Sign-in link${who} copied.`); } }
     catch (_) { prompt(`Sign-in link${who} (works once, for a day)`, link); }
-    b.disabled = false; return true;
-  } catch (x) { toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
+    b.disabled = ask; return true;
+  } catch (x) {
+    if (ask && x.status === 409) { b.textContent = 'Sent'; return false; }  // (answered elsewhere meanwhile)
+    toast(x.status ? x.message : 'That needs the cloud: try again online.');
+  }
   b.disabled = false; return false;
 }
 async function askDelete(u, b) {
