@@ -531,8 +531,13 @@ $('#siF').onsubmit = async e => {
       go.disabled = false; go.textContent = 'Create password'; err.textContent = x.message; err.hidden = false; p.focus();
       return;
     }
+    if (siCreate && x.status === 401) {  // (claimed meanwhile: back to the usual sign-in)
+      $('#siF').create = false; const p = $('#siPw'), p2 = $('#siPw2');
+      p.value = p2.value = ''; p.placeholder = 'Password'; p.autocomplete = 'current-password'; p.minLength = 0;
+      p2.hidden = true; p2.required = false; $('#siEmail').readOnly = false;
+    }
     err.textContent = x.status ? x.message : 'Signing in needs the cloud: try again online.'; err.hidden = false;
-    go.disabled = false; go.textContent = label;
+    go.disabled = false; go.textContent = siCreate && x.status === 401 ? 'Sign in' : label;
   }
 };
 async function openInbox() {

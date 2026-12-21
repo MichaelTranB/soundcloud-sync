@@ -33,7 +33,7 @@ export async function home(req, env) {
   return page('Join The Crate', form());
 }
 
-/** POST /join/ask {name, email, password, wait}: kept for the administrator. wait (the Mac's sign-in screen, JSON):
+/** POST /join/ask {name, email, password, wait} (the password is required): kept for the administrator. wait (the Mac's sign-in screen, JSON):
  * {ok, ticket} for POST /join/wait; the same answer for every address. */
 export async function ask(req, env) {
   const asJson = (req.headers.get('Content-Type') || '').includes('json');
@@ -50,9 +50,10 @@ export async function ask(req, env) {
   const name = cleanName(b.name), email = String(b.email || '').trim().toLowerCase();
   if (!name) return say(400, 'Type your name.', b);
   if (email.length > 254 || !EMAIL.test(email)) return say(400, 'That email address doesn\'t look right.', b);
-  const pwBad = b.password === undefined ? '' : pwProblem(b.password);
+  // (a password always: a request without one could be claimed by whoever signs in first, password.js claimable)
+  const pwBad = typeof b.password === 'string' ? pwProblem(b.password) : 'Pick a password.';
   if (pwBad) return say(400, pwBad, b);
-  const t = now(), pw = typeof b.password === 'string' ? await hashPw(b.password) : null;
+  const t = now(), pw = await hashPw(b.password);
   // (a ticket only with a password: only Approve's new account is ever handed to the Mac that asked)
   const ticket = b.wait === true && pw ? random(32) : null, tHash = ticket && await sha256('ticket|' + ticket);
   const done = () => asJson ? json(ticket ? {ok: true, ticket} : {ok: true}) :
@@ -113,8 +114,10 @@ export async function answer(req, env, user) {
   // (with a password: the account itself; without one, the address stays approved and its first sign-in sets one)
   const made = await makeAccount(env, r);
   // (the Mac that asked gets a token only for the account made here: else its ticket goes)
-  await env.DB.prepare(`UPDATE join_requests SET pw = NULL${made === 'made' ? '' : ', ticket = NULL'} WHERE id = ?`).bind(id).run();
   const had = made === 'existing' || (!made && !!(await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(got.email).first()));
+  // (an account for it, made here or already there: joined, so a later deleted account never leaves it claimable)
+  await env.DB.prepare(`UPDATE join_requests SET pw = NULL${made === 'made' ? '' : ', ticket = NULL'}${made || had ? ", status = 'joined'" : ''}
+    WHERE id = ?`).bind(id).run();
   const site = `${new URL(req.url).origin}/signin`;
   const text = !made && !had
     ? `You're in on The Crate. Sign in here with this email; the first time, you pick your password:\n\n${site}`

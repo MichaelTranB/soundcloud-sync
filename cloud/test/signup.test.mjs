@@ -4,7 +4,7 @@ import {test, before, after, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {start, signIn} from './harness.mjs';
 import {PER_IP, PER_HOUR, MAX_OPEN} from '../src/signup.js';
-import {hashPw} from '../src/password.js';
+import {hashPw, CLAIM_BEFORE} from '../src/password.js';
 
 let env, boss, jo;
 before(async () => {
@@ -17,7 +17,7 @@ beforeEach(() => env.db.prepare("DELETE FROM throttle WHERE key LIKE 'join:%'").
 
 let ipN = 0;
 const askAs = (form, ip = `203.0.113.${++ipN % 250}`, c = env.client()) =>
-  c('/join/ask', {method: 'POST', form, headers: {'CF-Connecting-IP': ip}});
+  c('/join/ask', {method: 'POST', form: {password: 'their-pass-1', ...form}, headers: {'CF-Connecting-IP': ip}});
 const rows = () => env.db.prepare('SELECT * FROM join_requests ORDER BY created, rowid').all().then(r => r.results);
 const open = async email => env.db.prepare("SELECT * FROM join_requests WHERE email = ? AND status = 'open'").bind(email).first();
 const answer = (who, op, id) => who('/api/admin/request', {method: 'POST', json: {op, id}});
@@ -63,11 +63,18 @@ test('the same answer whether the address has an account, asked already or is ne
   assert.equal(a.data, b.data);
   assert.equal(b.data, c.data);
   assert.equal((await rows()).filter(r => r.email === 'pat-new@example.com').length, 1);
-  // an account that can sign in already waits for no one: nothing is kept
-  assert.equal((await rows()).filter(r => r.email === 'jo@example.com').length, 0);
+  // (an account with no password yet: kept, shown as an existing account; Approve never sets it)
+  assert.equal((await rows()).filter(r => r.email === 'jo@example.com').length, 1);
+  await env.db.prepare("DELETE FROM join_requests WHERE email = 'jo@example.com'").run();
   // JSON too: only {ok}
-  const j = await env.client()('/join/ask', {method: 'POST', json: {name: 'Pat', email: 'boss@example.com'}, headers: {'CF-Connecting-IP': '198.51.100.7'}});
+  const j = await env.client()('/join/ask', {method: 'POST', json: {name: 'Pat', email: 'boss@example.com', password: 'their-pass-1'}, headers: {'CF-Connecting-IP': '198.51.100.7'}});
   assert.deepEqual(j.data, {ok: true});
+  // never without a password: one could be claimed by whoever signs in first
+  for (const form of [{name: 'Pat', email: 'nopw@example.com'}, {name: 'Pat', email: 'nopw@example.com', password: ''}]) {
+    const n = await env.client()('/join/ask', {method: 'POST', json: form, headers: {'CF-Connecting-IP': '198.51.100.8'}});
+    assert.deepEqual([n.status, n.data.error], [400, form.password === '' ? n.data.error : 'Pick a password.']);
+  }
+  assert.equal((await rows()).filter(r => r.email === 'nopw@example.com').length, 0);
 });
 
 test('the form refuses a bad address, no name, a body too big and another site', async () => {
@@ -131,69 +138,96 @@ test('a name or address with markup shows as text, on the thanks page and the ad
 
 const pwIn = (c, form) => c('/auth/password', {method: 'POST', json: form, headers: {'CF-Connecting-IP': `198.51.100.${++ipN % 250}`}});
 
-test('Approve lets them in: no link anywhere, "You\'re in" emailed; with no password, the first sign-in creates one, once', async () => {
-  await askAs({name: 'Riya', email: 'riya@example.com'});  // (no password: a request from before the form asked for one)
+// (a request from before the form asked for a password, approved with a /join invite: Alex's, Dec 20)
+let legacyN = 0;
+async function legacy(email, name, {created = CLAIM_BEFORE - 50000, invite = 'unused', decided} = {}) {
+  const t = Math.floor(Date.now() / 1000), n = ++legacyN, hash = invite ? `${'h'.repeat(40)}${String(n).padStart(3, '0')}` : null;
+  const id = (n + 1000).toString(16).padStart(32, 'a');
+  if (invite) await env.db.prepare("INSERT INTO invites (hash, label, created, expires, user_id) VALUES (?, ?, ?, ?, ?)")
+    .bind(hash, name, t, t + 14 * 86400, invite === 'used' ? '00000000000000000000000000000abc' : null).run();
+  await env.db.prepare("INSERT INTO join_requests (id, name, email, created, status, decided, invite) VALUES (?, ?, ?, ?, 'approved', ?, ?)")
+    .bind(id, name, email, created, decided ?? t - 30, hash).run();
+  return {id, hash, t};
+}
+
+test('Approve lets them in with their own password: no link anywhere, "You\'re in" emailed, nothing left to claim', async () => {
+  await askAs({name: 'Riya', email: 'riya@example.com', password: 'riya-secret-1'});
   const req = await open('riya@example.com');
   const invites = (await env.db.prepare('SELECT count(*) n FROM invites').first()).n;
   // (before Approve: the usual sign-in says she's waiting, not a wrong password)
-  const early = await pwIn(env.client(), {email: 'riya@example.com', password: 'anything-1'});
+  const early = await pwIn(env.client(), {email: 'riya@example.com', password: 'riya-secret-1'});
   assert.deepEqual([early.status, early.data.error], [403, 'Waiting for Michael to approve you.']);
   const r = await answer(boss, 'approve', req.id);
   assert.equal(r.status, 200);
-  assert.equal(r.data.name, 'Riya');
-  assert.equal(r.data.in, true);
-  assert.equal(r.data.mailed, true);  // (DEV: the outbox stands in for the mail service)
+  assert.deepEqual([r.data.name, r.data.in, r.data.account, r.data.mailed], ['Riya', true, true, true]);  // (DEV: the outbox)
   assert.ok(!r.data.requests.some(j => j.id === req.id));
   assert.equal('link' in r.data, false);
   assert.doesNotMatch(JSON.stringify(r.data), /\/join\?c=|https?:/);
   assert.equal((await env.db.prepare('SELECT count(*) n FROM invites').first()).n, invites);  // (no invite made)
   const mail = await env.db.prepare('SELECT link FROM outbox WHERE email = ? ORDER BY id DESC').bind('riya@example.com').first();
   assert.equal(mail.link, 'https://crate.test/signin');
-  const done = await env.db.prepare('SELECT status, invite FROM join_requests WHERE id = ?').bind(req.id).first();
-  assert.deepEqual({...done}, {status: 'approved', invite: null});
+  const done = await env.db.prepare('SELECT status, invite, pw FROM join_requests WHERE id = ?').bind(req.id).first();
+  assert.deepEqual({...done}, {status: 'joined', invite: null, pw: null});
   const log = await env.db.prepare("SELECT action, detail FROM admin_log WHERE target = ?").bind(req.id).all();
   assert.deepEqual(log.results.map(l => [l.action, JSON.parse(l.detail).name]), [['approve', 'Riya']]);
   assert.equal((await answer(boss, 'approve', req.id)).status, 404);
   assert.doesNotMatch((await boss('/link')).data, /Send link|\/join\?c=/);
-  // her first sign-in on the usual page: Create your password (nothing made yet), then made with it, and signed in
   const riya = env.client();
-  const ask = await pwIn(riya, {email: 'riya@example.com', password: 'whatever-1'});
-  assert.deepEqual([ask.status, ask.data], [409, {error: 'Create your password.', create: true}]);
+  assert.equal((await pwIn(riya, {email: 'riya@example.com', password: 'riya-secret-1'})).status, 200);
+  assert.equal((await riya('/api/me')).data.email, 'riya@example.com');
+  // (the account deleted later: its address is never claimable from this approval)
+  await env.db.prepare("UPDATE users SET email = 'gone@example.com' WHERE email = 'riya@example.com'").run();
+  const take = await pwIn(env.client(), {email: 'riya@example.com', password: 'take-over-1', confirm: 'take-over-1', create: true});
+  assert.equal(take.status, 401);
   assert.equal(await env.db.prepare("SELECT 1 FROM users WHERE email = 'riya@example.com'").first(), null);
-  const short = await pwIn(riya, {email: 'riya@example.com', password: 'short', confirm: 'short', create: true});
-  assert.equal(short.status, 400);
-  const typo = await pwIn(riya, {email: 'riya@example.com', password: 'riya-secret-1', confirm: 'riya-secret-2', create: true});
-  assert.deepEqual([typo.status, typo.data.error], [400, 'Those passwords don\'t match.']);
-  const made = await pwIn(riya, {email: 'riya@example.com', password: 'riya-secret-1', confirm: 'riya-secret-1', create: true});
-  assert.equal(made.status, 200);
-  const me = (await riya('/api/me')).data;
-  assert.deepEqual([me.email, me.name], ['riya@example.com', 'Riya']);
-  assert.equal((await env.db.prepare('SELECT status FROM join_requests WHERE id = ?').bind(req.id).first()).status, 'joined');
-  // a second claim fails: the password stays hers, and a different one is just wrong
-  const again = await pwIn(env.client(), {email: 'riya@example.com', password: 'take-over-1', confirm: 'take-over-1', create: true});
-  assert.equal(again.status, 401);
-  assert.equal((await pwIn(env.client(), {email: 'riya@example.com', password: 'take-over-1'})).status, 401);
-  assert.equal((await pwIn(env.client(), {email: 'riya@example.com', password: 'riya-secret-1'})).status, 200);
-  // only this address's own approval counts: another address gets nothing from it
-  assert.equal((await pwIn(env.client(), {email: 'not-riya@example.com', password: 'riya-secret-1', confirm: 'riya-secret-1', create: true})).status, 401);
 });
 
-test('an approval from before (a /join invite made, unused): the same first sign-in creates the password, and the old link stops', async () => {
-  const t = Math.floor(Date.now() / 1000), hash = 'f'.repeat(43);
-  await env.db.batch([
-    env.db.prepare("INSERT INTO invites (hash, label, created, expires) VALUES (?, 'Alex', ?, ?)").bind(hash, t, t + 14 * 86400),
-    env.db.prepare("INSERT INTO join_requests (id, name, email, created, status, decided, invite) VALUES ('abcdefabcdefabcdefabcdefabcdef01', 'Alex', 'alex-old@example.com', ?, 'approved', ?, ?)")
-      .bind(t - 60, t - 30, hash)]);
+test('an approval from before (no password, a /join invite unused): the first sign-in creates the password, once, and the old link stops', async () => {
+  const {hash, t} = await legacy('alex-old@example.com', 'Alex');
   const c = env.client();
-  assert.equal((await pwIn(c, {email: 'alex-old@example.com', password: 'x'.repeat(9)})).status, 409);
+  const ask = await pwIn(c, {email: 'alex-old@example.com', password: 'whatever-1'});
+  assert.deepEqual([ask.status, ask.data], [409, {error: 'Create your password.', create: true}]);
+  assert.equal(await env.db.prepare("SELECT 1 FROM users WHERE email = 'alex-old@example.com'").first(), null);
+  assert.equal((await pwIn(c, {email: 'alex-old@example.com', password: 'short', confirm: 'short', create: true})).status, 400);
+  const typo = await pwIn(c, {email: 'alex-old@example.com', password: 'alex-secret-1', confirm: 'alex-secret-2', create: true});
+  assert.deepEqual([typo.status, typo.data.error], [400, 'Those passwords don\'t match.']);
   assert.equal((await pwIn(c, {email: 'alex-old@example.com', password: 'alex-secret-1', confirm: 'alex-secret-1', create: true})).status, 200);
-  assert.equal((await c('/api/me')).data.email, 'alex-old@example.com');
+  assert.deepEqual([(await c('/api/me')).data.email, (await c('/api/me')).data.name], ['alex-old@example.com', 'Alex']);
   assert.ok((await env.db.prepare('SELECT expires FROM invites WHERE hash = ?').bind(hash).first()).expires <= t + 1);
+  assert.equal((await env.db.prepare("SELECT status FROM join_requests WHERE email = 'alex-old@example.com'").first()).status, 'joined');
+  // a second claim fails: the password stays his, and a different one is just wrong
+  assert.equal((await pwIn(env.client(), {email: 'alex-old@example.com', password: 'take-over-1', confirm: 'take-over-1', create: true})).status, 401);
+  assert.equal((await pwIn(env.client(), {email: 'alex-old@example.com', password: 'take-over-1'})).status, 401);
+  assert.equal((await pwIn(env.client(), {email: 'alex-old@example.com', password: 'alex-secret-1'})).status, 200);
+  // only this address's own approval counts
+  assert.equal((await pwIn(env.client(), {email: 'not-alex@example.com', password: 'alex-secret-1', confirm: 'alex-secret-1', create: true})).status, 401);
+});
+
+test('only old approvals with an unused invite are claimable: never a new request, one with no invite, or a used one', async () => {
+  await legacy('new-row@example.com', 'New', {created: CLAIM_BEFORE});
+  await legacy('no-inv@example.com', 'NoInv', {invite: null});
+  await legacy('used-inv@example.com', 'Used', {invite: 'used'});
+  await legacy('stale@example.com', 'Stale', {decided: Math.floor(Date.now() / 1000) - 31 * 86400});
+  for (const email of ['new-row@example.com', 'no-inv@example.com', 'used-inv@example.com', 'stale@example.com']) {
+    const r = await pwIn(env.client(), {email, password: 'their-new-1', confirm: 'their-new-1', create: true});
+    assert.equal(r.status, 401, email);
+    assert.equal(await env.db.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first(), null, email);
+  }
+  // (an expired invite still counts: Alex's ran out on its own)
+  const {hash} = await legacy('expired-inv@example.com', 'Exp');
+  await env.db.prepare('UPDATE invites SET expires = 1 WHERE hash = ?').bind(hash).run();
+  assert.equal((await pwIn(env.client(), {email: 'expired-inv@example.com', password: 'x'.repeat(9)})).status, 409);
+});
+
+test('failed claims count against the address: then Too many tries', async () => {
+  await legacy('busy@example.com', 'Busy');
+  let last;
+  for (let i = 0; i < 12; i++) last = await pwIn(env.client(), {email: 'busy@example.com', password: 'abc-defg-1', confirm: 'nope-nope-1', create: true});
+  assert.equal(last.status, 429);
 });
 
 test('the sign-in page form: Create your password for an approved address, then signed in', async () => {
-  await askAs({name: 'Web Person', email: 'web-person@example.com'});
-  await answer(boss, 'approve', (await open('web-person@example.com')).id);
+  await legacy('web-person@example.com', 'Web Person');
   const c = env.client(), ip = {'CF-Connecting-IP': '198.51.100.250'};
   const p = await c('/auth/password', {method: 'POST', form: {email: 'web-person@example.com', password: 'first-try-1'}, headers: ip});
   assert.match(p.data, /<h1>Create your password<\/h1>/);
@@ -226,11 +260,8 @@ test('mail off: Approve still lets them in, nothing emailed; a mail service that
 
 test("Approve for an address that has an account: nothing changed on it, no link, never a way into it", async () => {
   await env.db.prepare("DELETE FROM join_requests WHERE email = 'jo@example.com'").run();
-  // (asking with an account's address keeps nothing now; a request made before that account existed still can be open)
+  // (an account with no password yet: the request is kept, shown as an existing account)
   await askAs({name: 'Not Jo', email: 'jo@example.com'});
-  assert.equal(await open('jo@example.com'), null);
-  await env.db.prepare("INSERT INTO join_requests (id, name, email, created) VALUES ('0123456789abcdef0123456789abcdef', 'Not Jo', 'jo@example.com', ?)")
-    .bind(Math.floor(Date.now() / 1000)).run();
   const r = await answer(boss, 'approve', (await open('jo@example.com')).id);
   assert.deepEqual([r.data.existing, r.data.account, 'link' in r.data], [true, undefined, false]);
   const c = env.client();

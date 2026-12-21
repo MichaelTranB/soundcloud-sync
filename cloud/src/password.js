@@ -60,9 +60,12 @@ const createForm = (next, email, msg = '') => `${msg ? `<p class="warn" role="al
   <button>Create password</button></form>`;
 
 /** The approved request an address can still claim (approved without a password, no account for it yet), or null. */
+// (only requests from before the form asked for a password, Dec 20 2026, which Approve gave a /join invite still unused)
+export const CLAIM_BEFORE = 1797817000;
 const claimable = (env, email) => env.DB.prepare(`SELECT id, name, invite FROM join_requests WHERE email = ? AND status = 'approved'
-    AND pw IS NULL AND decided > ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?) ORDER BY decided DESC LIMIT 1`)
-  .bind(email, now() - CLAIM_DAYS * 86400, email).first();
+    AND pw IS NULL AND created < ? AND decided > ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ?)
+    AND EXISTS (SELECT 1 FROM invites WHERE hash = join_requests.invite AND user_id IS NULL) ORDER BY decided DESC LIMIT 1`)
+  .bind(email, CLAIM_BEFORE, now() - CLAIM_DAYS * 86400, email).first();
 
 /** The account for an approved address, with this password: once (the users row is made only while none has its
  * address, and the request is marked joined with it); its old /join invite, if any, stops working. The account's id,
@@ -104,9 +107,9 @@ export async function signIn(req, env) {
     await tries(env, byIp, true);
     if (!create) { await checkPw(pw, null); return ask(409, b.mac === true ? `Create your password at ${new URL(req.url).origin}/signin first.` : CREATE); }
     const bad = pwProblem(pw) || (b.confirm !== pw ? 'Those passwords don\'t match.' : '');
-    if (bad) return ask(400, bad);
+    if (bad) { await tries(env, byEmail, true); return ask(400, bad); }
     const id = await claim(env, r, email, pw);
-    if (!id) return no(401, WRONG);
+    if (!id) { await tries(env, byEmail, true); return no(401, WRONG); }
     u = {id, blocked: 0};
   } else {
     // (exactly one PBKDF2 each try: the account's hash, else, for an address with no account, its open request's, else
@@ -230,7 +233,7 @@ export async function joinWait(req, env) {
   // (no such ticket: still waiting, the same as one kept, so the answer never tells which addresses asked)
   if (!r) return fail(400, 'pending');
   if (r.status === 'declined') return fail(403, 'declined');
-  if (r.status !== 'approved') return fail(400, 'pending');
+  if (r.status !== 'approved' && r.status !== 'joined') return fail(400, 'pending');
   const u = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND blocked = 0').bind(r.email).first();
   // (once: the ticket goes as the token is made)
   const used = u && (await env.DB.prepare('UPDATE join_requests SET ticket = NULL WHERE id = ? AND ticket = ?').bind(r.id, hash).run()).meta.changes;

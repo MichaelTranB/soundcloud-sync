@@ -83,6 +83,22 @@ test('an approved address with no password: the form turns into Create password,
   assert.equal(location.reloaded, 1);
 });
 
+test('Create password refused (claimed meanwhile): back to the usual sign-in form', async () => {
+  const el = {}, $ = id => (el[id] ||= {hidden: true, value: '', textContent: '', disabled: false, focus() {}});
+  $('#siEmail').value = 'new@example.com'; $('#siPw').value = 'a guess';
+  const api = async (path, body) => {
+    const e = new Error(body.create ? "That email and password don't match." : 'Create your password.');
+    e.status = body.create ? 401 : 409; e.data = body.create ? {} : {create: true}; throw e;
+  };
+  new Function('$', 'api', 'location', 'localStorage', cut("$('#siF').onsubmit", 'async function openInbox()'))($, api, {reload() {}}, {setItem() {}});
+  await $('#siF').onsubmit({preventDefault() {}});
+  $('#siPw').value = $('#siPw2').value = 'new-secret-1';
+  await $('#siF').onsubmit({preventDefault() {}});
+  assert.deepEqual([$('#siF').create, $('#siPw2').hidden, $('#siEmail').readOnly, $('#siGo').textContent, $('#siPw').placeholder],
+    [false, true, false, 'Sign in', 'Password']);
+  assert.match($('#siErr').textContent, /don't match/);
+});
+
 test('Approve shows no link to send anywhere: the phone page and Your account', () => {
   const both = html + readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
   assert.doesNotMatch(both, /Send link|data-link|r\.link\b/);
