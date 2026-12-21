@@ -34,6 +34,7 @@
   #siF h1 { margin: 0 0 14px; font-size: 28px; } #siF h1 span { color: var(--hot); }
   .siErr { color: #ff4d6a; font-size: 14px; margin: 0; } #siF input[hidden] { display: none; }
   .siAlt { display: block; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }
+  .siForgot { text-align: center; font-size: 13px; color: var(--dim); }
   header h1 { margin: 0; font-size: 20px; }
   header h1 span { color: var(--hot); }
   #net { font-size: 12px; border-radius: 99px; padding: 3px 9px; border: 1px solid var(--line); color: var(--dim); }
@@ -188,6 +189,7 @@
   <button class="go" id="siGo">Sign in</button>
   <p class="siErr" id="siErr" role="alert" hidden></p>
   <a class="siAlt" id="siCreate" href="/">Create account</a>
+  <a class="siForgot" href="/forgot">Forgot password?</a>
 </form></section>
 <section id="list">
   <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="mlOpen" aria-label="My playlists" title="My playlists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 12h12M3 18h7"/><circle cx="17" cy="18" r="3"/><path d="M20 18V8"/></svg></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
@@ -716,7 +718,7 @@ async function openInbox() {
   let got; try { got = await api('/api/inbox'); } catch (e) { box.innerHTML = `<div class="msg">${esc(e.status ? e.message : 'Messages need the cloud: try again online.')}</div>`; return; }
   bell({unread: got.unread, admin: isAdmin});
   box.innerHTML = got.messages.length ? got.messages.map(m => `<div class="msg${m.read ? '' : ' new'}" data-id="${m.id}">
-    <span>${esc(m.text)}</span><small class="dim">${ago(m.at)}</small>${m.kind === 'ask' && m.from && isAdmin ? `<button data-give="${esc(m.from)}">Give $5 more</button>` : ''}</div>`).join('')
+    <span>${esc(m.text)}</span><small class="dim">${ago(m.at)}</small>${m.kind === 'ask' && m.from && isAdmin ? `<button data-give="${esc(m.from)}">Give $5 more</button>` : ''}${m.kind === 'forgot' && isAdmin ? (m.sent ? '<button disabled>Sent</button>' : m.from ? `<button data-reset="${esc(m.from)}">Send new sign-in link</button>` : '') : ''}</div>`).join('')
     : '<div class="msg dim">No messages.</div>';
 }
 $('#bell').onclick = openInbox;
@@ -724,6 +726,8 @@ $('#msgs').onclick = async e => {
   const row = e.target.closest('[data-id]'); if (!row) return;
   const g = e.target.closest('[data-give]');
   if (g) { g.disabled = true; try { await api('/api/admin/act', {op: 'give', id: g.dataset.give, ask: true}); g.textContent = 'Given'; } catch (x) { g.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); } }
+  const rs = e.target.closest('[data-reset]');
+  if (rs && await sendLink(rs.dataset.reset, '', rs, true)) rs.textContent = 'Sent';
   if (!row.classList.contains('new')) return;
   row.classList.remove('new');
   try { bell({unread: (await api('/api/inbox/read', {id: Number(row.dataset.id)})).unread, admin: isAdmin}); } catch (x) {}
@@ -760,15 +764,24 @@ $('#admRows').onclick = async e => {
   b.disabled = true;
   try { drawAdmin(await api('/api/admin/act', body)); } catch (x) { b.disabled = false; toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
 };
-// Reset password: a one-time link (a day) for that person; shared or copied from here, never kept.
-async function resetPw(u, b) {
+// Reset password (and the bell's Send new sign-in link): a one-time link (a day) for that person to set a new password,
+// emailed when the cloud has mail, else shared or copied from here; never kept. From the bell (ask): only while their
+// ask is unanswered, and once sent its button stays Sent (a second press would replace the link they already have).
+const resetPw = (u, b) => sendLink(u.id, u.name, b);
+async function sendLink(id, name, b, ask = false) {
   b.disabled = true;
   try {
-    const {link} = await api('/api/admin/reset', {id: u.id});
-    try { if (navigator.share) await navigator.share({title: 'The Crate', url: link}); else { await navigator.clipboard.writeText(link); toast(`Reset link for ${u.name} copied.`); } }
-    catch (_) { prompt(`Reset link for ${u.name} (works once, for a day)`, link); }
-  } catch (x) { toast(x.status ? x.message : 'That needs the cloud: try again online.'); }
-  b.disabled = false;
+    const {link, mailed} = await api('/api/admin/reset', ask ? {id, ask} : {id});
+    const who = name ? ` for ${name}` : '';
+    if (mailed) toast(name ? `Emailed ${name} a new sign-in link.` : 'Emailed them a new sign-in link.');
+    else try { if (navigator.share) await navigator.share({title: 'The Crate', text: 'Set a new password for The Crate:', url: link}); else { await navigator.clipboard.writeText(link); toast(`Sign-in link${who} copied.`); } }
+    catch (_) { prompt(`Sign-in link${who} (works once, for a day)`, link); }
+    b.disabled = ask; return true;
+  } catch (x) {
+    if (ask && x.status === 409) { b.textContent = 'Sent'; return false; }  // (answered elsewhere meanwhile)
+    toast(x.status ? x.message : 'That needs the cloud: try again online.');
+  }
+  b.disabled = false; return false;
 }
 async function askDelete(u, b) {
   let p; b.disabled = true;

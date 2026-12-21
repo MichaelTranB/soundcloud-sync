@@ -263,8 +263,27 @@ class Passwords(unittest.TestCase):
 
     def test_admin_reset_link_is_only_passed_on(self):
         self.answers["/api/mac/admin/reset"] = {"ok": True, "link": "https://crate.test/reset?c=abc"}
-        self.assertEqual(cloud.admin_reset(self.dir, "u1"), {"link": "https://crate.test/reset?c=abc"})
+        self.assertEqual(cloud.admin_reset(self.dir, "u1"), {"link": "https://crate.test/reset?c=abc", "mailed": False})
         self.assertEqual(self.calls[-1][:2], ("/api/mac/admin/reset", {"id": "u1"}))
+        self.answers["/api/mac/admin/reset"] = {"ok": True, "link": "https://crate.test/reset?c=abc", "mailed": True}
+        self.assertTrue(cloud.admin_reset(self.dir, "u1")["mailed"])  # (the cloud emailed it: the bell says so)
+        self.answers["/api/mac/admin/reset"] = {"ok": True, "link": "https://crate.test/reset?c=abc", "mailed": "yes"}
+        self.assertFalse(cloud.admin_reset(self.dir, "u1")["mailed"])
+
+    def test_forgot_password_opens_the_clouds_page(self):
+        opened = []
+        with mock.patch.object(cloud, "find", return_value="https://crate.test/"):
+            self.assertIsNone(sf.forgot(self.dir, opened.append))
+        self.assertEqual(opened, ["https://crate.test/forgot"])
+        with mock.patch.object(cloud, "find", return_value=""):
+            self.assertIn("can't reach", sf.forgot(self.dir, opened.append))
+        self.assertEqual(len(opened), 1)
+        page = text("signin.html")
+        self.assertIn('id="forgot">Forgot password?</button>', page)
+        self.assertIn("call({ op: 'forgot' }", page)
+        bell = text("dj.html")  # (the administrator's bell: the ask, with its one button)
+        self.assertIn("m.kind === 'forgot' && m.from && S.cloud.admin", bell)
+        self.assertIn("'Send new sign-in link'", bell)
 
     def test_the_app_passes_each_op_on(self):
         import app
@@ -274,6 +293,9 @@ class Passwords(unittest.TestCase):
             self.assertIsNone(app.signin_first_post({"op": "signin", "email": "a@b.co", "password": "p" * 9}))
             self.assertIsNone(app.signin_first_post({"op": "create", "name": "A", "email": "a@b.co", "password": "p" * 9}))
             self.assertEqual(app.signin_first_post({"op": "setpw", "password": "p" * 9}), "x")
+        with mock.patch.object(sf, "forgot", return_value=None) as fg:
+            self.assertIsNone(app.signin_first_post({"op": "forgot"}))
+        fg.assert_called_once()
         self.assertEqual(si.call_args[0][1:3], ("a@b.co", "p" * 9))
         self.assertEqual(cr.call_args[0][1:4], ("A", "a@b.co", "p" * 9))
         self.assertEqual(sp.call_args[0][1], "p" * 9)

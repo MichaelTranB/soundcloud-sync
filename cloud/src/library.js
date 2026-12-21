@@ -535,13 +535,22 @@ export async function macEdits(req, env, user) {
     reviews: Object.fromEntries(ok.map(r => [r.f, r.ok]))});
 }
 
+/** gc's files to let go (?1 the account, ?2 unused since, ?3 on its way since). The files its songs name are gathered
+ * once: one pass over the songs (each row's three files at once) and one over the files. A lookup into the songs for
+ * each file read songs x files rows, 1.4 million a run for one library, and spent D1's whole day of reads by itself
+ * (Dec 21: every sign-in failed until midnight UTC); one pass a kind of file read the songs six times (three scans and
+ * their union), and json_each counted each song's three files as rows too. */
+export const GC_UNUSED = `SELECT sha, size, pending FROM blobs WHERE user_id = ?1
+    AND ((pending = 0 AND created < ?2 AND sha NOT IN (
+        SELECT x.sha FROM (SELECT CASE k.n WHEN 1 THEN s.aac WHEN 2 THEN s.wave ELSE s.cover END sha
+            FROM songs s, (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3) k WHERE s.user_id = ?1) x
+        WHERE x.sha IS NOT NULL))
+      OR (pending <> 0 AND created < ?3))`;
+
 /** Files no song points at any more (older than 10 minutes: an upload just made waits for its song) leave R2. A file on
  * its way stays, unless a day old (its put long gone: if it ever lands, the upload takes it out again, blob). */
 export async function gc(env, user) {
-  const t = now(), {results} = await env.DB.prepare(`SELECT sha, size, pending FROM blobs b WHERE user_id = ?
-      AND ((pending = 0 AND created < ? AND NOT EXISTS
-        (SELECT 1 FROM songs s WHERE s.user_id = b.user_id AND (s.aac = b.sha OR s.wave = b.sha OR s.cover = b.sha)))
-      OR (pending <> 0 AND created < ?))`)
+  const t = now(), {results} = await env.DB.prepare(GC_UNUSED)
     .bind(user.id, t - 600, t - 86400).all();
   for (const r of results) {
     const del = await env.DB.prepare('DELETE FROM blobs WHERE user_id = ? AND sha = ? AND pending = ?').bind(user.id, r.sha, r.pending).run();
