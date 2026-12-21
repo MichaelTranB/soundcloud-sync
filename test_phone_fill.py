@@ -20,6 +20,7 @@ const AUDIO = 'crate-audio', enc = encodeURIComponent, aacUrl = f => '/m/aac?f='
 const api = async p => { gets.pack++; const f = decodeURIComponent(p.split('f=')[1]); if (hooks.pack) hooks.pack(f); return {f, wave: [1]}; };
 const savePack = async p => { store.packs[p.f] = p; };
 const fetch = async u => { gets.aac++; const f = decodeURIComponent(u.split('f=')[1]); if (hooks.aac) hooks.aac(f);
+  if (hooks.status && hooks.status(f)) return new Response('{}', {status: hooks.status(f)});
   return new Response(new Uint8Array((hooks.real && hooks.real[f]) || sizes.get(f) || SIZE)); };
 const navigator = {connection: {type: 'wifi'}, storage: {estimate: async () => { if (!est) throw new Error('no'); return est(); }}};
 let renders = 0;
@@ -27,6 +28,8 @@ const document = {hidden: false, body: {classList: {contains: () => false}}}, re
 const $ = id => (els[id] = els[id] || {});
 const full = e => e && e.name === 'QuotaExceededError', online = () => {}, persist = () => {};
 let songs = [], lists = null, taken = {}, cur = null, isOn = true, keeping = false;
+let HOME = 'the Mac', coming = 0, lined = 0;  // (the Mac line's own test is below: here only that it's asked again)
+const many = n => Number(n || 0).toLocaleString('en-US'), macLine = () => { lined++; };
 const used = () => Object.values(taken).reduce((a, b) => a + b, 0);
 function reset(names, kept) {
   store = {kv: {}, packs: {}, edits: []}; cache = new Map(); hooks = {}; gets = {pack: 0, aac: 0};  // (els kept: the page's buttons)
@@ -191,6 +194,26 @@ SCENARIOS = r"""
   reset(['a', 'b'], ['a', 'b']); store.kv.takenV = {a: '4000000-1700000000', b: '5000-1'};
   songs = [{f: 'a', v: '0123456789abcdef'}, {f: 'b', v: 'fedcba9876543210'}]; await renewed();
   out.oldForm = {kept: Object.keys(taken).sort(), cached: cache.size, v: store.kv.takenV};
+  // in the cloud, a chosen song with no sound up yet (no v) isn't asked for: no pack, no 404, nothing put off. It's
+  // saved as soon as its sound is up; "X of Y" counts only the chosen songs, and how many are still on the Mac
+  reset(['a', 'b', 'c']); HOME = 'the cloud'; choice = {lists: ['JL']}; est = () => ({usage: used(), quota: 50 * GB});
+  songs = [{f: 'a', pl: 'JL', v: '1'}, {f: 'b', pl: 'JL'}, {f: 'c', v: '1'}];
+  await fill(); await storeLine();
+  const before = {kept: Object.keys(taken), gets: clone(gets), text: els['#store'].textContent, coming, missed: store.kv.missed || {}};
+  lined = 0; songs[1] = {f: 'b', pl: 'JL', v: '2'}; await fill(); await storeLine();
+  out.cloudWait = {before, after: Object.keys(taken).sort(), text: els['#store'].textContent, coming, lined: lined > 0, take: els['#take'].hidden};
+  // a song the cloud had no copy for (a 404) waits an hour, unless its version changed; one marked by an older page
+  // (just the time) waits only while it has no version
+  reset(['a']); HOME = 'the cloud'; choice = {all: true}; est = () => ({usage: used(), quota: 50 * GB}); songs = [{f: 'a', v: '1'}];
+  hooks.status = () => 404; await fill(); const miss1 = gets.aac;
+  await fill(); const miss2 = gets.aac;
+  hooks.status = null; songs = [{f: 'a', v: '2'}]; await fill();
+  const newV = {tries: [miss1, miss2, gets.aac], kept: Object.keys(taken)};
+  reset(['a']); HOME = 'the cloud'; songs = [{f: 'a', v: '1'}]; store.kv.missed = {a: Date.now()}; await fill();
+  out.missedV = {newV, oldMark: Object.keys(taken)};
+  // the Mac's own page: every song is asked for (it makes the sound copy when asked), versions or not
+  reset(['a', 'b']); HOME = 'the Mac'; choice = undefined; est = () => ({usage: used(), quota: 50 * GB});
+  await fill(); out.macPage = Object.keys(taken).sort();
   // saving shows on the list (its marks, "On this phone") as soon as it's done
   reset(['a', 'b']); est = null; renders = 0; await fill(); out.shown = renders;
   console.log(JSON.stringify(out));
@@ -423,12 +446,38 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
               "const out = [say({mac: {n: 120, N: 2400, sending: true, ago: 5}}), say({mac: {n: 130, N: 2400, sending: true, ago: 5}}), fresh,\n"
               "  say({mac: {n: 130, N: 2400, sending: true, ago: 4000}}), say({mac: {n: 2400, N: 2400, sending: false, ago: 9000}}), say({mac: {n: 2400, N: 2400, sending: true, ago: 9000}}),\n"
               "  say({mac: null}), (songs = [{f: 'a'}], say({mac: null})), say({}), (HOME = 'the Mac', say({mac: {n: 1, N: 2, sending: true, ago: 1}}))];\n"
+              # (chosen songs with no sound in the cloud yet: how many, and to keep the Mac on, or open it, with a "?")
+              "HOME = 'the cloud'; coming = 57;\n"
+              "out.push(say({mac: {n: 224, N: 224, sending: false, ago: 30}}), macBusy, $('#macWhy').hidden, say({mac: {n: 55, N: 224, sending: true, ago: 4000}}),\n"
+              "  (macLine(), $('#macLine').textContent), say({mac: null}), (coming = 0, say({mac: {n: 224, N: 224, sending: false, ago: 30}})), $('#macWhy').hidden);\n"
               "console.log(JSON.stringify(out));")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [
             "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 1,
             "Open The Crate on your Mac to send your songs", "", "",  # (all up: the phone works with the Mac off)
-            "Open The Crate on your Mac to send your songs", "", "", ""], r.stderr)
+            "Open The Crate on your Mac to send your songs", "", "", "",
+            "57 still coming from your Mac — keep the Mac on", True, False, "57 songs wait on your Mac: open The Crate there",
+            "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "", True], r.stderr)
+
+    def test_songs_still_on_the_mac_are_waited_for_not_tried(self):
+        w = self.out["cloudWait"]
+        self.assertEqual(w["before"]["kept"], ["a"])
+        self.assertEqual(w["before"]["gets"], {"pack": 1, "aac": 1})  # (b: nothing asked; c: not chosen)
+        self.assertEqual(w["before"]["text"], "1 of 2 songs on this phone")
+        self.assertEqual(w["before"]["coming"], 1)
+        self.assertEqual(w["before"]["missed"], {})
+        self.assertEqual(w["after"], ["a", "b"])  # (its sound up: saved at once, not an hour later)
+        self.assertEqual(w["text"], "2 of 2 songs on this phone")
+        self.assertEqual(w["coming"], 0)
+        self.assertTrue(w["lined"])
+        self.assertTrue(w["take"])
+
+    def test_a_missing_copy_is_tried_again_once_its_version_changes(self):
+        m = self.out["missedV"]
+        self.assertEqual(m["newV"]["tries"], [1, 1, 2])
+        self.assertEqual(m["newV"]["kept"], ["a"])
+        self.assertEqual(m["oldMark"], ["a"])
+        self.assertEqual(self.out["macPage"], ["a", "b"])
 
     def test_an_iphone_is_asked_once(self):
         ask = self.out["ask"]

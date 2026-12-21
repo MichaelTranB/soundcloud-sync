@@ -587,6 +587,14 @@ class Cloud(unittest.TestCase):
             run()
         self.assertFalse(self.fake.songs["song.aiff"]["aac"])
 
+    def test_how_far_counts_a_song_once_its_sound_is_up(self):
+        # (details sent before the phone's choice, sound still waiting on this Mac: not counted, so the phone isn't told
+        # all is up while its songs can't play; one too big for the cloud counts, it never goes)
+        self.connect()
+        sent = {"a": "h", "b": "h", "c": "h"}
+        cloud.progress(self.dir, sent, ["a", "b", "c", "d"], True, {"a": {"aac": "x"}, "b": {}, "c": {"big": "s"}})
+        self.assertEqual(self.fake.progress[-1], {"n": 2, "N": 4, "sending": True})
+
     def test_a_held_mac_counts_only_the_chosen_songs(self):
         self.connect()
         self.fake.choice = {"lists": ["JL"]}
