@@ -141,6 +141,22 @@ else  # downloads off: SoundCloud isn't read at all
   echo "This version of The Crate doesn't download from SoundCloud." >"$DIR/last-run.log"
   touch "$DIR/to-buy.tsv"; HAVE=0
 fi
+if [ -n "$DL" ]; then
+  # SoundCloud playlists brought onto the USB as their own (scimport.py): each one's track list, then the details of
+  # its tracks this sync hasn't seen, then the ones not here by any record join the list to get. Their songs already
+  # here (another copy, by freedl.have below) are never got twice.
+  python3 "$DIR/scimport.py" urls "$DIR" >"$DIR/.import-urls" 2>>"$DIR/last-run.log"
+  while IFS=$'\t' read -r iid iurl; do
+    [ -n "$iid" ] && yt-dlp "${AUTH[@]}" --flat-playlist --dump-single-json "$iurl" </dev/null >"$DIR/.import-$iid.json" 2>>"$DIR/last-run.log"
+  done <"$DIR/.import-urls"
+  : >"$DIR/.import-more"
+  python3 "$DIR/scimport.py" read "$DIR" 2>>"$DIR/last-run.log"
+  [ -s "$DIR/.import-ask" ] && yt-dlp "${AUTH[@]}" --skip-download --ignore-errors --ignore-no-formats-error \
+    --extractor-args "soundcloud:formats=none" --sleep-requests 1 --print-to-file pre_process:"%()j" "$DIR/.import-more" \
+    -a "$DIR/.import-ask" >>"$DIR/last-run.log" 2>&1 && python3 "$DIR/scimport.py" read "$DIR" 2>>"$DIR/last-run.log"
+  python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/.import-buy.tsv" <"$DIR/.import-listing" 2>>"$DIR/last-run.log" &&
+    python3 "$DIR/scimport.py" tobuy "$DIR" 2>>"$DIR/last-run.log"
+fi
 # Songs he never wants (ignore.py) come off the to-get list, whichever list wrote them.
 python3 "$DIR/ignore.py" prune "$DIR" >>"$DIR/last-run.log" 2>&1
 python3 "$DIR/ignore.py" sweep "$DIR" "$OUT" >>"$DIR/last-run.log" 2>&1  # the same song under another link

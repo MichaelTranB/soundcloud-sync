@@ -10,6 +10,7 @@ import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, lay
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
+import scimport
 import searchname
 import download_status, file_convert
 import signin_first
@@ -1261,6 +1262,33 @@ def resync(svc=""):
         print(f"couldn't start the sync after signing in: {e!r}", file=sys.stderr)
 
 
+def start_sync():
+    """A sync now, unless one is running (then what was just asked for is read at the next one)."""
+    if sync_running() or not read("playlist.txt"):
+        return False
+    try:  # its own session: restarting the page (an update) never stops a sync halfway
+        subprocess.Popen([os.path.join(DIR, "sync.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError as e:
+        print(f"couldn't start a sync: {e!r}", file=sys.stderr)
+        return False
+
+
+def sc_import(url):
+    """A SoundCloud playlist to bring onto the USB as its own (scimport.py), read at a sync started now: (error)."""
+    if not EDITION["downloads"]:
+        return "This version of The Crate doesn't read SoundCloud."
+    if not read("playlist.txt"):
+        return "Add your playlist link first."
+    item, err = scimport.add(DIR, url)
+    if err:
+        return err
+    if not item.get("checked"):
+        start_sync()
+    return None
+
+
 def problem():
     """One plain line when the last sync could not sign in or reach SoundCloud; empty when fine."""
     if not EDITION["downloads"]:  # a paid edition reads no playlist and signs in nowhere
@@ -1607,7 +1635,7 @@ def _state():
         "signIn": sign_in_status(browser()),
         "profile": acct.get("profile", ""), "browser": browser(),
         "playlists": acct.get("playlists", []), "saved": saved(), "problem": problem(),
-        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
+        "have": have, "buy": buy, "custom": custom, "sameSong": same_song(), "scImports": scimport.status(DIR), "watching": watching(), "fetch": fetching(), "skipped": skipped.listing(DIR, OUT), "helperRun": helper_run(), "scpl": scplaylists.counts(DIR),
         "agents": [w for w in ("claude", "codex") if agent_app(w)], "claudeInChrome": in_chrome("claude"),
         "claudeSignedIn": claude_ready(), "agentGates": dj.options(DIR)["gates"], "agent": dj.options(DIR)["helper"],
         "agentComment": {k: v for k, v in dj.options(DIR).items() if k.startswith("comment")}, "codexInChrome": in_chrome("codex"), "chrome": bool(chrome_app()), "agentUses": agent_uses(),
@@ -4206,6 +4234,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "wrong origin"})
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
+        if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
+            return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -4244,6 +4274,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "not found"})
             phone.review(DIR, rel, bool(body.get("ok", True)))
             return self.send(200, {"ok": True})
+        if self.path == "/m/api/sc":  # "Add a SoundCloud playlist" from the phone, at home
+            err = sc_import(str(body.get("url", "")))
+            if err:
+                return self.send(400, {"error": err})
+            return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
+        if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
+            return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
             got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel)
         elif self.path in ("/m/api/undo", "/m/api/swap"):
@@ -4413,6 +4450,13 @@ class Handler(BaseHTTPRequestHandler):
             if url not in known:
                 return self.send(400, {"error": "Pick one of your playlists."})
             remember(url, known[url])
+        elif self.path == "/api/sc-import":  # a SoundCloud playlist onto the USB as its own
+            err = sc_import(str(body.get("url", "")))
+            if err:
+                return self.send(400, {"error": err})
+        elif self.path == "/api/sc-import/forget":  # only the playlist goes: its songs stay
+            if scimport.remove(DIR, str(body.get("id", ""))):
+                dj_change("list", 2)
         elif self.path == "/api/forget":
             url = str(body.get("url", ""))
             with _lists:
@@ -4993,7 +5037,7 @@ def watch_downloads():
 def deck_lists():
     """The decks' playlists in their order, each with its songs' paths (the Cue Editor's box, the phone's filter)."""
     g, lib = genres.load(DIR), dj.library(DIR, OUT)
-    lists = dj.playlists(lib, g, friend.load(DIR)["lists"], layout.load(DIR)["other"], liked.folder(DIR))
+    lists = dj.playlists(lib, g, dj.came_lists(DIR), layout.load(DIR)["other"], liked.folder(DIR))
     try:  # the same lists the decks were given: one held by keeplists.py is shown as held (only a look)
         lists = keeplists.hold(DIR, OUT, lib, lists, [], dj.SOUNDCLOUD, rows=dj.listing(DIR), save_it=False)[0]
     except Exception:
@@ -5016,7 +5060,7 @@ _cloud_now = threading.Event()
 
 
 def cloud_once():
-    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists):
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, sc_import):
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
