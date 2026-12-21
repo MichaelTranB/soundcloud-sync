@@ -5065,6 +5065,41 @@ def cloud_once():
 CLOUD_FIRST = 30  # seconds after start: the first send (the page and the USB come first)
 
 
+def cloud_awake(c, connected):
+    """True while this Mac still has songs' sound to send to the cloud (saved progress n < N), so it stays awake until
+    they're up (a sleeping Mac left the phone with songs it couldn't play); never when the cloud is off, signed out
+    (401), out of space or stopped by any other problem (read-only, resting at the limit)."""
+    p = c.get("progress") or {}
+    if not (c.get("on") and connected) or c.get("full") or c.get("error"):
+        return False
+    return int(p.get("n") or 0) < int(p.get("N") or 0)
+
+
+_awake = None  # (the one caffeinate this app started: `-w` ends it with the app too)
+
+
+def cloud_keep_awake(starting=False):
+    """starting: a run is about to begin (one can last hours), so awake whenever the cloud is on and connected;
+    after it, only while cloud_awake says sound is still to send."""
+    global _awake
+    try:
+        c, connected = cloud.load(DIR), bool(cloud.token(DIR))
+        want = bool(c.get("on") and connected) if starting else cloud_awake(c, connected)
+    except Exception:
+        want = False
+    on = _awake is not None and _awake.poll() is None
+    if want and not on and os.path.exists("/usr/bin/caffeinate"):
+        _awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif on and not want:
+        _awake.terminate()
+        try:
+            _awake.wait(5)  # (no zombie left)
+        except subprocess.TimeoutExpired:
+            pass
+        _awake = None
+
+
 def cloud_loop():
     """The Crate cloud, when on: the phone's edits in and what changed out, half a minute after the app opens (so the
     library goes up while The Crate is open, nothing to press), then every 10 minutes or on "Send now"."""
@@ -5077,11 +5112,13 @@ def cloud_loop():
         _cloud_now.wait(wait)
         wait = 600
         _cloud_now.clear()
+        cloud_keep_awake(starting=True)
         try:
             cloud_once()
         except Exception as e:  # never stop the page; the error goes to cloud.log and the Options line
             with open(os.path.join(DIR, "cloud.log"), "a") as f:
                 f.write(f"{time.strftime('%F %R')}  CLOUD PROBLEM: {e!r}\n")
+        cloud_keep_awake()
 
 
 def cloud_post(body):
@@ -5095,10 +5132,13 @@ def cloud_post(body):
                 c["on"] = op == "on"
             if op == "on":
                 _cloud_now.set()
+            else:
+                cloud_keep_awake()
         elif op == "now":
             _cloud_now.set()
         elif op == "leave":
             cloud.disconnect(DIR)
+            cloud_keep_awake()
         elif op == "ask":  # (Ask for more: kept in the cloud for its administrator)
             cloud.ask(DIR)
         elif op == "give":  # (the administrator's Give $5 more)

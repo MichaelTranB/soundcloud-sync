@@ -410,6 +410,7 @@ def status(dir):
 
 # ---- a run -------------------------------------------------------------------------------------------------------
 
+SIGNED_OUT = "This Mac was signed out of the cloud. Connect it again."
 OFF = "Songs stay on your own Mac and iCloud; their cues, waveforms and playlists are in the cloud."
 
 
@@ -733,7 +734,7 @@ def run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
             return changed
         except CloudError as e:
             with change(dir) as c:
-                c["error"] = "This Mac was signed out of the cloud. Connect it again." if e.status == 401 else str(e)
+                c["error"] = SIGNED_OUT if e.status == 401 else str(e)
             return False
         except Exception as e:  # never silent: on the page and in cloud.log
             _log(dir, f"CLOUD PROBLEM: the run stopped ({e!r})")
@@ -827,10 +828,13 @@ def _audible(st, rows, decks, media):
     return choice, (lambda rel: audio and (want is None or rel in want or (not sure and rel in up))), (want, sure, up)
 
 
-def progress(dir, sent, here, sending):
+def progress(dir, sent, here, sending, media=None):
     """How far this Mac is: n of its N songs in the cloud, kept here (the app's cloud line) and told to the cloud (the
-    phone's line: "Your Mac is sending your songs", or, when it hasn't heard from this Mac for a while, to open it)."""
-    p = {"n": sum(1 for f in here if f in sent), "N": len(here), "sending": bool(sending), "at": int(time.time())}
+    phone's line: "Your Mac is sending your songs", or, when it hasn't heard from this Mac for a while, to open it).
+    A song counts once its sound is up (or it's too big for the cloud): its details alone, sent before it was chosen
+    for the phone, don't, or the phone would be told all is up while its sound still waits on this Mac."""
+    up = (lambda f: True) if media is None else (lambda f: bool((media.get(f) or {}).get("aac") or (media.get(f) or {}).get("big")))
+    p = {"n": sum(1 for f in here if f in sent and up(f)), "N": len(here), "sending": bool(sending), "at": int(time.time())}
     was = load(dir).get("progress") or {}
     if was.get("sending") == p["sending"] and (p["sending"] and p["at"] - int(was.get("at") or 0) < 60
                                                 or not p["sending"] and (was.get("n"), was.get("N")) == (p["n"], p["N"])):
@@ -988,7 +992,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
                     pass
             rows, had = listing.get("songs") or [], load(dir)
             _, aud, _ = _audible(st, rows, decks, had.get("media") or {})
-            progress(dir, had.get("sent") or {}, [r["f"] for r in rows if aud(r["f"])], False)
+            progress(dir, had.get("sent") or {}, [r["f"] for r in rows if aud(r["f"])], False, had.get("media") or {})
         except CloudError as e:
             if e.status == 401:
                 raise
@@ -1058,6 +1062,8 @@ def _run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
                         "grid": x.get("grid"), "smart": x.get("smart") or [], "ok": row.get("ok") or 0}
                 m = media.get(rel) or {}
                 sig = _sig(x["path"])
+                if m.get("big") == sig:
+                    meta["big"] = 1  # (too big for the cloud: the phone doesn't wait for its sound, as how far counts it)
                 h = _sha(json.dumps([body, sig], sort_keys=True).encode())
             except Exception as e:  # one song that can't be read never stops the others
                 _log(dir, f"CLOUD PROBLEM: {rel!r} could not be read ({e!r}); passed over")
@@ -1192,14 +1198,14 @@ def _run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
             if not token(dir):
                 return False
             c2.update(sent=sent, media=media, skip=skip, wait=wait)
-        progress(dir, sent, goes(), True)
+        progress(dir, sent, goes(), True, media)
         return True
 
     items, ok = [], False
     try:
         for item in todo():
             if not items and not ok:
-                progress(dir, sent, goes(), True)  # (sending: only once there's a song to send)
+                progress(dir, sent, goes(), True, media)  # (sending: only once there's a song to send)
             ok = True
             items.append(item)
             if len(items) >= BATCH:
@@ -1210,7 +1216,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
             return changed
     finally:  # (a run that stops part-way never leaves the phone told this Mac is still sending)
         try:
-            progress(dir, sent, goes(), False)
+            progress(dir, sent, goes(), False, media)
         except Exception as e:
             _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
@@ -1234,7 +1240,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, sc_add=None):
         if e.status not in (429, 503):
             raise
         _log(dir, f"cloud: tidying waits ({e})")
-    progress(dir, sent, goes(), False)
+    progress(dir, sent, goes(), False, media)
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):

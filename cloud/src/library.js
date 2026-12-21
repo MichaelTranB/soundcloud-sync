@@ -36,10 +36,13 @@ const packView = s => view(parse(s.cues, {}), {shift: s.shift, grid: parse(s.gri
 // ---- the phone ---------------------------------------------------------------------------------------------------
 
 export async function songs(env, user) {
-  // (v: the sound copy's version, so a phone drops a saved one replaced at the same path; who: the account, so edits
-  // held on a phone are only ever sent to the account that made them)
+  // (v: the sound copy's version, so a phone drops a saved one replaced at the same path, and only there once its sound
+  // is up: a song listed with no v is still on the Mac (the Mac's own v/v2 in its details are left out until then);
+  // who: the account, so edits held on a phone are only ever sent to the account that made them)
   const {results} = await env.DB.prepare('SELECT f, meta, max(ok, 0) ok, aac FROM songs WHERE user_id = ? ORDER BY f').bind(user.id).all();
-  return json({songs: results.map(r => ({...parse(r.meta, {}), f: r.f, ok: r.ok || 0, ...(r.aac ? {v: r.aac.slice(0, 16)} : {})})),
+  const noV = ({v, v2, ...m}) => m;
+  return json({songs: results.map(r => ({...(r.aac ? parse(r.meta, {}) : noV(parse(r.meta, {}))), f: r.f, ok: r.ok || 0,
+    ...(r.aac ? {v: r.aac.slice(0, 16)} : {})})),
     liked: user.liked || 'Liked Songs', cloud: true, who: user.id});
 }
 
