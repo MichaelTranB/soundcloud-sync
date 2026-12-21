@@ -13,7 +13,7 @@ const PICS = [
     <text x="31" y="33.5" fill="#f0eef8" font-size="9" font-family="-apple-system,sans-serif">Terminal</text>`),
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/>
     <circle cx="15" cy="14" r="2" fill="#ff5f57"/><circle cx="21" cy="14" r="2" fill="#febc2e"/><circle cx="27" cy="14" r="2" fill="#28c840"/>
-    <text x="14" y="32" fill="#9be36b" font-size="8" font-family="ui-monospace,Menlo,monospace">% curl … | zsh</text>
+    <text x="14" y="32" fill="#f0eef8" font-size="8" font-family="ui-monospace,Menlo,monospace">% curl … | zsh</text>
     <rect x="58" y="38" width="24" height="10" rx="3" fill="#c8102e"/><text x="70" y="45.5" fill="#fff" font-size="7" text-anchor="middle" font-family="-apple-system,sans-serif">⌘ V</text>`),
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/><path d="M8 18h80" stroke="#3a3a48"/>
     <rect x="16" y="24" width="20" height="20" rx="5" fill="#c8102e"/><path d="M21.5 38.5v-8l4.5-2.6 4.5 2.6v8l-4.5 2.6z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
@@ -22,7 +22,7 @@ const PICS = [
 const STEPS = [
   ['Open Terminal', 'Press ⌘ Space, type Terminal, press Return.'],
   ['Paste it', 'Press ⌘ V, then Return.'],
-  ['Wait for The Crate to open', 'About 5 minutes. If a window asks, click Install.'],
+  ['Wait for The Crate to open', '5 to 15 minutes, longer if Apple’s tools need to download. If a window asks, click Install, then Agree.'],
 ];
 
 export function getPage() {

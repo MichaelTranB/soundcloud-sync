@@ -109,8 +109,9 @@ job com.thecrate.sync "<key>ProgramArguments</key><array>$(run sync "<string>$DI
 job com.thecrate.usb "<key>ProgramArguments</key><array>$(run usb "<string>$DIR/usb.sh</string>")</array>
 <key>StartOnMount</key><true/>" usb_busy "A copy to the USB is running: it finishes first."
 
-# "The Crate" in Applications (and Launchpad): opens the page. The install that makes it (the first one) also puts it
-# in the Dock, once: never twice, never on an update, and never back after it was taken out (.in-dock).
+# "The Crate" in Applications (and Launchpad): opens the page. A friend's first install (the line pasted, CRATE_OPEN)
+# also puts it in the Dock, once: never twice, never on a background update (no Dock restart with no one there, maybe
+# mid-gig), and never back after it was taken out. .in-dock, written by every run, marks it decided.
 APP="$HOME/Applications/The Crate.app"
 if [ ! -d "$APP" ] && mkdir -p "$HOME/Applications" && osacompile -o "$APP" -e 'open location "http://localhost:4780"'; then
   IS="$(mktemp -d)/crate.iconset"; mkdir -p "$IS"
@@ -120,13 +121,13 @@ if [ ! -d "$APP" ] && mkdir -p "$HOME/Applications" && osacompile -o "$APP" -e '
   done
   iconutil -c icns "$IS" -o "$APP/Contents/Resources/applet.icns" && touch "$APP"
   rm -rf "${IS:h}"
-  if [ ! -e "$DIR/.in-dock" ] && ! defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q "/The%20Crate.app/"; then
+  if [ -n "$CRATE_OPEN" ] && [ ! -e "$DIR/.in-dock" ] && ! defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q "/The%20Crate.app/"; then
     TILE="<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>file://${APP// /%20}/</string>"
     defaults write com.apple.dock persistent-apps -array-add "$TILE<key>_CFURLStringType</key><integer>15</integer></dict></dict></dict>" &&
       killall Dock 2>/dev/null  # (the Dock shows it once it restarts)
   fi
-  touch "$DIR/.in-dock"
 fi
+touch "$DIR/.in-dock"  # (an install from before it, app there or not, counts as decided too)
 
 echo "Done. The Crate is at http://localhost:4780 (or open The Crate from Applications)."
 # Run from get.sh (the line pasted into Terminal): the page, once it answers, in front of Terminal. Its one macOS

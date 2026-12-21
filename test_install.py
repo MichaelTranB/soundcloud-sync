@@ -57,6 +57,9 @@ class GetSh(unittest.TestCase):
         # Apple's tools: in after XC_AFTER checks (none: there already); -p is the check
         self.s.add("xcode-select", 'if [ "$1" = -p ]; then n=$(( $(cat "%s/xc" 2>/dev/null || echo 0) + 1 )); '
                    'echo $n > "%s/xc"; [ $n -gt ${XC_AFTER:-0} ]; fi' % (self.s.dir, self.s.dir))
+        # Apple's installer window (pgrep -f its name): up for PG_FOR checks, then closed (default: up the whole time)
+        self.s.add("pgrep", 'n=$(( $(cat "%s/pg" 2>/dev/null || echo 0) + 1 )); echo $n > "%s/pg"; [ $n -le ${PG_FOR:-100000} ]'
+                   % (self.s.dir, self.s.dir))
         self.s.add("sleep")
         # git clone makes the folder with an install.sh that only says it ran, and how
         self.s.add("git", 'if [ "$1" = clone ]; then [ -n "$GIT_FAIL" ] && exit 1; mkdir -p "$4/.git"; '
@@ -85,17 +88,41 @@ class GetSh(unittest.TestCase):
         self.assertEqual(set(self.s.calls("sleep")), {"sleep 10"})
         self.assertGreaterEqual(len(self.s.calls("sleep")), 3)
         self.assertEqual(self.s.calls("install.sh"), ["install.sh CRATE_OPEN=1"])
+        self.assertIn("click Install, then Agree", out)  # (Apple's two buttons, as labelled: the window, its license)
         self.assertIn("carries on by itself", out)
         self.assertNotIn("paste", out.lower())
-        self.assertEqual(len([l for l in out.splitlines() if l.strip()]), 2, out)  # (the tools line, Downloading)
+        lines = [l for l in out.splitlines() if l.strip()]
+        self.assertEqual(len(lines), 3, out)  # (what to click, one calm line while it waits, Downloading)
+        self.assertEqual(lines[1], "Waiting for Apple’s tools to finish installing…")
+        self.assertEqual(set(self.s.calls("pgrep")), {"pgrep -f Install Command Line Developer Tools"})
+
+    NOT_IN = "Apple’s tools didn’t install. Paste the line again and click Install, then Agree."
 
     def test_tools_never_come_it_stops_after_45_minutes_saying_what_to_do(self):
+        """Apple's window left open (the license never agreed to): 45 minutes at most, then what to do."""
         r, out = self.run_get(XC_AFTER="100000")
         self.assertEqual(len(self.s.calls("sleep")), 270)  # 270 x 10 s = 45 minutes
         self.assertEqual(self.s.calls("git"), [])
         self.assertEqual(self.s.calls("install.sh"), [])
-        self.assertIn("Apple command line tools are not in yet. Once they are, paste the line again.", out)
+        self.assertEqual(out.strip().splitlines()[-1], self.NOT_IN)
         self.assertNotEqual(r.returncode, 0)
+
+    def test_apple_window_closed_without_them_it_stops_at_once(self):
+        """Not Now, Cancel or Disagree: Apple's window is gone with no tools, so no 45-minute silent wait."""
+        r, out = self.run_get(XC_AFTER="100000", PG_FOR="3")
+        self.assertEqual(len(self.s.calls("sleep")), 3)  # (seen 3 checks, gone at the 4th: stops there)
+        self.assertEqual(self.s.calls("git"), [])
+        self.assertEqual(self.s.calls("install.sh"), [])
+        self.assertEqual(out.strip().splitlines()[-1], self.NOT_IN)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_apple_window_never_seen_it_keeps_waiting(self):
+        """No window found by that name (an older or newer macOS): never a guess that it closed, just the wait."""
+        r, out = self.run_get(XC_AFTER="6", PG_FOR="0")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(len(self.s.calls("sleep")), 5)
+        self.assertEqual(self.s.calls("install.sh"), ["install.sh CRATE_OPEN=1"])
+        self.assertNotIn(self.NOT_IN, out)
 
     def test_installed_already_it_updates_in_place(self):
         os.makedirs(os.path.join(self.d, ".git"))
@@ -134,8 +161,18 @@ class GetSh(unittest.TestCase):
         self.assertEqual(set(re.findall(r"https://[^\s\"]+", src)),
                          {"https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh",
                           "https://github.com/MichaelTranB/soundcloud-sync.git"})
-        body = src[src.index("\n{\n"):]
-        self.assertTrue(body.rstrip().endswith("}"))  # one block: a half-downloaded copy runs nothing
+        # one function, called on the last line: a half-downloaded copy runs nothing (test_cut_off_it_runs_nothing)
+        top = [l for l in src.splitlines() if l and not l.startswith(("#", "  "))]
+        self.assertEqual(top, ["setopt interactivecomments 2>/dev/null", "crate_get() {", "}", "crate_get"])
+
+    def test_cut_off_it_runs_nothing(self):
+        """A download that stops part way (curl -f only stops a failed answer, not a dropped one) runs no command."""
+        src = text("get.sh")
+        end = src.rindex("crate_get")
+        for cut in sorted({*range(0, end, max(1, end // 25)), end - 1, end, end + 4}):
+            subprocess.run([ZSH, "-f"], input=src[:cut], capture_output=True, text=True, timeout=30,
+                           env=self.s.env(CRATE_DIR=self.d), cwd=self.s.home)
+            self.assertEqual(self.s.calls(), [], "cut at %d ran: %r" % (cut, src[max(0, cut - 40):cut]))
 
     def test_one_line_everywhere(self):
         """The line the /get page copies is get.sh's own and the README's."""
@@ -211,6 +248,24 @@ class InstallEnd(unittest.TestCase):
         self.run_end(CRATE_OPEN="1")
         self.assertTrue(os.path.isdir(os.path.join(self.s.home, "Applications", "The Crate.app")))
         self.assertEqual(len([c for c in self.s.calls("defaults") if " write " in c]), 1)
+
+    def test_existing_user_app_trashed_background_update_leaves_the_dock_alone(self):
+        """Installed before .in-dock, The Crate trashed: the next background update (no one at the Mac, maybe mid-gig)
+        puts the app back but never touches the Dock or restarts it, and counts the Dock as decided from then on."""
+        self.run_end()  # (update.sh: install.sh with no CRATE_OPEN)
+        self.assertTrue(os.path.isdir(os.path.join(self.s.home, "Applications", "The Crate.app")))
+        self.assertEqual(self.s.calls("defaults"), [])
+        self.assertEqual(self.s.calls("killall"), [])
+        self.assertTrue(os.path.exists(os.path.join(self.dir, ".in-dock")))
+        self.run_end(CRATE_OPEN="1")  # (and the line pasted later: still decided)
+        self.assertEqual(self.s.calls("defaults"), [])
+        self.assertEqual(self.s.calls("killall"), [])
+
+    def test_existing_user_any_run_marks_it_decided(self):
+        os.makedirs(os.path.join(self.s.home, "Applications", "The Crate.app"))
+        self.run_end()
+        self.assertTrue(os.path.exists(os.path.join(self.dir, ".in-dock")))
+        self.assertEqual(self.s.calls("defaults"), [])
 
     def test_in_the_dock_already_it_adds_none(self):
         with open(self.dock, "w") as f:
@@ -290,6 +345,37 @@ class OneSwitchLeft(unittest.TestCase):
         self.assertEqual(out[1], [["/api/open", {"what": "fda"}]])  # (app.open_for_setup: the list, and Crate Helper in Finder)
         self.assertEqual(out[2], [False, "Switched on ✓", ["done"]])
         self.assertTrue(out[3])
+
+    def test_another_browser_picked_meanwhile_is_not_switched_on(self):
+        """Safari's sign-in blocked, then Chrome picked (its sign-in needs no switch): the card goes, no false tick."""
+        out = card_js("""(() => {
+          const s = %s; paintFda(s); const a = $('fda').hidden;
+          paintFda({ ...s, browser: 'chrome', signIn: 'ok', problem: '' });
+          return [a, $('fda').hidden, $('fdaHead').textContent, [...$('fda').cls]];
+        })()""" % json.dumps(SC))
+        self.assertEqual(out, [False, True, "One switch left", []])
+
+    def test_the_question_mark_opens_its_own_line(self):
+        """Every "?" opens its own help panel (the general button.q loop): none without one, none wired twice."""
+        html = text("index.html")
+        for b in re.findall(r'<button class="q"[^>]*>', html):
+            panel = re.search(r'data-help="([^"]+)"', b)
+            self.assertTrue(panel, b)
+            self.assertIn('<div class="help" id="%s" hidden>' % panel.group(1), html)
+        self.assertIn('id="fdaWhy" data-help="hFda"', html)
+        self.assertNotIn("$('fdaWhy').onclick", html)
+        why = re.search(r'id="hFda" hidden>(.*?)</div>', html).group(1)
+        self.assertEqual(why.count("<p>"), 1)  # (one short line, no explainer)
+
+    def test_brand_colours_no_new_green(self):
+        """Red on dark, white text, never green; the switch in the picture is macOS's own blue."""
+        html = text("index.html")
+        card = html[html.index('<section class="oneswitch'):html.index('<section class="start"')]
+        css = html[html.index("  /* One switch left"):html.index("  .start {")]
+        for part in (card, css, text("cloud/src/get.js")):
+            self.assertNotIn("9be36b", part)
+            self.assertNotIn("--ok", part)
+        self.assertIn('rx="5" fill="#0a84ff"', card)
 
     def test_the_mac_app_names_itself(self):
         out = card_js("(() => { paintFda(%s); return [$('fdaLine').textContent, $('fdaPic').textContent]; })()"

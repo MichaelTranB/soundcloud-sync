@@ -24,6 +24,8 @@ test('/get: the line, one Copy button, three steps with a picture each; no sign-
   assert.match(steps[0], /⌘ Space, type Terminal, press Return/);
   assert.match(steps[1], /⌘ V, then Return/);
   assert.match(steps[2], /Wait for The Crate to open/);
+  assert.match(steps[2], /5 to 15 minutes, longer if Apple’s tools need to download\. If a window asks, click Install, then Agree\./);
+  assert.doesNotMatch(r.data, /9be36b|About 5 minutes/);  // (brand red and white, never green; an honest time)
   assert.match(r.data, /navigator\.clipboard\.writeText/);
   assert.match(r.data, /Copied ✓/);
   assert.match(r.data, /id="notMac" hidden>Open this page on your Mac/);  // (a phone: says so, once)

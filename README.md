@@ -4,7 +4,7 @@ Keeps a SoundCloud, Apple Music or Spotify playlist on your Mac as real, top-qua
 your DJ USB by itself.
 Free sources come first. Everything runs on your own Mac; no account with us, nothing to pay.
 
-## Install (Mac, about 10 minutes)
+## Install (Mac, 5 to 15 minutes, longer if Apple's tools need to download)
 
 Sending it to a friend? Send them the cloud site's **/get** page (for example
 `https://crate-cloud.thecrate-dj.workers.dev/get`): one **Copy** button and these same steps, with pictures.
@@ -16,8 +16,8 @@ Sending it to a friend? Send them the cloud site's **/get** page (for example
 curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh
 ```
 
-3. If a window asks to install Apple's **command line tools**, click **Install**. Terminal waits for them and carries
-   on by itself.
+3. If a window asks to install Apple's **command line tools**, click **Install**, then **Agree**. Terminal waits for
+   them and carries on by itself.
 4. Wait while it sets everything up by itself (the music downloaders and a free virus scanner). No password needed.
 5. The Crate opens in your browser, in front of Terminal, and is in your **Dock**. Its **Get started** list walks you
    through the rest, one button per step.
