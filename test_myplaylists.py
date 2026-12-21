@@ -3,7 +3,7 @@ at their place), the decks' "My playlists" folder (ledger.mine, Engine, Serato: 
 and the page's endpoints and menus. Temp folders only.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_myplaylists"""
-import json, os, shutil, sqlite3, subprocess, sys, tempfile, unittest
+import json, os, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -321,6 +321,40 @@ class SeratoMine(th.Base):
         with open(os.path.join(self.sub, "My playlists%%Warm up.crate"), "rb") as fh:
             self.assertEqual(fh.read(), his)
         self.assertIn("My playlists.crate", self.crates())
+
+
+    def test_a_crate_you_make_with_our_old_name_is_yours(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "Warm up", ["c.mp3", "a.mp3"])])
+        ours = [f for f in self.crates() if f.startswith(ledger.MINE)]
+        self.assertEqual(ours, ["My playlists%%Warm up.crate", "My playlists.crate"])
+        away = tempfile.mkdtemp(prefix="crate-gone-", dir=self.tmp)
+        for f in ours:  # you delete our crate in Serato...
+            shutil.move(os.path.join(self.sub, f), os.path.join(away, f))
+        later = time.time() + 30
+        for f, src in (("My playlists.crate", "My playlists.crate"), ("My playlists%%Warm up.crate", "My playlists%%Warm up.crate")):
+            shutil.copy(os.path.join(away, src), os.path.join(self.sub, f))  # ...and later make your own of that name
+            os.utime(os.path.join(self.sub, f), (later, later))
+        with open(os.path.join(self.sub, "My playlists%%Warm up.crate"), "rb") as fh:
+            his = fh.read()
+        for _ in range(2):
+            self.write(rels, [("p1", "Warm up", ["a.mp3"])])
+            self.assertEqual(self.listed("My playlists (The Crate)%%Warm up.crate"), ["a.mp3"])
+            with open(os.path.join(self.sub, "My playlists%%Warm up.crate"), "rb") as fh:
+                self.assertEqual(fh.read(), his)
+        self.write(rels, [])
+        self.assertNotIn("My playlists (The Crate)%%Warm up.crate", self.crates())
+        self.assertIn("My playlists%%Warm up.crate", self.crates())
+        self.assertIn("My playlists.crate", self.crates())
+
+    def test_ours_stays_ours_when_serato_rewrites_one_crate(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "Warm up", ["c.mp3"]), ("p2", "Peak", ["b.mp3"])])
+        later = time.time() + 30
+        os.utime(os.path.join(self.sub, "My playlists%%Peak.crate"), (later, later))
+        self.write(rels, [("p1", "Warm up", ["a.mp3"]), ("p2", "Peak", ["b.mp3"])])
+        self.assertEqual(self.listed("My playlists%%Warm up.crate"), ["a.mp3"])
+        self.assertFalse([f for f in self.crates() if "(The Crate)" in f])
 
 
 @unittest.skipUnless(th.analyser(), "needs the analyser's Python (pyrekordbox)")

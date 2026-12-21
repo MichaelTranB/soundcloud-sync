@@ -300,6 +300,31 @@ def deck_names(app, at, kept):
     return names_of(app, rels=[r for r in at if r not in mine], songs=kept)
 
 
+def seal(folder, files):
+    """What The Crate's own crates for your playlists look like after it wrote them: {file: [size, mtime]}."""
+    out = {}
+    for f in files:
+        try:
+            st = os.stat(os.path.join(folder, f))
+        except OSError:
+            continue
+        out[f] = [st.st_size, int(st.st_mtime)]
+    return out
+
+
+def sealed(folder, rec, tops):
+    """Whether the crate named in `rec` as The Crate's own for your playlists is still the one it wrote. A crate is
+    only a name: one you made after deleting ours, with the same name, must never be taken for ours. Ours only when
+    at least one of its files is as The Crate left it (size and time); else it is yours and left as it is. True when
+    there is nothing to check (no crate of ours on record, or none of that name here now). A record from before the
+    seal was kept is taken as ours once and sealed then."""
+    f = rec.get("folder") or {}
+    if f.get("id") is None or f["id"] not in tops or "seal" not in f:
+        return True
+    now = seal(folder, f["seal"])
+    return any(now.get(n) == list(v) for n, v in f["seal"].items())
+
+
 def write(usb, songs, lists, app=None, src=None, mine=()):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
@@ -402,6 +427,9 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     rec = lib.setdefault("mine", {}) if mine or ("mine" in lib and mine is not None) else {}
     mine = mine or ()
     tops = {f[:-6].split("%%")[0] for f in made if f.endswith(".crate")}
+    if not sealed(folder, rec, tops):  # (a crate of yours with our old name: yours, and ours is made beside it)
+        rec.pop("folder", None)
+        rec["ids"] = {}
     own_top, own_name = ledger.mine_folder(rec, {t: t for t in tops})
     own_name = own_top or own_name
     own_files = [f for f in made if f.endswith(".crate") and own_top and f.startswith(own_top + "%%")]
@@ -474,6 +502,8 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
             wrote += put(f, keys)
         if own and own_name + ".crate" not in made:  # (the crate they sit in)
             wrote += put(own_name + ".crate", [])
+    if (rec.get("folder") or {}).get("id") == own_name:  # (what only The Crate wrote: see sealed())
+        rec["folder"]["seal"] = seal(folder, [own_name + ".crate"] + [f for f, _ in own_final])
     if app:
         # (a place written before whose song the records still find, its line maybe waiting for it: kept)
         lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},
