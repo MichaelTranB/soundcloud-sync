@@ -14,6 +14,7 @@ import scimport
 import myplaylists
 import searchname
 import download_status, file_convert
+import ejectall
 import signin_first
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1724,7 +1725,8 @@ def _state():
         # new tracks passed the safety check since the last copy: they go on the next time it's plugged in
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
-        "keepOpen": keep_open(phase, copy, cloud.load(DIR), bool(cloud.token(DIR)), imports),  # (the line up top)
+        "ejectAll": (eject := ejectall.status(DIR)),  # Eject all USBs: how it's going, and how it went for a while
+        "keepOpen": keep_open(phase, copy, cloud.load(DIR), bool(cloud.token(DIR)), imports, eject),  # (the line up top)
         "version": VERSION, "update": _upd["behind"], "updating": updating(),
         "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
@@ -4716,6 +4718,16 @@ class Handler(BaseHTTPRequestHandler):
             bad = usb_answer(body.get("yes"), body.get("id"))
             if bad:
                 return self.send(400, {"error": bad})
+        elif self.path == "/api/eject-all":  # the USB field's Eject all USBs (and its Try again): ejectall.py
+            if not ejectall.running(DIR):
+                found = ejectall.sticks()
+                if not found:
+                    return self.send(400, {"error": "No USB plugged in."})
+                pick = body.get("rekordbox")  # (the answer to "rekordbox is open. Quit it and eject?": quit or skip)
+                held = ejectall.rb_holds(found) if ejectall.rb_open() else []
+                if held and pick not in ("quit", "skip"):
+                    return self.send(200, {**state(), "ejectAsk": {"held": held, "all": len(held) == len(found)}})
+                ejectall.start(DIR, found, quit_rb=bool(held) and pick == "quit")
         elif self.path == "/api/eject":
             flag = os.path.join(DIR, "usb-eject.txt")
             if body.get("on"):
@@ -5362,13 +5374,18 @@ def cloud_awake(c, connected):
     return int(p.get("n") or 0) < int(p.get("N") or 0)
 
 
-def keep_open(phase, copy, c, connected, imports=()):
+def keep_open(phase, copy, c, connected, imports=(), eject=None):
     """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, songs' sound
-    still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs. app.py runs on its
-    own (launchd), so closing the page or the menu-bar app stops none of it; the Mac sleeping or turning off does."""
+    still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs, Eject all USBs
+    waiting for one of them (ejectall.status). app.py runs on its own (launchd), so closing the page or the menu-bar
+    app stops none of it; the Mac sleeping or turning off does."""
     p = c.get("progress") or {}
+    ejecting = bool(eject) and eject.get("phase") not in (None, "done")
     if copy:
-        say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "")
+        say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "") + \
+            (", then ejecting your USBs" if ejecting else "")
+    elif ejecting:
+        say = "Ejecting your USBs" if eject["phase"] == "ejecting" else "Waiting to eject your USBs"
     elif cloud_awake(c, connected):
         say = f"Sending songs to your phone · {int(p.get('n') or 0):,} of {int(p['N']):,}"
     elif phase and (busy := [i for i in imports if i.get("state") == "reading" or i.get("state") == "working" and i.get("coming")]):
