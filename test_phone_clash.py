@@ -174,5 +174,28 @@ class PhoneClash(unittest.TestCase):
         self.assertEqual(self.out["merged"], [{"who": "A", "k": 2}])
 
 
+class KeepOpen(unittest.TestCase):
+    """Closing or reloading the phone page mid-save: the browser asks first (beforeunload), and only then."""
+    def test_the_browser_asks_before_closing_only_while_saving(self):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index("const keepBusy = ")
+        part = html[i:html.index("document.addEventListener('click'", i)]
+        part += next(ln for ln in html.splitlines() if ln.startswith("addEventListener('beforeunload'"))
+        js = r"""
+const on = {}, addEventListener = (ev, fn) => { on[ev] = fn; }, many = n => String(n), keeping = false;
+const el = {hidden: true, classList: {toggle() {}}, textContent: '', lastElementChild: {}};
+const $ = () => el, document = {querySelectorAll: () => [el]}, storeLine = () => {};
+const asks = () => { let n = 0; on.beforeunload({preventDefault() { n++; }}); return n; };
+""" + part + r"""
+const out = [asks()];
+keepOpen('edits', true); out.push(asks());
+keepOpen('songs', [2, 9]); keepOpen('edits', false); out.push(asks(), el.lastElementChild.textContent);
+keepOpen('songs', null); out.push(asks());
+console.log(JSON.stringify(out));"""
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        self.assertEqual(json.loads(r.stdout), [0, 1, 1, "Saving songs · 2 of 9 · keep this open", 0])
+
 if __name__ == "__main__":
     unittest.main()

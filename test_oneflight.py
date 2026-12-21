@@ -1,0 +1,181 @@
+"""Checks for one Crate at a time on one Mac (oneflight.py): a press made twice (two tabs, a double click) runs once
+and both get its answer; presses of one kind take turns; an edit made on an older copy (another tab, the phone) is
+turned away, never written over the newer one; usb.sh's copy lock.
+
+    python3 -m unittest test_oneflight
+
+Temp folders only."""
+import io, json, os, shutil, subprocess, tempfile, threading, time, unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+import app, cueedit, gridedit, oneflight
+
+
+class Versions(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_bump_fresh_stale(self):
+        self.assertEqual(oneflight.version(self.dir, "lists"), 0)
+        self.assertTrue(oneflight.fresh(self.dir, "lists", None))  # (an old page that sends none: as before)
+        self.assertTrue(oneflight.fresh(self.dir, "lists", 0))
+        self.assertEqual(oneflight.bump(self.dir, "lists"), 1)
+        self.assertEqual(oneflight.bump(self.dir, "lists"), 2)
+        self.assertFalse(oneflight.fresh(self.dir, "lists", 1))
+        self.assertFalse(oneflight.fresh(self.dir, "lists", "x"))
+        self.assertTrue(oneflight.fresh(self.dir, "lists", 2))
+        self.assertEqual(oneflight.stale(self.dir, "lists"), {"error": "Changed on another screen.", "stale": True, "v": 2})
+        self.assertEqual(oneflight.version(self.dir, "cue:a.mp3"), 0)
+
+    def test_edits_is_reentrant(self):
+        with oneflight.edits(self.dir):
+            with oneflight.edits(self.dir):
+                oneflight.bump(self.dir, "k")
+        self.assertEqual(oneflight.version(self.dir, "k"), 1)
+
+    def test_cue_and_grid_edits_bump_their_song(self):
+        cueedit.queue(self.dir, "a.mp3", {"A": None}, {"A": {"ms": 1000}})
+        self.assertEqual(oneflight.version(self.dir, "cue:a.mp3"), 1)
+        gridedit.put(self.dir, "a.mp3", 128, 50.0)
+        self.assertEqual(oneflight.version(self.dir, "grid:a.mp3"), 1)
+        gridedit.put(self.dir, "a.mp3", 130, 50.0)
+        gridedit.undo(self.dir, "a.mp3")
+        self.assertEqual(oneflight.version(self.dir, "grid:a.mp3"), 3)
+        self.assertEqual(oneflight.version(self.dir, "grid:b.mp3"), 0)
+
+
+class Presses(unittest.TestCase):
+    def press(self, path, body, out, run, origin="http://localhost:4780"):
+        raw = json.dumps(body).encode()
+        h = mock.Mock(spec=["path", "headers", "rfile", "send"])
+        h.path, h.headers, h.rfile = path, {"Content-Length": str(len(raw)), "Origin": origin, "Host": "localhost:4780"}, io.BytesIO(raw)
+        h.send = lambda code, reply, *more: out.append((code, reply))
+        oneflight.post(h, lambda: run(h))
+
+    def test_the_same_press_twice_runs_once(self):
+        ran, out, go = [], [], threading.Event()
+
+        def run(h):
+            ran.append(json.loads(h.rfile.read()))
+            go.wait(5)
+            return h.send(200, {"copying": True})
+        a = threading.Thread(target=self.press, args=("/api/copy", {"usb": "X"}, out, run))
+        a.start()
+        time.sleep(0.2)
+        b = threading.Thread(target=self.press, args=("/api/copy", {"usb": "X"}, out, run))
+        b.start()
+        time.sleep(0.2)
+        go.set()
+        a.join(5), b.join(5)
+        self.assertEqual(ran, [{"usb": "X"}])
+        self.assertEqual(out, [(200, {"copying": True})] * 2)
+
+    def test_another_site_never_joins(self):
+        ran, out, go = [], [], threading.Event()
+
+        def run(h):
+            ran.append(1)
+            go.wait(5)
+            return h.send(200, {})
+        a = threading.Thread(target=self.press, args=("/api/copy", {}, out, run))
+        a.start()
+        time.sleep(0.2)
+        b = threading.Thread(target=self.press, args=("/api/copy", {}, out, run, "https://evil.example"))
+        b.start()
+        time.sleep(0.2)
+        go.set()
+        a.join(5), b.join(5)
+        self.assertEqual(len(ran), 2)
+
+    def test_copy_now_and_send_to_decks_take_turns(self):
+        inside, most, out = [0], [0], []
+
+        def run(h):
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+            time.sleep(0.15)
+            inside[0] -= 1
+            return h.send(200, {})
+        ts = [threading.Thread(target=self.press, args=(p, {"n": i}, out, run))
+              for i, p in enumerate(("/api/copy", "/api/dj/run", "/api/copy"))]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(5)
+        self.assertEqual((most[0], len(out)), (1, 3))
+
+    def test_not_presses_go_straight_through(self):
+        for p in ("/api/alive", "/api/file-convert", "/api/cloud/call", "/m/api/sync"):
+            self.assertFalse(oneflight.pressed(p), p)
+        for p in ("/api/copy", "/api/eject", "/api/dj/padcues", "/api/dj/redo", "/api/my-playlists", "/m/api/my-playlists"):
+            self.assertTrue(oneflight.pressed(p), p)
+
+
+class Routes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        for p in (mock.patch.object(app, "DIR", self.tmp), mock.patch.object(app, "OUT", self.tmp),
+                  mock.patch.object(app.dj, "library", return_value=[]), mock.patch.object(app, "dj_change")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def post(self, path, body):
+        raw = json.dumps(body).encode()
+        h = app.Handler.__new__(app.Handler)
+        h.path = path
+        h.headers = {"Host": f"localhost:{app.PORT}", "Origin": f"http://localhost:{app.PORT}", "Content-Length": str(len(raw))}
+        h.rfile = io.BytesIO(raw)
+        got = {}
+        h.send = lambda code, reply, kind="application/json": got.update(code=code, reply=reply)
+        h.do_POST()
+        return got
+
+    def test_a_rename_made_on_older_lists_is_turned_away(self):
+        made = self.post("/api/my-playlists", {"op": "create", "name": "Warm up"})
+        self.assertEqual(made["code"], 200)
+        v, id = made["reply"]["v"], made["reply"]["made"]
+        self.assertEqual(self.post("/api/my-playlists", {"op": "rename", "id": id, "name": "Peak", "v": v})["code"], 200)
+        old = self.post("/api/my-playlists", {"op": "rename", "id": id, "name": "Old tab", "v": v})
+        self.assertEqual((old["code"], old["reply"]["error"], old["reply"]["stale"]), (409, "Changed on another screen.", True))
+        self.assertEqual([p["name"] for p in app.myplaylists.view(self.tmp)], ["Peak"])
+        # an old page that sends no version: as before
+        self.assertEqual(self.post("/api/my-playlists", {"op": "rename", "id": id, "name": "Any"})["code"], 200)
+
+    def test_a_cue_save_made_on_an_older_copy_is_turned_away(self):
+        oneflight.bump(self.tmp, "cue:a.mp3")
+        with mock.patch.object(app, "dj_post", return_value=None) as saved, mock.patch.object(app, "dj_state", return_value={}):
+            old = self.post("/api/dj/padcues", {"file": "a.mp3", "pads": [], "v": 0})
+            self.assertEqual((old["code"], old["reply"]["v"]), (409, 1))
+            self.assertFalse(saved.called)
+            ok = self.post("/api/dj/padcues", {"file": "a.mp3", "pads": [], "v": 1})
+            self.assertEqual((ok["code"], ok["reply"]["v"]), (200, 1))
+            self.assertTrue(saved.called)
+            self.assertEqual(self.post("/api/dj/grid", {"file": "a.mp3", "bpm": 128, "t0": 0, "b0": 0, "v": 3})["code"], 409)
+
+
+class CopyLock(unittest.TestCase):
+    def test_a_second_copy_started_meanwhile_stops(self):
+        with open(os.path.join(HERE, "usb.sh"), encoding="utf-8") as f:
+            sh = f.read().splitlines()
+        at = next(i for i, l in enumerate(sh) if "COPYLOCK" in l)
+        snip = "\n".join(sh[at - 1:at + 1]) + '\necho "busy=$BUSY"\n'
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        env = {**os.environ, "DIR": d}
+        run = lambda: subprocess.run(["/bin/zsh", "-c", f'DIR="$DIR"\n{snip}'], env=env, capture_output=True, text=True, timeout=10).stdout
+        self.assertEqual(run().strip(), "busy=")
+        hold = subprocess.Popen(["/bin/zsh", "-c", 'zmodload zsh/system; : >>"$DIR/.usb-copy.lock"; '
+                                 'zsystem flock -f L "$DIR/.usb-copy.lock"; echo held; read x'],
+                                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(hold.stdout.readline().strip(), "held")
+        self.assertEqual(run().strip(), "busy=1")
+        hold.communicate("\n", timeout=10)
+        self.assertEqual(run().strip(), "busy=")  # (gone with the run that held it)
+
+
+if __name__ == "__main__":
+    unittest.main()

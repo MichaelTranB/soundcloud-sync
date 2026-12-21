@@ -380,14 +380,15 @@ def disconnect(dir):
             share(dir, False)
         except CloudError as e:  # (still due, under the same install id: the next connected run takes them out)
             _log(dir, f"CLOUD PROBLEM: the shared cue style was not taken out ({e})")
-    try:
-        api(dir, "POST", "/api/mac/signout", {})
-    except CloudError:
-        pass
+    for path, body in (("/api/mac/sender", {"release": True}), ("/api/mac/signout", {})):  # (the turn first: another Mac
+        try:                                                                                  # of the account sends at once)
+            api(dir, "POST", path, body, timeout=20)
+        except CloudError:
+            pass
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
         for k in ("on", "pending", "email", "name", "sent", "media", "skip", "wait", "probe", "full", "asks", "asks_seen", "unread", "admin",
-                  "style_sent", "shared"):
+                  "style_sent", "shared", "sender"):
             c.pop(k, None)
 
 
@@ -405,6 +406,7 @@ def status(dir):
             "share": bool(c.get("share_cues")),  # (Options: share my cue style; off unless switched on)
             "last": c.get("last", 0), "busy": _lock.locked(),
             "progress": c.get("progress"),  # ({n, N, sending, at}: "Sending to your phone: 120 of 2,400")
+            "sender": c.get("sender") or "",  # (another Mac of this account sends the songs: its name)
             "code": p.get("code") if p and time.time() < p.get("until", 0) else ""}
 
 
@@ -853,6 +855,21 @@ def progress(dir, sent, here, sending, media=None):
             _log(dir, f"cloud: how far this Mac is wasn't told to the cloud ({e})")
 
 
+def sender(dir, release=False):
+    """One Mac sends an account's songs at a time (the account on two Macs: cloud/src/sender.js). "" when this one may
+    (its turn now, or a cloud from before turns), else the name of the Mac that is sending."""
+    try:
+        got = api(dir, "POST", "/api/mac/sender", {"release": True} if release else {}, timeout=20)
+    except CloudError as e:
+        if e.status == 404:
+            return ""
+        raise
+    return "" if got.get("ok") else str(got.get("by") or "Another Mac")[:60]
+
+
+TURN_EVERY = 300  # seconds: a long send renews its turn this often (the cloud keeps it 30 minutes)
+
+
 def _sc(dir, add=None):
     """The SoundCloud playlists the phone asked to bring in (the cloud keeps them for this Mac): each kept here
     (scimport.py, add), and how each one is coming along sent back for the phone, only when that changed."""
@@ -962,6 +979,17 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
                 phone.review(dir, rel, False)
         if len(edits) < 500:
             break
+
+    # Another Mac of this account sending its songs: this one only takes the phone's edits (above) and says which Mac
+    # it is, so two libraries never take turns overwriting (or taking out) each other's songs.
+    other = sender(dir)
+    with change(dir) as c:
+        if not token(dir):
+            return changed
+        c["sender"] = other
+    if other:
+        return changed
+    turned = time.time()
 
     # The account at its limit, or the cloud resting or full for everyone: nothing is sent until that's over (no
     # uploads, no details: each would only be refused again, every 10 minutes, and counted). What only frees room
@@ -1213,6 +1241,12 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
             ok = True
             items.append(item)
             if len(items) >= BATCH:
+                if time.time() - turned > TURN_EVERY:  # (a long send keeps its turn; lost meanwhile: it stops)
+                    other, turned = sender(dir), time.time()
+                    if other:
+                        with change(dir) as c:
+                            c["sender"] = other
+                        return changed
                 if not send(items):
                     return changed
                 items = []

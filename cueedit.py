@@ -14,6 +14,7 @@ want, "t": when}}. A newer edit of the same song keeps the first base, so cues.p
 import fcntl, json, os, time
 
 import cues
+import oneflight
 
 LETTERS = cues.LETTERS
 EDITS = "cue-edits.json"
@@ -176,7 +177,7 @@ def queue(dir, rel, base, want, when=None):
     """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it.
     when: when the edit was really made (a phone's, made offline a while ago): the slots it changes keep that time,
     so a deck's change made after it still wins (else now)."""
-    with _lock(dir):
+    with oneflight.edits(dir), _lock(dir):  # (its version goes up with it: an older tab's save is turned away)
         data = _read(dir)
         old = data.get(rel) or {}
         first = dict(old.get("base") or {})
@@ -198,6 +199,7 @@ def queue(dir, rel, base, want, when=None):
         data[rel] = {"base": first, "cues": want, "t": now, **({"touch": sorted(touch)} if touch else {}),
                      **({"times": times} if times else {})}
         _write(dir, data)
+        oneflight.bump(dir, "cue:" + rel)
 
 
 def follow(dir, pairs):

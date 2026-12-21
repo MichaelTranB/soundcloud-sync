@@ -441,7 +441,8 @@
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
       D.loaded = c.loaded || 0;  // (a USB song: when it was read, so a cue set on a deck since then is kept)
-      if (!D.gridT && !D.gridBusy) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; }
+      seen(D, 'cue', s.file, c.v);
+      if (!D.gridT && !D.gridBusy) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; seen(D, 'grid', s.file, c.gv); }
       D.shift = c.shift; D.notes = c.notes || [];
       D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
       return true;
@@ -867,15 +868,19 @@
   function sendGrid(D) {  // (also when Undo needs what's waiting sent first); one at a time, in order
     const waiting = D.gridT; clearTimeout(D.gridT); D.gridT = 0;
     const s = D.song, g = D.grid, rev = D.gridRev; if (!waiting || !s || !g) return D.gridP || Promise.resolve();
-    const body = JSON.stringify({ file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0 });
+    const body = { file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0 };
     D.gridBusy = (D.gridBusy || 0) + 1;
     return D.gridP = (D.gridP || Promise.resolve()).then(() => postGrid(D, s, body, rev)).finally(() => { D.gridBusy--; });
   }
   async function postGrid(D, s, body, rev) {
-    const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true })
-      .catch(() => null);
+    if (D.gridStale && D.gridStale.s === s) return (D.gridStale.g = body);  // (held until Reload)
+    const r = await fetch('/api/dj/grid', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withV(D, 'grid', s.file, body)), keepalive: true }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (r && r.ok) seen(D, 'grid', s.file, j.v);
+    if (r && r.status === 409 && j.stale) { D.gridStale = { s, g: body }; if (D.song === s) stale(D); return; }
     if (D.song !== s) return;
-    if (!r || !r.ok) { const j = r ? await r.json().catch(() => ({})) : {}; return say(D, j.error || 'The app didn\'t answer. Try again in a moment.', true); }
+    if (!r || !r.ok) return say(D, j.error || 'The app didn\'t answer. Try again in a moment.', true);
     if (D.gridRev === rev) { D.gridUndo = true; drawGridRow(D); }
     say(D, isUsb(s.file) ? 'Grid saved on the USB.' : 'Grid kept: the next update puts it on your decks.');
   }
@@ -893,6 +898,7 @@
     const s = D.song, rev = D.gridRev;
     const c = await fetch('/api/dj/grid?f=' + encodeURIComponent(s.file)).then(r => r.ok ? r.json() : null).catch(() => null);
     if (!c || D.song !== s || D.gridRev !== rev) return;
+    seen(D, 'grid', s.file, c.gv);
     D.grid = c.grid; D.gridEdited = c.gridEdited; D.gridUndo = c.gridUndo; D.dirty = true; drawHead(D); drawGridRow(D);
   }
   const nudge = (D, ms) => D.grid && setGrid(D, { ...D.grid, t0: D.grid.t0 + ms / 1000 });
@@ -1135,6 +1141,7 @@
   // meanwhile doesn't lose it); a newer save of the same song waiting its turn takes the place of an older one.
   function save(D) {
     if (!D.song) return;
+    if (D.stale && D.stale.s === D.song) return stale(D);  // (kept here, on the page, until Reload puts it back on)
     const job = { s: D.song, sent: snapshot(D), base: D.saved, baseMem: D.savedMem, loaded: D.loaded || 0 };
     D.q = D.q || [];
     const last = D.q[D.q.length - 1];
@@ -1143,7 +1150,41 @@
   }
   async function run(D) {
     D.sending = true;
-    try { while (D.q.length) await send(D, D.q.shift()); } finally { D.sending = false; }
+    try { while (D.q.length && !(D.stale && D.stale.s === D.q[0].s)) await send(D, D.q.shift()); } finally { D.sending = false; }
+  }
+  // Two screens, one song (another tab, the phone): each save says the version it was made on (oneflight.py); one
+  // made on an older version is turned away, never written over the newer edit. What you did here stays on the page;
+  // Reload takes the newer copy and puts your own changes back on top of it (one Undo takes them off again).
+  function seen(D, kind, file, v) {
+    if (typeof v !== 'number') return;
+    const m = D.vers = D.vers || {}, k = kind + ':' + file; m[k] = Math.max(m[k] == null ? -1 : m[k], v);
+  }
+  function withV(D, kind, file, body) {
+    const v = D.vers && D.vers[kind + ':' + file]; return typeof v === 'number' ? { ...body, v } : body;
+  }
+  function stale(D) {
+    say(D, 'Changed on another screen.', true);
+    const e = $('ceSaid'); if (e) e.append(' ', mk('button', { type: 'button', className: 'ceMini', textContent: 'Reload', onclick: () => reload(D) }));
+  }
+  const cueKey = c => c ? JSON.stringify(Object.keys(c).sort().map(k => [k, c[k]])) : '';
+  async function reload(D) {
+    const st = D.stale && D.stale.s === D.song ? D.stale : null, gs = D.gridStale && D.gridStale.s === D.song ? D.gridStale : null;
+    if (!st && !gs) return;
+    const mine = snapshot(D), s = D.song;
+    D.stale = D.gridStale = null; D.lastOk = null; D.q = (D.q || []).filter(j => j.s !== s);
+    say(D, 'Reloading…', false, true);
+    if (gs) { await gridLoad(D); if (D.song !== s) return; }
+    if (st && !await refresh(D)) { D.stale = st; return stale(D); }
+    if (st) {  // your slots that you changed, onto the newer copy; the rest is the other screen's
+      const pads = D.pads.map((c, i) => cueKey(mine.pads[i]) !== cueKey(st.base[i]) ? mine.pads[i] : c);
+      const had = new Set((st.baseMem || []).map(cueKey)), keep = new Set(mine.mem.map(cueKey)), mem = [], got = new Set();
+      for (const c of [...D.mem.filter(c => !had.has(cueKey(c)) || keep.has(cueKey(c))), ...mine.mem.filter(c => !had.has(cueKey(c)))])
+        if (!got.has(cueKey(c))) { got.add(cueKey(c)); mem.push(c); }
+      mem.sort((a, b) => a.s - b.s);
+      if (pads.some((c, i) => cueKey(c) !== cueKey(D.pads[i])) || cueKey(mem) !== cueKey(D.mem)) change(D, () => { D.pads = pads; D.mem = mem; });
+    }
+    if (gs) setGrid(D, { bpm: gs.g.bpm, t0: gs.g.t0, b0: gs.g.b0 });  // (yours again, on top: Undo brings back theirs)
+    say(D, '✓ Reloaded, with your changes on top.');
   }
   async function send(D, job) {
     const s = job.s, sent = job.sent, ok = D.lastOk && D.lastOk.s === s ? D.lastOk : null;
@@ -1152,9 +1193,11 @@
     const body = { file: s.file, base: ok ? ok.pads : job.base, baseMem: ok ? ok.mem : job.baseMem, pads: sent.pads, mem: sent.mem, quantize: quant, loaded: job.loaded || 0 };
     D.saving++; say(D, 'Saving…', false, true);
     try {
-      const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(withV(D, 'cue', s.file, body)) });
       const j = await r.json();
+      if (r.status === 409 && j.stale) { D.saving--; D.stale = { s, base: body.base, baseMem: body.baseMem }; if (D.song === s) stale(D); return; }
       if (!r.ok) throw new Error(j.error || 'Not saved.');
+      seen(D, 'cue', s.file, j.v);
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
       D.saving--; D.lastOk = { s, pads: sent.pads, mem: sent.mem };
       if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }

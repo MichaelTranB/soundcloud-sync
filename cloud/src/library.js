@@ -270,8 +270,9 @@ export async function macState(env, user) {
 export async function macProgress(req, env, user) {
   const b = await body(req, 1000), int = v => Number.isInteger(v) && v >= 0 && v <= 1e7;
   if (!b || !int(b.n) || !int(b.N) || typeof b.sending !== 'boolean') return fail(400, 'bad request');
-  await env.DB.prepare('UPDATE users SET mac_progress = ?, mac_at = ? WHERE id = ?')
-    .bind(JSON.stringify({n: Math.min(b.n, b.N), N: b.N, sending: b.sending}), now(), user.id).run();
+  await env.DB.prepare(`UPDATE users SET mac_progress = json_set(CASE WHEN json_valid(mac_progress) THEN mac_progress ELSE '{}' END,
+      '$.n', ?, '$.N', ?, '$.sending', json(?)), mac_at = ? WHERE id = ?`)  // (the sending turn beside it stays: sender.js)
+    .bind(Math.min(b.n, b.N), b.N, b.sending ? 'true' : 'false', now(), user.id).run();
   return json({ok: true});
 }
 
@@ -279,7 +280,8 @@ export async function macProgress(req, env, user) {
 export async function macSeen(env, user) {
   const u = await env.DB.prepare('SELECT mac_progress, mac_at FROM users WHERE id = ?').bind(user.id).first();
   const p = parse(u?.mac_progress, null);
-  return p && typeof p === 'object' ? {n: p.n | 0, N: p.N | 0, sending: !!p.sending, ago: Math.max(0, now() - (u.mac_at || 0))} : null;
+  return p && typeof p === 'object' && Number.isInteger(p.N)  // (a turn taken before any progress: still none)
+    ? {n: p.n | 0, N: p.N | 0, sending: !!p.sending, ago: Math.max(0, now() - (u.mac_at || 0))} : null;
 }
 
 /** Which songs the phone keeps (and the Mac sends the sound of): {all: true}, {lists: [names]}, or null before it's chosen. */

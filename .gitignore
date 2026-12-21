@@ -87,6 +87,11 @@ sync-time.txt
 .usb-progress
 .usb-err
 .usb-done
+.usb-copy.lock
+.edit-versions.json
+.edit-versions.json.tmp
+.edit-versions.lock
+.menu.lock
 .usb-mid
 .to-buy.lock
 .reload-*

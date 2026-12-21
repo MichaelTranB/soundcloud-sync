@@ -26,6 +26,7 @@ class Fake:
         self.agents = []  # (each call's User-Agent)
         self.progress, self.posts, self.break_after = [], 0, None
         self.sent_items = []
+        self.other = None  # (another Mac of the account sending: its name, as cloud/src/sender.js)
         self.choice = "old"  # ("Which songs on this phone?": "old" is a cloud that never asks, so all songs)  # (break_after: /api/mac/songs fails after so many)
 
     def handler(fake):
@@ -85,6 +86,9 @@ class Fake:
                         return self.reply(413, {"error": "too large" if fake.big else "Your cloud space is full."})
                     fake.blobs[q["sha"][0]] = raw
                     return self.reply(200, {"ok": True})
+                if u.path == "/api/mac/sender":
+                    return self.reply(200, {"ok": True} if json.loads(raw).get("release") or not fake.other else
+                                      {"ok": False, "by": fake.other})
                 if u.path == "/api/mac/progress":
                     fake.progress.append(json.loads(raw))
                     return self.reply(200, {"ok": True})
@@ -497,6 +501,37 @@ class Cloud(unittest.TestCase):
         self.assertFalse(cloud.status(self.dir)["connected"])
         self.assertIn(("POST", "/api/mac/signout"), self.fake.calls)
 
+    def test_another_mac_sending_keeps_this_one_to_the_phone_edits_and_says_which(self):
+        # (one account on two Macs: only one sends, so two libraries never take out each other's songs)
+        self.connect()
+        self.fake.other = "Studio iMac"
+        before = len(self.fake.calls)
+        self.run_once()
+        sent = [p for m, p in self.fake.calls[before:] if m == "POST"]
+        self.assertIn("/api/mac/sender", sent)
+        self.assertFalse({"/api/mac/songs", "/api/mac/blob", "/api/mac/remove", "/api/mac/lists", "/api/mac/gc"} & set(sent))
+        self.assertIn(("GET", "/api/mac/edits"), [c[:2] for c in self.fake.calls[before:]])
+        self.assertEqual(cloud.status(self.dir)["sender"], "Studio iMac")
+        self.assertFalse(self.fake.songs)
+        st = {**cloud.status(self.dir), "on": True, "progress": {"n": 0, "N": 2}}
+        self.assertTrue(app.cloud_awake({**st, "sender": ""}, True))
+        self.assertFalse(app.cloud_awake(st, True))  # (the other Mac stays awake for them, not this one)
+        self.fake.other = None  # (that Mac quiet past its turn, or it left: this one sends)
+        self.run_once()
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+        self.assertEqual(cloud.status(self.dir)["sender"], "")
+        cloud.disconnect(self.dir)
+        self.assertLess(self.fake.calls.index(("POST", "/api/mac/sender")), self.fake.calls.index(("POST", "/api/mac/signout")))
+
+    def test_a_long_send_renews_its_turn_and_stops_once_another_mac_has_it(self):
+        self.connect()
+        with mock.patch.object(cloud, "BATCH", 1), mock.patch.object(cloud, "TURN_EVERY", -1), \
+                mock.patch.object(cloud, "sender", side_effect=["", "", "Studio iMac"]) as turn:
+            self.run_once()
+        self.assertEqual(turn.call_count, 3)  # (the run's turn, renewed before batch 1, lost before batch 2)
+        self.assertEqual(len(self.fake.songs), 1)  # (the first batch up; the next one left to that Mac)
+        self.assertEqual(cloud.status(self.dir)["sender"], "Studio iMac")
+
     def test_the_same_account_again_takes_no_edit_twice(self):
         self.connect()
         self.fake.edits = [{"seq": 7, "id": "e1", "f": "song.aiff", "t": time.time(),
@@ -726,7 +761,8 @@ class Cloud(unittest.TestCase):
             cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
         self.assertEqual({c for c in self.fake.calls if c[1].startswith("/api/mac/")}
                          - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits"), ("POST", "/api/mac/gc"), ("POST", "/api/mac/progress"),
-                            ("GET", "/api/mac/sc")}, set())  # (the phone's SoundCloud asks: still read, they cost no space)
+                            ("GET", "/api/mac/sc"), ("POST", "/api/mac/sender")}, set())  # (the phone's SoundCloud asks: still
+        # read, they cost no space; whose turn it is to send: asked, it costs nothing)
         st = cloud.status(self.dir)
         self.assertEqual(st["error"], LIMIT)
         self.assertEqual(self.fake.songs, {})
@@ -1154,10 +1190,10 @@ class Automatic(unittest.TestCase):
         import app
         go = {"on": True, "progress": {"n": 12, "N": 1080, "sending": True}}
         copy = {"stage": "copying", "done": 5, "total": 20}
-        self.assertEqual(app.keep_open("", None, go, True), "Sending songs to your phone · 12 of 1,080 · keep your Mac on")
-        self.assertEqual(app.keep_open("soulseek", copy, go, True), "Copying songs to your USB · 5 of 20 · keep your Mac on")
-        self.assertEqual(app.keep_open("soundcloud", None, {}, False), "Getting new songs · keep your Mac on")
-        self.assertEqual(app.keep_open("soundcloud", None, go, True), "Sending songs to your phone · 12 of 1,080 · keep your Mac on")
+        self.assertEqual(app.keep_open("", None, go, True), "Sending songs to your phone · 12 of 1,080 · keep your Mac on, lid open")
+        self.assertEqual(app.keep_open("soulseek", copy, go, True), "Copying songs to your USB · 5 of 20 · keep your Mac on, lid open")
+        self.assertEqual(app.keep_open("soundcloud", None, {}, False), "Getting new songs · keep your Mac on, lid open")
+        self.assertEqual(app.keep_open("soundcloud", None, go, True), "Sending songs to your phone · 12 of 1,080 · keep your Mac on, lid open")
         for c, connected in [({**go, "progress": {"n": 1080, "N": 1080}}, True), (go, False), ({**go, "error": "x"}, True),
                              ({**go, "full": True}, True), ({}, False)]:
             self.assertEqual(app.keep_open("", None, c, connected), "", c)
@@ -1166,13 +1202,41 @@ class Automatic(unittest.TestCase):
         reading = {"state": "reading", "title": "", "n": 0, "N": 0, "coming": 0}
         work = {"state": "working", "title": "Bass Night", "n": 30, "N": 1200, "coming": 4}
         self.assertEqual(app.keep_open("soundcloud", None, {}, False, [work, reading]),
-                         "Reading your SoundCloud playlist · keep your Mac on")
+                         "Reading your SoundCloud playlist · keep your Mac on, lid open")
         self.assertEqual(app.keep_open("soulseek", None, {}, False, [work]),
-                         "Getting songs for Bass Night · 30 of 1,200 · keep your Mac on")
+                         "Getting songs for Bass Night · 30 of 1,200 · keep your Mac on, lid open")
         done = [{**work, "state": "done"}, {**work, "coming": 0}, {**work, "state": "error"}]
-        self.assertEqual(app.keep_open("soundcloud", None, {}, False, done), "Getting new songs · keep your Mac on")
+        self.assertEqual(app.keep_open("soundcloud", None, {}, False, done), "Getting new songs · keep your Mac on, lid open")
         self.assertEqual(app.keep_open("", None, {}, False, [work, reading]), "")
         self.assertIn("Sending songs to your phone", app.keep_open("soundcloud", None, go, True, [work]))
+
+    def test_every_long_job_shows_in_the_one_line_then_a_minute_of_done(self):
+        """keep_work: what writes to the USB or the decks first, then the other long jobs, each with how far it got;
+        keep_now: the line while any runs, then its done line for a minute, then nothing."""
+        import app
+        idle = {"busy": False}
+        with mock.patch.object(app, "rebuilding", return_value=False), mock.patch.object(app.dj, "busy", return_value=False), \
+                mock.patch.object(app.autodecks, "load", return_value={}), mock.patch.object(app.backup, "progress", return_value=None), \
+                mock.patch.object(app, "learn_state", return_value=idle), mock.patch.object(app, "progress", return_value=None):
+            self.assertEqual(app.keep_work(), ("", []))
+            with mock.patch.object(app.backup, "progress", return_value={"done": 3, "of": 40, "what": "restore"}):
+                self.assertEqual(app.keep_work()[0], "Putting your backup back · 3 of 40")
+            with mock.patch.object(app.dj, "busy", return_value=True):
+                self.assertEqual(app.keep_work()[0], "Sending to your decks")
+            with mock.patch.object(app, "progress", side_effect=lambda n: [7, 90] if n == ".aiff-progress" else None), \
+                    mock.patch.object(app, "learn_state", return_value={"busy": True, "progress": {"done": 2, "total": 9}}):
+                self.assertEqual(app.keep_work()[1], ["Learning your cues · 2 of 9", "Making AIFFs · 7 of 90"])
+            with app.working("convert"):
+                self.assertEqual(app.keep_work()[1], ["Converting your files"])
+            self.assertEqual(app.keep_work(), ("", []))
+            with mock.patch.object(app, "keep_work", return_value=("", ["Making AIFFs · 7 of 90"])), \
+                    mock.patch.object(app.cloud, "load", return_value={}), mock.patch.object(app.cloud, "token", return_value=""), \
+                    mock.patch.object(app, "_kept", {"was": "", "at": 0.0}), mock.patch.object(app.time, "time", return_value=1000.0):
+                self.assertEqual(app.keep_now("", None, []), "Making AIFFs · 7 of 90 · keep your Mac on, lid open")
+                with mock.patch.object(app, "keep_work", return_value=("", [])):
+                    self.assertEqual(app.keep_now("", None, []), app.KEEP_DONE)
+                    with mock.patch.object(app.time, "time", return_value=1061.0):
+                        self.assertEqual(app.keep_now("", None, []), "")
 
     def test_the_mac_stays_awake_only_while_sound_is_still_to_send(self):
         import app
