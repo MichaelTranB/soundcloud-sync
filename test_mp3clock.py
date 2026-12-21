@@ -129,13 +129,6 @@ class Clocks(unittest.TestCase):
         mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
         self.assertEqual(len(self.calls), 2)  # (kept)
 
-    def test_a_start_the_second_stretch_disputes_stays_apart(self):
-        self.lame()
-        self.fake(d=1105, again=2257)
-        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
-        self.assertEqual(got, {})
-        self.assertIn("couldn't be confirmed", why["a.mp3"])
-
     def test_a_start_kept_from_before_is_checked_against_the_header_once(self):
         self.fake(d=1105)
         mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext, "b.mp3": self.ext})
@@ -190,6 +183,42 @@ class Clocks(unittest.TestCase):
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
         self.assertEqual(got, {})
         self.assertIn("a.mp3", why)
+
+    def test_a_song_that_cant_be_matched_takes_the_start_its_header_says(self):
+        self.lame()  # (Frostbite: analysed in rekordbox, a match of 0.71, a LAME header)
+        self.fake(d=0, res=-575, r=0.71)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(why, {})
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        kept = mp3clock.load(self.dir)["a.mp3"]
+        self.assertEqual((kept["said"], kept["d"]), (1, 2257))
+        self.assertIn("couldn't be matched", kept["was"])
+        self.calls.clear()
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual((self.calls, why), ([], {}))  # (kept, not measured or checked again)
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+
+    def test_a_disputed_start_takes_the_start_its_header_says(self):
+        self.lame()
+        self.fake(d=1105, again=3000)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(why, {})
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        self.assertIn("couldn't be confirmed", mp3clock.load(self.dir)["a.mp3"]["was"])
+
+    def test_with_no_header_tag_a_song_that_cant_be_matched_stays_apart(self):
+        self.fake(d=0, res=-575, r=0.71)  # (no LAME/Lavf tag: nothing says where it starts)
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(got, {})
+        self.assertIn("couldn't be matched", why["a.mp3"])
+        self.assertFalse(mp3clock.in_rekordbox(why["a.mp3"]))
+
+    def test_only_rekordbox_fixable_reasons_need_rekordbox(self):
+        self.assertTrue(mp3clock.in_rekordbox(mp3clock.NOT_YET))
+        self.assertTrue(mp3clock.in_rekordbox(mp3clock.MISSING))
+        self.assertTrue(mp3clock.in_rekordbox(mp3clock.STALE.format("3:00", "3:10")))
+        for w in ("its start couldn't be matched exactly with rekordbox's", "no MP3 sound found in the file", None):
+            self.assertFalse(mp3clock.in_rekordbox(w))
 
     def test_m4a_and_unanalysed_songs_are_named(self):
         self.fake()

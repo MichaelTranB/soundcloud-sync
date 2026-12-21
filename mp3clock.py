@@ -107,6 +107,7 @@ def agrees(head, d):
 
 
 AGAIN = 60  # (seconds into the song: where the second stretch starts)
+MISSING = "rekordbox's analysis of it is missing"
 STALE = "rekordbox analysed another copy of this song ({} long; this file is {}): analyse it again in rekordbox"
 
 
@@ -141,7 +142,7 @@ def measure(path, ext, head=None, at=0):
         raise ValueError("no MP3 sound found in the file")
     h = pwv3(ext) if ext and os.path.isfile(ext) else None
     if h is None or not len(h):
-        raise ValueError("rekordbox's analysis of it is missing")
+        raise ValueError(MISSING)
     ff = ffmpeg()
     if not ff:
         raise Missing("ffmpeg isn't on this Mac")
@@ -205,7 +206,12 @@ def save(dir, data):
 
 
 NOT_YET = "not analysed in rekordbox on this Mac yet"
-V = 2  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
+V = 3  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
+
+
+def in_rekordbox(why):
+    """A song only analysing it in rekordbox can time: its analysis missing, not made yet, or of another copy."""
+    return isinstance(why, str) and (why in (NOT_YET, MISSING) or why.startswith(STALE.split(" (")[0]))
 
 
 def audio(path):
@@ -254,7 +260,7 @@ def clocks(dir, src, songs, budget=120.0):
             continue
         kept = old if same and "off" in old and not old.get("why") else None  # (still this sound's start)
         again = False
-        if kept and not kept.get("hdr") and not kept.get("two"):  # (checked once against the file's header)
+        if kept and not kept.get("hdr") and not kept.get("two") and not kept.get("said"):  # (checked once against the file's header)
             try:
                 hd = header(path)
             except OSError:
@@ -273,6 +279,7 @@ def clocks(dir, src, songs, budget=120.0):
                 if not kept:
                     continue
             else:
+                head = None
                 try:
                     now.setdefault("audio", audio(path))
                     head = header(path)
@@ -290,6 +297,11 @@ def clocks(dir, src, songs, budget=120.0):
                     old = kept
                 except Exception as e:  # (an odd file: it stays apart, said by name)
                     old = dict(now, why=str(e) or type(e).__name__, v=V)
+                if old.get("why") and not in_rekordbox(old["why"]) and head and head.get("enc"):
+                    # (not measurable, though rekordbox analysed it: the start its header says, right on 1,157 of
+                    # 1,169 measured songs)
+                    d = expected(head)
+                    old = dict(old, d=d, rate=head["rate"], off=d / head["rate"], said=1, was=old.pop("why"))
                 if old is not kept:
                     data[rel], changed = old, True
         if old.get("why"):

@@ -11,7 +11,7 @@ os.environ["REKORDBOX_DB"] = "/nonexistent/master.db"  # (never rekordbox's own 
 
 import numpy as np
 
-import anlz, beats, engine, gridedit, place, rekordbox_usb, serato, tempo
+import anlz, beats, engine, gridedit, mp3clock, place, rekordbox_usb, serato, tempo
 import test_gridedit as T
 
 G = T.G
@@ -326,6 +326,11 @@ class Untimed(unittest.TestCase):
         self.assertIn("1 song to analyse in rekordbox", said)
         said, c = self.check({"a.mp3": 0.05})
         self.assertEqual((c["differ"], c["analyse"], said), ([], [], ""))
+
+    def test_one_nothing_can_time_keeps_engines_own_analysis_and_counts_as_matched(self):
+        said, c = self.check({}, {"a.mp3": "its start couldn't be matched exactly with rekordbox's"})
+        self.assertEqual((c["differ"], c["untimed"], c["analyse"], said), ([], [], [], ""))  # (no chip without a fix)
+        self.assertEqual(gridedit.untimeable({"a.mp3": "x", "c.m4a": "x", "d.mp3": mp3clock.NOT_YET}), {"a.mp3"})
 
     def test_measured_against_the_usbs_own_analysis(self):
         dat = os.path.join(self.d, "USB", "ANLZ0000.DAT")

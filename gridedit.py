@@ -575,7 +575,7 @@ def engine_off(rel, lead, clock):
     return lead - ENGINE_MP3 if lead else 0.0
 
 
-def engine_place(job, songs, problems, clock):
+def engine_place(job, songs, problems, clock, apart=()):
     """Engine DJ on the USB: each song's beatData. Only rows the deck analysed itself are written: The Crate's own
     follow the settled grid (engine.py), as every run."""
     import sqlite3, struct, zlib, engine, cues, layout, place
@@ -594,7 +594,7 @@ def engine_place(job, songs, problems, clock):
                 "SELECT t.id, t.path, t.lastEditTime, p.beatData FROM Track t LEFT JOIN PerformanceData p "
                 "ON p.trackId = t.id WHERE substr(t.path, 1, ?) = ?", (len(music) + 4, f"../{music}/")):
             rel = want.get(cues.nfc(path))
-            if rel is None or not beat:
+            if rel is None or not beat or rel in apart:  # (apart: an MP3 nothing can time, on Engine's own analysis)
                 continue
             got = engine.beat_read(beat)
             if not got:
@@ -929,7 +929,8 @@ def check(job):
         if up:
             places.append(up[0])
             closers.append(up[1].close)
-        for make in (lambda: engine_place(job, every, problems, clock), lambda: serato_place(job, every, problems)):
+        apart = untimeable(whys)
+        for make in (lambda: engine_place(job, every, problems, clock, apart), lambda: serato_place(job, every, problems)):
             try:
                 p = make()
             except Exception:
@@ -952,10 +953,10 @@ def check(job):
         keep = c.get("keep") or {}
         if keep and c is not e and not same(t[:2], c.get("kept_at") or (0, 0)):
             keep = {}  # (the main app's grid moved since Undo: every app should follow it)
-        on = [p for p in places if p.have.get(rel)]
+        on = [p for p in places if p.have.get(rel) and not (rel in apart and app_of(p.name) == "engine")]
         if rel.lower().endswith(".mp3") and rel not in clock and any(app_of(p.name) == "engine" for p in on) and \
                 any(app_of(p.name) == "rekordbox" for p in on):
-            if rel in whys:  # (rekordbox's analysis of it is missing, or of another copy: only rekordbox can fix it)
+            if mp3clock_in_rekordbox(whys.get(rel)):  # (rekordbox's analysis missing, or of another copy)
                 analyse.append(rel)
             else:  # (not measured yet: the next sync, Match them, measures it)
                 untimed.append(rel)
@@ -974,6 +975,20 @@ def check(job):
     if analyse:
         said.append(f"{len(analyse)} song{'s' if len(analyse) != 1 else ''} to analyse in rekordbox for Engine DJ")
     return "grid check: " + "; ".join(said) if said else ""
+
+
+def untimeable(whys):
+    """MP3s no measurement and no header can time: Engine DJ keeps its own analysis of them, counted as on the beat."""
+    return {r for r, w in whys.items() if r.lower().endswith(".mp3") and not mp3clock_in_rekordbox(w)}
+
+
+def mp3clock_in_rekordbox(why):
+    """A song only analysing it in rekordbox can time (mp3clock.in_rekordbox)."""
+    try:
+        import mp3clock
+        return mp3clock.in_rekordbox(why)
+    except ImportError:
+        return False
 
 
 def clocks(dir, src, songs, dats, budget=0.0, whys=None):
@@ -1021,14 +1036,16 @@ def run(job):
         places.append(mp)
         closers.append(extra[0].close)
         dats = extra[1]
+    whys = {}
     clock = clocks(dir, src, lib, dats, float(job.get("budget", 600.0 if job.get("match") or
-                                                      _read(dir, CHECK).get("match") else 60.0)))  # (measured now)
+                                                      _read(dir, CHECK).get("match") else 60.0)), whys)  # (measured now)
+    apart = untimeable(whys)
     if usb and os.path.isdir(usb):
         up = usb_place(job, lib, problems, is_open)
         if up:
             places.append(up[0])
             closers.append(up[1].close)
-        for make in (lambda: engine_place(job, lib, problems, clock), lambda: serato_place(job, lib, problems)):
+        for make in (lambda: engine_place(job, lib, problems, clock, apart), lambda: serato_place(job, lib, problems)):
             try:
                 p = make()
             except Exception as e:
