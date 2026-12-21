@@ -161,17 +161,29 @@ def same(a, b):
     return min(d, bar - d) <= NEAR
 
 
-def put(dir, rel, bpm, ms, was=None, why="you"):
+def put(dir, rel, bpm, ms, was=None, why="you", t=None):
     """Your grid for a song (tempo, a downbeat in ms on rekordbox's clock); was: the grid it had (bpm, ms) before
-    your first change, for Reset. The grid it replaces goes to the history. Returns the song's entry."""
+    your first change, for Reset. The grid it replaces goes to the history. t: when it was made (a phone's edit, made
+    offline: its own time, so the newest edit still wins); else now. Returns the song's entry."""
     bpm = float(bpm)
     if not 20 <= bpm <= 400 or ms != ms:
         raise ValueError("a tempo between 20 and 400")
     with _lock(dir):
-        return _put(dir, rel, bpm, ms, was, why)
+        return _put(dir, rel, bpm, ms, was, why, t)
 
 
-def _put(dir, rel, bpm, ms, was, why):
+def lost(dir, rel, bpm, ms, why="phone-lost"):
+    """A grid that lost to a newer one (a phone's, made while the Mac's changed too): kept in the history, never an
+    Undo step (the phone's Swap puts it in)."""
+    with _lock(dir):
+        _keep(dir, history(dir) + [{"rel": rel, "bpm": round(float(bpm), 2), "ms": round(float(ms), 2),
+                                    "t": time.time(), "why": why}])
+
+
+UNDO = ("you", "adopted", "phone")  # (the history rows Undo goes back to: a change made here, a deck's, a phone's)
+
+
+def _put(dir, rel, bpm, ms, was, why, t=None):
     edits = load(dir)
     e = edits.get(rel) if isinstance(edits.get(rel), dict) else None
     new = norm(bpm, float(ms))
@@ -180,7 +192,7 @@ def _put(dir, rel, bpm, ms, was, why):
         return e
     if old:
         _keep(dir, history(dir) + [{"rel": rel, "bpm": old[0], "ms": old[1], "t": time.time(), "why": why}])
-    e = dict(e or {}, bpm=new[0], ms=new[1], t=time.time())
+    e = dict(e or {}, bpm=new[0], ms=new[1], t=float(t) if t else time.time())
     if "base" not in e:
         e["base"] = list(norm(*was)) if was else None
     edits[rel] = e
@@ -194,7 +206,7 @@ def undo(dir, rel):
         rows = history(dir)
         for i in range(len(rows) - 1, -1, -1):
             r = rows[i]
-            if r.get("rel") == rel and r.get("why") in ("you", "adopted"):
+            if r.get("rel") == rel and r.get("why") in UNDO:
                 edits = load(dir)
                 e = edits.get(rel)
                 if not isinstance(e, dict):
@@ -207,7 +219,7 @@ def undo(dir, rel):
 
 
 def can_undo(dir, rel):
-    return any(r.get("rel") == rel and r.get("why") in ("you", "adopted") for r in history(dir))
+    return any(r.get("rel") == rel and r.get("why") in UNDO for r in history(dir))
 
 
 def reset(dir, rel):
@@ -219,10 +231,12 @@ def reset(dir, rel):
         if not isinstance(e, dict):
             return None
         if not e.get("base"):
+            if e.get("bpm"):  # (what it held goes to the history first, as every change: Undo can still bring it back)
+                _keep(dir, history(dir) + [{"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "you"}])
             del edits[rel]
             save(dir, edits)
             return {}
-        return _put(dir, rel, e["base"][0], e["base"][1], None, "you")
+        return _put(dir, rel, e["base"][0], e["base"][1], None, "you")  # (now: a Reset is a new edit)
 
 
 def page(e, shift=0.0):

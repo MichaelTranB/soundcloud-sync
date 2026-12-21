@@ -231,6 +231,21 @@ class Smart(unittest.TestCase):
         self.assertEqual(data["held"], ["a.mp3"])
 
 
+class GridFollow(unittest.TestCase):
+    """A beat grid you set (the Cue Editor, the phone): the bars a song's smart cue names count follow it."""
+    def test_names_count_bars_on_the_new_grid(self):
+        song = {"points": [{"s": 0.5, "label": "Intro"}, {"s": 16.5, "label": "Drop"}], "down": 0.5, "bar": 2.0}
+        self.assertEqual(smartedit.bar(song, 16.5), "9.1")
+        data = {"songs": {"a.mp3": song}}
+        self.assertEqual(smartedit.apply(data, [{"op": "grid", "f": "a.mp3", "bpm": 120, "ms": 4500}]), 0)  # the same bars
+        self.assertEqual((song["down"], song["bar"]), (0.5, 2.0))  # (4.5 s is a downbeat of the same bars)
+        self.assertEqual(smartedit.apply(data, [{"op": "grid", "f": "a.mp3", "bpm": 120, "ms": 1000}]), 1)
+        self.assertEqual((song["down"], smartedit.bar(song, 16.5)), (1.0, "8.4"))  # the cue stays, its bar follows
+        self.assertEqual([p["s"] for p in song["points"]], [0.5, 16.5])
+        for bad in ({"bpm": 9000, "ms": 0}, {"bpm": "x", "ms": 0}, {"ms": 0}, {"bpm": 120, "ms": 0, "f": "b.mp3"}):
+            self.assertEqual(smartedit.apply(data, [{"op": "grid", "f": "a.mp3", **bad}]), 0, bad)
+
+
 class Fake(cues.Place):
     """A library in memory: {rel: {key: cue}}."""
     def __init__(self, name, kind, have, writable=True):
