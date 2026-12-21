@@ -55,6 +55,7 @@
     <button class="go" id="go">Sign in</button>
     <p class="err" id="err" role="alert" hidden></p>
     <button type="button" class="alt" id="toCreate">Create account</button>
+    <button type="button" class="later" id="forgot">Forgot password?</button>
     <details class="more"><summary>Other ways</summary>
       <p class="code" id="code"></p>
       <button type="button" class="alt" id="byCode">Sign in in your browser</button>
@@ -148,6 +149,7 @@ $('byCode').onclick = () => {
   call({ op: 'start', email: $('email').value.trim() }, $('byCode'), 'err', 'Opening your browser…');
 };
 $('again').onclick = () => call({ op: 'open' }, $('again'), 'err');
+$('forgot').onclick = () => call({ op: 'forgot' }, $('forgot'), 'err');
 $('back').onclick = () => { mode = 'signin'; view = ''; call({ op: 'back' }, $('back'), 'werr'); };
 $('later').onclick = () => call({ op: 'later' }, $('later'), 'err');
 $('pwlater').onclick = () => call({ op: 'pwlater' }, $('pwlater'), 'perr');

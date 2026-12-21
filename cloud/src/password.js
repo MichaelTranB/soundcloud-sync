@@ -4,12 +4,14 @@
 // account by itself: its Mac (the first one; a change needs the current one), its browser (the current one) or a reset link.
 // Only a PBKDF2-SHA256 hash is kept (a salt each, ITER rounds: the most Workers' WebCrypto allows); a wrong password and
 // an unknown address get the same answer, after the same work. 10 wrong tries an hour an address, 30 a network.
-// Forgot it: set a new one from the Mac (its token is the proof) or from the administrator's one-time reset link.
+// Forgot it: set a new one from the Mac (its token is the proof) or from the administrator's one-time reset link
+// (Forgot password? on the sign-in page puts the ask in the administrator's bell, with its Send new sign-in link).
 // An address approved without a password (asked before the form had one) and with no account yet: its first sign-in
 // on the usual page shows Create your password, once (claim); asked and not answered yet: Waiting for Michael.
 // Passwords and hashes are never logged or sent back.
 import {now, random, sha256, equal, json, fail, esc, body, b64url, unb64url, newId} from './util.js';
-import {page, tries, clientIp, EMAIL, newSession, signedIn, safeNext} from './auth.js';
+import {page, tries, clientIp, EMAIL, newSession, signedIn, safeNext, linkCode, mailOn, sendMail} from './auth.js';
+import {ANSWERED, OPEN_FORGOT} from './inbox.js';
 import {isAdmin} from './spend.js';
 
 export const ITER = 100000, PW_MIN = 8, PW_MAX = 200, PER_EMAIL = 10, PER_IP = 30, RESET_HOURS = 24;
@@ -90,7 +92,7 @@ export async function signIn(req, env) {
   const b = (await body(req, 4096)) || {}, j = asJson(req);
   const email = String(b.email || '').trim().toLowerCase().slice(0, 254), pw = typeof b.password === 'string' ? b.password : '';
   const next = safeNext(b.next), create = b.create === true || b.create === '1';
-  const no = (status, msg) => j ? fail(status, msg) : page('Sign in', form(next, email, msg) + signupLine, status);
+  const no = (status, msg) => j ? fail(status, msg) : page('Sign in', form(next, email, msg) + forgotLine + signupLine, status);
   const ip = await clientIp(req), byEmail = `pw:${await sha256('e|' + email)}`, byIp = `pw-ip:${ip}`;
   if (await tries(env, byEmail) >= PER_EMAIL || await tries(env, byIp) >= PER_IP) return no(429, TOO_MANY);
   if (!EMAIL.test(email) || !pw || pw.length > PW_MAX) {
@@ -133,6 +135,41 @@ export async function signIn(req, env) {
 }
 
 export const signupLine = '<p class="small">New here? <a href="/">Create an account</a>.</p>';
+export const forgotLine = '<p class="small"><a href="/forgot">Forgot password?</a></p>';
+
+const FORGOT = 'Forgot password', FORGOT_IP = 5;
+const forgotForm = (email = '', msg = '') => `${msg ? `<p class="warn" role="alert">${esc(msg)}</p>` : ''}
+  <form method="post" action="/forgot"><label>Email<br><input type="email" name="email" maxlength="254" autocomplete="username"
+  value="${esc(email)}" required></label><button>Ask for a new sign-in link</button></form>
+  <p class="small"><a href="/signin">Back to sign in</a></p>`;
+
+// (the administrator's account and theirs in one go: nothing written for an address with no account, the same work)
+const FORGOT_NOTE = `INSERT INTO inbox (user_id, at, kind, text, ref)
+  SELECT a.id, ?3, 'forgot', substr(CASE WHEN coalesce(u.name, '') <> '' THEN u.name || ' (' || ?1 || ')' ELSE ?1 END
+    || ' forgot their password.', 1, 300), u.id || ':' || ?4
+  FROM users u, users a WHERE u.email = ?1 AND u.blocked = 0 AND a.email = lower(?2)
+  ON CONFLICT (user_id, kind, ref) DO NOTHING`;
+
+/** GET /forgot: the address, and one button that asks the administrator for a new sign-in link. */
+export const forgotPage = () => page(FORGOT, forgotForm());
+
+/** POST /forgot {email}: a message in the administrator's bell (once a day an account), with its Send new sign-in link.
+ * The same answer whether or not the address has an account, so it never tells which do: one statement either way
+ * (the account looked up inside it), run after the answer, so how long it takes says nothing. 5 an hour a network
+ * (counted only when it goes through: a refused try never adds to its own lock-out). */
+export async function forgot(req, env, ctx) {
+  const b = (await body(req, 4096)) || {}, email = String(b.email || '').trim().toLowerCase().slice(0, 254);
+  if (!EMAIL.test(email)) return page(FORGOT, forgotForm(email, 'That email address doesn\'t look right.'), 400);
+  const key = `forgot-ip:${await clientIp(req)}`;
+  if (await tries(env, key) >= FORGOT_IP) return page(FORGOT, forgotForm(email, TOO_MANY), 429);
+  await tries(env, key, true);
+  if (env.ADMIN_EMAIL) {
+    const t = now(), note = env.DB.prepare(FORGOT_NOTE).bind(email, env.ADMIN_EMAIL, t, Math.floor(t / 86400)).run();
+    if (ctx && env.DEV !== '1') ctx.waitUntil(note.catch(e => console.error('PROBLEM forgot note', e && e.message)));
+    else await note;
+  }
+  return page(FORGOT, '<p>Asked. Michael will send you a link to set a new password.</p><a class="btn" href="/signin">Back to sign in</a>');
+}
 
 /** The new password, and this account's other browser sessions signed out (keep: this browser's own); its Macs stay
  * connected, and an unused reset link goes. */
@@ -186,18 +223,34 @@ export async function webSet(req, env, user) {
 export async function adminReset(req, env, user) {
   if (!isAdmin(env, user)) return fail(403, 'Only the administrator can do that.');
   const b = (await body(req, 4096)) || {}, id = String(b.id || '');
-  if (!/^[0-9a-f]{32}$/.test(id) || !(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(id).first()))
-    return fail(404, 'No such account.');
+  const u = /^[0-9a-f]{32}$/.test(id) && await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(id).first();
+  if (!u) return fail(404, 'No such account.');
+  // (from their ask (ask: true: the bell or Your account) only while it's unanswered: a second press, or one after it
+  // was answered anywhere else, never replaces the link already sent)
+  if (b.ask === true && !await env.DB.prepare(`SELECT 1 FROM inbox WHERE ${OPEN_FORGOT}`).bind(user.id, `${id}:`, `${id};`).first()) {
+    return json({error: 'Already answered.'}, 409);
+  }
   const code = random(32), t = now();
   await env.DB.batch([
     env.DB.prepare('DELETE FROM password_resets WHERE user_id = ? OR expires < ?').bind(id, t),
     env.DB.prepare('INSERT INTO password_resets (hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
       .bind(await sha256('reset|' + code), id, t, t + RESET_HOURS * 3600),
-    env.DB.prepare(`INSERT INTO admin_log (at, admin, action, target, detail) VALUES (?, ?, 'reset', ?, '{}')`).bind(t, user.id, id)]);
-  return json({ok: true, link: `${new URL(req.url).origin}/reset?c=${code}`});
+    env.DB.prepare(`INSERT INTO admin_log (at, admin, action, target, detail) VALUES (?, ?, 'reset', ?, '{}')`).bind(t, user.id, id),
+    // (their Forgot your password? asks are answered, wherever the link was sent from: marked in the ref (ANSWERED),
+    // apart from read, so tapping the bell or Mark all read never drops an ask that's still waiting; read as well)
+    env.DB.prepare(`UPDATE OR IGNORE inbox SET ref = ref || '${ANSWERED}' || ?4, read = 1 WHERE ${OPEN_FORGOT}`)
+      .bind(user.id, `${id}:`, `${id};`, t)]);
+  const link = `${new URL(req.url).origin}/reset?c=${code}`;
+  // (with a mail service, emailed to them as well; without one, the administrator sends the link by hand)
+  const mailed = !!u.email && mailOn(env) && await sendMail(env, u.email, link, 'A new sign-in link for The Crate',
+    `Set a new password for The Crate and you're signed in:\n\n${link}\n\nThe link works once, for a day.`)
+    .then(() => true, e => { console.error('PROBLEM reset mail not sent', e && e.message); return false; });
+  return json({ok: true, link, mailed: !!mailed});
 }
 
 const RESET = /^[A-Za-z0-9_-]{40,64}$/;
+const deadReset = () => page('New password', `<p>That link has been used or has run out.</p>
+  <a class="btn go" href="/signin">Sign in</a>${forgotLine}`, 400);
 const resetForm = (c, msg = '') => `${msg ? `<p class="warn" role="alert">${esc(msg)}</p>` : ''}
   <form method="post" action="/reset"><input type="hidden" name="c" value="${esc(c)}">
   <label>New password<br><input type="password" name="password" minlength="${PW_MIN}" maxlength="${PW_MAX}" autocomplete="new-password" required></label>
@@ -205,20 +258,20 @@ const resetForm = (c, msg = '') => `${msg ? `<p class="warn" role="alert">${esc(
 
 /** GET /reset?c=: the reset link opens a page with the new password's box (a link preview never uses it up). */
 export async function resetPage(req, env) {
-  const c = new URL(req.url).searchParams.get('c') || '';
+  const c = linkCode(new URL(req.url).searchParams.get('c'));
   const ok = RESET.test(c) && await env.DB.prepare('SELECT 1 FROM password_resets WHERE hash = ? AND expires > ?')
     .bind(await sha256('reset|' + c), now()).first();
-  return ok ? page('New password', resetForm(c)) : page('New password', '<p>That link has been used or has run out. Ask for a new one.</p>', 400);
+  return ok ? page('New password', resetForm(c)) : deadReset();
 }
 
 /** POST /reset {c, password}: the new password, then signed in on this browser. */
 export async function resetUse(req, env) {
-  const b = (await body(req, 4096)) || {}, c = String(b.c || ''), bad = pwProblem(b.password);
-  if (!RESET.test(c)) return page('New password', '<p>That link isn\'t complete.</p>', 400);
+  const b = (await body(req, 4096)) || {}, c = linkCode(b.c), bad = pwProblem(b.password);
+  if (!RESET.test(c)) return deadReset();
   if (bad) return page('New password', resetForm(c, bad), 400);
   const got = await env.DB.prepare('DELETE FROM password_resets WHERE hash = ? AND expires > ? RETURNING user_id')
     .bind(await sha256('reset|' + c), now()).first();
-  if (!got) return page('New password', '<p>That link has been used or has run out. Ask for a new one.</p>', 400);
+  if (!got) return deadReset();
   await setPw(env, got.user_id, b.password);
   return signedIn(req, env, got.user_id, '/m/');
 }

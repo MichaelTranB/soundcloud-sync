@@ -5,7 +5,8 @@
 import {now, random, sha256, sign, verify, equal, newId, json, fail, cookies, cookie, esc, body, b64url, unb64url} from './util.js';
 import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
-import {form as pwForm, signupLine, hasPw, PW_MIN, PW_MAX} from './password.js';
+import {form as pwForm, signupLine, forgotLine, hasPw, PW_MIN, PW_MAX} from './password.js';
+import {ANSWERED} from './inbox.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10;
 export const INVITE_DAYS = 14;
@@ -302,23 +303,32 @@ export async function tries(env, key, add = false) {
 }
 
 const INVITE = /^[A-Za-z0-9_-]{32,64}$/;
+/** A link's code as typed or pasted: a stray mark after it (the full stop of a sentence, a comma, a bracket) dropped. */
+export const linkCode = c => String(c || '').trim().replace(/[.,;:!?)\]}>'"’”]+$/, '');
+/** Every invite that can't be used any more: the way in is the sign-in page, never a dead end. */
+const deadInvite = () => page('Join The Crate', `<p>That link has been used or has run out.</p>
+  <a class="btn go" href="/signin">Sign in</a>${signupLine}`, 400);
+const SIGNIN_LINK = 86400;  // (an invite for an address that has an account signs in to it, once, for a day)
 
 /** The invite link (deploy.sh invite) opens a page with one button, so a link preview never uses it up. */
 export async function joinPage(req, env) {
-  const c = new URL(req.url).searchParams.get('c') || '';
-  const ok = INVITE.test(c) && await env.DB.prepare('SELECT 1 FROM invites WHERE hash = ? AND user_id IS NULL AND expires > ?')
-    .bind(await sha256(c), now()).first();
-  if (!ok) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+  const c = linkCode(new URL(req.url).searchParams.get('c')), t = now();
+  const inv = INVITE.test(c) && await env.DB.prepare(`SELECT i.created, u.id IS NOT NULL AS had FROM invites i
+      LEFT JOIN users u ON i.email IS NOT NULL AND u.email = lower(i.email) WHERE i.hash = ? AND i.user_id IS NULL AND i.expires > ?`)
+    .bind(await sha256(c), t).first();
+  if (!inv || (inv.had && inv.created <= t - SIGNIN_LINK)) return deadInvite();
+  const hidden = `<input type="hidden" name="c" value="${esc(c)}">`;
+  if (inv.had) return page('Sign in', `<form method="post" action="/join">${hidden}<button>Sign in</button></form>`);
   return page('Join The Crate', `<p>You're invited. Your songs and cues stay in your own private space: nobody else sees them.</p>
-    <form method="post" action="/join"><input type="hidden" name="c" value="${esc(c)}">
+    <form method="post" action="/join">${hidden}
     <label>Your name<br><input name="name" maxlength="${NAME_MAX}" autocomplete="name" required></label><button>Join</button></form>
-    <p class="small">Already joined on another device? Sign in with a code from it instead: <a href="/signin">Sign in</a>.</p>
+    <p class="small">Already have an account? <a href="/signin">Sign in</a>.</p>
     <p class="small">No Crate on your Mac yet? <a href="/get">Get it</a></p>`);
 }
 
 export async function joinUse(req, env) {
-  const b = await body(req, 4096), c = String(b?.c || ''), name = cleanName(b?.name) || null;
-  if (!INVITE.test(c)) return page('Join The Crate', '<p>That invite isn\'t complete.</p>', 400);
+  const b = await body(req, 4096), c = linkCode(b?.c), name = cleanName(b?.name) || null;
+  if (!INVITE.test(c)) return deadInvite();
   const hash = await sha256(c), user = newId(), t = now();
   // (the administrator's invite carries its address: one account per address, so when that account is already there the
   // invite signs in to it, once: the way back in when every browser session has run out and no other sign-in is set up)
@@ -330,14 +340,14 @@ export async function joinUse(req, env) {
   if (had) {
     if (had.blocked) return page('Join The Crate', '<p>That account is blocked.</p>', 403);
     const used = await env.DB.prepare(`UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ?
-        AND created > ? - 86400 RETURNING 1`).bind(had.id, hash, t, t).first();
-    if (!used) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+        AND created > ? RETURNING 1`).bind(had.id, hash, t, t - SIGNIN_LINK).first();
+    if (!used) return deadInvite();
     if (name) await env.DB.prepare('UPDATE users SET name = ? WHERE id = ? AND name IS NULL').bind(name, had.id).run();
     return signedIn(req, env, had.id, '/link');
   }
   const got = await env.DB.prepare('UPDATE invites SET user_id = ? WHERE hash = ? AND user_id IS NULL AND expires > ? RETURNING label')
     .bind(user, hash, t).first();
-  if (!got) return page('Join The Crate', '<p>That invite has been used or has run out. Ask for a new one.</p>', 400);
+  if (!got) return deadInvite();
   await env.DB.batch([
     env.DB.prepare('INSERT INTO users (id, email, name, created) VALUES (?, ?, ?, ?)').bind(user, email, name, t),
     env.DB.prepare('INSERT INTO identities (provider, subject, user_id, created) VALUES (?, ?, ?, ?)').bind('invite', hash, user, t)]);
@@ -447,6 +457,16 @@ async function nearby(req, env) {
   return mine.length === 1 ? {code: mine[0].user_code, label: mine[0].label || 'Mac'} : null;
 }
 
+/** The administrator's unanswered Forgot your password? asks (the bell's, password.js forgot): the account and its line. */
+async function forgotAsks(env, admin) {
+  // (answered: its link sent (inbox.js ANSWERED); only read (the bell tapped, Mark all read) still waits here)
+  const {results} = await env.DB.prepare(`SELECT text, ref FROM inbox WHERE user_id = ? AND kind = 'forgot'
+    AND instr(ref, '${ANSWERED}') = 0 ORDER BY id DESC LIMIT 20`).bind(admin.id).all();
+  const seen = new Set();
+  return results.map(r => ({id: String(r.ref || '').split(':')[0], text: r.text}))
+    .filter(r => /^[0-9a-f]{32}$/.test(r.id) && !seen.has(r.id) && seen.add(r.id));
+}
+
 // Only a signed-in browser connects a Mac (a Mac's own token never approves another).
 // joins: the administrator's waiting requests to join (signup.js), each with Approve and Decline; else null.
 export async function linkPage(req, env, user, joins = null) {
@@ -457,6 +477,7 @@ export async function linkPage(req, env, user, joins = null) {
   const near = await nearby(req, env);
   const m = await meter(env, user.id);  // (this month's cost against its limit, and its one button: Ask for more)
   const asks = isAdmin(env, user) ? await openAsks(env) : null;  // (the administrator: the requests, each with its answer)
+  const forgot = asks ? await forgotAsks(env, user) : [];  // (and who forgot their password, each with its new link)
   const name = await nameOf(env, user.id), devs = await deviceRows(env, user), pw = await hasPw(env, user.id);
   return page(near ? 'Connect your Mac' : 'Your account', `${near ? `<form method="post" action="/link" class="near">
     <input type="hidden" name="code" value="${esc(near.code)}"><p>Connect <b>${esc(near.label)}</b> to your account?</p>
@@ -468,6 +489,8 @@ export async function linkPage(req, env, user, joins = null) {
     ${m.unlimited ? '' : `<button class="btn" id="ask" type="button"${m.asked ? ' disabled' : ''}>${m.asked ? ASKED : 'Ask for more'}</button>`}
     ${asks ? asks.map(a => `<p class="small"><span>${esc(a.line)}</span>
       <button class="btn" type="button" data-give="${esc(a.id)}">Give $5 more</button></p>`).join('') : ''}
+    ${forgot.length ? `<h2>Forgot their password</h2>${forgot.map(f => `<div class="dev"><span>${esc(f.text)}</span>
+      <button class="sm" type="button" data-reset="${esc(f.id)}">Send new sign-in link</button></div>`).join('')}` : ''}
     ${joins && joins.length ? `<h2>Asking to join</h2>${joins.map(j => `<div class="dev"><span>${esc(j.name)}
       <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
@@ -519,6 +542,17 @@ export async function linkPage(req, env, user, joins = null) {
       if (!r.ok) { row.firstChild.textContent = r.error || 'Try again.'; for (const x of row.querySelectorAll('button')) x.disabled = false; return; }
       if (b.dataset.join === 'decline') return row.remove();
       row.textContent = r.name + (r.existing ? ' · has an account' : ' · let in') + (r.mailed ? ' · emailed' : '');
+    };
+    // (a one-time link to set a new password: emailed with a mail service, else shown here to send by hand)
+    for (const b of document.querySelectorAll('[data-reset]')) b.onclick = async () => {
+      b.disabled = true; const r = await post('/api/admin/reset', {id: b.dataset.reset, ask: true}), row = b.parentNode;
+      if (r.error === 'Already answered.') { b.textContent = 'Sent'; return; }  // (answered elsewhere meanwhile: stays off)
+      if (!r.ok) { b.disabled = false; b.textContent = r.error || 'Try again'; return; }
+      if (r.mailed) { row.firstChild.textContent += ' · emailed'; return b.remove(); }
+      const i = document.createElement('input'); i.readOnly = true; i.value = r.link; i.setAttribute('aria-label', 'Sign-in link'); i.style.cssText = 'margin:0;flex:1;min-width:0';
+      b.textContent = 'Copy'; b.disabled = false;
+      b.onclick = () => { i.select(); navigator.clipboard && navigator.clipboard.writeText(i.value); b.textContent = 'Copied'; };
+      row.insertBefore(i, b);
     };
     for (const b of document.querySelectorAll('[data-rev]')) b.onclick = async () => {
       b.disabled = true;
@@ -580,7 +614,7 @@ export function signinPage(req, env) {
   const mail = mailOn(env) ? `<p class="or">or</p><form method="post" action="/auth/email"><input type="hidden" name="next" value="${esc(next)}">
     <label>Email<br><input type="email" name="email" autocomplete="email" required></label>
     <button>Email me a sign-in link</button></form>` : '';
-  return page('Sign in', `${pwForm(next)}${signupLine}
+  return page('Sign in', `${pwForm(next)}${forgotLine}${signupLine}
     <details class="more"><summary>Other ways</summary>
     ${on.map(p => `<a class="btn" href="/auth/${p}?next=${n}">${btn[p]}</a>`).join('')}
     <form method="post" action="/auth/code"><input type="hidden" name="next" value="${esc(next)}">
@@ -602,7 +636,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,
 main{max-width:380px;margin:12vh auto;padding:0 16px}h1{font-size:20px;margin:0 0 16px}
 .btn,button{display:block;width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border-radius:10px;border:1px solid var(--line);
 background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decoration:none;cursor:pointer}
-button{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
+button,.btn.go{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
 border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
 .small{color:var(--mut);font-size:13px}.warn{color:var(--link);font-size:14px}a{color:var(--link)}h2{font-size:17px;margin:26px 0 4px}
