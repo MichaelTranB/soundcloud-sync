@@ -144,6 +144,20 @@ class Sync(unittest.TestCase):
         self.assertEqual((now.get("hot:A"), now.get("hot:B"), now.get("hot:C")), (A, None, None))
         self.assertIsNone(phone.undo(self.dir, "nope", self.current))
 
+    def test_a_loop_and_a_colour_set_on_the_phone_reach_the_mac(self):
+        # what the phone's saved loop and Colour send: an end in rekordbox ms, and the menu's code (app.pad_keyed)
+        import app
+        loop = {"s": 33, "ms": 33025, "end": 35025, "name": "", "code": None}
+        blue = dict(A, code=1, color="#305aff")
+        bad = {"s": 50, "ms": 50025, "end": 40000, "name": "", "code": None}  # (an end before its start: a plain cue)
+        with unittest.mock.patch.object(app, "pad_shift", lambda rel: 0.025):
+            got = phone.sync(self.dir, [self.edit("e1", pads(A=A), pads(A=blue, B=loop, C=bad))], self.current, app.pad_keyed)
+        self.assertEqual(got["done"], ["e1"])
+        now = cueedit.view(self.dir, "song.aiff", self.mac["song.aiff"])
+        self.assertEqual((now["hot:B"]["ms"], now["hot:B"]["end"]), (33025, 35025))
+        self.assertEqual(now["hot:A"]["color"], "#305aff")
+        self.assertNotIn("end", now["hot:C"])
+
     def test_no_change_queues_nothing(self):
         got = phone.sync(self.dir, [self.edit("e1", pads(A=A), pads(A=A))], self.current, keyed)
         self.assertEqual((got["done"], got["files"]), (["e1"], []))
