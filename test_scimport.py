@@ -1,0 +1,254 @@
+"""SoundCloud to USB (scimport.py): a SoundCloud playlist becomes a playlist of its own, named as on SoundCloud and in
+its order. A song already here is reused (never got twice), an unsure one waits for "Same song?", a re-read adds
+and drops songs without touching a file, and the phone's asks come in through the cloud.
+
+    python3 -m unittest test_scimport
+
+Temp folders only: no USB, no /Volumes, no deck library, and the length check (afinfo) is replaced."""
+import json, os, shutil, subprocess, sys, tempfile, unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import cloud, dj, freedl, scimport  # noqa: E402
+
+SET = "https://soundcloud.com/dj-someone/sets/late-night"
+A = "https://soundcloud.com/artist-a/first-song"
+B = "https://soundcloud.com/artist-b/second-song"
+C = "https://soundcloud.com/artist-c/third-song"
+D = "https://soundcloud.com/artist-d/fourth-song"
+
+
+def entry(url, id):
+    return {"_type": "url", "url": url, "id": id}
+
+
+def meta(url, id, uploader, title, secs):
+    return {"id": id, "webpage_url": url, "title": title, "uploader": uploader, "duration": secs, "description": ""}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.music = os.path.join(self.d, "music")
+        os.makedirs(os.path.join(self.music, "Spotify Liked Songs"))
+        self.write("playlist.txt", "https://soundcloud.com/me/sets/jl\n")
+        self.lengths = {}
+        p = mock.patch.object(freedl.soulseek, "inside", side_effect=lambda f: self.lengths.get(f, (0.0, "", "")))
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def write(self, name, text):
+        with open(os.path.join(self.d, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def text(self, name):
+        try:
+            with open(os.path.join(self.d, name), encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def song(self, rel, secs):
+        p = os.path.join(self.music, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(b"x")
+        with open(os.path.join(self.d, "safety-ok.tsv"), "a") as f:
+            f.write(f"{rel}\t1\t1\t1\n")
+        self.lengths[p] = (secs, "", "")
+        return p
+
+    def dumped(self, item, title, entries, metas=()):
+        """The playlist's JSON as yt-dlp dumps it, and the details of its tracks (.import-more)."""
+        self.write(f".import-{item['id']}.json", json.dumps({"_type": "playlist", "title": title, "entries": entries}))
+        self.write(".import-more", "".join(json.dumps(m) + "\n" for m in metas))
+
+    def to_buy(self):
+        """tobuy.py, as sync.sh runs it on the tracks read, then scimport's step onto to-buy.tsv."""
+        subprocess.run([sys.executable, os.path.join(HERE, "tobuy.py"), os.path.join(self.d, ".archive-have"),
+                        os.path.join(self.d, ".import-buy.tsv")], input=self.text(".import-listing"), text=True,
+                       check=True, cwd=self.d)
+        return scimport.tobuy(self.d)
+
+
+class Links(Base):
+    def test_only_playlists(self):
+        self.assertEqual(scimport.add(self.d, "https://open.spotify.com/playlist/x")[1], "Paste a SoundCloud playlist link.")
+        self.assertEqual(scimport.add(self.d, A)[1], "That link is one song, not a playlist.")
+        self.assertEqual(scimport.add(self.d, "https://m.soundcloud.com/me/sets/jl/?si=1")[1],
+                         "That's the playlist you already sync.")
+        item, err = scimport.add(self.d, "https://www.soundcloud.com/dj-someone/sets/late-night?si=abc#x")
+        self.assertIsNone(err)
+        self.assertEqual(item["url"], SET)
+        again, _ = scimport.add(self.d, SET + "/")
+        self.assertEqual(again["id"], item["id"])
+        self.assertEqual(len(scimport.load(self.d)["imports"]), 1)
+        self.assertTrue(scimport.remove(self.d, item["id"]))
+        self.assertEqual(scimport.urls(self.d), [])
+
+
+    def test_a_playlist_soundcloud_wont_show_says_so(self):
+        item, _ = scimport.add(self.d, SET)
+        scimport.read(self.d)  # (not read yet at this sync: still reading)
+        self.assertEqual(scimport.status(self.d)[0]["state"], "reading")
+        self.write(f".import-{item['id']}.json", "")  # (private, deleted or a wrong link: yt-dlp wrote nothing)
+        scimport.read(self.d)
+        st = scimport.status(self.d)[0]
+        self.assertEqual(st["state"], "error")
+        self.assertIn("didn't show", st["error"])
+
+    def test_a_short_link_is_the_same_playlist(self):
+        def read_as(item, real):
+            self.write(f".import-{item['id']}.json", json.dumps({"_type": "playlist", "title": "Late Night",
+                                                                 "webpage_url": real, "entries": [entry(A, "1")]}))
+        short, _ = scimport.add(self.d, "https://on.soundcloud.com/AbC12")
+        read_as(short, SET + "?si=x")
+        scimport.read(self.d)
+        self.assertEqual([i["url"] for i in scimport.load(self.d)["imports"]], [SET])
+        self.assertEqual(scimport.add(self.d, SET)[0]["id"], short["id"])  # (the full link now: the same one)
+        again, _ = scimport.add(self.d, "https://on.soundcloud.com/Zz9")  # (another short link to it: kept once)
+        read_as(again, SET)
+        scimport.read(self.d)
+        self.assertEqual([i["id"] for i in scimport.load(self.d)["imports"]], [short["id"]])
+        mine, _ = scimport.add(self.d, "https://on.soundcloud.com/Me1")  # (a short link to the one that syncs)
+        read_as(mine, "https://soundcloud.com/me/sets/jl")
+        scimport.read(self.d)
+        st = {p["id"]: p for p in scimport.status(self.d)}[mine["id"]]
+        self.assertEqual((st["state"], st["error"], st["N"]), ("error", "That's the playlist you already sync.", 0))
+
+
+class Bring(Base):
+    def setUp(self):
+        super().setUp()
+        self.item, _ = scimport.add(self.d, SET)
+        # A was got for the synced playlist (Soulseek), B is the same song as a file already here under another
+        # link, C is close but not certain (another length), D is nowhere yet.
+        self.a = self.song("Artist A - First Song.aiff", 200)
+        with open(os.path.join(self.d, "soulseek.tsv"), "w") as f:
+            f.write(f"{A}\tArtist A - First Song\t{self.a}\n")
+        self.b = self.song("Spotify Liked Songs/Artist B - Second Song.mp3", 181)
+        self.c = self.song("Spotify Liked Songs/Artist C - Third Song.mp3", 236)
+        title = "Late Night 🌙 / B2B"
+        self.dumped(self.item, title, [entry(D, "4"), entry(B, "2"), entry(A, "1"), entry(C, "3"), entry(B, "2")],
+                    [meta(B, "2", "Artist B", "Second Song", 180), meta(C, "3", "Artist C", "Third Song", 230),
+                     meta(D, "4", "Artist D", "Fourth Song", 300)])
+        self.title = title
+
+    def sync(self):
+        scimport.read(self.d)
+        self.to_buy()
+        freedl.have(self.d, self.music)
+        scimport.settle(self.d, self.music, [])
+
+    def test_reuses_what_is_here_and_gets_only_the_rest(self):
+        before = sorted(os.listdir(self.music))
+        self.sync()
+        buy = self.text("to-buy.tsv")
+        self.assertNotIn(A, buy)  # got already: never a second copy
+        self.assertNotIn(B, buy)  # the same song here under another name: reused (library.tsv)
+        self.assertIn(B, self.text("library.tsv"))
+        self.assertIn(D, buy)  # nowhere: the one to get
+        self.assertEqual(sorted(os.listdir(self.music)), before)
+        # C is close, not certain: asked, and held from every download meanwhile
+        self.assertIn(C, scimport.asking(self.d))
+        self.assertEqual(scimport.held(self.d), {C})
+        st = scimport.status(self.d)[0]
+        self.assertEqual((st["n"], st["N"], st["coming"], st["unsure"], st["missing"], st["state"]), (2, 4, 1, 1, 0, "working"))
+
+    def test_title_and_order_as_on_soundcloud(self):
+        self.sync()
+        lists = scimport.lists(self.d)
+        self.assertEqual(list(lists), [self.title])  # emoji and "/" kept: each deck's export makes its own safe name
+        self.assertEqual(lists[self.title]["rels"], ["Spotify Liked Songs/Artist B - Second Song.mp3", "Artist A - First Song.aiff"])
+
+    def test_no_row_twice(self):
+        scimport.read(self.d)
+        self.write("to-buy.tsv", f"Artist D - Fourth Song\thttps://soundcloud.com/other/fourth-song\t\t300\n")
+        self.to_buy()
+        self.to_buy()
+        buy = self.text("to-buy.tsv").splitlines()
+        self.assertEqual(len([l for l in buy if l.lower().startswith("artist d - fourth song")]), 1)
+        self.assertEqual(len(buy), len(set(l.split("\t")[1] for l in buy)))
+
+    def test_reread_adds_and_drops_but_never_deletes(self):
+        self.sync()
+        files = sorted(os.listdir(self.music))
+        # A left the SoundCloud playlist; E is new and its original is here by its exact name
+        e_url = "https://soundcloud.com/artist-e/fifth-song"
+        self.song("Artist E - Fifth Song.mp3", 190)
+        self.write("archive.txt", "soundcloud 5\n")
+        self.dumped(self.item, self.title, [entry(B, "2"), entry(e_url, "5")], [meta(e_url, "5", "Artist E", "Fifth Song", 190)])
+        self.sync()
+        rels = scimport.lists(self.d)[self.title]["rels"]
+        self.assertEqual(rels, ["Spotify Liked Songs/Artist B - Second Song.mp3", "Artist E - Fifth Song.mp3"])
+        self.assertTrue(os.path.isfile(self.a))  # off the playlist, still on the Mac
+        self.assertEqual(sorted(os.listdir(self.music)), sorted(files + ["Artist E - Fifth Song.mp3"]))
+
+    def test_a_failed_read_keeps_the_list(self):
+        self.sync()
+        self.write(f".import-{self.item['id']}.json", "")
+        self.write(f".import-{self.item['id']}.json", "not json")
+        scimport.read(self.d)
+        item = scimport.load(self.d)["imports"][0]
+        self.assertEqual(len(item["tracks"]), 4)
+        self.assertTrue(item["error"])
+        self.assertIn(self.title, scimport.lists(self.d))
+
+    def test_no_guess_by_part_of_a_name(self):
+        # its original's id is in the archive but two files carry the name: neither is taken
+        self.write("archive.txt", "soundcloud 4\n")
+        self.song("Artist D - Fourth Song.mp3", 300)
+        self.song("Other/Artist D - Fourth Song.mp3", 300)
+        scimport.read(self.d)
+        scimport.settle(self.d, self.music, [])
+        d = [t for t in scimport.load(self.d)["imports"][0]["tracks"] if t["url"] == D][0]
+        self.assertEqual(d["rel"], "")
+
+
+class Lists(Base):
+    def test_name_clash_with_a_copied_list(self):
+        item, _ = scimport.add(self.d, SET)
+        self.song("Artist A - First Song.aiff", 200)
+        self.write("soulseek.tsv", f"{A}\tArtist A - First Song\t{os.path.join(self.music, 'Artist A - First Song.aiff')}\n")
+        self.dumped(item, "Warmup", [entry(A, "1")])
+        scimport.read(self.d)
+        scimport.settle(self.d, self.music, [])
+        with mock.patch.object(dj.friend, "load", return_value={"lists": {"Warmup": {"from": "usb", "rels": []}}, "songs": {}}):
+            got = dj.came_lists(self.d)
+        self.assertEqual(set(got), {"Warmup", "Warmup (SoundCloud)"})
+        self.assertEqual(got["Warmup (SoundCloud)"]["rels"], ["Artist A - First Song.aiff"])
+
+
+class Phone(Base):
+    """The phone's asks, kept in the cloud for this Mac, come in and how each is going goes back."""
+
+    def test_asks_in_and_status_out(self):
+        sent = []
+
+        def api(dir, method, path, body=None, **kw):
+            if method == "GET":
+                return {"asks": [{"id": 7, "url": SET}, {"id": 8, "url": A}]}
+            sent.append(body)
+            return {"ok": True}
+
+        with mock.patch.object(cloud, "api", side_effect=api), mock.patch.object(cloud, "change") as ch:
+            ch.return_value.__enter__.return_value = {}
+            cloud._sc(self.d)
+        self.assertEqual(scimport.urls(self.d)[0][1], SET)
+        took = {t["id"]: t.get("error") for t in sent[0]["took"]}
+        self.assertEqual(took, {7: None, 8: "That link is one song, not a playlist."})
+        self.assertEqual(sent[0]["imports"][0]["state"], "reading")
+
+    def test_an_old_cloud_is_fine(self):
+        with mock.patch.object(cloud, "api", side_effect=cloud.CloudError(404, "not found")):
+            cloud._sc(self.d)  # (nothing raised: a cloud from before this feature)
+        with mock.patch.object(cloud, "api", side_effect=cloud.CloudError(401, "signed out")):
+            with self.assertRaises(cloud.CloudError):
+                cloud._sc(self.d)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -92,6 +92,15 @@
   .lists { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .lists button { background: transparent; color: var(--text); border: 1px solid var(--line); padding: 9px 15px; font-weight: 600; font-size: 14px; }
   .lists button[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #ffffff; }
+  #scList { list-style: none; margin: 12px 0 0; padding: 0; }
+  #scList li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  #scList li b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  #scList .st { font-size: 13px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; white-space: nowrap; background: none; }
+  #scList .st.ok { color: var(--ok); border-color: var(--ok); }
+  #scList .st.bad { color: var(--warn); border-color: var(--warn); }
+  #scList button.st { cursor: pointer; }
+  #scList .x { background: none; border: 0; color: var(--dim); font-size: 18px; line-height: 1; padding: 2px 6px; cursor: pointer; }
+  #scList .x:hover { color: var(--text); }
   .chip { display: inline-flex; }
   .chip button:first-child { border-radius: 999px 0 0 999px; border-right: 0; }
   .chip button.x { border-radius: 0 999px 999px 0; padding: 8px 11px; color: var(--muted, inherit); }
@@ -470,6 +479,20 @@
       <div class="lists" id="lists"></div>
       </details>
     </div>
+    <div class="field dl-only" id="scField">
+      <div class="lab"><label for="scUrl"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9"/><path d="M18 13v8M14 17h8"/></svg>SoundCloud to USB</label>
+        <button class="q" data-help="hSc" aria-expanded="false" aria-label="How SoundCloud to USB works">?</button></div>
+      <div class="help" id="hSc" hidden>
+        <p>Any SoundCloud playlist becomes its own playlist on your USB, with the same name and order.</p>
+        <p>Songs you already have are used as they are. Only the missing ones are fetched, at the next sync.</p>
+        <p><b>Never:</b> deletes a file. A song taken off the SoundCloud playlist only leaves this playlist.</p>
+        <p><b>Undo:</b> its ×. The songs stay on your Mac.</p>
+      </div>
+      <div class="row"><input id="scUrl" placeholder="Paste a SoundCloud playlist link" spellcheck="false" autocapitalize="off" autocomplete="off"><button class="act" id="scAdd">Add</button></div>
+      <div class="note" id="scNote" role="status" aria-live="polite"></div>
+      <div class="lists" id="scMine"></div>
+      <ul id="scList"></ul>
+    </div>
     <div class="field">
       <div class="lab"><label for="usb"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="7" r="1"/><circle cx="4" cy="20" r="1"/><path d="M4.7 19.3 19 5M21 3l-3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5M10 14l5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/></svg>USB drive</label>
         <button class="q" data-help="hUsb" aria-expanded="false" aria-label="How the USB copy works">?</button></div>
@@ -728,6 +751,7 @@ function render(s) {
     : s.unread ? `Plus ${s.unread} song${s.unread > 1 ? 's' : ''} SoundCloud hasn't shown yet. The next sync asks again.` : '';
   $('nBuy').textContent = s.buy.length;
   sameSong(s.sameSong || []);
+  scImports(s);
   if (Date.now() - urlSaid > 12000) say('urlNote', s.service === 'spotify' && s.capped
       ? 'Spotify shows the first 100 songs. For all of them: in the Spotify app, click a song, press ⌘A, then ⌘C, and paste here. (Web player: click the first song, Shift-click the last, ⌘C.)'
       : s.service === 'spotify' && s.pasted ? `All ${s.pasted} songs are in. Added more in Spotify? Copy and paste them here again.`
@@ -1329,6 +1353,40 @@ function draw() {
   $('buy').replaceChildren(...(rows.length ? rows : [none ? el('div', { className: 'empty', textContent: none })
     : el('div', { className: 'empty' }, el('i', { className: 'spin' }), 'Checking…')]));
 }
+// SoundCloud playlists brought onto the USB as their own (scimport.py): one row each, how far along, a gray ×.
+function scWord(p) {
+  if (p.state === 'error') return [p.error || "Couldn't read this playlist.", 'bad'];
+  if (p.state === 'reading') return ['Reading…', ''];
+  if (p.state === 'done') return [p.N ? 'All ' + p.N + ' here' : 'Empty', 'ok'];
+  return [[p.n + ' of ' + p.N, p.coming ? p.coming + ' coming' : '', p.unsure ? p.unsure + ' not sure' : '',
+    p.missing ? p.missing + ' not found' : ''].filter(Boolean).join(' · '), p.unsure ? 'bad' : ''];
+}
+function scImports(s) {
+  const l = s.scImports || [], have = new Set(l.map(p => p.url));
+  $('scList').replaceChildren(...l.map(p => {
+    const [word, cls] = scWord(p);
+    const st = el(p.unsure ? 'button' : 'span', { className: 'st ' + cls, textContent: word });
+    if (p.unsure) { st.title = 'Answer "Same song?" below'; st.onclick = () => $('same').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    const x = el('button', { className: 'x', textContent: '×', title: 'Stop bringing ' + (p.title || 'this playlist') + ' in' });
+    x.setAttribute('aria-label', 'Remove ' + (p.title || p.url));
+    x.onclick = () => call('/api/sc-import/forget', { id: p.id })
+      .then(() => say('scNote', 'Removed ' + (p.title || 'the playlist') + '. Its songs stay on your Mac.')).catch(e => say('scNote', e.message, true));
+    return el('li', {}, el('b', { textContent: p.title || p.url, title: p.url }), st, x);
+  }));
+  const mine = (s.playlists || []).filter(p => p.url !== s.playlist && !have.has(p.url) && /\/sets\//.test(p.url));
+  $('scMine').replaceChildren(...mine.slice(0, 30).map(p => {
+    const b = el('button', { textContent: '+ ' + p.title, title: 'Bring ' + p.title + ' onto your USB' });
+    b.onclick = () => scAdd(p.url, b);
+    return b;
+  }));
+}
+function scAdd(url, b) {
+  if (!url) return say('scNote', 'Paste a SoundCloud playlist link.', true);
+  const label = b.textContent; busyBtn(b, true, 'Adding');
+  call('/api/sc-import', { url }).then(() => { $('scUrl').value = ''; say('scNote', 'Added. Its songs come in at this sync.'); })
+    .catch(e => say('scNote', e.message, true)).finally(() => busyBtn(b, false, label));
+}
+
 // A copy on the Mac close to a song still to get, but not certain (freedl.have): hear both, one tap. Yes, it counts as
 // got; No, it's never asked about again.
 function sameSong(l) {
@@ -1552,6 +1610,8 @@ $('url').onpaste = e => {  // a pasted song list keeps its line breaks this way 
   const text = e.clipboardData.getData('text');
   if (SONGS.test(text)) { e.preventDefault(); addSongs(text); }
 };
+$('scAdd').onclick = () => scAdd($('scUrl').value.trim(), $('scAdd'));
+$('scUrl').onkeydown = e => { if (e.key === 'Enter') $('scAdd').click(); };
 $('saveUrl').onclick = () => {
   if (SONGS.test($('url').value)) return addSongs($('url').value);
   const gate = window.crateFetch && crateFetch.gateFor(last && last.buy, $('url').value);  // a song's free link pasted:

@@ -92,7 +92,8 @@
   /* the bell (the cloud's messages) and the administrator's panel */
   #bell, #adminOpen { position: relative; min-height: 34px; padding: 4px 10px; line-height: 0; }
   #adminOpen { line-height: 1; font-size: 13px; }
-  #bell svg { width: 18px; height: 18px; }
+  #bell svg, #scOpen svg { width: 18px; height: 18px; }
+  #scOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
   dialog.sheet { width: min(96vw, 560px); max-height: 86vh; overflow: auto; padding: 10px 12px; }
   dialog.sheet button { width: auto; margin: 0; min-height: 32px; padding: 3px 9px; font-size: 13px; }
@@ -131,6 +132,10 @@
   .barrow input:focus { outline: none; border-color: var(--hot); }
   dialog .barrow button { width: auto; margin: 0; min-height: 44px; padding: 4px 14px; background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
   .barwhy { color: #ff7a7a; font-size: 13px; padding: 0 6px 4px; }
+  #scRows .r { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+  #scRows .r b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
+  #scRows .st { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  #scRows .st.ok { color: #9be36b; border-color: #9be36b; } #scRows .st.bad { color: #ffc24a; border-color: #ffc24a; }
 </style>
 </head>
 <body>
@@ -144,7 +149,7 @@
   <a class="siAlt" id="siCreate" href="/">Create account</a>
 </form></section>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:46%"></select>
@@ -195,8 +200,11 @@
 <dialog id="acct" class="sheet" aria-label="Your account"><div class="top"><b>Your account</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
-  <p><button id="acctSongs">Songs on this phone</button></p>
+  <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button></p>
   <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+<dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
+  <form class="arow" id="scF"><input id="scIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud playlist link" aria-label="SoundCloud playlist link" required><button id="scGo">Add</button></form>
+  <div class="dim" id="scSay" role="status" aria-live="polite"></div><div id="scRows"></div></dialog>
 <dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close id="pickX" aria-label="Close">✕</button></div>
   <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
   <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
@@ -1462,6 +1470,53 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
     if (i >= 0) openSong(i); }
+})();
+</script>
+<script>
+// SoundCloud to USB (scimport.py on the Mac): a playlist link pasted here is brought onto the USB as its own playlist,
+// with its name and order, at the Mac's next sync (away from home, the cloud keeps it for the Mac). Its songs then
+// come to this phone like any other playlist's.
+(() => {
+  let timer = 0;
+  const word = p => p.state === 'error' ? [p.error || "Couldn't read this playlist.", 'bad']
+    : p.state === 'reading' ? ['Reading…', ''] : p.state === 'done' ? [p.N ? 'All ' + p.N + ' here' : 'Empty', 'ok']
+    : [[p.n + ' of ' + p.N, p.coming ? p.coming + ' coming' : '', p.unsure ? p.unsure + ' not sure' : '',
+        p.missing ? p.missing + ' not found' : ''].filter(Boolean).join(' · '), p.unsure ? 'bad' : ''];
+  function paint(v) {
+    const have = new Set((v.imports || []).map(p => p.url));
+    const rows = [...(v.asks || []).filter(a => a.waiting && !have.has(a.url)).map(a => ({title: a.url, w: ['Waiting for your Mac', '']})),
+      ...(v.asks || []).filter(a => a.error).map(a => ({title: a.url, w: [a.error, 'bad'], id: a.id})),
+      ...(v.imports || []).map(p => ({title: p.title || p.url, w: word(p)}))];
+    $('#scRows').innerHTML = rows.map(r => `<div class="r"><b title="${esc(r.title)}">${esc(r.title)}</b><span class="st ${r.w[1]}">${esc(r.w[0])}</span>${r.id ? `<button type="button" class="x" data-id="${+r.id}" aria-label="Clear">×</button>` : ''}</div>`).join('');
+    return rows.some(r => r.w[0] === 'Reading…' || r.w[0] === 'Waiting for your Mac' || / coming/.test(r.w[0]));
+  }
+  async function load() {
+    clearTimeout(timer);
+    try { if (paint(await api('/m/api/sc')) && $('#scSheet').open) timer = setTimeout(load, 15000); }
+    catch (e) { $('#scSay').textContent = e.status === 404 ? 'Update The Crate on your Mac first.' : e.status ? e.message : 'No connection. Try again with signal.'; }
+  }
+  const open = () => { if ($('#acct').open) $('#acct').close(); $('#scSay').textContent = ''; if (!$('#scSheet').open) $('#scSheet').showModal(); load(); };
+  $('#acctSc').onclick = open; $('#scOpen').onclick = open;
+  $('#scSheet').addEventListener('close', () => clearTimeout(timer));
+  $('#scRows').onclick = async e => {  // the gray x on a link the Mac couldn't add
+    const b = e.target.closest('button.x');
+    if (!b) return;
+    b.disabled = true;
+    try { paint(await api('/m/api/sc/clear', {id: +b.dataset.id})); }
+    catch (err) { b.disabled = false; $('#scSay').textContent = err.status ? err.message : 'No connection. Try again with signal.'; }
+  };
+  $('#scF').onsubmit = async e => {
+    e.preventDefault();
+    const url = $('#scIn').value.trim(), b = $('#scGo');
+    if (!url) return;
+    b.disabled = true; b.textContent = 'Adding';
+    try {
+      const v = await api('/m/api/sc', {url});
+      $('#scIn').value = ''; $('#scSay').textContent = 'Added. Its songs come in at your Mac\'s next sync.';
+      paint(v); timer = setTimeout(load, 15000);
+    } catch (err) { $('#scSay').textContent = err.status ? err.message : 'No connection. Try again with signal.'; }
+    finally { b.disabled = false; b.textContent = 'Add'; }
+  };
 })();
 </script>
 </body>

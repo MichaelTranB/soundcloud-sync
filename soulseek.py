@@ -114,12 +114,14 @@ def to_get(d):
     page (better.tsv, written by app.py; its rows have the same first six columns, and dj.py takes one off once
     its better copy is in). A song you gave a search name ("Search with a different name") is searched by it."""
     rows, skip, named = [], ignore.Ignored(d), load_names(d)  # "Don't get this song" (ignore.py): never looked for
+    import scimport
+    held = scimport.held(d)  # (a brought-in playlist's track waiting for "Same song?": not got meanwhile)
     for file in ("to-buy.tsv", BETTER):
         try:
             with open(os.path.join(d, file)) as f:
                 for line in f:
                     name, link, _, secs, artist, title = (line.rstrip("\n").split("\t") + [""] * 5)[:6]
-                    if name and link and not skip.has(link, name):
+                    if name and link and link not in held and not skip.has(link, name):
                         # Spotify and Apple Music rows carry the artist and title apart (playlists.py): taken as
                         # they are, first artist only (the one in file names), without a " - Remastered 2011" tail.
                         at = (artist.split(", ")[0], REMASTER.sub("", title)) if artist and title else split(name)

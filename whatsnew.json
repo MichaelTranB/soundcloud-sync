@@ -10,6 +10,7 @@
     "Had an account before passwords? Options > Cloud > Set a password."
   ],
   "2026-12-20": [
+    "Paste any SoundCloud playlist on your Mac or phone: it becomes a USB playlist of the same name, and only songs you don't have are fetched.",
     "Cue Editor: right-click a pad and pick Move here to put it at the playhead. Its name and colour stay, the bar updates.",
     "Cue Editor: right-click a pad and pick Add bar to put its bar on its name, like Drop (25.1). Pick the style in Settings.",
     "Each playlist shows its songs as they download, with a progress bar for the one coming in.",

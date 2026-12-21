@@ -703,7 +703,8 @@ class Cloud(unittest.TestCase):
         for _ in range(3):  # (each 10-minute check: no uploads, no details; only the state read and the free tidying)
             cloud.run(self.dir, self.listing, self.current, keyed, self.extra)
         self.assertEqual({c for c in self.fake.calls if c[1].startswith("/api/mac/")}
-                         - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits"), ("POST", "/api/mac/gc"), ("POST", "/api/mac/progress")}, set())
+                         - {("GET", "/api/mac/state"), ("GET", "/api/mac/edits"), ("POST", "/api/mac/gc"), ("POST", "/api/mac/progress"),
+                            ("GET", "/api/mac/sc")}, set())  # (the phone's SoundCloud asks: still read, they cost no space)
         st = cloud.status(self.dir)
         self.assertEqual(st["error"], LIMIT)
         self.assertEqual(self.fake.songs, {})
