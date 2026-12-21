@@ -197,6 +197,7 @@ case "${1:-deploy}" in
     sql "INSERT INTO invites (hash, label, created, expires, email) VALUES ('$hash', '$label', unixepoch(), unixepoch() + ${days:-14} * 86400, $email)" >/dev/null
     url=$(cat ../cloud-url.txt 2>/dev/null || echo "https://<your cloud>")
     printf '\n%s for %s (one use, %s):\n%s/join?c=%s\n' "${what:-Invite}" "$label" "$([ "${days:-14}" = 1 ] && echo '1 day' || echo '14 days')" "$url" "$code"
+    printf 'The Crate on their Mac (send this too):\n%s/get\n' "$url"
     exit 0 ;;
   users)
     write_gen

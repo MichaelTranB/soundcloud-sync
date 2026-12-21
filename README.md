@@ -6,6 +6,9 @@ Free sources come first. Everything runs on your own Mac; no account with us, no
 
 ## Install (Mac, about 10 minutes)
 
+Sending it to a friend? Send them the cloud site's **/get** page (for example
+`https://crate-cloud.thecrate-dj.workers.dev/get`): one **Copy** button and these same steps, with pictures.
+
 1. Open **Terminal**: press **Cmd + Space**, type `Terminal`, press **Return**.
 2. Copy this whole line, paste it into Terminal (**Cmd + V**), press **Return**:
 
@@ -13,10 +16,11 @@ Free sources come first. Everything runs on your own Mac; no account with us, no
 curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh
 ```
 
-3. If a window asks to install Apple's **command line tools**, click **Install**, wait until it's done, then paste
-   the same line again.
+3. If a window asks to install Apple's **command line tools**, click **Install**. Terminal waits for them and carries
+   on by itself.
 4. Wait while it sets everything up by itself (the music downloaders and a free virus scanner). No password needed.
-5. The Crate opens in your browser. Its **Get started** list walks you through the rest, one button per step.
+5. The Crate opens in your browser, in front of Terminal, and is in your **Dock**. Its **Get started** list walks you
+   through the rest, one button per step.
 
 It updates itself daily; when a new version is out, an **Update** button shows at the top of the page. After an update, a small note says so, with **What's new** when there are new features. The Crate is also in your **Applications** folder.
 
@@ -32,11 +36,12 @@ The page ticks off each step by itself:
    the oldest you still want, press ⌘C and paste into **Spotify Liked Songs**. Each sync looks for the next batch on
    Soulseek: EDM first, newest first, everything else after. It only takes what fits and always leaves 10 GB free on
    your Mac (the page says when it's paused for space). No Spotify sign-in, nothing changes in Spotify.
-2. **Turn on Full Disk Access** (SoundCloud playlists only). Why: your browser keeps your SoundCloud sign-in in a
-   folder macOS locks, and this switch lets The Crate use it, so you get original files without typing a SoundCloud
-   password into it. macOS has no smaller switch for that one folder, hence the name; The Crate only reads the sign-in,
-   and it only ever goes to SoundCloud. The button opens System Settings and a Finder window:
-   drag **Crate Helper** into the list and switch it on.
+2. **One switch left: Full Disk Access** (SoundCloud playlists only; the page shows this card only when it's
+   needed). Why: your browser keeps your SoundCloud sign-in in a folder macOS locks, and this switch lets The Crate
+   use it, so you get original files without typing a SoundCloud password into it. macOS has no smaller switch for
+   that one folder, hence the name; The Crate only reads the sign-in, and it only ever goes to SoundCloud.
+   **Open the setting** opens System Settings and a Finder window: drag **Crate Helper** into the list and switch it
+   on. The card turns to done by itself.
 3. **Sign in to SoundCloud** in your web browser (Safari, Chrome, Brave, Edge or Firefox), as usual. Artists who allow downloads give their
    original WAV/FLAC only to signed-in people.
 4. **Soulseek (recommended):** finds what SoundCloud, Spotify and Apple Music won't give you. Make up a new name

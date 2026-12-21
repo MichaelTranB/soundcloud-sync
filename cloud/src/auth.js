@@ -312,7 +312,8 @@ export async function joinPage(req, env) {
   return page('Join The Crate', `<p>You're invited. Your songs and cues stay in your own private space: nobody else sees them.</p>
     <form method="post" action="/join"><input type="hidden" name="c" value="${esc(c)}">
     <label>Your name<br><input name="name" maxlength="${NAME_MAX}" autocomplete="name" required></label><button>Join</button></form>
-    <p class="small">Already joined on another device? Sign in with a code from it instead: <a href="/signin">Sign in</a>.</p>`);
+    <p class="small">Already joined on another device? Sign in with a code from it instead: <a href="/signin">Sign in</a>.</p>
+    <p class="small">No Crate on your Mac yet? <a href="/get">Get it</a></p>`);
 }
 
 export async function joinUse(req, env) {
@@ -471,7 +472,7 @@ export async function linkPage(req, env, user, joins = null) {
       <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
-    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code.</p>
+    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code. No Crate on it yet? <a href="/get">Get it</a></p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
     <button>Connect this Mac</button></form>
