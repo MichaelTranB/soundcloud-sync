@@ -1243,10 +1243,27 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
             writes.setdefault(p.name, {}).setdefault(rel, {}).update(out)
 
 
+TWINS = {}  # {rel: [the smart cue records of its twins]}: set for each sync run (smart_twins), read by smart_own
+
+
+def smart_twins(songs):
+    """Each song's twins: the other files of it in the library, the same name in another format or folder (an .flac
+    and the .mp3 made of it), with The Crate's own smart cue records: {rel: [records]}."""
+    by = {}
+    for r, s in songs.items():
+        if isinstance(s, dict) and s.get("points"):
+            by.setdefault(os.path.splitext(os.path.basename(r))[0].lower(), []).append(r)
+    return {r: [songs[o] for o in rs if o != r] for rs in by.values() if len(rs) > 1 for r in rs}
+
+
 def smart_own(rel, song, places, truth, more=(), names=False):
     """Your own cues in the song: seconds on rekordbox's clock, from every library (The Crate's smart ones left
-    out). more: (place kind, {key: cue}) from elsewhere (Serato's tags). names: [(seconds, name, colour)] instead."""
+    out, a twin's too: TWINS, the cues The Crate put for the same song in another format, "Excision & Wooli - Name
+    Drop.flac"'s on the USB's .mp3 of it, are no cues of yours on the .mp3: Michael, Dec 20, its auto cues stayed
+    the old ones). more: (place kind, {key: cue}) from elsewhere (Serato's tags). names: [(seconds, name, colour)]
+    instead."""
     lead, out = song.get("lead", 0), []
+    twins = TWINS.get(rel) or ()
     every = [("mac", truth)] + [(p.kind, p.mp3[rel]["cues"] if p.kind == "engine" and rel in getattr(p, "mp3", {})
                                  else p.cues(rel)) for p in places] + list(more)
     named = smart_named(rel, places, truth)
@@ -1254,6 +1271,8 @@ def smart_own(rel, song, places, truth, more=(), names=False):
         if not cues:
             continue
         ours, back = smart_ours(song, kind, rel, cues, named if kind == "usbanlz" else None), smart_back(kind, rel, lead)
+        for tw in twins:
+            ours = {**smart_ours(tw, kind, rel, cues, named if kind == "usbanlz" else None), **ours}
         out += [(back(v["ms"]), v.get("name") or "", v.get("color")) if names else back(v["ms"])
                 for k, v in cues.items() if v and k not in ours]
     return out
@@ -2212,6 +2231,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     import bartag, smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
+    TWINS.clear()
+    TWINS.update(smart_twins(data.get("songs") or {}))  # (smart_own: a twin's cues The Crate put are none of yours)
     if not data.get("settled"):  # (once: the points an earlier redo kept as yours that were The Crate's own moves)
         smartedit.settle(data, load(os.path.join(dir, "cues-history.json"), []))
     smartedit.take(dir, data, lambda d: smartcues.save(dir, d))
@@ -2364,6 +2385,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     problems = []
     unread = set()
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, unread=unread)
+    if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind != "mac" for p in places)):
+        refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
+        # the same wait as smart_start's)
     try:
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits, holds = {}, [], set(), {}
