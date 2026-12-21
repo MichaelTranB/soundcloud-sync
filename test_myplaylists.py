@@ -325,7 +325,7 @@ class SeratoMine(th.Base):
 
     def test_a_crate_you_make_with_our_old_name_is_yours(self):
         rels = ["a.mp3", "b.mp3", "c.mp3"]
-        self.write(rels, [("p1", "Warm up", ["c.mp3", "a.mp3"])])
+        self.write(rels, [("p1", "Warm up", ["c.mp3"])])
         ours = [f for f in self.crates() if f.startswith(ledger.MINE)]
         self.assertEqual(ours, ["My playlists%%Warm up.crate", "My playlists.crate"])
         away = tempfile.mkdtemp(prefix="crate-gone-", dir=self.tmp)
@@ -336,7 +336,7 @@ class SeratoMine(th.Base):
         shutil.copy(os.path.join(self.sub, house), os.path.join(self.sub, "My playlists%%Warm up.crate"))
         with open(os.path.join(self.sub, "My playlists%%Warm up.crate"), "rb") as fh:  # ...and make your own
             his = fh.read()
-        self.assertNotEqual(self.listed("My playlists%%Warm up.crate"), ["c.mp3", "a.mp3"])
+        self.assertEqual(self.listed("My playlists%%Warm up.crate"), ["a.mp3", "b.mp3"])  # (none of ours)
         for _ in range(2):
             self.write(rels, [("p1", "Warm up", ["a.mp3"])])
             self.assertEqual(self.listed("My playlists (The Crate)%%Warm up.crate"), ["a.mp3"])
@@ -347,11 +347,12 @@ class SeratoMine(th.Base):
         self.assertIn("My playlists%%Warm up.crate", self.crates())
         self.assertIn("My playlists.crate", self.crates())
 
-    def ours_after(self, change):
+    def ours_after(self, change, one=False):
         rels = ["a.mp3", "b.mp3", "c.mp3"]
-        self.write(rels, [("p1", "Warm up", ["c.mp3"]), ("p2", "Peak", ["b.mp3"])])
+        first = [("p1", "Warm up", ["c.mp3"])] + ([] if one else [("p2", "Peak", ["b.mp3"])])
+        self.write(rels, first)
         change()
-        self.write(rels, [("p1", "Warm up", ["a.mp3"]), ("p2", "Peak", ["b.mp3"])])
+        self.write(rels, [("p1", "Warm up", ["a.mp3"])] + first[1:])
         self.assertEqual(self.listed("My playlists%%Warm up.crate"), ["a.mp3"])
         self.assertFalse([f for f in self.crates() if "(The Crate" in f])
 
@@ -384,13 +385,63 @@ class SeratoMine(th.Base):
                 fh.write(self.se.field("osrt", self.se.field("tvcn", self.se.text("song"))) + raw)
         self.ours_after(sort)
 
-    def test_ours_with_no_lists_left_is_still_ours(self):
+    def test_ours_stays_ours_when_you_add_a_song_in_serato(self):
+        def add():
+            p = os.path.join(self.sub, "My playlists%%Warm up.crate")
+            with open(p, "rb") as fh:
+                raw = fh.read()
+            extra = self.se.tracks(raw)[0].replace("c.mp3", "b.mp3")
+            with open(p, "wb") as fh:
+                fh.write(raw + self.se.field("otrk", self.se.field("ptrk", self.se.text(extra))))
+            self.assertEqual(self.listed("My playlists%%Warm up.crate"), ["c.mp3", "b.mp3"])
+        self.ours_after(add, one=True)
+
+    def test_ours_stays_ours_when_you_take_a_song_out_in_serato(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "Warm up", ["c.mp3", "a.mp3"])])
+        p = os.path.join(self.sub, "My playlists%%Warm up.crate")
+        with open(p, "rb") as fh:
+            raw = fh.read()
+        with open(p, "wb") as fh:  # (half of what we wrote is still there)
+            fh.write(b"".join(self.se.field(n, v) for n, v in self.se.fields(raw)
+                              if n != "otrk" or "a.mp3" not in self.se.tracks(self.se.field(n, v))[0]))
+        self.assertEqual(self.listed("My playlists%%Warm up.crate"), ["c.mp3"])
+        self.write(rels, [("p1", "Warm up", ["b.mp3"])])
+        self.assertEqual(self.listed("My playlists%%Warm up.crate"), ["b.mp3"])
+        self.assertFalse([f for f in self.crates() if "(The Crate" in f])
+
+    def test_a_folder_left_empty_goes_and_is_made_again(self):
         rels = ["a.mp3", "b.mp3", "c.mp3"]
         self.write(rels, [("p1", "Warm up", ["c.mp3"])])
-        self.write(rels, [])
+        self.write(rels, [])  # (your only playlist deleted: our folder goes with it)
+        self.assertFalse([f for f in self.crates() if f.startswith(ledger.MINE)])
+        self.assertEqual(self.seals(), [])
         self.write(rels, [("p2", "Peak", ["b.mp3"])])
         self.assertEqual(self.listed("My playlists%%Peak.crate"), ["b.mp3"])
         self.assertFalse([f for f in self.crates() if "(The Crate" in f])
+
+    def test_your_empty_folder_of_our_old_name_stays_yours(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "Warm up", ["c.mp3"])])
+        self.write(rels, [])
+        his = self.se.crate([])
+        with open(os.path.join(self.sub, "My playlists.crate"), "wb") as fh:  # (you make your own, empty)
+            fh.write(his)
+        self.write(rels, [("p2", "Peak", ["b.mp3"])])
+        self.assertEqual(self.listed("My playlists (The Crate)%%Peak.crate"), ["b.mp3"])
+        self.assertNotIn("My playlists%%Peak.crate", self.crates())
+        with open(os.path.join(self.sub, "My playlists.crate"), "rb") as fh:
+            self.assertEqual(fh.read(), his)
+
+    def test_a_crate_you_put_in_our_empty_folder_keeps_it(self):
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        self.write(rels, [("p1", "Warm up", ["c.mp3"])])
+        house = [f for f in self.crates() if f.endswith("%%House.crate")][0]
+        shutil.copy(os.path.join(self.sub, house), os.path.join(self.sub, "My playlists%%Mine.crate"))
+        self.write(rels, [])
+        self.assertIn("My playlists.crate", self.crates())
+        self.assertIn("My playlists%%Mine.crate", self.crates())
+        self.assertNotIn("My playlists%%Warm up.crate", self.crates())
 
     def seals(self, drop=False):
         path = os.path.join(self.dir, ledger.FILE)
