@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, usbroles
+import autodecks, bartag, engineseen, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -875,6 +875,11 @@ def _once(dir, src, volumes, usb, keep, stick):
     if keep and not stick:
         return
     ready = bool(stick)  # (the USB part is going ahead: Main in, its OK given)
+    if stick:  # (before anything here writes the USB's Engine library: when a deck last changed each song's cues)
+        try:
+            engineseen.note(dir, stick)
+        except Exception as e:
+            log(dir, f'USB PROBLEM on "{usb}": its Engine library couldn\'t be read ({e})')
     if not keep:
         waiting.begin(dir, usb if stick else "")  # (what waits for rekordbox to close is this stick's, from this run)
     if stick:  # The Crate's folder goes where you chose on the page (place.py); the decks' rows follow it below

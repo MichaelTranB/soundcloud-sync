@@ -1,0 +1,245 @@
+"""Hot cues come back from a deck as you set them (Bones, You Got Me, Ultraviolet, Let It Rock on "Lexar", Dec 21):
+  1. a deck saving a song's cues again (its own colours, its own clock, a few ms of rounding) changes none of them
+  2. a cue moved somewhere comes in whole: never one place's time with another's name
+  3. The Crate's own write to an Engine track never makes a deck's older edit newer than yours (engineseen)
+  4. The Crate's cues shifted by a deck's re-save are still The Crate's: the parts it still has to put go on the pads
+  5. a part put on a free pad later, and The Crate's memory cues once a redo frees pads, keep the pads in song order
+Run with the private Python:
+
+    ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cue_keep
+
+Libraries are in memory or in temp folders: nothing of yours is read or written."""
+import os, sqlite3, struct, tempfile, unittest, zlib
+from unittest import mock
+
+import cues, engineseen, smartcues, smartedit
+import test_cue_redo
+from test_cue_redo import at, BAR, DOWN
+
+REL = "song.mp3"
+OFF = 0.051179  # (where the Prime 4 starts an MP3 later than rekordbox: Bones and Let It Rock)
+
+
+def places(truth, edits=None, mac_time=1.0, deck_time=2.0):
+    """The Mac and the USB's Engine library as The Crate left them (truth in each one's own form), then edits
+    {place: {key: cue in that place's form}} made there at its time."""
+    out = []
+    for name, kind, t in (("mac", "mac", mac_time), ("engine@LEXAR", "engine", deck_time)):
+        have = {k: cues.project(kind, k, v, REL) for k, v in truth.items()}
+        have = {k: v for k, v in have.items() if v}
+        have.update((edits or {}).get(kind, {}))
+        out.append(cues.Place(name, kind, {REL: {"cues": have, "time": t, "times": {}}}, True))
+    bases = {p.name: {k: v for k, v in ((k, cues.project(p.kind, k, v, REL)) for k, v in truth.items()) if v}
+             for p in out}
+    return out, bases
+
+
+def merged(truth, edits=None, **kw):
+    ps, bases = places(truth, edits, **kw)
+    truth = dict(truth)
+    w, _ = cues.merge(REL, ps, truth, bases, [], set(), {})
+    return truth, w
+
+
+class DeckResave(unittest.TestCase):
+    """1, 2, 3: what a Prime 4 does to cues it saves again, and newest-edit-wins on the real edit times."""
+
+    def setUp(self):
+        self.addCleanup(cues.CLOCK.clear)
+        cues.CLOCK.clear()
+        cues.CLOCK[REL] = OFF
+
+    def test_the_decks_own_colours_read_as_the_crates(self):
+        self.assertNotIn("color", cues.project("engine", "hot:A", {"ms": 62, "color": "#f4d338"}, REL))  # (its A)
+        self.assertNotIn("color", cues.project("engine", "hot:H", {"ms": 62, "color": "#1571e2"}, REL))
+        self.assertEqual(cues.project("engine", "hot:C", {"ms": 9, "color": "#c45fff"}, REL)["color"], "#b432ff")
+        self.assertEqual(cues.project("engine", "hot:B", {"ms": 9, "color": "#cab923"}, REL)["color"], "#c3af04")
+
+    def test_a_resave_by_the_deck_changes_none_of_your_cues(self):
+        """Bones: A 1.1Bars at 62 ms with no colour; the deck put it at 113 in yellow, B and C 51 ms later, its
+        purple for yours; the Mac got all of it back as your edits (and the shifted Crate cues counted as his)."""
+        truth = {"hot:A": {"ms": 62, "name": "1.1Bars"},
+                 "hot:B": {"ms": 33165, "name": "Build-up 1 (17.1)", "color": "#c3af04"},
+                 "hot:C": {"ms": 125855, "name": "Outro (65.1)", "color": "#b432ff"}}
+        first = cues.first(REL)
+        deck = {"hot:A": {"ms": 62 + first, "name": "1.1Bars", "color": "#f4d338"},
+                "hot:B": {"ms": 33165 + first + 3, "name": "Build-up 1 (17.1)", "color": "#cab923"},  # (+3: rounding)
+                "hot:C": {"ms": 125855 + first, "name": "Outro (65.1)", "color": "#c45fff"}}
+        got, w = merged(truth, {"engine": {k: cues.project("engine", k, v, REL) for k, v in deck.items()}})
+        self.assertEqual(got, truth)
+        self.assertFalse(w.get("mac"), w)
+
+    def test_a_real_move_on_the_deck_still_comes_in(self):
+        truth = {"hot:B": {"ms": 33165, "name": "Build-up 1 (17.1)", "color": "#c3af04"}}
+        moved = {"ms": 33165 + 15000, "name": "Build-up 1 (17.1)", "color": "#c3af04"}
+        got, _ = merged(truth, {"engine": {"hot:B": cues.project("engine", "hot:B", moved, REL)}})
+        self.assertEqual(abs(got["hot:B"]["ms"] - 48165), 0)
+
+    def test_a_cue_moved_somewhere_comes_in_whole(self):
+        """You Got Me's F: you moved it and named it on the Mac; the deck's older copy (moved elsewhere, its name
+        as it was) came in over it field by field: the deck's time with your name."""
+        base = {"hot:F": {"ms": 82521, "name": "Breakdown 1 (50.1)", "color": "#305aff"}}
+        mine = {"ms": 97732, "name": "Drop 2 (58.1)", "color": "#e62828"}
+        deck = {"ms": 84018, "name": "Breakdown 1 (50.1)", "color": "#305aff"}
+        edits = {"mac": {"hot:F": mine}, "engine": {"hot:F": cues.project("engine", "hot:F", deck, REL)}}
+        got, _ = merged(base, edits, mac_time=1.0, deck_time=2.0)  # (the deck's the later: it wins, whole)
+        self.assertEqual((got["hot:F"]["ms"], got["hot:F"]["name"]), (84018, "Breakdown 1 (50.1)"))
+        got, _ = merged(base, edits, mac_time=2.0, deck_time=1.0)  # (yours the later: yours, whole)
+        self.assertEqual(cues.clean(got["hot:F"]), cues.clean(mine))
+
+    def test_a_rename_on_one_place_still_joins_a_move_on_another(self):
+        base = {"hot:F": {"ms": 82521, "name": "Drop 2", "color": "#305aff"}}
+        edits = {"mac": {"hot:F": {"ms": 82521, "name": "Drop 2 (58.1)", "color": "#305aff"}},
+                 "engine": {"hot:F": cues.project("engine", "hot:F", dict(base["hot:F"], ms=97732), REL)}}
+        got, _ = merged(base, edits, mac_time=2.0, deck_time=1.0)
+        self.assertEqual((got["hot:F"]["ms"], got["hot:F"]["name"]), (97732, "Drop 2 (58.1)"))
+
+
+class Seen(unittest.TestCase):
+    """3: engineseen keeps when a deck last changed a track's cues, whatever else stamps the track since."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir, self.usb = os.path.join(self.tmp.name, "app"), os.path.join(self.tmp.name, "LEXAR")
+        os.makedirs(self.dir)
+        os.makedirs(os.path.dirname(engineseen.db(self.usb)))
+        con = sqlite3.connect(engineseen.db(self.usb))
+        con.executescript("CREATE TABLE Information (id INTEGER, uuid TEXT, schemaVersionMajor INTEGER);"
+                          "INSERT INTO Information VALUES (1, 'lib-1', 3);"
+                          "CREATE TABLE Track (id INTEGER PRIMARY KEY, lastEditTime INTEGER);"
+                          "CREATE TABLE PerformanceData (trackId INTEGER, quickCues BLOB, loops BLOB);"
+                          "INSERT INTO Track VALUES (7, 1000);")
+        con.execute("INSERT INTO PerformanceData VALUES (7, ?, ?)", (self.qc(b"cues as the deck left them"), b""))
+        con.commit()
+        con.close()
+
+    def qc(self, body):
+        return struct.pack(">I", len(body)) + zlib.compress(body)
+
+    def change(self, sql, *args):
+        con = sqlite3.connect(engineseen.db(self.usb))
+        con.execute(sql, args)
+        con.commit()
+        con.close()
+
+    def test_a_stamp_on_the_track_keeps_its_cues_time(self):
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 1000.0})
+        self.change("UPDATE Track SET lastEditTime = 5000 WHERE id = 7")  # (The Crate writes its grid: stamped)
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 1000.0})
+        self.change("UPDATE PerformanceData SET quickCues = ? WHERE trackId = 7", self.qc(b"cues moved on the deck"))
+        self.change("UPDATE Track SET lastEditTime = 6000 WHERE id = 7")
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 6000.0})
+
+    def test_a_stick_made_again_starts_over(self):
+        engineseen.note(self.dir, self.usb)
+        self.change("UPDATE Track SET lastEditTime = 5000 WHERE id = 7")
+        self.change("UPDATE Information SET uuid = 'lib-2'")
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 5000.0})
+
+    def test_the_cue_read_goes_by_it(self):
+        con = sqlite3.connect(engineseen.db(self.usb))
+        con.executescript("ALTER TABLE Track ADD COLUMN path TEXT; ALTER TABLE Track ADD COLUMN isAnalyzed INTEGER;"
+                          "ALTER TABLE PerformanceData ADD COLUMN trackData BLOB;"
+                          "UPDATE Track SET path = '../Music/song.aiff', isAnalyzed = 1, lastEditTime = 5000;")
+        con.execute("UPDATE PerformanceData SET quickCues = NULL, trackData = ?",
+                    (b"\0\0\0\x08" + zlib.compress(struct.pack(">d", 44100.0)),))
+        con.commit()
+        con.close()
+        with mock.patch("place.web", return_value="Music"), \
+                mock.patch("layout.places", return_value={"song.aiff": "song.aiff"}):
+            self.assertEqual(cues.engine_read(self.usb, ["song.aiff"])[0]["song.aiff"]["time"], 5000.0)
+            self.assertEqual(cues.engine_read(self.usb, ["song.aiff"], None, {7: 1000.0})[0]["song.aiff"]["time"],
+                             1000.0)
+
+    def test_no_engine_library_no_times(self):
+        self.assertEqual(engineseen.note(self.dir, os.path.join(self.tmp.name, "NONE")), {})
+        self.assertEqual(engineseen.note("", self.usb), {})
+
+    def test_an_older_deck_edit_loses_to_yours(self):
+        """You Got Me: your Mac edits of the 21st, the deck's of the 20th; the deck's time is its own again."""
+        base = {"hot:B": {"ms": 15447, "name": "Build-up 1 (10.1)", "color": "#c3af04"}}
+        mine = {"ms": 15447, "name": "Build-up 1 (10.1)", "color": "#e62828"}
+        deck = cues.project("engine", "hot:B", {"ms": 15447, "name": "Cue 2", "color": "#305aff"}, REL)
+        got, _ = merged(base, {"mac": {"hot:B": mine}, "engine": {"hot:B": deck}}, mac_time=2.0, deck_time=1.0)
+        self.assertEqual(cues.clean(got["hot:B"]), cues.clean(mine))
+
+
+class Pads(unittest.TestCase):
+    """4, 5: The Crate's own cues, through cues.sync (in-memory libraries, as test_cue_redo)."""
+    R = test_cue_redo.Redo
+    setUp, tearDown, sync, placed, due = R.setUp, R.tearDown, R.sync, R.placed, R.due
+
+    def song(self, rel):
+        return smartcues.load(self.dir)["songs"][rel]
+
+    def hots(self, place, rel):
+        return [(k, v["name"], v["ms"]) for k, v in sorted(place.cues(rel).items()) if v and k.startswith("hot:")]
+
+    def mems(self, place, rel):
+        return [v["name"] for k, v in place.cues(rel).items() if v and k.startswith("mem:")]
+
+    def in_order(self, place, rel):
+        ms = [v["ms"] for k, v in sorted(place.cues(rel).items()) if v and k.startswith("hot:")]
+        self.assertEqual(ms, sorted(ms), self.hots(place, rel))
+
+    def test_crate_cues_a_deck_shifted_are_still_the_crates(self):
+        """Bones: its cues 51 ms later after the Prime 4 saved them; The Crate still knows them as its own."""
+        self.addCleanup(cues.CLOCK.clear)
+        cues.CLOCK["pure.mp3"] = OFF
+        song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),
+                "down": DOWN, "lead": 0}
+        ms = cues.smart_clock("mac", "pure.mp3", 0)(at(13)) + cues.first("pure.mp3")
+        named = {"hot:B": {"ms": ms, "name": smartedit.shown(song, song["points"][0])}}
+        self.assertEqual(cues.smart_ours(song, "mac", "pure.mp3", named, named), {"hot:B": "0"})
+
+    def test_a_part_filled_in_later_takes_its_place_in_song_order(self):
+        """Ultraviolet: a part put on the one free pad (H) after the song was cued, out of order with the rest."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed()
+        data = smartcues.load(self.dir)
+        song = data["songs"]["pure.mp3"]
+        song["points"].append({"id": "9", "s": at(5), "label": "Build-up"})
+        song["fill"] = ["9"]
+        smartcues.save(self.dir, data)
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            self.assertIn(int(at(5) * 1000), [ms for _, _, ms in self.hots(p, "pure.mp3")], self.hots(p, "pure.mp3"))
+            self.in_order(p, "pure.mp3")
+
+    def test_a_redo_that_frees_pads_puts_the_crates_memory_cues_on_them(self):
+        """Let It Rock: ten parts, two of them memory cues for want of pads; the redo took two parts off the pads,
+        and The Crate's memory cues stayed memory cues beside the empty pads."""
+        self.rels = ["pure.mp3"]
+        ten = [{"s": at(b), "label": l} for b, l in ((1, "Intro"), (9, "Build-up 1"), (17, "Drop 1"),
+                                                    (33, "Breakdown 1"), (41, "Build-up 2"), (49, "Drop 2"),
+                                                    (65, "Breakdown 2"), (73, "Build-up 3"), (81, "Drop 3"),
+                                                    (97, "Outro"))]
+        mac, usb = self.placed(old=ten)
+        self.assertEqual(len(self.mems(mac, "pure.mp3")), 2, mac.cues("pure.mp3"))
+        self.new = [p for p in ten if p["label"] not in ("Build-up 1", "Build-up 3")]
+        self.due()
+        self.sync([mac, usb])
+        for p in (mac, usb):
+            self.assertEqual(self.mems(p, "pure.mp3"), [], p.cues("pure.mp3"))
+            self.assertEqual(len(self.hots(p, "pure.mp3")), 8, self.hots(p, "pure.mp3"))
+            self.in_order(p, "pure.mp3")
+
+    def test_your_own_cues_keep_their_pads_when_the_crates_move_up(self):
+        self.rels = ["pure.mp3"]
+        ten = [{"s": at(b), "label": l} for b, l in ((1, "Intro"), (9, "Build-up 1"), (17, "Drop 1"),
+                                                    (33, "Breakdown 1"), (41, "Build-up 2"), (49, "Drop 2"),
+                                                    (65, "Breakdown 2"), (73, "Build-up 3"), (81, "Drop 3"),
+                                                    (97, "Outro"))]
+        mac, usb = self.placed(old=ten)
+        k = next(k for k, v in mac.cues("pure.mp3").items() if v and v["name"].startswith("Drop 2"))
+        mac.have["pure.mp3"]["cues"][k] = dict(mac.cues("pure.mp3")[k], name="my drop")  # (yours now)
+        self.sync([mac, usb])
+        self.new = [p for p in ten if p["label"] not in ("Build-up 1", "Build-up 3")]
+        self.due()
+        self.sync([mac, usb])
+        self.assertEqual(mac.cues("pure.mp3")[k]["name"], "my drop")
+
+
+if __name__ == "__main__":
+    unittest.main()
