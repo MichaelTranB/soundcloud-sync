@@ -76,6 +76,23 @@ class NoFlip(unittest.TestCase):
             self.assertEqual(naming.recheck(self.d, self.src), 0)
             self.assertEqual(self.tags(), BACKWARDS)
 
+    def fixed(self):
+        with naming.locked(self.d):
+            return naming.load(self.d)["fixed"].get(REL) or {}
+
+    def test_a_tidy_of_every_song_isnt_yours(self):
+        naming._set(self.path, {"artist": "GRiZ", "title": "Weekend - Mac Miller (GRiZ flip)"})  # (on Names to tidy)
+        self.assertEqual(review.tidy(self.d, self.src), 1)  # (Tidy for every song)
+        self.assertNotIn("yours", self.fixed())
+
+    def test_tidy_on_that_one_song_is_yours_until_a_job_writes_its_name(self):
+        naming._set(self.path, {"artist": "GRiZ", "title": "Weekend - Mac Miller (GRiZ flip)"})
+        self.assertEqual(review.tidy(self.d, self.src, [REL]), 1)
+        self.assertTrue(self.fixed().get("yours"))
+        song = {"rel": REL, "artist": BACKWARDS[0], "title": BACKWARDS[1]}  # (a job of The Crate's writes it since)
+        self.assertTrue(naming.apply(self.d, self.src, song, dict(zip(("artist", "title"), RIGHT)), " (fixed)"))
+        self.assertNotIn("yours", self.fixed())
+
     def test_the_rule_on_the_four_songs(self):
         for old, new in ((RIGHT, BACKWARDS),
                          (("Kanye West, TY Dolla $ign", "Everybody (Zach Knows Edit)"),

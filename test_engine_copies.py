@@ -189,6 +189,104 @@ class Copies(Base):
         self.assertIn("changed since", got["why"])
         self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
 
+    def analysed(self, tid):
+        """The deck analysed its row since, and he set a grid on it."""
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET isAnalyzed=1 WHERE id=?", (tid,))
+        con.execute("UPDATE PerformanceData SET beatData=? WHERE trackId=?", (b"his grid", tid))
+        con.close()
+
+    def test_a_song_thrown_back_after_it_was_made_one_gives_his_lists_back_to_the_deck_copy(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Else.mp3"])
+        os.remove(os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep.mp3"))  # (The Crate threw it back)
+        with mock.patch("usbcopy.took", lambda d, dest, at: at == "Emrys - CyberStep.mp3"):
+            self.assertIn("1 taken out", self.write([self.other]))
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE id=?", crate))
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])  # (his list keeps it: the deck's file is there)
+        self.assertEqual(self.q("SELECT rating, isAnalyzed FROM Track WHERE path=?", DECK), [(3, 0)])
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 0)  # (back already)
+        self.assertEqual((self.bass(), len(self.at(DECK))), (["CyberStep.mp3", "Else.mp3"], 1))
+
+    def test_a_song_thrown_back_whose_deck_copy_the_deck_read_in_again_passes_its_places_to_that_row(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        again = self.deck_row(DECK)  # (the deck read its file in again since, and he put it in "Bass" too)
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Else.mp3", "CyberStep.mp3"])
+        os.remove(os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep.mp3"))
+        with mock.patch("usbcopy.took", lambda d, dest, at: at == "Emrys - CyberStep.mp3"):
+            self.assertIn("1 taken out", self.write([self.other]))
+        self.assertEqual(self.at(DECK), [(again,)])
+        self.assertEqual(self.bass(), ["Else.mp3", "CyberStep.mp3"])  # (never twice in one list)
+
+    def test_undo_puts_every_list_place_back(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        con = sqlite3.connect(self.db, isolation_level=None)  # (its place in "Bass" left the list since)
+        con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND listId=(SELECT id FROM Playlist WHERE "
+                    "title='Bass')", (crate,))
+        con.close()
+        self.assertEqual(self.bass(), ["Else.mp3"])
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 1)
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
+
+    def test_the_deck_row_used_is_followed_through_a_rename_and_a_run_it_was_missing(self):
+        deck = self.deck_row(DECK)
+        self.write()
+        self.analysed(deck)  # (no longer bare: only the one used before may be used)
+        old = os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep.mp3")
+        new = os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep (Original Mix).mp3")
+        os.rename(old, new)  # (renamed in The Crate)
+        s = dict(self.song, rel="Emrys - CyberStep (Original Mix).mp3", was="Emrys - CyberStep.mp3")
+        self.write([s])
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        s.pop("was")
+        os.rename(new, new + ".away")  # (its file off the USB for one run)
+        self.write([s])
+        os.rename(new + ".away", new)
+        self.write([s])
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        self.assertEqual(self.bass(), ["CyberStep.mp3"])
+
+    def test_a_deck_row_whose_file_is_gone_is_never_used(self):
+        deck = self.deck_row(DECK)
+        os.remove(os.path.join(self.usb, DECK[3:]))
+        self.write()
+        mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
+        self.assertEqual((len(mine), self.crate_list()), (1, [mine[0][0]]))
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))  # (the deck's row as it was)
+        self.assertEqual(engine.copies_of(self.usb), [])  # (not offered to make one either)
+        with open(os.path.join(self.usb, DECK[3:]), "wb") as f:  # (its file back on the USB)
+            f.write(b"\xff\xfb" + b"deck" * 900)
+        self.assertEqual([g["deck"] for g in engine.copies_of(self.usb)], [deck])
+
+    def test_undo_on_another_version_of_the_library_changes_nothing(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Information SET schemaVersionMajor=4")
+        con.close()
+        back = engine.unmerge(self.usb, self.backups, got["undo"])
+        self.assertEqual(back, {"back": 0, "why": "this Engine library is version 4; The Crate knows version 3"})
+        self.assertFalse(self.at(DECK))
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Information SET schemaVersionMajor=3")
+        con.close()
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 1)  # (its Undo still kept)
+
+    def test_an_undo_that_cant_be_saved_leaves_the_library_as_it_was(self):
+        deck, _ = self.two()
+        with mock.patch.object(engine, "_keep_merged", mock.Mock(side_effect=OSError("disk full"))):
+            got = engine.merge_copies(self.usb, self.backups)
+        self.assertEqual((got["merged"], got["undo"], got["why"]), ([], "", "disk full"))
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
+
     def test_a_failed_check_says_why(self):
         real = sqlite3.connect
 

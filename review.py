@@ -348,7 +348,9 @@ def lists(d, src, lib=None):
 def tidy(d, src, rels=(), rename=True, yours=True):
     """The playlist's name for these songs (none: every song on Names to tidy). Returns how many changed. rename
     False: inside the file only, its file name stays on Names to tidy (auto). yours: you asked (Tidy on the page),
-    so no job of The Crate's puts the name back by itself (auto: False)."""
+    so no job of The Crate's puts the name back by itself (auto: False); only for one song picked alone, never a
+    Tidy of every song or of many at once."""
+    yours = yours and len(rels) == 1
     lib = songs(d, src)
     todo = {t["file"]: t for t in lists(d, src, lib)["tidy"]}
     n = 0

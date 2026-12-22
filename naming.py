@@ -409,7 +409,8 @@ def _went(rec, rel, **names):
 def apply(d, src, song, way, how="", seen=None, yours=False):
     """Writes this name into the song's file. The name it had is kept for the undo. seen: what the record held when
     a job looked at the song (_mark): if you acted on the song since (a pick, Undo, "It's fine"), yours stays.
-    yours: you picked this name (a pick, Tidy on the page): no job of The Crate's puts it back by itself."""
+    yours: you picked this name for this one song (a pick, Tidy on its row): no job of The Crate's puts it back by
+    itself; any other write (a job's) leaves it not yours again."""
     rel, path = song["rel"], os.path.join(src, song["rel"])
     import credit
     way = credit.keep(d, rel, way, src)  # a song credited to its maker keeps that credit in any name written later
@@ -426,7 +427,7 @@ def apply(d, src, song, way, how="", seen=None, yours=False):
             rec["fixed"][rel] = {"title": [(old.get("title") or [before.get("title")])[0], way["title"]] if "title" in before or "title" in old else None,
                                  "artist": [(old.get("artist") or [before.get("artist")])[0], way["artist"]] if "artist" in before or "artist" in old else None,
                                  "shown": old.get("shown") or shown, "at": int(time.time()),
-                                 **({"yours": True} if yours or old.get("yours") else {})}
+                                 **({"yours": True} if yours else {})}  # (a job's write is never yours)
             _went(rec, rel, title=[song.get("title"), before.get("title")], artist=[song.get("artist"), before.get("artist")])
             credit.wrote(d, rel, way)
         save(d, rec)

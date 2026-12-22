@@ -18,9 +18,13 @@ REAL = serato.library
 
 
 def clock(hours):
-    """The Mac reading the _Serato_ folder's birth time `hours` off."""
+    """The Mac reading the stick's birth times `hours` off: the _Serato_ folder's, and The Crate's folder's too where
+    the stick is known by it ("born:", as these temp sticks are: the same FAT clock)."""
     def library(usb, old=False):
         stick, _, born = REAL(usb, old).rpartition("@")
+        if "@born:" in stick:
+            head, _, made = stick.rpartition(":")
+            stick = f"{head}:{float(made) + hours * 3600!r}"
         return f"{stick}@{float(born) + hours * 3600!r}" if born != "new" else f"{stick}@{born}"
     return mock.patch.object(serato, "library", library)
 
@@ -73,6 +77,18 @@ class Clock(test_handmade.SeratoHand):
         ledger.keep(self.dir, "serato@id:x@901000.0", {"n": 3})  # (days later)
         ledger.keep(self.dir, "serato@id:y@4600.0", {"n": 4})  # (another stick)
         self.assertEqual(serato.shifted(self.dir, "serato@id:x@1000.0"), ["serato@id:x@4600.0"])
+
+    def test_a_stick_known_by_when_its_folder_was_made_shifts_with_it(self):
+        # (no note of The Crate's on it: the stick is named by when The Crate's folder was made, an hour off too)
+        ledger.keep(self.dir, "serato@born:5000.37@4600.12", {"n": 1})  # (both read an hour off: the same)
+        ledger.keep(self.dir, "serato@born:1400.37@4600.12", {"n": 2})  # (only _Serato_ off: made again)
+        ledger.keep(self.dir, "serato@born:8600.37@4600.12", {"n": 3})  # (two hours against one)
+        ledger.keep(self.dir, "serato@born:-2199.63@4600.12", {"n": 4})  # (the other way round)
+        self.assertEqual(serato.shifted(self.dir, "serato@born:1400.37@1000.12"), ["serato@born:5000.37@4600.12"])
+
+    def test_a_stick_known_only_by_its_name_and_size_is_never_joined(self):
+        ledger.keep(self.dir, "serato@NO NAME:64000000000@4600.0", {"n": 1})  # (another stick like it, by chance)
+        self.assertEqual(serato.shifted(self.dir, "serato@NO NAME:64000000000@1000.0"), [])
 
 
 if __name__ == "__main__":

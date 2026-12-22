@@ -86,26 +86,35 @@ def library(usb, old=False):
 SHIFT = 26 * 3600  # (the farthest two clocks are apart: UTC-12 to UTC+14)
 
 
+def _off(a, b):
+    """How far one birth time is from another, in whole milliseconds (None: either isn't one)."""
+    try:
+        return round((float(a) - float(b)) * 1000)
+    except ValueError:
+        return None
+
+
 def shifted(d, key):
     """This library's record kept under another name that is only a clock shift of this one: the same stick, its
     _Serato_ folder's birth time off by whole quarter hours, at most a day apart. A FAT stick keeps local time with
     no time zone, so the Mac reads the folder's birth time an hour off after a daylight-saving or time zone change
     (or another disk driver): the same folder, which a stick formatted or Serato made again never is but by a
-    1-in-900 chance (Dec 22: the Lexar's crates under two names, each run undoing the other's)."""
+    1-in-900 chance (Dec 22: the Lexar's crates under two names, each run undoing the other's). The stick by The
+    Crate's note on it ("id:"), or by when The Crate's folder was made ("born:"), read off by the very same shift;
+    one known only by its name and size is never joined (another stick like it could be)."""
     import ledger
     stick, _, born = key.rpartition("@")
-    try:
-        born = float(born)
-    except ValueError:
+    kind, _, made = stick.partition("@")[2].partition(":")
+    if kind not in ("id", "born") or _off(born, 0) is None:
         return []
     out = []
     for k in ledger.load(d):
         a, _, b = k.rpartition("@")
-        try:
-            gap = abs(float(b) - born)
-        except ValueError:
+        gap = _off(b, born)
+        if k == key or gap is None or not 0 < abs(gap) <= SHIFT * 1000 or gap % 900_000:
             continue
-        if a == stick and k != key and gap <= SHIFT and gap % 900 == 0:
+        if a == stick if kind == "id" else (a.partition("@")[2].partition(":")[0] == "born"
+                                             and _off(a.partition("@")[2].partition(":")[2], made) == gap):
             out.append(k)
     return sorted(out)
 

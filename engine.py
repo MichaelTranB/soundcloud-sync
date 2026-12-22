@@ -374,9 +374,14 @@ def _song(p, t, a, n):
     return {"rel": os.path.basename(p or ""), "title": t or "", "artist": a or "", "length": n}
 
 
+def file_there(usb, p):
+    """A row's file is on this USB (a row's path starts at its "Engine Library": "../" this USB, "../../" off it)."""
+    return bool(p) and p.startswith("../") and not p.startswith("../../") and os.path.isfile(os.path.join(usb, p[3:]))
+
+
 def deck_rows(con, inside, skip=()):
     """The deck's own rows (outside The Crate's folders, inside: their "../Folder/" starts; none streamed), by their
-    base title: {base: [(id, song, bare)]}; bare: not analysed and no grid, cue or loop of its own."""
+    base title: {base: [(id, song, bare, path)]}; bare: not analysed and no grid, cue or loop of its own."""
     import twins
     out = {}
     for i, p, t, a, n, done, beat, qc, lp in con.execute(
@@ -386,28 +391,32 @@ def deck_rows(con, inside, skip=()):
             continue
         s = _song(p, t, a, n)
         if twins._base(s):
-            out.setdefault(twins._base(s), []).append((i, s, not done and bare(qc, lp, beat)))
+            out.setdefault(twins._base(s), []).append((i, s, not done and bare(qc, lp, beat), p))
     return out
 
 
-def deck_copy(deck, r, was=None, taken=()):
-    """The deck's own row for its copy of a song The Crate is about to add (r: its row's columns), or None: one that
-    is the same song for sure (twins.py's rule: the same title and version, an artist shared, lengths within a
-    second), bare, or the one used for it before (was: the deck may have analysed it since), not taken by another."""
+def deck_copy(deck, r, usb, was=None, taken=()):
+    """The deck's own row for its copy of a song The Crate is about to add (r: its row's columns), or None: the one
+    used for it before (was: by its name, or the name it had; the deck may have analysed it since, and he set cues on
+    it), else one that is the same song for sure (twins.py's rule: the same title and version, an artist shared,
+    lengths within a second) and bare. Never one taken by another song, or whose file isn't on the USB (usb)."""
     import twins
+    if was is not None and was not in taken:
+        if any(i == was and file_there(usb, p) for rows in deck.values() for i, _, _, p in rows):
+            return was
     s = _song(r["path"], r["title"], r["artist"], r["length"])
-    got = [i for i, o, free in deck.get(twins._base(s), ()) if (free or i == was) and i not in taken
-           and twins._same(s, o) == "sure"]
+    got = [i for i, o, free, p in deck.get(twins._base(s), ()) if free and i not in taken
+           and twins._same(s, o) == "sure" and file_there(usb, p)]
     return min(got) if got else None
 
 
-def copies(con, crate, inside):
+def copies(con, crate, inside, usb):
     """A deck's own rows for its copy of one of The Crate's songs: {its row: The Crate's row}. Engine DJ reads a
     rekordbox export in (its own copies under /Contents), and The Crate later fetches the same song for its folder: the
     deck lists it twice, its playlists on the copy with no grid or cues (Dec 22: "CyberStep" twice on a USB). Only a
     row outside The Crate's folders (inside: their "../Folder/" starts), not analysed, with no grid, cue or loop, that
     is the same song for sure as exactly one of The Crate's rows (twins.py's rule: the same title and version, an
-    artist shared, lengths within a second). crate: The Crate's rows' ids."""
+    artist shared, lengths within a second), its file on the USB (usb). crate: The Crate's rows' ids."""
     import twins
     ours = {}
     for i, p, t, a, n in con.execute(f"SELECT id, path, title, artist, length FROM Track WHERE id IN "
@@ -417,9 +426,9 @@ def copies(con, crate, inside):
             ours.setdefault(twins._base(s), []).append((i, s))
     out = {}
     for base, rows in deck_rows(con, inside, skip=set(crate)).items():
-        for i, s, free in rows:
+        for i, s, free, p in rows:
             same = [k for k, o in ours.get(base, ()) if twins._same(s, o) == "sure"]
-            if free and len(same) == 1:
+            if free and len(same) == 1 and file_there(usb, p):
                 out[i] = same[0]
     return out
 
@@ -453,7 +462,7 @@ def copies_of(usb):
             return []
         inside = inside_of(usb)
         out = []
-        for d, c in sorted(copies(con, crate_rows(con, inside), inside).items()):
+        for d, c in sorted(copies(con, crate_rows(con, inside), inside, usb).items()):
             (t, a, dp), (cp,) = (con.execute("SELECT title, artist, path FROM Track WHERE id=?", (d,)).fetchone(),
                                  con.execute("SELECT path FROM Track WHERE id=?", (c,)).fetchone())
             out.append({"deck": d, "crate": c, "title": t or "", "artist": a or "", "deck_file": dp[3:],
@@ -526,16 +535,27 @@ def _fold(con, uuid, tid, k):
             "rating": rating, "rated": con.execute("SELECT rating FROM Track WHERE id=?", (k,)).fetchone()[0]}
 
 
-def _checked(con, db, saved):
-    """The change kept, once it adds up: else taken back (or the library put back from its copy) with the reason."""
+def _checked(con, db, saved, kept=None, undone=None):
+    """The change kept, once it adds up: else taken back (or the library put back from its copy) with the reason.
+    kept: saves its Undo, before the change is kept (never a change kept without its Undo: one that can't be saved
+    leaves the change to be taken back); undone: drops that Undo again when the change isn't kept after all."""
     bad = con.execute("PRAGMA foreign_key_check").fetchall()
     if bad:
         con.execute("ROLLBACK")
         raise RuntimeError(f"the change didn't add up ({len(bad)} loose links); the library was left as it was")
-    con.execute("COMMIT")
+    if kept:
+        kept()
+    try:
+        con.execute("COMMIT")
+    except Exception:
+        if undone:
+            undone()
+        raise
     if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         con.close()
         shutil.copy2(saved, db)
+        if undone:
+            undone()
         raise RuntimeError("the library didn't pass its check after the change; put back as it was")
 
 
@@ -580,7 +600,7 @@ def merge_copies(usb, backups, pairs=None):
         uuid = info[0]
         con.execute("BEGIN IMMEDIATE")
         inside = inside_of(usb)
-        now = copies(con, crate_rows(con, inside), inside)
+        now = copies(con, crate_rows(con, inside), inside, usb)
         want = now if pairs is None else {int(d): int(c) for d, c in pairs if now.get(int(d)) == int(c)}
         rows = [_fold(con, uuid, d, c) for d, c in sorted(want.items())]
         if not rows:
@@ -588,11 +608,19 @@ def merge_copies(usb, backups, pairs=None):
             os.remove(saved)
             out["why"] = "nothing to make one: each was changed since"
             return out
-        _checked(con, db, saved)
         undo = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}"
-        data = _merged(app)
-        data[undo] = {"uuid": uuid, "label": label, "when": time.time(), "backup": saved, "rows": rows}
-        _keep_merged(app, data)
+        rec = {"uuid": uuid, "label": label, "when": time.time(), "backup": saved, "rows": rows}
+
+        def kept():
+            data = _merged(app)
+            data[undo] = rec
+            _keep_merged(app, data)
+
+        def undone():
+            data = _merged(app)
+            if data.pop(undo, None) is not None:
+                _keep_merged(app, data)
+        _checked(con, db, saved, kept, undone)
         out.update(merged=sorted(want.items()), undo=undo, backup=saved)
         return out
     except Exception as e:
@@ -610,14 +638,16 @@ def merge_copies(usb, backups, pairs=None):
 
 
 def _put_place(con, uuid, tid, k, p):
-    """A playlist place back on the deck copy's row: the same entry where it moved, else back in its old spot (at the
-    end of the list when that spot changed since)."""
-    if p["moved"]:
-        return con.execute("UPDATE PlaylistEntity SET trackId=? WHERE id=? AND trackId=? AND databaseUuid=?",
-                           (tid, p["id"], k, uuid)).rowcount
-    if not con.execute("SELECT 1 FROM Playlist WHERE id=?", (p["list"],)).fetchone() or con.execute(
-            "SELECT 1 FROM PlaylistEntity WHERE listId=? AND trackId=? AND databaseUuid=?", (p["list"], tid, uuid)
-    ).fetchone():
+    """A playlist place back on the deck copy's row: the same entry where it moved, else (one not moved, or whose
+    entry left the list since, with The Crate's row) back in its old spot (at the end of the list when that spot
+    changed since). Never twice in one list, nor in a list deleted since."""
+    if con.execute("SELECT 1 FROM PlaylistEntity WHERE listId=? AND trackId=? AND databaseUuid=?",
+                   (p["list"], tid, uuid)).fetchone():
+        return 0
+    if p["moved"] and con.execute("UPDATE PlaylistEntity SET trackId=? WHERE id=? AND trackId=? AND databaseUuid=?",
+                                  (tid, p["id"], k, uuid)).rowcount:
+        return 1
+    if not con.execute("SELECT 1 FROM Playlist WHERE id=?", (p["list"],)).fetchone():
         return 0
     e = p["id"] if not con.execute("SELECT 1 FROM PlaylistEntity WHERE id=?", (p["id"],)).fetchone() else None
     spot = p["prev"] is not None and con.execute("SELECT 1 FROM PlaylistEntity WHERE id=? AND listId=? AND "
@@ -636,6 +666,44 @@ def _put_place(con, uuid, tid, k, p):
     if before is not None:
         con.execute("UPDATE PlaylistEntity SET nextEntityId=? WHERE id=?", (cur.lastrowid, before))
     return 1
+
+
+def _put_prep(con, tid, k, p):
+    """A prepared spot back on the deck copy's row: the same one where it moved, else a new one."""
+    if p["moved"] and con.execute("UPDATE PreparelistEntity SET trackId=? WHERE id=? AND trackId=?",
+                                  (tid, p["id"], k)).rowcount:
+        return
+    free = not con.execute("SELECT 1 FROM PreparelistEntity WHERE id=?", (p["id"],)).fetchone()
+    con.execute("INSERT INTO PreparelistEntity (id, trackId, trackNumber) VALUES (?, ?, ?)",
+                (p["id"] if free else None, tid, p["n"]))
+
+
+def _put_back(con, uuid, r, onto=None):
+    """One deck copy's row back from what merge_copies() kept of it (r): its row (a new id: Engine never gives one out
+    twice) with its analysis, then its playlist places and prepared spots, and The Crate's row's rating as it was.
+    onto: a row of the deck copy's file there already (the deck read it in again), which gets its places only.
+    Returns its row."""
+    k, tid = r["crate"], onto
+    if tid is None:
+        t = {c: _uncell(v) for c, v in r["track"].items()}
+        was = t.pop("id")
+        if t.get("originDatabaseUuid") == uuid and t.get("originTrackId") == was:
+            t["originDatabaseUuid"], t["originTrackId"] = None, None  # (its own: the schema's rule gives the new id)
+        cols = [c for (_, c, *_) in con.execute("PRAGMA table_info(Track)") if c in t]
+        tid = con.execute(f"INSERT INTO Track ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                          [t[c] for c in cols]).lastrowid
+        if r["perf"]:
+            pc = {c: _uncell(v) for c, v in r["perf"].items() if c != "trackId"}  # (the deck's own schema adds its row)
+            con.execute(f"INSERT INTO PerformanceData (trackId, {', '.join(pc)}) VALUES (?{', ?' * len(pc)}) "
+                        f"ON CONFLICT(trackId) DO UPDATE SET {', '.join(c + '=excluded.' + c for c in pc)}",
+                        (tid, *pc.values()))
+        con.execute("UPDATE Track SET lastEditTime=? WHERE id=?", (t.get("lastEditTime"), tid))  # (as it was)
+    for p in r["places"]:
+        _put_place(con, uuid, tid, k, p)
+    for p in r["prep"]:
+        _put_prep(con, tid, k, p)
+    con.execute("UPDATE Track SET rating=? WHERE id=? AND rating IS ?", (r["rating"], k, r["rated"]))
+    return tid
 
 
 def unmerge(usb, backups, undo):
@@ -661,40 +729,22 @@ def unmerge(usb, backups, undo):
     try:
         con = sqlite3.connect(db, timeout=20, isolation_level=None)
         con.execute("PRAGMA foreign_keys=ON")
-        uuid = con.execute("SELECT uuid FROM Information").fetchone()[0]
+        info = con.execute("SELECT uuid, schemaVersionMajor FROM Information").fetchone()
+        if not info or info[1] != 3:  # (as merge_copies(): nothing written in a library The Crate doesn't know)
+            out["why"] = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
+            return out
+        uuid = info[0]
         if uuid != rec["uuid"]:
             out["why"] = "that merge was on another USB's library"
             return out
         saved = backup(db, backups, os.path.basename(usb.rstrip("/")))
         con.execute("BEGIN IMMEDIATE")
         for r in rec["rows"]:
-            t = {c: _uncell(v) for c, v in r["track"].items()}
-            k = r["crate"]
-            if con.execute("SELECT 1 FROM Track WHERE path=?", (t["path"],)).fetchone() or \
-                    not os.path.isfile(os.path.join(usb, (t["path"] or "")[3:])):
+            path = _uncell(r["track"].get("path")) or ""
+            if con.execute("SELECT 1 FROM Track WHERE path=?", (path,)).fetchone() or \
+                    not os.path.isfile(os.path.join(usb, path[3:])):
                 continue
-            was = t.pop("id")
-            if t.get("originDatabaseUuid") == uuid and t.get("originTrackId") == was:
-                t["originDatabaseUuid"], t["originTrackId"] = None, None  # (its own: the schema's rule gives the new id)
-            cols = [c for (_, c, *_) in con.execute("PRAGMA table_info(Track)") if c in t]
-            tid = con.execute(f"INSERT INTO Track ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
-                              [t[c] for c in cols]).lastrowid
-            if r["perf"]:
-                pc = {c: _uncell(v) for c, v in r["perf"].items() if c != "trackId"}  # (the deck's own schema adds
-                con.execute(f"INSERT INTO PerformanceData (trackId, {', '.join(pc)}) VALUES (?{', ?' * len(pc)}) "  # its
-                            f"ON CONFLICT(trackId) DO UPDATE SET {', '.join(c + '=excluded.' + c for c in pc)}",  # row)
-                            (tid, *pc.values()))
-            con.execute("UPDATE Track SET lastEditTime=? WHERE id=?", (t.get("lastEditTime"), tid))  # (as it was)
-            for p in r["places"]:
-                _put_place(con, uuid, tid, k, p)
-            for p in r["prep"]:
-                if p["moved"]:
-                    con.execute("UPDATE PreparelistEntity SET trackId=? WHERE id=? AND trackId=?", (tid, p["id"], k))
-                else:
-                    free = not con.execute("SELECT 1 FROM PreparelistEntity WHERE id=?", (p["id"],)).fetchone()
-                    con.execute("INSERT INTO PreparelistEntity (id, trackId, trackNumber) VALUES (?, ?, ?)",
-                                (p["id"] if free else None, tid, p["n"]))
-            con.execute("UPDATE Track SET rating=? WHERE id=? AND rating IS ?", (r["rating"], k, r["rated"]))
+            _put_back(con, uuid, r)
             out["back"] += 1
         if not out["back"]:
             con.execute("ROLLBACK")
@@ -824,6 +874,7 @@ def write(usb, songs, lists, backups, mine=()):
         fresh, forget, hold = set(), set(), set()
         looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
         deck, reused, reused_was = None, {}, lib.get("deck_rows") or {}  # (the deck's own copies used: deck_copy())
+        claimed = {k: v for k, v in reused_was.items() if k in coming}  # (each kept for its song: never another's)
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
         def art_id(h):
@@ -927,10 +978,12 @@ def write(usb, songs, lists, backups, mine=()):
             # stay as the deck has them
             if deck is None:
                 deck = deck_rows(con, inside_of(usb))
-            twin = deck_copy(deck, r, reused_was.get(s["rel"]), set(ids.values()))
+            names = (s["rel"], s.get("was"))  # (the one used before follows the song through a rename)
+            keyed = reused_was.get(s["rel"]) or (reused_was.get(s["was"]) if s.get("was") else None)
+            twin = deck_copy(deck, r, usb, keyed, set(ids.values()) | {v for k, v in claimed.items() if k not in names})
             if twin:
                 ids[s["rel"]] = reused[s["rel"]] = twin
-                if reused_was.get(s["rel"]) != twin:
+                if keyed != twin:
                     fresh.add(twin)  # (new to The Crate's lists)
                 continue
             if not r["comment"] and s.get("energy_tag"):
@@ -945,6 +998,13 @@ def write(usb, songs, lists, backups, mine=()):
             fresh.add(cur.lastrowid)
             added += 1
             ready += analyse(cur.lastrowid, s, True)
+        # (one not on the USB this run, still in the library: kept for when its file is back, its lists as they are)
+        seen = {n for s, _ in on_usb for n in (s["rel"], s.get("was")) if n}
+        for k, v in claimed.items():
+            if k not in seen and k not in reused and v not in reused.values() and \
+                    con.execute("SELECT 1 FROM Track WHERE id=?", (v,)).fetchone():
+                reused[k] = v
+                hold.add(v)
         if reused:
             lib["deck_rows"] = reused
         else:
@@ -955,6 +1015,7 @@ def write(usb, songs, lists, backups, mine=()):
         # follows it; one not found keeps its row and its playlists (said once in the log). Only rows of that
         # folder, never a song of your own or a friend's, and only while the folder and some of its songs are seen.
         gone, followed, missing, swap = 0, 0, [], {}
+        merged, put_back = None, []  # (deck copies made one with a row of The Crate's: merge_copies())
         if on_usb and os.path.isdir(place.folder(usb)):
             live, inside, found, stays = set(ids.values()), nfc(f"../{music}/"), None, None
             for p, (tid, _) in list(have.items()):
@@ -969,6 +1030,16 @@ def write(usb, songs, lists, backups, mine=()):
                     if keep in coming and keep not in ids:  # one of the same song twice whose kept copy isn't on
                         hold.add(tid)  # the USB yet: its row waits for it, so nothing you gave it is lost
                         continue
+                    if merged is None:
+                        merged = {}
+                        for u, rec in _merged(app).items():
+                            for x in rec.get("rows") or () if rec.get("uuid") == uuid else ():
+                                merged.setdefault(x.get("crate"), []).append((u, x))
+                    for u, x in merged.get(tid, ()):  # a deck copy made one with it: the deck's row back first, with
+                        path = _uncell(x["track"].get("path"))  # your playlists' places on it (its file is the deck's)
+                        onto = con.execute("SELECT id FROM Track WHERE path=?", (path,)).fetchone()
+                        _put_back(con, uuid, x, onto[0] if onto else None)
+                        put_back.append((u, _uncell(x["track"].get("id")), tid))
                     k = ids.get(keep)
                     if k and k != tid:  # one of the same song twice: its places pass to the copy that stays (same
                         con.execute("UPDATE PlaylistEntity SET trackId=? WHERE trackId=? AND databaseUuid=? AND "  # spot)
@@ -1052,6 +1123,12 @@ def write(usb, songs, lists, backups, mine=()):
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
         energy.mark(app, key, wrote)
+        if put_back:  # (each one put back: no longer for Undo; one left over is harmless, Undo skips a row that's back)
+            data = _merged(app)
+            for u, i, k in put_back:
+                if u in data:
+                    data[u]["rows"] = [x for x in data[u]["rows"] if (_uncell(x["track"].get("id")), x["crate"]) != (i, k)]
+            _keep_merged(app, {u: rec for u, rec in data.items() if rec.get("rows")})
         try:  # macOS leaves a "._m.db" note beside a file it wrote on a USB; the deck has no use for it
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))
         except OSError:
