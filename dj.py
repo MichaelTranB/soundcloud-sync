@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, engineseen, usbroles
+import autodecks, bartag, energy, engineseen, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -436,6 +436,7 @@ def library(dir, src):
     except (OSError, ValueError):
         cache = {}
     rows = listing(dir)
+    note, mine = energy.load(dir), energy.picks(dir)  # each song's energy (energy.py), yours first
     fav, home, apart = liked_songs(dir, src), liked.folder(dir), options(dir)["likedApart"]
     counts = {os.path.relpath(os.path.realpath(p[2]), os.path.realpath(src))  # a library copy that counts as a
               for p in (l.split("\t") for l in read(dir, "library.tsv").splitlines()) if len(p) >= 3}  # track
@@ -503,6 +504,8 @@ def library(dir, src):
             song["liked"] = fav.get(rel, len(fav))
             if apart and not row and not (song["from"] == "your pick" and song["genres"]):  # not filed yet: on its own list
                 song.update(apart=True, guess=song["genres"], genres=[], **{"from": ""})  # only, till you pick
+        song["energy"], song["energy_yours"] = energy.rating(note, mine, rel, song.get("comment"), song.get("was"))
+        song["energy_tag"] = energy.tag(song["energy"])  # (for the decks' Comment field: energy.comment)
         out.append(song)
     guesses = genres.by_artist(out)
     for song in out:  # no label places it: what its makers' other songs are (genres.by_artist)
@@ -842,6 +845,15 @@ def place(dir, songs, stick, usb="", file=False, rb=None):
             s["at"] = usbcopy.where(dir, dest, s["rel"]) or s["at"]
 
 
+def engine_due(dir, uid):
+    """Your press reached this USB (uid) while Engine DJ was open, and it's closed now: this run writes it, as your
+    press (autodecks.hold). While Engine DJ is still open, it waits as before."""
+    if not uid or uid not in autodecks.held(dir):
+        return False
+    import usbsongs
+    return not usbsongs.running("engine")
+
+
 def once(dir, src, volumes, usb=None, keep=None):
     """One deck update: the Mac's DJ apps, and the USB this run is for: your main USB (usbroles.py, known by its id,
     never its name), or usb: a USB you keep up to date (keep: it only follows, it is never where an edit comes
@@ -865,8 +877,10 @@ def _once(dir, src, volumes, usb, keep, stick):
     # Main's run is for Main itself (by its id): a USB you keep up to date that's under Main's last name is not it
     if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main"):
         stick = ""
-    if stick and not usbroles.may_sync(dir, stick, volumes):  # (Auto sync off for it: only your press writes it; the
-        stick = ""  # Mac's own libraries still go, and its changes wait for that press, as if it were out)
+    me = os.environ.get(usbroles.PIN, "")  # (this stick's id: once() pins it)
+    if stick and not usbroles.may_sync(dir, stick, volumes) and not engine_due(dir, me):  # (Auto sync off for it:
+        stick = ""  # only your press writes it; the Mac's own libraries still go, and its changes wait for that press,
+        # as if it were out. One your press reached while Engine DJ was open goes at the first run once it's closed)
     gen, start = None if keep else autodecks.gen(dir), len(SAID)  # (the changes this run carries: autodecks.py)
     if stick and not usb_ask.ready(dir, stick):  # it has things on it already: nothing there changes before your OK
         if "waiting for your OK" not in (read(dir, "dj.log").splitlines() or [""])[-1]:
@@ -970,9 +984,10 @@ def _once(dir, src, volumes, usb, keep, stick):
         todo = {}
         log(dir, f"NAMES PROBLEM: {e!r}"[:300])
     lib = lambda kind: todo.get(rownames.key(kind, stick, dir)) if stick else None  # (per stick, usbcopy.ident)
-    wrote = False
+    wrote = held = False
     if stick:
         import engine
+        said = None
         try:
             said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"),
                                 deck_mine)
@@ -982,6 +997,14 @@ def _once(dir, src, volumes, usb, keep, stick):
         except Exception as e:  # never silent: the page shows the last lines of dj.log
             wrote = True
             log(dir, f'ENGINE PROBLEM on "{usb}": {e}')
+        # Engine DJ open on this Mac, on a USB only your press writes: that press is kept for it until a run writes
+        # its Engine library (autodecks.hold: no retry loop, the run when Engine DJ closes), and Main's changes wait
+        held = said == engine.OPEN and bool(me) and not usbroles.may_sync(dir, stick, volumes, press="")
+        if me:
+            try:
+                autodecks.hold(dir, me, on=held)
+            except OSError as e:
+                log(dir, f"DECKS PROBLEM: {e!r}"[:300])
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
@@ -1017,7 +1040,8 @@ def _once(dir, src, volumes, usb, keep, stick):
     # How the USB's part went: Main's changes count as done only once Main itself took them all, with no writer
     # saying a problem (autodecks.py); a USB you keep up to date only says a problem
     # (and Main is still here, the same stick, still yours to change: else what it was due stays waiting)
-    ready = ready and not keep and usbroles.allowed(dir, stick, volumes, "main") and usb_ask.ready(dir, stick)
+    ready = ready and not keep and not held and usbroles.allowed(dir, stick, volumes, "main") and \
+        usb_ask.ready(dir, stick)
     try:
         autodecks.result(dir, gen, ok=ready, why=autodecks.problems("\n".join(SAID[start:])),
                          who=os.environ.get(usbroles.PIN, "") if keep else "")
@@ -1032,10 +1056,21 @@ def _once(dir, src, volumes, usb, keep, stick):
         subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
+        rate_energy(dir, src)  # (energy.py: new songs rated)
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
+
+
+def rate_energy(dir, src):
+    """New songs get their energy rating (energy.py, on its own); a problem starting it is logged, and never stops
+    the rest of the run."""
+    try:
+        return energy.start(dir, src, tracks(dir, src), PY, os.path.join(dir, "dj.log"))
+    except Exception as e:
+        log(dir, f"ENERGY PROBLEM: {e!r}"[:300])
+        return False
 
 
 def fresh(day, days=30):
