@@ -865,7 +865,7 @@ def bury(job, tombs, done=()):
 def revived(db, models, have, revive, file, share, crate):
     """A merged-away copy whose file came back (twins.back, its Undo) and has a new row now: the row gets back what
     its tomb holds. Its rating, colour, comment and play count (the copy that stays gives back what it took, while
-    it still has it); its analysis, while its files are there; its places in your playlists, My Tags and bank lists
+    it still has it); its analysis, while its files are there and its new row wasn't analysed again; its places in your playlists, My Tags and bank lists
     (a place that moved to the copy that stays moves back; one that went with the row is put back where it was).
     The Crate's own lists follow the library by themselves (crate: their folders). Returns the paths done."""
     import uuid
@@ -893,7 +893,9 @@ def revived(db, models, have, revive, file, share, crate):
             if k is not None and getattr(k, f, None) == v:
                 setattr(k, f, (t.get("kept") or {}).get(f))
         a = t.get("analysis") or {}
-        if a.get("AnalysisDataPath") and os.path.isfile(share + a["AnalysisDataPath"]):
+        again = getattr(n, "AnalysisDataPath", None) not in (None, "", a.get("AnalysisDataPath"))
+        if not again and a.get("AnalysisDataPath") and os.path.isfile(share + a["AnalysisDataPath"]):
+            # (one rekordbox analysed again since it came back keeps that newer analysis: only the rest comes back)
             for f, v in a.items():
                 if v not in (None, ""):
                     setattr(n, f, v)

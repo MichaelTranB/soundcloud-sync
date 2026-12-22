@@ -187,6 +187,29 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(in_list(both.ID), sorted([str(live), str(new.ID)]))  # (the one dropped, put back)
         self.assertEqual(dj.reviving(self.dir), [])  # (done once)
 
+    def test_undo_of_a_merge_keeps_an_analysis_rekordbox_made_of_the_copys_new_row_since(self):
+        self.put("a (2).mp3", 11, where=self.src)
+        self.write(["a.mp3", "a (2).mp3"])
+        twin = self.cid("a (2).mp3")
+        self.grid(self.db.get_content(ID=twin), 0.1, changed=0)  # (its old analysis, rekordbox's own)
+        self.db.get_content(ID=twin).Rating = 4
+        self.db.commit()
+        path, aside = os.path.join(self.src, "a (2).mp3"), os.path.join(self.tmp, "a2")
+        os.replace(path, aside)
+        job = {"dir": self.dir, "forget": [path], "handover": {path: os.path.join(self.src, "a.mp3")}, "twins": [path], "sure": [path]}
+        self.write(["a.mp3"], **job)
+        os.replace(aside, path)  # (his Undo)
+        dj.revive(self.dir, path)
+        self.write(["a.mp3", "a (2).mp3"], dir=self.dir)  # (its new row, before its tomb is read)
+        new = self.db.get_content(FolderPath=path).one()
+        self.grid(new, 0.3, bpm=126.0)  # (rekordbox analysed it again meanwhile)
+        mine = new.AnalysisDataPath
+        self.write(["a.mp3", "a (2).mp3"], dir=self.dir, revive=dj.reviving(self.dir))
+        new = self.db.get_content(FolderPath=path).one()
+        self.assertEqual(new.AnalysisDataPath, mine)  # (the newer analysis stays)
+        self.assertEqual(new.Rating, 4)  # (the rest comes back)
+        self.assertEqual(dj.reviving(self.dir), [])
+
     def test_his_cues_named_like_smart_cues_come_along(self):
         self.put("g.mp3", 11, where=self.src)
         self.write(["g.mp3"])

@@ -2536,11 +2536,12 @@ def dupes_merging(work, pairs):
 
 
 def dupes_flush():
-    """The merges asked for while rekordbox or Engine DJ was open, now they're closed (rekordbox_closes)."""
+    """The merges and Undos asked for while rekordbox or Engine DJ was open, now they're closed (rekordbox_closes)."""
     import dupes
     if not dupes.waiting(DIR) or decks_open() or dj.busy(DIR):
         return
-    dupes_locked(lambda: "" if dupes.flush(DIR, OUT, dj.library(DIR, OUT), say=log_line)[0] else "none")
+    dupes_locked(lambda: "" if dupes.flush(DIR, OUT, dj.library(DIR, OUT), say=log_line, open_now=decks_open)[0]
+                 else "none")
 
 
 _energy = {"at": 0.0}
@@ -2600,12 +2601,18 @@ def dj_state():
             s["mp3back"] = True
         if club.deep(os.path.join(OUT, s["file"])):
             s["deep"] = True  # 32-bit: no club deck plays it; its row offers a 24-bit copy
-    pairs, back = twins.asks(DIR), {m["keep"]: m["gone"] for m in twins.load(DIR)["merged"]}
+    import dupes
+    pairs, back = twins.asks(DIR), twins.undoable(DIR)
+    later = {w["keep"]: w.get("for") or "rekordbox" for w in dupes.waiting(DIR) if w.get("undo")}
     for s in songs:  # the same song twice: a question on both rows, or the Undo of one made earlier (twins.py)
         if s["file"] in pairs:
             s["twin"] = pairs[s["file"]]
         if s["file"] in back:
-            s["merged"] = back[s["file"]]
+            s["merged"], emptied = back[s["file"]]
+            if emptied:
+                s["emptied"] = True  # (its file was emptied from the Trash: Undo can't bring it back)
+            if s["file"] in later:
+                s["unmerge"] = later[s["file"]]  # (Undo pressed while a deck was open: done once it closes)
     kept = [r for r in gridedit.history(DIR) if r.get("why") == "older"]
     olds = {k.get("rel") for k in kept}
     for s in songs:  # an old rekordbox row's beat grid, kept when the row was folded into the song (its ⋯ menu)
@@ -4095,8 +4102,21 @@ def dj_post(path, body):
         return "Nothing to do."
     if path == "/api/dj/twins":  # the same song twice (twins.py): make one, keep both, or Undo one made
         a, b = str(body.get("a", "")), str(body.get("b", ""))
-        if body.get("undo"):
-            said = twins.undo(DIR, OUT, str(body["undo"]))
+        if body.get("undo"):  # (as a merge: the decks' libraries held, and while a deck is open it waits)
+            rel = str(body["undo"])
+            m = next((m for m in reversed(twins.load(DIR)["merged"]) if m["gone"] == rel and not m.get("final")), None)
+            if m is None:
+                return "That copy wasn't merged."
+            if twins.gone_for_good(m):  # its file was emptied from the Trash: nothing comes off the copy that stayed
+                return (twins.undo(DIR, OUT, rel, clear=True) or None) if body.get("clear") else twins.EMPTIED
+            if dj.busy(DIR):
+                return BUSY
+            import dupes
+            app = decks_open()
+            if app:
+                dupes.wait(DIR, m["keep"], rel, app, undo=True)
+                return None
+            return dupes_locked(lambda: twins.undo(DIR, OUT, rel)) or None
         elif a and b and any(q["a"] in (a, b) and q["b"] in (a, b) for q in twins.load(DIR)["ask"]):
             q = next(q for q in twins.load(DIR)["ask"] if q["a"] in (a, b) and q["b"] in (a, b))
             if body.get("one"):  # made one now, your cues and grid moved over (dupes.py)
@@ -4117,8 +4137,8 @@ def dj_post(path, body):
                 said = None
         else:
             return "That question has already been answered."
-        if not said or said == twins.EMPTIED:
-            dj_run()  # merged (or brought back) now, and the decks follow
+        if not said:
+            dj_run()  # (kept both: the decks follow)
         return said
     if path == "/api/dj/backup":  # the USB's backups, on this Mac or in iCloud Drive (backup.py), each on its own
         usb, kept = read("usb.txt").strip(), backup.status(DIR)["sticks"]

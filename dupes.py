@@ -13,11 +13,14 @@
            own beat grid with them when the copy that stays has none of its own (else his pick), your tags and My
            Playlists places (twins.carry), its rekordbox playlist places (rekordbox.py's hand-over); then it goes to
            the Trash (twins.merge), never deleted. Undo (twins.undo) brings it back with all of it (its cues and
-           grid: restore; its rekordbox row's places, rating, analysis: rekordbox.py's tombs), and undoes it on the
-           copy that stays even when the Trash was emptied. With rekordbox or Engine DJ open it waits (wait).
+           grid: restore; its rekordbox row's places, rating, analysis: rekordbox.py's tombs). Once the Trash was
+           emptied it can't: nothing comes off the copy that stays (twins.EMPTIED). With rekordbox or Engine DJ open
+           a merge or Undo waits (wait).
   safe     what "Merge all safe ones" does: the copy that stays has no cues of yours (one where the song starts
            counts as none: smartedit.none_own) and nothing would need your eye (another version's name, seconds
-           apart, the artist's own upload, a bank list, a beat grid of yours, the fingerprint alone).
+           apart, the artist's own upload, a bank list, a beat grid of yours, the fingerprint alone, a copy got for
+           a Spotify song: Spotify marks a clean cut only by its explicit flag, so its names can't say it's the
+           same cut: spotify()).
 
 Run from app.py: groups() for /api/dj, merge()/merge_all() for /api/dj/dupes."""
 import hashlib
@@ -34,7 +37,7 @@ VARY = "its beat grid in rekordbox changes tempo, which can't move to the other 
 SAFE = ("the one that would go has cues you set",)  # (a question only because cues of yours are on it; a grid never)
 NONE = "neither copy plays through"
 CHANGED = "This pair changed since you looked. Look again."
-WAIT = "dupes-waiting.json"  # [{"keep", "gone", "grid", "seen", "for", "at"}]: merges for when the decks close
+WAIT = "dupes-waiting.json"  # [{"keep", "gone", "grid", "seen" or "undo", "for", "at"}]: for when the decks close
 _wlock = threading.Lock()
 CHIP = {"the one that would go has cues you set": "Your cues move over", twins.GRID: "Your grid moves over",
         NONE: "Neither plays",
@@ -172,6 +175,13 @@ def _fingerprint(d, songs, taken, no):
     return out
 
 
+def spotify(s, fetched):
+    """A copy got for a Spotify song (a Liked Song, or by its link: review.sources): Spotify tells a clean cut from
+    the explicit one only by a flag that isn't kept, so such a pair is never a safe one (always his click)."""
+    link = str((fetched.get(s["rel"]) or ("",))[0])
+    return "liked" in s or "spotify.com/" in link or link.startswith("spotify:")
+
+
 def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
     """The list: [{"id", "where": "mac", "keep", "gone", "why", "chip", "safe", "can", "grid", "waits", "seen",
     "copies": [{rel, title, artist, kind, kbps, length, cues, yours, lists, tags}]}] then [{"id", "where": "usb",
@@ -194,7 +204,9 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
     lists, tv, f = _lists(d), tags.load(d).get("songs") or {}, twins.facts(d)
     smart, heard, mine = (sm or {}).get("songs") or {}, plays(d, wait), twins.cued(d)
     edits, counts = gridedit.load(d), _jload(d, "dj-analysis.json", {})
-    held = {tuple(twins.pair_of(w["keep"], w["gone"])): w for w in waiting(d)}
+    held = {tuple(twins.pair_of(w["keep"], w["gone"])): w for w in waiting(d) if not w.get("undo")}
+    import review
+    fetched = review.sources(d, src)
     out = []
     for k, g, asked in pairs:
         if only and {k["rel"], g["rel"]} != set(only):
@@ -219,7 +231,8 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
                                        default=str).encode()).hexdigest()[:12]
         chip = ("Waits for " + w.get("for", "rekordbox") + " to close") if w else "Two beat grids" if two and \
             why != VARY else CHIP.get(why) or ("Lengths differ" if "seconds apart" in why else "Check")
-        safe = why in SAFE and gg is None and not w and not copies[0]["yours"]
+        safe = why in SAFE and gg is None and not w and not copies[0]["yours"] and not spotify(k, fetched) and \
+            not spotify(g, fetched)
         out.append({"id": twins.pair_of(k["rel"], g["rel"]), "where": "mac", "keep": k["rel"], "gone": g["rel"],
                     "why": why, "asked": asked, "chip": chip, "safe": bool(safe), "can": why not in (VARY, NONE),
                     "grid": grid, "waits": bool(w), "seen": seen, "copies": copies})
@@ -374,8 +387,8 @@ def unput(d, m):
 
 
 def restore(d, m):
-    """The copy back from the Trash gets its cues and its own grid back as they were before the merge (its row in
-    rekordbox went with them)."""
+    """The copy back from the Trash gets its cues and the grid of yours it had back as they were before the merge
+    (its row in rekordbox went with them; a grid rekordbox drew by itself comes back with that row, never as yours)."""
     import cueedit
     import gridedit
     x, rel = (m.get("dupes") or {}).get("was") or {}, m["gone"]
@@ -411,11 +424,12 @@ def merge(d, src, songs, keep_rel, gone_rel, say=print, measure=None, grid=False
     p = plan(d, src, keep, gone, measure, grid_ok=bool(grid) and g["grid"] == "two")
     if isinstance(p, str):
         return p
-    row = twins.facts(d)["songs"].get(gone_rel) or {}
     import gridedit
+    # (its grid is kept for Undo only when it's yours in rekordbox: one rekordbox drew by itself comes back with its
+    # row, so it stays rekordbox's and never counts as one you set; one set here never left grid-edits.json)
+    mine = grid_of(d, keep_rel, gone_rel)
     was = {"cues": {k: cues.clean(v) for k, v in view_of(d, gone_rel).items() if isinstance(v, dict)},
-           "grid": row["grid"] if isinstance(row.get("grid"), list) and not
-           isinstance(gridedit.load(d).get(gone_rel), dict) else None}
+           "grid": mine if isinstance(mine, list) and not isinstance(gridedit.load(d).get(gone_rel), dict) else None}
     if not twins.merge(d, src, keep, gone, say, yes=True):
         return "The other copy couldn't go to the Trash. Both stay."
     done = dict(put(d, keep["rel"], p), was=was)
@@ -480,13 +494,15 @@ def _wsave(d, rows):
     os.replace(p + ".tmp", p)
 
 
-def wait(d, keep, gone, app="rekordbox", grid=False, seen=None):
-    """Merge asked for with a deck open: nothing goes to the Trash and no cue or grid changes until it closes."""
+def wait(d, keep, gone, app="rekordbox", grid=False, seen=None, undo=False):
+    """Merge (or undo: its Undo) asked for with a deck open: nothing moves to or from the Trash and no cue or grid
+    changes until it closes."""
     with _wlock:
         rows = [w for w in _jload(d, WAIT, []) if isinstance(w, dict)
                 and twins.pair_of(w.get("keep", ""), w.get("gone", "")) != twins.pair_of(keep, gone)]
-        _wsave(d, rows + [{"keep": keep, "gone": gone, "grid": bool(grid), "seen": seen, "for": app,
-                           "at": int(time.time())}])
+        row = {"keep": keep, "gone": gone, "undo": True} if undo else {"keep": keep, "gone": gone, "grid": bool(grid),
+                                                                         "seen": seen}
+        _wsave(d, rows + [dict(row, **{"for": app, "at": int(time.time())})])
 
 
 def unwait(d, keep, gone):
@@ -499,16 +515,25 @@ def unwait(d, keep, gone):
             _wsave(d, left)
 
 
-def flush(d, src, songs, say=print, measure=None):
-    """The waiting merges, done now that the decks are closed: each as it was shown, else let go (listed again).
-    (merged, [(name, why)])."""
+def flush(d, src, songs, say=print, measure=None, open_now=None):
+    """The waiting merges and Undos, done now that the decks are closed: each as it was shown, else let go (listed
+    again). open_now(): the deck open now ("" for none), asked before each: one opening stops it there, the rest
+    still waiting. (done, [(name, why)])."""
     n, left = 0, []
     for w in waiting(d):
-        said = merge(d, src, songs, w["keep"], w["gone"], say, measure, grid=w.get("grid"), seen=w.get("seen"))
+        app = open_now() if open_now else ""
+        if app:
+            say(f"same song twice: {app} opened, so the merges and Undos left wait for it to close")
+            break
+        if w.get("undo"):
+            said = twins.undo(d, src, w["gone"])
+        else:
+            said = merge(d, src, songs, w["keep"], w["gone"], say, measure, grid=w.get("grid"), seen=w.get("seen"))
         unwait(d, w["keep"], w["gone"])
         if said:
             left.append((os.path.basename(w["gone"]), said))
-            say(f"same song twice: {w['gone']} wasn't merged after rekordbox closed ({said})")
+            say(f"same song twice: {w['gone']} wasn't {'brought back' if w.get('undo') else 'merged'} after the "
+                f"decks closed ({said})")
         else:
             n += 1
     return n, left

@@ -2022,7 +2022,9 @@ function menu(song) {
     song.older && { note: 'Older beat grid kept (from ' + song.older.from + ')' },
     song.older && song.older.use && { label: 'Use it', hint: 'The song plays on that grid everywhere; Undo in the Cue Editor brings this one back',
       run: () => post('/api/dj/grid', { file: song.file, older: true }).then(ok => ok && say('The older beat grid goes on at the next update.')) },
-    song.merged && undo('Merged', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash, with its cues, tags and playlists', '/api/dj/twins', { undo: song.merged }),
+    song.merged && song.emptied && { note: 'Merged. The other file was emptied from the Trash, so it can\'t come back. Everything stays on this copy.' },
+    song.merged && song.emptied && { label: 'Clear merge', run: () => post('/api/dj/twins', { undo: song.merged, clear: true }) },
+    song.merged && !song.emptied && !song.unmerge && undo('Merged', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash, with its cues, tags and playlists', '/api/dj/twins', { undo: song.merged }),
     song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
     song.mp3back && undo(/\.m4a$/i.test(song.file) ? 'Now M4A' : 'Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
     song.name && song.name.from !== undefined && undo('Renamed', 'It was "' + song.name.from + '"', '/api/dj/naming', { undo: song.file }),
@@ -2210,6 +2212,8 @@ function row(song) {
   }
   if (song.left && !song.deep) li.append(el('div', { className: 'fix' }, 'Not converted: ' + song.left));
   if (song.name) li.append(nameLine(song));
+  if (song.unmerge) li.append(el('div', { className: 'fix' }, 'Undo waits for ' + song.unmerge + ' to close',  // (Undo of a merge, pressed with a deck open)
+    link('Don\'t undo', () => post('/api/dj/dupes', { unwait: [song.file, song.merged] }).then(ok => ok && say('Not undone: the merge stays.')))));
   if (song.twin) {  // the same song twice, not sure enough to make one by itself (twins.py)
     const t = song.twin, ans = one => () => post('/api/dj/twins', { a: song.file, b: t.other, one });
     li.append(el('div', { className: 'fix', title: t.why + '. Merge: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists, with your cues; the other goes to the Trash (Undo in its ⋯ menu).' },

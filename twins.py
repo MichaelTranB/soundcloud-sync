@@ -550,43 +550,52 @@ def asks(d):
     return out
 
 
-def undo(d, src, rel):
-    """The merged-away copy comes back from the Trash (never over another file); the pair is never merged again."""
+def undo(d, src, rel, clear=False):
+    """The merged-away copy comes back from the Trash (never over another file); the pair is never merged again.
+    A copy whose file was emptied from the Trash can't: nothing is taken off the copy that stayed (its cues, grid,
+    tags and playlist places now exist nowhere else) and EMPTIED says so; clear (his click on that) only takes the
+    Undo off its menu (the record stays: the copy that stayed keeps its places and the link is never fetched again)."""
     rec = load(d)
-    m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel), None)
+    m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel and not m.get("final")), None)
     if not m:
         return "That copy wasn't merged."
-    said = back(d, src, m, emptied=True)
-    if not said or said == EMPTIED:
+    if gone_for_good(m):
+        if not clear:
+            return EMPTIED
+        m["final"] = True
+        save(d, rec)
+        return ""
+    said = back(d, src, m)
+    if not said:
         rec = load(d)
         rec["no"].append(pair_of(m["keep"], rel))
         save(d, rec)
     return said
 
 
-EMPTIED = "Its file was emptied from the Trash, so it can't come back. The merge is undone on the copy that stayed."
+EMPTIED = "The other file was emptied from the Trash, so it can't come back. Everything stays on this copy."
 
 
-def back(d, src, m, emptied=False):
+def gone_for_good(m):
+    """A merged-away copy whose file is no longer in the Trash."""
+    return not os.path.isfile(str(m.get("trash") or ""))
+
+
+def undoable(d):
+    """{kept rel: (the merged-away rel, its file emptied from the Trash)}: the Undo on each kept song's menu."""
+    return {m["keep"]: (m["gone"], gone_for_good(m)) for m in load(d)["merged"] if not m.get("final")}
+
+
+def back(d, src, m):
     """A merged-away copy's file back from the Trash, back in rekordbox's keeping and on the USB; its merge undone:
     its rekordbox row gets back its playlist places, tags, rating and analysis (rekordbox.py's tombs) and its cues
-    and grid (dupes.restore). emptied (his Undo): a file gone from the Trash for good still has the rest undone on
-    the copy that stayed (EMPTIED)."""
+    and grid (dupes.restore). A file no longer in the Trash: nothing is touched."""
     to = os.path.join(src, m["gone"])
     if os.path.exists(to):
         return "A file is already there."
     import dj
-    if not os.path.isfile(m["trash"]):
-        if not emptied:
-            return "It's no longer in the Trash."
-        uncarry(d, m)
-        if m.get("dupes"):
-            import dupes
-            dupes.unput(d, m)
-        rec = load(d)
-        rec["merged"] = [x for x in rec["merged"] if x != m]
-        save(d, rec)
-        return EMPTIED
+    if gone_for_good(m):
+        return "It's no longer in the Trash."
     os.makedirs(os.path.dirname(to), exist_ok=True)
     os.rename(m["trash"], to)
     dj.unforget(d, to)

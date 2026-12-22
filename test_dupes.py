@@ -121,7 +121,31 @@ class Lists(unittest.TestCase):
     def key(self, rel):
         return next(s["key"] for s in self.lib() if s["rel"] == rel)
 
+    def by_hand(self):
+        """The copy that would go got for a SoundCloud repost, not for a Spotify song (one whose clean cut its names
+        can't tell: never a safe one)."""
+        new = "Downloads/SoDown - Gold.mp3"
+        os.makedirs(os.path.join(self.src, "Downloads"))
+        os.replace(os.path.join(self.src, self.sp), os.path.join(self.src, new))
+        self.sp = self.gone = new
+        self.put("safety-ok.tsv", f"{self.sc}\n{new}\n")
+        self.put("soulseek.tsv", f"{SC}\tSoDown - Gold\t{os.path.join(self.src, self.sc)}\n"
+                                 f"{SC}-repost\tSoDown - Gold\t{os.path.join(self.src, new)}\n")
+        self.put("liked.json", json.dumps({"ids": [], "at": 0}))
+        self.put(dj.CACHE, json.dumps({r: {"length": 200.0, "title": "Gold", "artist": "SoDown", "bitrate": 320}
+                                       for r in (self.sc, new)}))
+        self.cues({new: {"hot:A": cue(30000), "hot:C": cue(90000, "break")}})
+
+    def test_a_copy_got_for_a_spotify_song_is_never_a_safe_one(self):
+        g, = self.ask()  # (its clean cut and the explicit one have the same names: only Spotify's flag tells them)
+        self.assertEqual((g["chip"], g["safe"], g["can"]), ("Your cues move over", False, True))
+        n, left = dupes.merge_all(self.d, self.src, self.lib(), [[g["keep"], g["gone"], g["seen"]]], None, QUIET, LINED)
+        self.assertEqual(n, 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.gone)))
+        self.assertEqual(dupes.merge(self.d, self.src, self.lib(), self.keep, self.gone, QUIET, LINED), "")  # (his click)
+
     def test_one_row_the_copy_that_stays_first_and_safe(self):
+        self.by_hand()
         g, = self.ask()
         self.assertEqual((g["where"], g["keep"], g["gone"]), ("mac", self.keep, self.gone))
         self.assertEqual(g["chip"], "Your cues move over")
@@ -135,6 +159,7 @@ class Lists(unittest.TestCase):
         self.assertTrue(g["can"])  # (Merge one by one still works: nothing of yours is lost)
 
     def test_a_cue_on_bar_one_alone_still_counts_as_untouched(self):
+        self.by_hand()
         self.cues({self.gone: {"hot:A": cue(30000)}, self.keep: {"hot:A": cue(500, "")}})
         self.ask()
         sm = {"songs": {self.keep: {"points": [{"s": 0.5}], "down": 0.5, "bar": 1.875}}}
@@ -227,19 +252,29 @@ class Lists(unittest.TestCase):
         with open(os.path.join(self.d, dj.REVIVE)) as f:  # (its rekordbox row gets back the rest: rekordbox.revived)
             self.assertIn(os.path.abspath(os.path.join(self.src, self.gone)), f.read().splitlines())
 
-    def test_undo_once_the_trash_was_emptied_still_takes_the_merge_off_the_copy_that_stayed(self):
+    def test_undo_once_the_trash_was_emptied_takes_nothing_off_the_copy_that_stayed(self):
         self.ask()
         keep_key = self.key(self.keep)
         self.put(tags.FILE, json.dumps({"groups": [{"id": "g", "name": "Vibe", "tags": [{"id": "t1", "name": "Dark"}]}],
                                         "songs": {self.key(self.gone): ["t1"]}}))
+        self.put(myplaylists.FILE, json.dumps({"lists": [{"id": "p1", "name": "Warm up", "items": [{"rel": self.gone}]}]}))
         self.assertEqual(dupes.merge(self.d, self.src, self.lib(), self.keep, self.gone, QUIET, LINED), "")
-        self.assertEqual(tags.load(self.d)["songs"].get(keep_key), ["t1"])
         m = twins.load(self.d)["merged"][-1]
         os.replace(m["trash"], os.path.join(self.home, "emptied"))  # (the Trash emptied since)
+        app = self.app(set())
+        self.assertEqual(app.dj_post("/api/dj/twins", {"undo": self.gone}), twins.EMPTIED)
         self.assertEqual(twins.undo(self.d, self.src, self.gone), twins.EMPTIED)
-        self.assertEqual(dupes.view_of(self.d, self.keep), {})
-        self.assertIsNone(tags.load(self.d)["songs"].get(keep_key))
-        self.assertEqual(twins.load(self.d)["merged"], [])
+        for cleared in (False, True):  # (asked, then cleared: neither takes a thing off the copy that stayed)
+            self.assertEqual(sorted(c["ms"] for c in dupes.view_of(self.d, self.keep).values()), [30000, 90000])
+            self.assertEqual(tags.load(self.d)["songs"].get(keep_key), ["t1"])
+            self.assertEqual([[i["rel"] for i in p["items"]] for p in myplaylists.load(self.d)["lists"]], [[self.keep]])
+            self.assertFalse(os.path.exists(os.path.join(self.src, self.gone)))
+            if not cleared:
+                self.assertEqual(twins.undoable(self.d), {self.keep: (self.gone, True)})  # (the menu says so)
+                self.assertIsNone(app.dj_post("/api/dj/twins", {"undo": self.gone, "clear": True}))
+        self.assertEqual(twins.undoable(self.d), {})  # (off the menu)
+        self.assertEqual([r["gone"] for r in twins.load(self.d)["merged"]], [self.gone])  # (kept: never fetched again)
+        self.assertEqual(twins.undo(self.d, self.src, self.gone), "That copy wasn't merged.")
 
     def test_the_list_says_which_copy_stays_and_merge_does_just_that(self):
         g, = self.ask()
@@ -293,7 +328,61 @@ class Lists(unittest.TestCase):
         self.assertIsNone(app.dj_post("/api/dj/dupes", {"unwait": [g["keep"], g["gone"]]}))
         self.assertEqual(dupes.waiting(self.d), [])
 
+    def test_with_a_deck_open_undo_waits_and_is_done_once_it_closes(self):
+        self.ask()
+        self.assertEqual(dupes.merge(self.d, self.src, self.lib(), self.keep, self.gone, QUIET, LINED), "")
+        now = {"rekordbox"}
+        app = self.app(now)
+        self.assertIsNone(app.dj_post("/api/dj/twins", {"undo": self.gone}))
+        self.assertFalse(os.path.exists(os.path.join(self.src, self.gone)))  # (still in the Trash...)
+        self.assertEqual(sorted(c["ms"] for c in dupes.view_of(self.d, self.keep).values()), [30000, 90000])  # (...cues as they were)
+        self.assertEqual([(w["gone"], w["undo"], w["for"]) for w in dupes.waiting(self.d)], [(self.gone, True, "rekordbox")])
+        self.assertEqual(dupes.groups(self.d, self.src, self.lib()), [])  # (not listed as a merge waiting)
+        app.dupes_flush()
+        self.assertFalse(os.path.exists(os.path.join(self.src, self.gone)))
+        now.clear()
+        app.dupes_flush()
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.gone)))
+        self.assertEqual(dupes.view_of(self.d, self.keep), {})
+        self.assertEqual(dupes.waiting(self.d), [])
+
+    def test_undo_waits_while_a_run_has_the_libraries(self):
+        import decklock
+        self.ask()
+        self.assertEqual(dupes.merge(self.d, self.src, self.lib(), self.keep, self.gone, QUIET, LINED), "")
+        app = self.app(set())
+        lock = decklock.acquire(os.path.join(self.d, ".dj.lock"), exclusive=True, wait=0, what="a run")
+        try:
+            self.assertEqual(app.dj_post("/api/dj/twins", {"undo": self.gone}), app.BUSY)
+            self.assertFalse(os.path.exists(os.path.join(self.src, self.gone)))
+        finally:
+            decklock.release(lock)
+        held = []
+        undo = twins.undo
+        with mock.patch.object(twins, "undo", lambda *a, **k: held.append(dj.busy(self.d)) or undo(*a, **k)):
+            self.assertIsNone(app.dj_post("/api/dj/twins", {"undo": self.gone}))
+        self.assertEqual(held, [True])  # (done with the libraries held, as a merge)
+        self.assertTrue(os.path.isfile(os.path.join(self.src, self.gone)))
+
+    def test_a_deck_opening_midway_leaves_the_rest_waiting(self):
+        now, done = set(), []
+        app = self.app(now)
+        dupes.wait(self.d, "a.wav", "a.mp3")
+        dupes.wait(self.d, "b.wav", "b.mp3")
+        with mock.patch.object(dupes, "merge", lambda d, s, l, k, g, *a, **kw: done.append(g) or now.add("rekordbox") or ""):
+            app.dupes_flush()
+        self.assertEqual(done, ["a.mp3"])  # (rekordbox opened after the first: the second wasn't touched)
+        self.assertEqual([w["gone"] for w in dupes.waiting(self.d)], ["b.mp3"])
+
+    def test_undo_brings_back_a_grid_rekordbox_drew_by_itself_as_its_own_never_as_yours(self):
+        self.put(twins.FACTS, json.dumps({"songs": {self.gone: {"grid": [128.0, 40.0]}, self.keep: {"grid": [128.0, 40.0]}}}))
+        self.ask()
+        self.assertEqual(dupes.merge(self.d, self.src, self.lib(), self.keep, self.gone, QUIET, LINED), "")
+        self.assertEqual(twins.undo(self.d, self.src, self.gone), "")
+        self.assertNotIn(self.gone, gridedit.load(self.d))  # (rekordbox's, back with its row: never a grid you set)
+
     def test_merge_all_runs_in_the_background_with_the_libraries_held(self):
+        self.by_hand()
         g, = self.ask()
         app, held, merge = self.app(set()), [], dupes.merge
         with mock.patch.object(dupes, "merge", lambda *a, **k: held.append(dj.busy(self.d)) or merge(*a, **k)):
@@ -327,6 +416,7 @@ class Lists(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.src, "Other - Song.wav")))
 
     def test_merge_all_does_only_the_safe_ones(self):
+        self.by_hand()
         g, = self.ask()
         self.cues({self.gone: {"hot:A": cue(30000)}, self.keep: {"hot:B": cue(64000, "mine")}})  # (since the list was drawn)
         n, left = dupes.merge_all(self.d, self.src, self.lib(), [[g["keep"], g["gone"]]], None, QUIET, LINED)
