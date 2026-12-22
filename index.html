@@ -46,6 +46,19 @@
   @keyframes r { to { transform: rotate(360deg); } }
   .usbprog { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 13.5px; color: var(--dim); }
   .usbprog[hidden] { display: none; }
+  /* Eject all USBs: a small button beside Eject when done; a line per stick while it goes, then how it went. */
+  button.sm { padding: 5px 12px; font-size: 13.5px; }
+  .ejrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .ejrow .note { margin-top: 0; }
+  .ejask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 14.5px; }
+  .ejask[hidden], .ejlist[hidden] { display: none; }
+  .ejask span { flex: 1 0 100%; }
+  .ejlist { list-style: none; margin: 10px 0 0; padding: 0; font-size: 13.5px; color: var(--dim); }
+  .ejlist li { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; border: 0; background: none; }
+  .ejlist li span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ejlist .spin { margin: 0; width: 11px; height: 11px; color: var(--hot); flex: none; }
+  .ejlist .ok { color: var(--text); font-weight: 700; } .ejlist .bad { color: #ff8a9a; font-weight: 700; }
+  .ejlist li.say { color: var(--text); }
   .usbprog .spin { margin: 0; width: 11px; height: 11px; color: var(--hot); }
   .usbprog .ok { color: var(--ok); font-weight: 700; }
   #usbPct { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -285,6 +298,18 @@
   .empty { color: var(--dim); padding: 22px 0; border-bottom: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 16px; }
   .brand img { width: 58px; height: 58px; flex: none; }
+  /* One switch left: the one macOS switch (Full Disk Access) a SoundCloud sign-in needs, only while it needs it. */
+  .oneswitch { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; background: var(--panel); border: 1px solid var(--hot); border-radius: 1rem; padding: 1rem 1.25rem; margin-top: var(--stack); }
+  .oneswitch svg { width: 11rem; height: auto; flex: none; }
+  .oneswitch .t { flex: 1 1 13rem; min-width: 0; }
+  .oneswitch h2 { margin: 0 0 .15rem; font-size: 1.125rem; }
+  .oneswitch p { margin: 0; color: var(--dim); font-size: .9rem; }
+  .oneswitch .go { display: flex; align-items: center; gap: .5rem; flex: none; }
+  .oneswitch .go button:not(.q) { padding: .6rem 1.1rem; font-size: .875rem; }
+  .oneswitch .help { flex-basis: 100%; margin: 0; }
+  #fdaCmd { display: block; margin-top: .4rem; font: .8125rem/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: .5rem; padding: .35rem .6rem; white-space: nowrap; overflow-x: auto; user-select: all; -webkit-user-select: all; }
+  #fdaCmd[hidden] { display: none; }
+  .oneswitch.done .go, .oneswitch.done svg, .oneswitch.done .help { display: none; }
   .start { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px 26px 12px; margin-top: var(--stack); }
   .start h2 { align-items: center; margin-bottom: 10px; }
   .start h2 button { padding: 7px 14px; font-size: 14px; }
@@ -430,6 +455,21 @@
     <div id="helperBody"></div>
   </dialog>
 
+  <section class="oneswitch dl-only" id="fda" aria-labelledby="fdaHead" aria-live="polite" hidden>
+    <svg viewBox="-8 0 144 64" aria-hidden="true"><rect x="4" y="10" width="34" height="34" rx="8" fill="#c8102e"/>
+      <path d="M14 33V22l7-4 7 4v11l-7 4z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/>
+      <text id="fdaPic" x="21" y="58" fill="#a4a2b6" font-size="8" text-anchor="middle" font-family="-apple-system, sans-serif">Crate Helper</text>
+      <path d="M44 27h22" stroke="#a4a2b6" stroke-width="2" stroke-dasharray="3 3"/><path d="M63 22l6 5-6 5" fill="none" stroke="#a4a2b6" stroke-width="2"/>
+      <rect x="74" y="6" width="58" height="44" rx="6" fill="#0c0c12" stroke="#282834"/>
+      <rect x="80" y="14" width="9" height="9" rx="2" fill="#c8102e"/><rect x="93" y="17" width="16" height="3" rx="1.5" fill="#a4a2b6"/>
+      <rect x="113" y="13" width="14" height="10" rx="5" fill="#0a84ff"/><circle cx="122" cy="18" r="3.6" fill="#fff"/>
+      <rect x="80" y="32" width="9" height="9" rx="2" fill="#282834"/><rect x="93" y="35" width="16" height="3" rx="1.5" fill="#282834"/>
+      <rect x="113" y="31" width="14" height="10" rx="5" fill="#282834"/><circle cx="118" cy="36" r="3.6" fill="#a4a2b6"/></svg>
+    <div class="t"><h2 id="fdaHead">One switch left</h2><p id="fdaLine"></p><code id="fdaCmd" hidden></code></div>
+    <div class="go"><button id="fdaCopy" hidden>Copy the install line</button><button id="fdaGo">Open the setting</button>
+      <button class="q" id="fdaWhy" data-help="hFda" aria-expanded="false" aria-label="Why Full Disk Access?">?</button></div>
+    <div class="help" id="hFda" hidden><p>So The Crate can read your browser’s SoundCloud sign-in. It only reads it.</p></div>
+  </section>
   <section class="start" id="start" aria-labelledby="startHead" hidden>
     <h2 id="startHead"><span>Get started <em id="startCount"></em></span><button class="ghost" id="startHide">Hide</button></h2>
     <div id="steps"></div>
@@ -505,7 +545,9 @@
       <div class="row"><select id="usb"></select><button class="act" id="copy" title="Copies new songs to your USB and updates its DJ lists now. Only adds.">Copy Now</button></div>
       <div class="usbprog" id="usbProg" hidden><span id="usbIcon"></span><progress id="usbBar" max="1" value="0"></progress><span id="usbPct"></span></div>
       <div class="note" id="usbNote" role="status" aria-live="polite"></div>
-      <label class="note"><input type="checkbox" id="eject"> Eject when done</label>
+      <div class="ejrow"><label class="note"><input type="checkbox" id="eject"> Eject when done</label><button class="act sm" id="ejectAll">Eject all USBs</button></div>
+      <div class="ejask" id="ejectAsk" hidden><span id="ejectAskSay">rekordbox is open. Quit it and eject?</span><button class="sm" id="ejectQuit">Quit and eject</button><button class="act sm" id="ejectSkip">Eject the others</button></div>
+      <ul class="ejlist" id="ejectList" role="status" aria-live="polite" hidden></ul>
     </div>
   </section>
   <details class="fold dl-only" id="moreSetup">
@@ -707,7 +749,7 @@ function paintSign(s) {
     signedFlash = Date.now() + 4000; setTimeout(() => last && paintSign(last), 4100);
   }
   const flash = !s.problem && Date.now() < signedFlash;
-  const p = flash ? 'Signed in to SoundCloud ✓' : s.problem;
+  const p = flash ? 'Signed in to SoundCloud ✓' : FDA_RE.test(s.problem || '') ? '' : s.problem;  // (the One switch left card's)
   a.hidden = !p; a.classList.toggle('good', flash);
   if (a.dataset.p !== p) a.dataset.p = p, a.replaceChildren(
     ...(p === CHECKING ? [el('span', {}, el('span', { className: 'spin' }), p)] : [el('span', { textContent: p })]),
@@ -721,6 +763,47 @@ function paintSign(s) {
   $('signWord').replaceChildren(sw[1] === 'Checking…' ? el('span', { className: 'spin' }) : el('i', { className: 'dot ' + sw[0] }), sw[1],
     ...(s.signIn === 'ok' && bad && !s.problem ? [el('br'), scLink('Sign in ↗', 'inl')] : []));
 }
+
+// One switch left: macOS's Full Disk Access, the one switch reading a browser's SoundCloud sign-in needs. Shown only
+// while a SoundCloud playlist needs it (never for Spotify or Apple Music links, or with no sign-in picked). Its button
+// opens the list with Crate Helper beside it in Finder; the 3 s check turns it done by itself once access works: once
+// the app's own check reads the sign-in of the browser it asked about (another browser picked meanwhile only hides it).
+const FDA_RE = /Full Disk Access/;
+let fdaFor = '', fdaDone = 0;
+function needsFda(s) {
+  const sc = !!s.playlist && (!s.service || (s.saved || []).some(p => !SERVICE[host(p.url)]));  // (as problem() reads it)
+  return !NODL && sc && s.browser !== 'none' && (s.signIn === 'blocked' || (s.signIn !== 'ok' && FDA_RE.test(s.problem || '')));
+}
+function paintFda(s) {
+  const need = needsFda(s), c = $('fda');
+  if (!need && fdaFor && fdaFor === s.browser && s.signIn === 'ok') { fdaDone = Date.now() + 4000; setTimeout(() => last && paintFda(last), 4100); }
+  fdaFor = need ? s.browser : '';
+  const done = !need && Date.now() < fdaDone;
+  c.hidden = !need && !done; c.classList.toggle('done', done);
+  $('fdaHead').textContent = done ? 'Switched on ✓' : 'One switch left';
+  $('fdaLine').textContent = done ? 'Originals can download now.'
+    : s.helper ? `Drag ${s.fdaName || 'Crate Helper'} into the list and switch it on.`
+    : `${s.fdaName || 'Crate Helper'} is missing. Paste the install line in Terminal again.`;
+  $('fdaGo').hidden = !s.helper; $('fdaCopy').hidden = !!s.helper; $('fdaPic').textContent = s.fdaName || 'Crate Helper';
+  if (s.helper) $('fdaCmd').hidden = true;
+}
+$('fdaGo').onclick = () => call('/api/open', { what: 'fda' }).then(() => toast('Opened System Settings')).catch(e => toast(e.message, true));
+// Crate Helper missing: its button copies the install line, the same one the cloud's /get page copies (get.js LINE).
+// "Copied ✓" only once a copy worked; else the line shows, selected, and the button says Press ⌘C.
+const INSTALL_LINE = 'curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh';
+$('fdaCopy').onclick = async () => {
+  const b = $('fdaCopy'), c = $('fdaCmd');
+  let ok = false;
+  try { await navigator.clipboard.writeText(INSTALL_LINE); ok = true; } catch (e) {}
+  if (!ok) {
+    c.textContent = INSTALL_LINE; c.hidden = false;
+    const r = document.createRange(); r.selectNodeContents(c); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    c.hidden = ok;
+  }
+  b.textContent = ok ? 'Copied ✓' : 'Press ⌘C'; clearTimeout(b.t);
+  if (ok) b.t = setTimeout(() => { b.textContent = 'Copy the install line'; }, 3000);
+};
 
 // The one line up top while a USB copy, songs going to the phone or a sync needs the Mac on (app.keep_open)
 function keepOpen(s) { const k = $('keepOpen'); k.hidden = !s.keepOpen; k.lastElementChild.textContent = s.keepOpen || ''; }
@@ -738,6 +821,7 @@ function render(s) {
   if (s.updateSaid && updateAsked) { updateAsked = false; say('urlNote', s.updateSaid, true); }
   paintAsk(s.usbAsk);
   paintSign(s);
+  paintFda(s);
   likedLine(s.liked);
   const lo = s.likedOpts || {};  // the Options, unless being typed in
   if (document.activeElement !== $('loFolder')) $('loFolder').value = lo.folder || '';
@@ -776,11 +860,8 @@ function steps(s) {
     !NODL && { done: !!s.playlist, title: 'Add a playlist',
       how: 'Share › Copy link, then paste it below.',
       btn: 'Paste a link', go: to('url') },
-    signin && { done: s.signIn === 'ok', title: s.signIn === 'missing' ? 'Pick the browser you use for SoundCloud' : 'Turn on Full Disk Access',
-      how: s.signIn === 'missing' ? `${bn} isn't on this Mac. Pick another below.`
-        : s.helper ? `Drag "${s.fdaName || 'Crate Helper'}" into the list and switch it on, so The Crate can read your ${bn} SoundCloud sign-in. It only reads it.`
-        : 'The helper is missing: install the Xcode command line tools, then run the install line again.',
-      btn: s.signIn === 'missing' ? 'Pick the browser' : 'Open the setting', go: s.signIn === 'missing' ? to('browser') : () => openStep('fda') },
+    signin && s.signIn === 'missing' && { done: false, title: 'Pick the browser you use for SoundCloud',
+      how: `${bn} isn't on this Mac. Pick another below.`, btn: 'Pick the browser', go: to('browser') },  // (Full Disk Access: the One switch left card)
     signin && { done: s.scLogin === 'ok', title: `Sign in to SoundCloud in ${bn}`,
       how: s.scLogin === 'checking' ? CHECKING : 'Originals need you signed in.',
       btn: 'Sign in to SoundCloud', link: true },
@@ -1463,6 +1544,7 @@ function paintSetup(s) {
   $('usbPct').textContent = cp ? (cp.stage === 'copying' && cp.total ? Math.floor(100 * Math.min(cp.done, cp.total) / cp.total) + '%' : '')
     : done ? (mid ? 'Syncing' : 'Done') : '';
   $('eject').checked = s.usbEject;
+  paintEject(s.ejectAll);
   if (document.activeElement !== $('syncTime') && !$('syncTime').dataset.dirty) $('syncTime').value = s.syncTime;
   const cu = (cp && cp.usb) || s.usb;  // (a USB you keep up to date is copied under its own name)
   say('usbNote', cp ? (cp.stage === 'copying' && cp.total ? 'Copying ' + cp.done + ' of ' + cp.total + ' new tracks to ' + cu + '. Keep it plugged in.'
@@ -1757,6 +1839,34 @@ $('syncTime').oninput = () => { $('syncTime').dataset.dirty = '1'; clearTimeout(
 $('syncTime').onblur = saveTime;
 window.addEventListener('pagehide', saveTime);
 $('eject').onchange = e => call('/api/eject', { on: e.target.checked }).catch(err => say('usbNote', err.message, true));
+// Eject all USBs (ejectall.py): every stick plugged in, never mid-copy; rekordbox using one is asked about first.
+let ejectAsked = 0;
+function paintEject(e) {
+  const b = $('ejectAll'), going = !!e && e.phase !== 'done' || Date.now() - ejectAsked < 4000;
+  busyBtn(b, going, going ? 'Ejecting' : 'Eject all USBs');
+  const list = $('ejectList'), rows = e ? (e.sticks || []) : [];
+  list.hidden = !e || (!rows.length && !e.said);
+  const mark = r => r.state === 'ejected' ? el('span', { className: 'ok', textContent: '✓' })
+    : r.state === 'busy' || r.state === 'left' ? el('span', { className: 'bad', textContent: '!' })
+    : e.phase === 'done' ? el('span', { className: 'bad', textContent: '!' }) : el('span', { className: 'spin' });
+  list.replaceChildren(...(e && e.said ? [el('li', { className: 'say' }, el('span', { textContent: e.said }))] : []),
+    ...rows.map(r => el('li', {}, mark(r), el('span', { textContent: r.said, title: r.said }))),
+    ...(e && e.phase === 'done' && e.again && !going ? [el('li', {}, el('button', { className: 'act sm', textContent: 'Try again',
+      onclick: ev => { busyBtn(ev.currentTarget, true, 'Try again'); ejectAll(); } }))] : []));
+}
+function ejectAll(pick) {
+  $('ejectAsk').hidden = true; ejectAsked = Date.now(); busyBtn($('ejectAll'), true, 'Ejecting');
+  call('/api/eject-all', pick ? { rekordbox: pick } : {}).then(j => {
+    if (!j.ejectAsk) return;
+    ejectAsked = 0; busyBtn($('ejectAll'), false, 'Eject all USBs');
+    $('ejectSkip').textContent = j.ejectAsk.all ? 'Not now' : 'Eject the others';
+    $('ejectSkip').dataset.none = j.ejectAsk.all ? '1' : '';
+    $('ejectAsk').hidden = false;
+  }).catch(err => { ejectAsked = 0; busyBtn($('ejectAll'), false, 'Eject all USBs'); say('usbNote', err.message, true); });
+}
+$('ejectAll').onclick = () => ejectAll();
+$('ejectQuit').onclick = () => ejectAll('quit');
+$('ejectSkip').onclick = () => $('ejectSkip').dataset.none ? ($('ejectAsk').hidden = true) : ejectAll('skip');
 $('copy').onclick = () => {
   copyAsked = Date.now(); $('copy').disabled = true; $('copy').setAttribute('aria-busy', true);
   $('copy').replaceChildren(el('span', { className: 'spin' }), 'Copying');
