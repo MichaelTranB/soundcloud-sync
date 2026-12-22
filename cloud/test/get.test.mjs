@@ -19,7 +19,7 @@ test('/get signed out: Sign in to download, back to /get; no download link', asy
   const r = await env.client()('/get');
   assert.equal(r.status, 200);
   assert.match(r.data, /<title>Get The Crate on your Mac/);
-  assert.match(r.data, /<a class="btn go" href="\/signin\?next=\/get">Sign in to download<\/a>/);
+  assert.match(r.data, /<a class="btn go" id="dl" href="\/signin\?next=\/get">Sign in to download<\/a>/);  // (id dl: a phone hides it, so Share link is its one red button)
   assert.match(r.data, /New here\? <a href="\/">Create account<\/a>/);
   assert.doesNotMatch(r.data, /\/get\/mac|<ol/);
   assert.ok(r.data.includes(`<code class="cmd" id="line">${LINE}</code>`));

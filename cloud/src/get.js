@@ -62,7 +62,7 @@ ol.st span{color:var(--mut);font-size:.875rem}</style>
 <div id="notMac" hidden><p class="warn">Open this page on your Mac.</p><button id="share" type="button">Share link</button></div>
 ${signed ? `<a class="btn go" id="dl" href="/get/mac">Download for Mac</a>
 <ol class="st">${STEPS.map(([b, s], i) => `<li>${PICS[i]}<div><b>${b}</b><span>${s}</span></div></li>`).join('')}</ol>`
-    : `<a class="btn go" href="/signin?next=/get">Sign in to download</a>
+    : `<a class="btn go" id="dl" href="/signin?next=/get">Sign in to download</a>
 <p class="small">New here? <a href="/">Create account</a></p>`}
 ${OTHER}
 <script>{const b=document.getElementById('copy'),c=document.getElementById('line'),t=c.textContent,u=navigator.userAgent;
