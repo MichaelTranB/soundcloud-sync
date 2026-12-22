@@ -1890,6 +1890,20 @@ def plan(dir, src, volumes):
     return out
 
 
+def undo_sync(d, job, vol):
+    """Sync history's Undo, or its Redo (job: {"id", "redo"}), and its end for the page: done, what it left as
+    the sync made it (never "Sync undone." then), or what stopped it."""
+    try:
+        said, kept = (safesync.redo if job.get("redo") else safesync.undo)(d, str(job.get("id") or ""), vol)
+    except Exception as e:  # (never a page left saying it's running)
+        said, kept = f"{'Redo' if job.get('redo') else 'Undo'} stopped: {e}"[:200], 0
+    left = [] if said or job.get("redo") else safesync.left(d, str(job.get("id") or ""))
+    log(d, f"SYNC UNDO PROBLEM: {said}" if said else ("sync redone" if job.get("redo") else "sync undone")
+        + (f", {kept} change{'s' * (kept != 1)} made since kept" if kept else "")
+        + (f", except: {'; '.join(left)}" if left else ""))
+    safesync.undo_said(d, said, redo=bool(job.get("redo")), kept=kept, left=left)
+
+
 if __name__ == "__main__":
     d, s = sys.argv[1], sys.argv[2]
     if "--list" in sys.argv:
@@ -1899,15 +1913,7 @@ if __name__ == "__main__":
     elif "--plan" in sys.argv:  # (Send to decks' "What will change": saved for the page, sync-safe.json)
         safesync.plan_put(d, plan(d, s, os.environ.get("VOLUMES") or "/Volumes"))
     elif "--undo-sync" in sys.argv:  # (on stdin, {"id", "redo"}: Sync history's Undo, or its Redo)
-        job = json.load(sys.stdin)
-        vol = os.environ.get("VOLUMES") or "/Volumes"
-        try:
-            said, kept = (safesync.redo if job.get("redo") else safesync.undo)(d, str(job.get("id") or ""), vol)
-        except Exception as e:  # (never a page left saying it's running)
-            said, kept = f"{'Redo' if job.get('redo') else 'Undo'} stopped: {e}"[:200], 0
-        log(d, f"SYNC UNDO PROBLEM: {said}" if said else ("sync redone" if job.get("redo") else "sync undone")
-            + (f", {kept} change{'s' * (kept != 1)} made since kept" if kept else ""))
-        safesync.undo_said(d, said, redo=bool(job.get("redo")), kept=kept)
+        undo_sync(d, json.load(sys.stdin), os.environ.get("VOLUMES") or "/Volumes")
     elif "--cue-mend" in sys.argv:  # (the Library page's Put them back, cuemend.py; on stdin {"h", "skip", "take"}:
         # the list its confirm showed, the songs unticked there, the ones a deck moved together ticked)
         job = {} if sys.stdin.isatty() else json.loads(sys.stdin.read() or "{}")

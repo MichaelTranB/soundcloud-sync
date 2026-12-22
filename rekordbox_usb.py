@@ -1421,6 +1421,7 @@ def one(job, master=None, is_open=running):
             run("INSERT INTO image (image_id, path) VALUES (:i, :p)", i=n, p=where(n))
             return n
         junk, gone_rows = [], []  # files of rows that go, taken off the USB once the library is safely written
+        went = []  # (the analysis files and covers of songs that went: copied first, so an Undo has them)
         copied, sited = [], 0  # analysis copied to its own folder; taken back if the library isn't written
         grids, added = "", []  # where the analysis files a fixed beat grid goes into were copied first (put back on a failure)
         try:
@@ -1533,9 +1534,13 @@ def one(job, master=None, is_open=running):
                 gone_rows.append(o)
                 keep = twins.stay(handed, p[len(inside):] if p.startswith(inside) else p, o.get("size") or 0)
                 k = own[at[keep]]["id"] if keep in at and at[keep] in own else None
-                _folded("usb", usb, gone=o["id"], live=k if k and k != o["id"] else None,
-                        files=[usb + o["anlz"][:-3] + part for part in PARTS] if o["anlz"].startswith("/PIONEER/USBANLZ/")
-                        and o["anlz"].count("/") == 5 else ())
+                parts = [usb + o["anlz"][:-3] + part for part in PARTS] if o["anlz"].startswith("/PIONEER/USBANLZ/") \
+                    and o["anlz"].count("/") == 5 else []
+                if k and k != o["id"]:  # (a merge: it stays merged after an Undo)
+                    _folded("usb", usb, gone=o["id"], live=k, files=parts)
+                else:  # (only taken out: an Undo puts it back while its file is there)
+                    _folded("usb", usb, gone=o["id"], drop=usb + p, files=parts)
+                n_junk = len(junk)
                 if k and k != o["id"]:  # one of the same song twice: what you gave it passes to the copy that stays
                     passed[o["id"]] = k
                     run("UPDATE playlist_content SET content_id = :k WHERE content_id = :i AND playlist_id NOT IN "
@@ -1556,6 +1561,7 @@ def one(job, master=None, is_open=running):
                     run("DELETE FROM image WHERE image_id = :m", m=o["image"])
                     if pic.startswith("/PIONEER/Artwork/"):
                         junk += [usb + pic, usb + pic[:-4] + "_m.jpg"]
+                went += junk[n_junk:]
             def lay(top, final, kid):  # each list in its place, only the differences written
                 for seq, (n, keys) in enumerate(final):
                     keys, pid = [int(k) for k in keys], kid.get(n)
@@ -1639,6 +1645,10 @@ def one(job, master=None, is_open=running):
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
         ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)
         energy.mark(app, key, wrote, *was_keys)
+        went = [f for f in went if os.path.isfile(f)]
+        if went:
+            import cues
+            cues.anlz_backup(usb, went, job["backups"], "gone")
         clear(junk)
         keep_copies(job, cp, seen, cp0)
         there = [s["rel"] for s in songs if at[s["rel"]] in own]

@@ -541,8 +541,8 @@ def sync(db, job, models, running, db_file):
     try:
         if gone:
             for c in gone:
-                if c not in late:
-                    forget(db, models, c)
+                if c not in late:  # (only taken out, no merge: an Undo puts it back while its file is there)
+                    forget(db, models, c, drop=c.FolderPath)
             db.flush()
             db.session.expire_all()  # playlists re-read without the rows just taken out
         if merges:
@@ -937,9 +937,9 @@ def revived(db, models, have, revive, file, share, crate):
     return done
 
 
-def forget(db, models, c):
+def forget(db, models, c, drop=None):
     import datetime
-    _folded("mac", gone=c.ID)
+    _folded("mac", gone=c.ID, drop=drop)
     now, moved = datetime.datetime.now(), []
     for name in POINTS:
         m = getattr(models, name, None)

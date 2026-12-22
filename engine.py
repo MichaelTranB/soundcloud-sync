@@ -1284,7 +1284,10 @@ def write(usb, songs, lists, backups, mine=()):
                         con.execute("UPDATE Track SET rating=(SELECT rating FROM Track WHERE id=?) WHERE id=? AND "
                                     "coalesce(rating, 0)=0", (tid, k))
                         swap[tid] = k
-                    _folded("engine", usb, gone=tid, live=k if k and k != tid else None)
+                    if (k and k != tid) or back:  # (a merge: it stays merged after an Undo)
+                        _folded("engine", usb, gone=tid, live=k if k and k != tid else None)
+                    else:  # (only taken out: an Undo puts it back while its file is there)
+                        _folded("engine", usb, gone=tid, drop=os.path.join(place.folder(usb), at))
                     con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
                     con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its cues and grid go with it: the schema's rule)
                     del have[p]

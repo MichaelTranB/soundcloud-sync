@@ -219,6 +219,15 @@ class History(unittest.TestCase):
         put(self.ext, "grid 1")
         for f in self.mended:
             put(f, json.dumps({"mend": [{"at": "20261222-090000"}]}))
+        self.pdbw = []  # (the older library written again from the newer one, as rekordbox_usb.older writes it)
+
+        def pdbw(dir, path, before):
+            self.pdbw.append(path)
+            put(self.pdb, "pdb again")
+            return True
+        p = mock.patch.object(safesync, "_pdb_write", pdbw)
+        p.start()
+        self.addCleanup(p.stop)
 
     def sync(self, n, extra=None):
         """One sync as dj.py makes it: each writer backs its library up first, its own way, then writes it."""
@@ -388,6 +397,39 @@ class History(unittest.TestCase):
         self.assertEqual((text(self.pdb), text(self.crate)), ("pdb 1", "crate 1"))
         rows = {r["id"]: r for r in safesync.status(self.d)["rows"]}
         self.assertEqual((bool(rows[sid]["undone"]), rows[sid]["redo"], bool(rows[later]["undone"])), (True, None, True))
+
+    def test_undo_the_rest_names_the_syncs_since_first(self):
+        sid = self.sync(2)
+        with self.flaky("crates"):
+            safesync.undo(self.d, sid, self.v)
+        self.assertEqual(safesync.status(self.d)["later"], [])
+        with mock.patch.object(safesync.time, "time", lambda t0=time.time(): t0 + 5):
+            later = self.sync(3)
+        got = safesync.status(self.d)["later"]  # (the page's confirm lists them: when, how many changes)
+        self.assertEqual([(x["id"], x["at"] > 0, x["n"] > 0) for x in got], [(later, True, True)])
+
+    def test_a_part_written_whose_redo_cant_be_kept_is_never_written_twice(self):
+        sid = self.sync(2)
+        real, failed = safesync._wlog, []
+
+        def wlog(path, items):  # (the disk full just then: rekordbox's library is written, its Redo isn't kept)
+            if path.endswith("-mac.json.gz") and not failed:
+                failed.append(path)
+                raise OSError("No space left on device")
+            return real(path, items)
+        with self.flaky("crates"), mock.patch.object(safesync, "_wlog", wlog):
+            self.assertEqual(safesync.undo(self.d, sid, self.v), ("Undo stopped partway, at Serato on LEXAR", 0))
+        self.assertTrue(failed)
+        self.assertEqual(self.macs(), [("1", "One", 0, 1), ("2", "Two", 0, 1)])
+        with mock.patch.object(safesync, "_revert", wraps=safesync._revert) as rev:
+            self.assertEqual(safesync.undo(self.d, sid, self.v), ("", 0))  # (Undo the rest: no "Kept" of its own)
+        self.assertNotIn("mac", [c.args[2]["kind"] for c in rev.call_args_list])
+        self.assertEqual(self.macs(), [("1", "One", 0, 1), ("2", "Two", 0, 1)])
+        self.assertEqual(text(self.crate), "crate 1")
+        row = safesync.status(self.d)["rows"][0]
+        self.assertEqual((bool(row["undone"]), row["redo"]), (True, None))  # (no Redo: one part of it wasn't kept)
+        self.assertEqual(safesync.redo(self.d, sid, self.v), ("That Undo can't be taken back any more", 0))
+        self.assertEqual(safesync.undo(self.d, sid, self.v), ("That sync can't be undone any more", 0))
         self.assertFalse(os.path.exists(os.path.join(safesync._root(self.d), sid, safesync._load(
             os.path.join(self.d, safesync.HISTORY), [])[0].get("undone") or "x")))
 
@@ -449,11 +491,12 @@ class History(unittest.TestCase):
         self.assertEqual(sql(self.eng, "SELECT id, listId, trackId FROM PlaylistEntity"), [(50, 1, 102)])
         self.assertEqual(sql(self.eng, "PRAGMA foreign_key_check"), [])
 
-    def lib_sync(self, mac=None, usb=None, eng=None):
-        """One sync that writes only what it's handed: (mac, usb, eng) each a function of that library's path."""
+    def lib_sync(self, mac=None, usb=None, eng=None, pdb=None):
+        """One sync that writes only what it's handed: (mac, usb, eng, pdb) each a function of that library's path."""
         mark = safesync.begin(self.d, self.v)
         for f, path, keep in ((mac, self.mac, lambda: rekordbox.backup(self.mac, self.b)),
                               (usb, self.usb, lambda: rekordbox_usb.backup(self.usb, self.b, "LEXAR")),
+                              (pdb, self.pdb, lambda: rekordbox_usb.keep(self.pdb, self.b, "LEXAR")),
                               (eng, self.eng, lambda: engine.backup(self.eng, self.b, "LEXAR"))):
             if f:
                 keep()
@@ -485,12 +528,138 @@ class History(unittest.TestCase):
             safesync.folded("engine", self.stick, gone=2, live=1)
             sql(db, "UPDATE PlaylistEntity SET trackId = 1 WHERE trackId = 2; UPDATE Track SET rating = 3 WHERE id = 1;"
                     "DELETE FROM Track WHERE id = 2; UPDATE Track SET title = 'Uno' WHERE id = 1;")
-        sid = self.lib_sync(usb=usb, eng=eng)
-        self.assertEqual(safesync.undo(self.d, sid, self.v)[0], "")
+        sid = self.lib_sync(usb=usb, eng=eng, pdb=lambda f: put(f, "pdb 2"))
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song merged on LEXAR stays merged.")
         self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One"), (3, "Three")])
         self.assertEqual(sorted(sql(self.usb, "SELECT * FROM playlist_content")), [(5, 1, 1), (5, 3, 2)])
         self.assertEqual(sql(self.eng, "SELECT id, title, rating FROM Track ORDER BY id"), [(1, "One", 3)])
         self.assertEqual(sql(self.eng, "SELECT id, listId, trackId FROM PlaylistEntity"), [(60, 1, 1)])
+        # (the older library is written again from the newer one as the Undo left it: the two list the same songs)
+        self.assertEqual((self.pdbw, text(self.pdb)), ([self.stick], "pdb again"))
+        self.assertEqual(safesync.left(self.d, sid), ["1 song merged on LEXAR stays merged"])
+        self.assertIn("sync undone, except: 1 song merged on LEXAR stays merged", dj.read(self.d, "dj.log"))
+
+    def undo(self, sid):
+        """Sync history's Undo as the app runs it (dj.py --undo-sync). Returns the done line the page then shows
+        (its record, in dj.html's words: test Page has the page's own code saying them)."""
+        dj.undo_sync(self.d, {"id": sid}, self.v)
+        said = safesync.status(self.d)["undo"]
+        left = "; ".join(said.get("left") or ())
+        return said.get("said") or ("Undone, except: " + left + "." if left else "Sync undone.")
+
+    def drop_sync(self, back=False):
+        """A sync that takes one song off the USB (no merge: its file goes, as rekordbox_usb's gone loop takes it),
+        then, with back, its file put on the USB again before the Undo."""
+        two = os.path.join(self.stick, "Music/two.mp3")
+        dat2 = os.path.join(self.stick, "PIONEER/USBANLZ/P003/0003/ANLZ0000.DAT")
+        song(two)
+        put(dat2, "anlz two")
+        sql(self.usb, "INSERT INTO content VALUES (2, 'Two');"
+                      "CREATE TABLE playlist_content (playlist_id INTEGER, content_id INTEGER, sequenceNo INTEGER);"
+                      "INSERT INTO playlist_content VALUES (5, 1, 1), (5, 2, 2);")
+        away = [(f, os.path.join(self.d, os.path.basename(f) + ".away")) for f in (two, dat2)]
+
+        def usb(db):
+            safesync.folded("usb", self.stick, gone=2, drop=two, files=[dat2])
+            sql(db, "DELETE FROM playlist_content WHERE content_id = 2; DELETE FROM content WHERE content_id = 2;"
+                    "UPDATE content SET title = 'Uno' WHERE content_id = 1;")
+            cues.anlz_backup(self.stick, [dat2], self.b, "gone")
+            for f, to in away:  # (to the Trash, as the gone loop puts them)
+                os.rename(f, to)
+        sid = self.lib_sync(usb=usb, pdb=lambda f: put(f, "pdb 2"))
+        if back:
+            for f, to in away:
+                os.rename(to, f)
+        return sid, dat2
+
+    def test_a_song_taken_off_the_usb_comes_back_with_its_file(self):
+        sid, dat2 = self.drop_sync(back=True)
+        self.assertEqual(self.undo(sid), "Sync undone.")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One"), (2, "Two")])
+        self.assertEqual(sorted(sql(self.usb, "SELECT * FROM playlist_content")), [(5, 1, 1), (5, 2, 2)])
+        self.assertEqual((text(dat2), text(self.pdb), self.pdbw), ("anlz two", "pdb 1", []))  # (both libraries list it)
+        self.assertEqual(safesync.left(self.d, sid), [])
+
+    def test_a_song_whose_file_is_gone_stays_off_and_both_usb_libraries_agree(self):
+        sid, dat2 = self.drop_sync()
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone).")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One")])
+        self.assertEqual(sql(self.usb, "SELECT * FROM playlist_content"), [(5, 1, 1)])
+        self.assertFalse(os.path.exists(dat2))
+        self.assertEqual((self.pdbw, text(self.pdb)), ([self.stick], "pdb again"))  # (from the newer one, as it's left)
+        self.assertEqual(safesync.left(self.d, sid), ["1 song stays off LEXAR (its file is gone)"])
+        self.assertEqual(safesync.redo(self.d, sid, self.v)[0], "")  # (Redo: as the sync left it, both libraries)
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "Uno")])
+        self.assertEqual(text(self.pdb), "pdb 2")
+
+    def test_when_the_older_library_cant_be_written_the_done_line_says_so(self):
+        sid, _ = self.drop_sync()
+        with mock.patch.object(safesync, "_pdb_write", lambda *a: False):
+            self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                             "The library for older decks on LEXAR stays as it is.")
+        self.assertEqual(text(self.pdb), "pdb 2")
+
+    def test_a_song_taken_out_of_rekordbox_whose_file_is_gone_stays_out(self):
+        gone = os.path.join(self.m, "two.mp3")  # (never there: out of the library, its file gone)
+
+        def mac(db):
+            safesync.folded("mac", gone="2", drop=gone)
+            sql(db, "DELETE FROM djmdContent WHERE ID = '2'; UPDATE djmdContent SET Title = 'Uno' WHERE ID = '1';")
+        sid = self.lib_sync(mac=mac)
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song stays out of rekordbox (its file is gone).")
+        self.assertEqual(sql(self.mac, "SELECT ID, Title FROM djmdContent ORDER BY 1"), [("1", "One")])
+        self.assertEqual(self.pdbw, [])
+        song(gone)  # (its file there: the Undo of such a sync puts it back)
+        sql(self.mac, "INSERT INTO djmdContent VALUES ('2', 'Two', 0, 1)")
+        sid = self.lib_sync(mac=mac)
+        self.assertEqual(self.undo(sid), "Sync undone.")
+        self.assertIn(("2", "Two"), sql(self.mac, "SELECT ID, Title FROM djmdContent"))
+
+    def test_a_merge_keeps_the_cues_it_moved_and_the_syncs_own_cue_changes_go_back(self):
+        self.cue_tables()
+        sql(self.mac, "ALTER TABLE djmdCue ADD COLUMN created_at TEXT;"
+                      "CREATE TABLE contentCue (ID TEXT PRIMARY KEY, ContentID TEXT, Cues TEXT, rb_cue_count INTEGER);"
+                      "INSERT INTO contentCue VALUES ('k1', '1', '[old]', 2);")
+
+        def mac(db):  # (rekordbox.merge: 2's cue moves to 1; the same sync also moved and took off cues of 1)
+            safesync.folded("mac", gone="2", live="1")
+            sql(db, "UPDATE djmdCue SET ContentID = '1' WHERE ID = 'c2'; UPDATE djmdCue SET InMsec = 1500 WHERE ID = 'c1';"
+                    "DELETE FROM djmdCue WHERE ID = 'm1'; DELETE FROM djmdContent WHERE ID = '2';"
+                    "UPDATE contentCue SET Cues = '[merged]', rb_cue_count = 2 WHERE ID = 'k1';")
+        sid = self.lib_sync(mac=mac)
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song merged in rekordbox stays merged.")
+        self.assertEqual(sql(self.mac, "SELECT ID, ContentID, InMsec FROM djmdCue ORDER BY ID"),
+                         [("c1", "1", 1000), ("c2", "1", 2000), ("m1", "1", 8000)])  # (the moved cue stays; 1's own back)
+        js, n = sql(self.mac, "SELECT Cues, rb_cue_count FROM contentCue WHERE ID = 'k1'")[0]
+        self.assertEqual((sorted(c["ID"] for c in json.loads(js)), n), (["c1", "c2", "m1"], 3))
+        self.assertEqual(safesync.left(self.d, sid), ["1 song merged in rekordbox stays merged"])
+
+    def list_merge(self, e3):
+        """A merge in rekordbox (2 into 1, both in list 10): 2's place goes and the places after it close up; the
+        same sync also swaps two places in list 11, and does e3 (its own change to the place after 2's)."""
+        sql(self.mac, "INSERT INTO djmdContent VALUES ('3', 'Three', 0, 1), ('4', 'Four', 0, 1);"
+                      "CREATE TABLE djmdSongPlaylist (ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT,"
+                      " TrackNo INTEGER);"
+                      "INSERT INTO djmdSongPlaylist VALUES ('e1', '10', '1', 1), ('e2', '10', '2', 2),"
+                      " ('e3', '10', '3', 3), ('e4', '10', '4', 4), ('f1', '11', '3', 1), ('f2', '11', '4', 2);")
+
+        def mac(db):
+            safesync.folded("mac", gone="2", live="1")
+            sql(db, "DELETE FROM djmdSongPlaylist WHERE ID = 'e2'; DELETE FROM djmdContent WHERE ID = '2';"
+                    f"UPDATE djmdSongPlaylist SET {e3} WHERE ID = 'e3';"
+                    "UPDATE djmdSongPlaylist SET TrackNo = 3 WHERE ID = 'e4';"
+                    "UPDATE djmdSongPlaylist SET TrackNo = 3 - TrackNo WHERE PlaylistID = '11';")
+        sid = self.lib_sync(mac=mac)
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song merged in rekordbox stays merged.")
+        return sql(self.mac, "SELECT ID, ContentID, TrackNo FROM djmdSongPlaylist ORDER BY ID")
+
+    def test_a_merges_list_closing_up_stays_and_the_syncs_own_renumbering_goes_back(self):
+        self.assertEqual(self.list_merge("TrackNo = 2"),
+                         [("e1", "1", 1), ("e3", "3", 2), ("e4", "4", 3), ("f1", "3", 1), ("f2", "4", 2)])
+
+    def test_a_closed_up_place_a_row_going_back_takes_again_means_none_stay(self):
+        self.assertEqual(self.list_merge("ContentID = '5'"),  # (e3 goes back to place 3: so does e4, to 4)
+                         [("e1", "1", 1), ("e3", "3", 3), ("e4", "4", 4), ("f1", "3", 1), ("f2", "4", 2)])
 
     def test_a_serato_crate_keeps_the_copy_that_stays_after_undo(self):
         import serato
@@ -923,7 +1092,8 @@ const ids = {}, clicked = [], posts = [], toasts = [];
 const document = { createElement: t => new E(t), getElementById: id => ids[id] || (ids[id] = new E(id)) };
 let S = {}, pressed = null, ranAt = 0;
 const post = async (u, b) => { posts.push([u, b]); return true; };
-const say = () => {}, toast = t => toasts.push(t), load = () => {}, asName = s => s.title, askFirst = async () => true;
+const say = () => {}, toast = t => toasts.push(t), load = () => {}, asName = s => s.title;
+let askFirst = async () => true;
 """
 
 SCRIPT = r"""
@@ -960,7 +1130,22 @@ chip.all('button')[0].onclick(); out.restGo = posts.pop();
 S.safe = { plan: { at: now, adds: 3, cues: 0, lists: 0, yours: [] }, ask: { adds: false, cues: true, lists: true }, held: [], rows: [] };
 safe.force = false; sheet.open = true; drawSafe();
 out.quiet = [!sheet.open, posts.pop()];
-console.log(JSON.stringify(out));
+(async () => {  // Undo the rest with syncs made since: named first, with Cancel
+  S.safe = { rows: [], later: [{ id: 'b', at: now - 60, n: 4 }, { id: 'c', at: now, n: 1 }] };
+  let ask = null, n = posts.length;
+  askFirst = async a => { ask = a; return false; };
+  await syncRest('a');
+  out.ask = [ask.title, ask.yes, ask.list.all('li').map(li => li.textContent.slice(li.textContent.indexOf(' · '))),
+             posts.length - n];
+  askFirst = async () => true;
+  await syncRest('a');
+  out.askGo = posts.pop();
+  toasts.length = 0;  // an Undo's end: what it left as the sync made it, never "Sync undone." then
+  safe.undoWas = 1; drawSafeChip({ undo: { at: now, said: '', left: ['1 song stays off LEXAR (its file is gone)'] } });
+  safe.undoWas = 1; drawSafeChip({ undo: { at: now, said: '', left: [], kept: 2 } });
+  out.toasts = toasts.slice();
+  console.log(JSON.stringify(out));
+})();
 """
 
 
@@ -970,7 +1155,8 @@ class Page(unittest.TestCase):
 
     def test_the_sheet_the_chip_and_sync_history(self):
         page = text(os.path.join(HERE, "dj.html"))
-        helpers = [ln for ln in page.splitlines() if ln.startswith(("const $ = ", "const num = ", "const size = "))]
+        helpers = [ln for ln in page.splitlines() if ln.startswith(("const $ = ", "const num = ", "const size = ",
+                                                                    "const many = "))]
         el = page[page.index("function el(tag"):]
         el = el[:el.index("\n}\n") + 3]
         code = DOM + "\n".join(helpers) + "\n" + el + page[page.index("const SAFE_SAY"):
@@ -996,6 +1182,11 @@ class Page(unittest.TestCase):
                                         ["Undone · Engine DJ · LEXAR · 2 MB", []]], True, "Undo stopped partwayUndo the rest"])
         self.assertEqual(out["restGo"], ["/api/dj/sync-undo", {"id": "a", "redo": False}])  # (no ask: on from where it stopped)
         self.assertEqual(out["quiet"], [True, ["/api/dj/sync-answer", {"go": True, "never": [], "sigs": []}]])
+        self.assertEqual(out["ask"], ["Also undo 2 later syncs?", "Undo the rest", [" · 4 changes", " · 1 change"], 0])
+        self.assertEqual(out["askGo"], ["/api/dj/sync-undo", {"id": "a", "redo": False}])
+        self.assertEqual(out["toasts"], [
+            "Undone, except: 1 song stays off LEXAR (its file is gone). Auto sync waits until you press Send to decks.",
+            "Sync undone. Auto sync waits until you press Send to decks. Kept 2 changes you made after this sync."])
 
 
 class Phone(unittest.TestCase):
@@ -1004,7 +1195,8 @@ class Phone(unittest.TestCase):
     def test_the_phone_has_the_sheet_and_the_chip(self):
         m = text(os.path.join(HERE, "m.html"))
         for s in ('<dialog id="safeM"', "/m/api/safe", "Cues differ on", "Auto sync paused after your Undo",
-                  'data-safe="review"', 'data-safe="go"', 'data-safe="rest"', "Undo the rest"):
+                  'data-safe="review"', 'data-safe="go"', 'data-safe="rest"', "Undo the rest", "Also undo ",
+                  "safeAt.later", "Undone, except: "):
             self.assertIn(s, m)
         self.assertIn('"/m/api/safe"', text(os.path.join(HERE, "app.py")))
 

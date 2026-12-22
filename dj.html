@@ -2981,7 +2981,9 @@ function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs 
   if (c.dataset.s !== mark + said) c.dataset.s = mark + said, c.replaceChildren(...(mark ? [el('span', { className: 'spin' })] : []),
     el('span', { textContent: said }), ...(btn ? [el('button', { className: 'mini', textContent: btn, onclick: go })] : []));
   // an Undo's end, once: done, or what stopped it
-  if (safe.undoWas && !U.running && U.at >= safe.undoWas) say(''), toast(U.said || (U.redo ? 'Undo taken back.' : 'Sync undone. Auto sync waits until you press Send to decks.')
+  const left = (U.left || []).join('; ');  // (what the Undo left as the sync made it: never "Sync undone." then)
+  if (safe.undoWas && !U.running && U.at >= safe.undoWas) say(''), toast(U.said || (U.redo ? 'Undo taken back.'
+    : (left ? 'Undone, except: ' + left + '.' : 'Sync undone.') + ' Auto sync waits until you press Send to decks.')
     + (!U.said && U.kept ? ' Kept ' + num(U.kept) + (U.kept === 1 ? ' change' : ' changes') + ' you made after this sync.' : ''), !!U.said);
   safe.undoWas = U.running ? U.at || 1 : null;
 }
@@ -3008,7 +3010,13 @@ async function syncUndo(r) {
     note: 'Close your DJ apps first. Auto sync waits until you press Send to decks. Redo takes it back.' })) return;
   if (await post('/api/dj/sync-undo', { id: r.id, redo })) say(redo ? 'Taking the Undo back.' : 'Putting your libraries back.');
 }
-async function syncRest(id) {  // an Undo that stopped partway: on from where it stopped (no ask: he asked once)
+async function syncRest(id) {  // an Undo that stopped partway: on from where it stopped (asked again only when
+  // syncs made since go back with it: as they are at the press)
+  const later = (S.safe || {}).later || [];
+  const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  if (later.length && !await askFirst({ title: 'Also undo ' + many(later.length, 'later sync') + '?', yes: 'Undo the rest',
+    text: 'They go back with the rest of this one. Anything you changed since stays.',
+    list: el('ul', { className: 'ceAskList' }, ...later.map(x => el('li', { textContent: when(x.at) + ' · ' + many(x.n, 'change') }))) })) return;
   if (await post('/api/dj/sync-undo', { id, redo: false })) say('Putting the rest back.');
 }
 // Your USBs (usbroles.py): Main gets every update; Backup ones are kept up to date too; Off ones are never written.

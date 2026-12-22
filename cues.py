@@ -460,6 +460,20 @@ def iso(s):
     return str(s).replace(" +", "+").replace(" ", "T", 1)
 
 
+def cue_list(rows):
+    """contentCue's copy of a song's cues (rekordbox's own JSON list) from its djmdCue rows (dicts, by created_at,
+    ID): (the JSON, how many)."""
+    items = []
+    for r in rows:
+        d = {}
+        for k in JSON_ORDER:
+            if k in OPTIONAL and r.get(k) is None:
+                continue
+            d[k] = iso(r[k]) if k in ("created_at", "updated_at") and r.get(k) is not None else r.get(k)
+        items.append(d)
+    return json.dumps(items, ensure_ascii=False, separators=(",", ":")), len(items)
+
+
 def mac_write(db, have, writes):
     """Puts the cues in ({rel: {key: cue}}): djmdCue rows, their copy in contentCue, the song's cue counter."""
     from sqlalchemy import text
@@ -502,25 +516,16 @@ def mac_write(db, have, writes):
             run(f"INSERT INTO djmdCue ({', '.join(cols)}) VALUES ({', '.join(':' + c for c in cols)})", **cols)
             h["rows"][key] = new
         # contentCue: rekordbox's own copy of the song's cues as one JSON list
-        rows = run("SELECT * FROM djmdCue WHERE ContentID = :c AND rb_local_deleted = 0 ORDER BY created_at, ID",
-                   c=h["id"]).mappings().all()
-        items = []
-        for r in rows:
-            d = {}
-            for k in JSON_ORDER:
-                if k in OPTIONAL and r.get(k) is None:
-                    continue
-                d[k] = iso(r[k]) if k in ("created_at", "updated_at") else r.get(k)
-            items.append(d)
-        js = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+        js, count = cue_list(run("SELECT * FROM djmdCue WHERE ContentID = :c AND rb_local_deleted = 0 ORDER BY "
+                                 "created_at, ID", c=h["id"]).mappings().all())
         if run("SELECT 1 FROM contentCue WHERE ContentID = :c", c=h["id"]).scalar():
             run("UPDATE contentCue SET Cues = :j, rb_cue_count = :n, rb_local_usn = :u, updated_at = :t "
-                "WHERE ContentID = :c", j=js, n=len(items), u=next_usn(), t=now, c=h["id"])
+                "WHERE ContentID = :c", j=js, n=count, u=next_usn(), t=now, c=h["id"])
         else:
             run("INSERT INTO contentCue (ID, ContentID, Cues, rb_cue_count, UUID, rb_data_status, "
                 "rb_local_data_status, rb_local_deleted, rb_local_synced, rb_local_usn, created_at, updated_at) "
                 "VALUES (:i, :c, :j, :n, :uu, 0, 0, 0, 0, :u, :t, :t)",
-                i=h["uuid"], c=h["id"], j=js, n=len(items), uu=str(uuid.uuid4()), u=next_usn(), t=now)
+                i=h["uuid"], c=h["id"], j=js, n=count, uu=str(uuid.uuid4()), u=next_usn(), t=now)
         run("UPDATE djmdContent SET CueUpdated = CAST(COALESCE(CAST(CueUpdated AS INTEGER), 0) + 1 AS TEXT), "
             "rb_local_usn = :u, updated_at = :t WHERE ID = :c", u=next_usn(), t=now, c=h["id"])
     run("UPDATE agentRegistry SET int_1 = :u, updated_at = :t WHERE registry_id = 'localUpdateCount'", u=usn, t=now)

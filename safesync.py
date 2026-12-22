@@ -198,21 +198,25 @@ def status(dir, options=None):
     """What the page shows: the plan, the cues of yours waiting, the syncs to undo, an Undo's pause, the asks."""
     d = load(dir)
     o = options or {}
+    h = history(dir)
     rows = [dict({k: r.get(k) for k in ("id", "at", "sticks", "libs", "undone", "redo")},
-                 size=(r.get("size") or 0) + (r.get("redoSize") or 0), rest=bool(r.get("rest"))) for r in history(dir)][::-1]
+                 size=(r.get("size") or 0) + (r.get("redoSize") or 0), rest=bool(r.get("rest"))) for r in h][::-1]
     p = paused(dir, d)
+    n = next((n for n, r in enumerate(h) if r.get("rest")), None)
+    later = [{"id": r["id"], "at": r.get("at"), "n": sum(x.get("n") or 0 for x in r.get("parts") or ())}
+             for r in h[n + 1:] if not r.get("undone")] if n is not None else []
     return {"plan": d.get("plan"), "held": held(dir), "rows": rows, "paused": p,
             "ask": {k: bool(o.get(ASK[k], True)) for k in KINDS}, "undo": d.get("undoing"),
-            "rest": next((r["id"] for r in rows if r["rest"]), None)}
+            "rest": h[n]["id"] if n is not None else None, "later": later}
 
 
-def undo_said(dir, said, running=False, redo=False, kept=0):
+def undo_said(dir, said, running=False, redo=False, kept=0, left=()):
     """Sync history's Undo or Redo: running, then done ("") or what stopped it, for the page; kept: the changes you
-    made after that sync, left as you have them."""
+    made after that sync, left as you have them; left: what the Undo left as the sync made it (safesync.left)."""
     with _lock(dir):
         d = load(dir)
         d["undoing"] = {"at": time.time(), "running": running, "said": said or "", "redo": bool(redo),
-                        "kept": int(kept or 0)}
+                        "kept": int(kept or 0), "left": list(left or ())}
         save(dir, d)
 
 
@@ -345,18 +349,22 @@ def begin(dir, volumes):
 FOLDS = "folds.jsonl"
 
 
-def folded(lib, root="", gone=None, live=None, new=False, files=()):
-    """A merge or a forget in this sync (its file went: the Trash, off the USB): its row went (gone: its id) or
-    handed what it held to the copy that stays (live: that copy's id; new: a row put back whole for it, Engine's
-    deck copy). The sync's Undo leaves all of it as it is: Duplicates' own Undo is the way back for a merge.
-    lib: mac, usb, engine or serato (by a crate's path); root: the USB ("" for the Mac); files: its analysis files
-    that went with it."""
+def folded(lib, root="", gone=None, live=None, new=False, files=(), drop=None):
+    """A merge in this sync: its row went (gone: its id) or handed what it held to the copy that stays (live: that
+    copy's id; new: a row put back whole for it, Engine's deck copy). The sync's Undo leaves a merge as it is:
+    Duplicates' own Undo is the way back. drop: instead a song the sync only took out (its file off the USB or out
+    of the library: the path it had): no merge, so its Undo puts it back while that file is there again, and says
+    so where it isn't. lib: mac, usb, engine or serato (by a crate's path); root: the USB ("" for the Mac); files:
+    its analysis files that went with it."""
     log = os.environ.get(LOG)
     if not log:
         return
     e = {"lib": lib, "root": os.path.realpath(root) if root else "", "gone": None if gone is None else str(gone),
          "live": None if live is None else str(live), "new": bool(new),
          "files": [os.path.realpath(f) for f in files]}
+    if drop is not None:  # (on a USB: its place on it, so the Undo finds it wherever the USB mounts)
+        drop = os.path.realpath(drop)
+        e.update(live=None, new=False, drop=os.path.relpath(drop, e["root"]) if e["root"] else drop)
     try:
         with open(os.path.join(os.path.dirname(log), FOLDS), "a") as f:
             f.write(json.dumps(e) + "\n")
@@ -365,8 +373,9 @@ def folded(lib, root="", gone=None, live=None, new=False, files=()):
 
 
 def _folds(nxt, sticks):
-    """{(lib, the USB's id or ""): {"gone", "live", "new": {ids}, "files": {paths}, "to": {gone: live}}} of this
-    sync's merges (Serato's by the crates' paths)."""
+    """{(lib, the USB's id or ""): {"gone", "live", "new": {ids}, "files": {paths}, "to": {gone: live}, "drops":
+    {id: its file}, "dfiles": {analysis file: id}}} of this sync's merges (Serato's by the crates' paths) and of the
+    songs it only took out (drops: never a merge)."""
     out = {}
     try:
         with open(os.path.join(nxt, FOLDS)) as f:
@@ -382,7 +391,13 @@ def _folds(nxt, sticks):
         uid = real.get(e.get("root") or "", "") if e.get("root") else ""
         if e.get("root") and not uid:
             continue
-        f = out.setdefault((e.get("lib"), uid), {"gone": set(), "live": set(), "new": set(), "files": set(), "to": {}})
+        f = out.setdefault((e.get("lib"), uid), {"gone": set(), "live": set(), "new": set(), "files": set(), "to": {},
+                                                  "drops": {}, "dfiles": {}})
+        if e.get("drop") is not None:
+            if e.get("gone") is not None:
+                f["drops"][e["gone"]] = e["drop"]
+                f["dfiles"].update({p: e["gone"] for p in e.get("files") or ()})
+            continue
         if e.get("gone") is not None:
             f["gone"].add(e["gone"])
         if e.get("live") is not None:
@@ -517,42 +532,65 @@ def _copy_db(src, to):
             shutil.copy2(src + e, to + e)
 
 
-# A merge's or a forget's own changes (_folds): the song rows, the columns that point at a song, what the copy that
-# stays takes from the one that goes (rekordbox.hand_over, rekordbox_usb's and engine's own), the cues a merge
-# moves over on the Mac (rekordbox.merge), and the lists closed up behind a place that went (its order column)
+# A merge's own changes (_folds): the song rows, the columns that point at a song, what the copy that stays takes
+# from the one that goes (rekordbox.hand_over, rekordbox_usb's and engine's own), and the lists closed up behind a
+# place that went (its order column, by exactly the places that went before it). A song the sync only took out (a
+# drop) is no merge: its rows are marked with its id, and go back with it while its file is there.
 SONGS = {"djmdContent": "ID", "content": "content_id", "Track": "id"}
 TO_SONGS = ("ContentID", "content_id", "content_id_1", "content_id_2", "trackId")
 CARRY = {"djmdContent": ("Rating", "ColorID", "Commnt", "DJPlayCount"), "content": ("rating", "color_id"),
          "Track": ("rating",)}
-MOVED = ("djmdCue", "contentCue")
 ORDER = {"djmdSongPlaylist": ("PlaylistID", "TrackNo"), "djmdSongMyTag": ("MyTagID", "TrackNo"),
          "djmdSongHistory": ("HistoryID", "TrackNo"), "djmdSongHotCueBanklist": ("HotCueBanklistID", "TrackNo"),
          "djmdSongRelatedTracks": ("RelatedTracksID", "TrackNo"), "djmdSongSampler": ("SamplerID", "TrackNo"),
          "playlist_content": ("playlist_id", "sequenceNo"), "history_content": ("history_id", "sequenceNo")}
 CHAIN = {"PlaylistEntity": ("id", "nextEntityId")}  # (Engine's lists: each place names the next)
+CUE_COPY = ("contentCue", "djmdCue", "ContentID")  # (rekordbox's copy of a song's cues as one list: _cue_copies)
+
+
+def _ids(t, r):
+    """The songs a row is of: its own id (a song's row), the songs its columns point at."""
+    if not r:
+        return set()
+    pk = SONGS.get(t)
+    return {str(r[c]) for c in TO_SONGS + ((pk,) if pk else ()) if r.get(c) is not None}
+
+
+def _n(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _is_fold(t, o, n, f):
-    """This row's change is a merge's or a forget's own (f: its ids): True. o, n: the whole row before, after (a
-    song that went, by the row it had; a row put back, by the one it has; the cues a merge moves, either)."""
-    pk = SONGS.get(t)
-    for r, ids in ((o, f["gone"]), (n, f["new"])):
-        if r and ((pk and str(r.get(pk)) in ids) or any(r.get(c) is not None and str(r[c]) in ids for c in TO_SONGS)):
-            return True
-    return t in MOVED and any(r and r.get(c) is not None and str(r[c]) in f["live"] for r in (o, n) for c in TO_SONGS)
+    """This row's change is a merge's own (f: its ids, _folds): True; a dropped song's (a song the sync only took
+    out): that song's id; else None. o, n: the whole row before, after (a song that went, by the row it had; a row
+    put back, by the one it has)."""
+    if _ids(t, o) & f["gone"] or _ids(t, n) & f["new"]:
+        return True
+    d = sorted(_ids(t, o) & set(f.get("drops") or ()))
+    return d[0] if d else None
 
 
 def _fold_marks(t, rows, f):
-    """rows: [(item, o, n)] of one table (o, n: the whole row before, after). Marks a merge's or a forget's own
-    (fold), and splits off what the copy that stays took from the one that went. Returns the items."""
-    out, went = [], []
+    """rows: [(item, o, n)] of one table (o, n: the whole row before, after). Marks a merge's own (fold) and a
+    dropped song's (drop: its id), and splits off what the copy that stays took from the one that went. Returns
+    the items."""
+    out, went, dropped = [], [], {}
+    pk = SONGS.get(t)
     for it, o, n in rows:
-        if _is_fold(t, o, n, f):
+        why = _is_fold(t, o, n, f)
+        if why is True:
             out.append((dict(it, fold=True), o, n))
             if n is None:
                 went.append(o)
             continue
-        pk = SONGS.get(t)
+        if why is not None:
+            out.append((dict(it, drop=why), o, n))
+            if n is None and t in CHAIN:
+                dropped[str(o.get(CHAIN[t][0]))] = why
+            continue
         if o and n and pk and str(o.get(pk)) in f["live"] and t in CARRY:
             took = [c for c in CARRY[t] if c in it["a"]]
             if took:
@@ -562,34 +600,59 @@ def _fold_marks(t, rows, f):
                           a={c: v for c, v in it["a"].items() if c not in took})
                 if not it["a"]:
                     continue
+        song = (_ids(t, o) | _ids(t, n)) & f["live"] if t == CUE_COPY[0] else ()
+        if song:  # (the kept song's copy of its cues: written again from its cues as the Undo leaves them)
+            it = dict(it, cues=min(song))
         out.append((it, o, n))
+    only = lambda it, o, n, col: o and n and {c for c in it["a"] if _mine(t, c)} <= {col}
+    if t in CHAIN and dropped:  # (the place before a dropped song's names the next one now: it goes with the drop)
+        nxt = CHAIN[t][1]
+        out = [(dict(it, drop=dropped[str(o.get(nxt))]) if not it.get("fold") and it.get("drop") is None and
+                only(it, o, n, nxt) and str(o.get(nxt)) in dropped else it, o, n) for it, o, n in out]
     if not went:
         return [it for it, _, _ in out]
     rest = lambda r, skip: tuple(sorted((c, str(v)) for c, v in r.items() if _mine(t, c) and c not in skip))
-    free = lambda it: not it.get("fold") and id(it) not in marks
+    free = lambda it: not it.get("fold") and it.get("drop") is None and id(it) not in marks
     marks = set()
     # (a table without a key: a place the copy that went handed the one that stays, out and in again)
     handed = {rest(o, TO_SONGS) for o in went}
     marks |= {id(it) for it, o, n in out if free(it) and o is None and any(str(n.get(c)) in f["live"] for c in TO_SONGS)
               and rest(n, TO_SONGS) in handed}
-    if t in ORDER:  # (the places after one that went moved up one: that stays with it)
+    if t in ORDER:  # (the places after one that went moved up by exactly the places gone before them: that stays)
         parent, no = ORDER[t]
-        lists = {str(o.get(parent)) for o in went}
-        marks |= {id(it) for it, o, n in out if free(it) and o and n and str(o.get(parent)) in lists and
-                  {c for c in it["a"] if _mine(t, c)} <= {no}}
+        num = lambda r: _n(r.get(no))
+        taken = {(str(n.get(parent)), num(n)) for it, o, n in out if id(it) in marks}  # (handed: still there)
+        gaps = {}
+        for o in went:
+            if (str(o.get(parent)), num(o)) not in taken:
+                gaps.setdefault(str(o.get(parent)), []).append(num(o))
+        fits = lambda o, n: bool(gaps.get(str(o.get(parent)))) and None not in gaps[str(o.get(parent))] and \
+            num(o) is not None and str(n.get(parent)) == str(o.get(parent)) and \
+            num(n) == num(o) - sum(1 for x in gaps[str(o.get(parent))] if x < num(o))
+        cand = {}  # ({list: [(item's id, the place it keeps or None)]})
+        for it, o, n in out:
+            if free(it) and only(it, o, n, no) and fits(o, n):
+                cand.setdefault(str(o.get(parent)), []).append((id(it), num(n)))
         outs = {}  # (without a key: the same place, out and in with another number)
         for it, o, n in out:
-            if free(it) and it["k"] is None and n is None and str(o.get(parent)) in lists:
-                outs.setdefault(rest(o, (no,)), []).append(it)
+            if free(it) and it["k"] is None and n is None and gaps.get(str(o.get(parent))):
+                outs.setdefault(rest(o, (no,)), []).append((it, o))
         for it, o, n in out:
             pair = outs.get(rest(n, (no,))) if free(it) and it["k"] is None and o is None else None
-            if pair and str(n.get(parent)) in lists:
-                marks |= {id(it), id(pair.pop())}
+            hit = next((x for x in pair or () if fits(x[1], n)), None)
+            if hit:
+                pair.remove(hit)
+                cand.setdefault(str(n.get(parent)), []).extend([(id(it), num(n)), (id(hit[0]), None)])
+        for lst, cs in cand.items():  # (a place one of these keeps that a row going back takes again: none stay)
+            ids = {i for i, _ in cs}
+            back = {num(o) for it, o, n in out if o and str(o.get(parent)) == lst and not it.get("fold")
+                    and id(it) not in ids and id(it) not in marks}
+            if not {b for _, b in cs if b is not None} & back:
+                marks |= ids
     if t in CHAIN:  # (the place before one that went names the next one now)
         key, nxt = CHAIN[t]
         ids = {str(o.get(key)) for o in went}
-        marks |= {id(it) for it, o, n in out if free(it) and o and n and str(o.get(nxt)) in ids and
-                  {c for c in it["a"] if _mine(t, c)} <= {nxt}}
+        marks |= {id(it) for it, o, n in out if free(it) and only(it, o, n, nxt) and str(o.get(nxt)) in ids}
     return [dict(it, fold=True) if id(it) in marks else it for it, _, _ in out]
 
 
@@ -835,11 +898,11 @@ def _db_apply(con, items):
     trig = con.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL").fetchall()
     for name, _ in trig:
         con.execute(f"DROP TRIGGER {_q(name)}")
-    def out(left):  # rows the sync added go, children first; one something points at waits for a later pass
+    def out(waits):  # rows the sync added go, children first; one something points at waits for a later pass
         nonlocal kept
-        while left:
+        while waits:
             later = []
-            for it in left:
+            for it in waits:
                 d, k = _db_one(con, it["t"], tabs[it["t"]], it, links, ctx)
                 if d is HELD:
                     later.append(it)
@@ -847,9 +910,9 @@ def _db_apply(con, items):
                 kept += k
                 if d:
                     done.append(d)
-            if len(later) == len(left):
+            if len(later) == len(waits):
                 return later
-            left = later
+            waits = later
         return []
 
     def one(it):
@@ -859,11 +922,13 @@ def _db_apply(con, items):
             kept += k
             if d:
                 done.append(d)
-    items = [it for it in items if not it.get("fold")]  # (a merge's or a forget's own: its Undo is Duplicates')
-    left = out(sorted((it for it in items if it["b"] is None and it["t"] in tabs), key=lambda it: deep(it["t"])))
+    copies = {it["cues"] for it in items if it.get("cues") is not None}
+    items = [it for it in items if not it.get("fold") and it.get("cues") is None]  # (a merge's own: its Undo is
+    # Duplicates'; the kept song's copy of its cues: written again below)
+    waits = out(sorted((it for it in items if it["b"] is None and it["t"] in tabs), key=lambda it: deep(it["t"])))
     for it in [it for it in items if it["b"] and it["a"]]:
         one(it)  # (fields back: a row the sync changed to point at one it added (Engine's next playlist) lets go)
-    kept += len(out(left))  # (what still points at these now is yours: they stay)
+    kept += len(out(waits))  # (what still points at these now is yours: they stay)
     for it in sorted((it for it in items if it["a"] is None), key=lambda it: -deep(it["t"])):
         one(it)  # rows the sync took out come back, parents first
     loose = set()  # a row put back that points at one gone since (a cue of a song you deleted): out again
@@ -880,9 +945,40 @@ def _db_apply(con, items):
     if loose:
         done[:] = [d for d in done if id(d) not in loose]
         kept += len(loose)
+    done += _cue_copies(con, tabs, copies)
     for _, sql in trig:
         con.execute(sql)
     return done, kept
+
+
+def _cue_copies(con, tabs, songs):
+    """rekordbox's copy of each kept song's cues as one list (contentCue) written again from its cues as this Undo
+    leaves them (djmdCue): the cues a merge moved to it stay, the sync's own cue changes on it go. Returns the
+    changes made."""
+    t, src, col = CUE_COPY
+    if not songs or t not in tabs or src not in tabs or col not in tabs[t][0]:
+        return []
+    import cues
+    have, (cols, pk) = tabs[src][0], tabs[t]
+    if not pk or not all(c in cols for c in ("Cues", "rb_cue_count")):
+        return []
+    live = " AND rb_local_deleted = 0" if "rb_local_deleted" in have else ""
+    order = ", ".join(_q(c) for c in ("created_at", "ID") if c in have) or "rowid"
+    done = []
+    for song in sorted(songs):
+        cur = con.execute(f"SELECT * FROM {_q(src)} WHERE {_q(col)} = ?{live} ORDER BY {order}", (song,))
+        names = [d[0] for d in cur.description]
+        js, n = cues.cue_list([dict(zip(names, r)) for r in cur.fetchall()])
+        row = con.execute(f"SELECT {', '.join(map(_q, pk))}, Cues, rb_cue_count FROM {_q(t)} WHERE {_q(col)} = ?",
+                          (song,)).fetchone()
+        if row is None or (row[-2] == js and row[-1] == n):
+            continue
+        key = list(row[:len(pk)])
+        con.execute(f"UPDATE {_q(t)} SET Cues = ?, rb_cue_count = ? WHERE {' AND '.join(_q(c) + ' IS ?' for c in pk)}",
+                    [js, n] + key)
+        done.append({"t": t, "k": [_enc(v) for v in key], "b": {"Cues": _enc(row[-2]), "rb_cue_count": _enc(row[-1])},
+                     "a": {"Cues": _mark(js), "rb_cue_count": _mark(n)}})
+    return done
 
 
 NOTHING = "nothing to take back"
@@ -1303,7 +1399,8 @@ def _end(dir, mark, volumes):
             whole = kind == "pdb"
         else:
             try:
-                put({"kind": kind, "stick": uid, "name": name}, _db_diff(p, db, kind, os.path.join(nxt, ".tmp"), fold))
+                items = _db_diff(p, db, kind, os.path.join(nxt, ".tmp"), fold)
+                put(dict({"kind": kind, "stick": uid, "name": name}, **_left_by(items, fold)), items)
                 whole = False
             except Exception:  # (a library this Python can't read: back only as a whole, while it's untouched)
                 whole = True
@@ -1318,22 +1415,25 @@ def _end(dir, mark, volumes):
                         _link(b, os.path.join(nxt, ref))
                     files.append({"target": (WHERE.get(kind, "") if kind != "mac" else db) + e, "b": ref, "a": a})
             put(dict({"kind": "file", "lib": kind, "stick": uid, "name": name, "files": files},
-                     **({"fold": True} if fold else {})), files, log=False)  # (a merge in it: it stays as it is)
+                     **({"fold": True} if _merged(fold) else {})), files, log=False)  # (a merge in it: as it is)
         if kind == "mac":
             xml = os.path.join(os.path.dirname(db), "masterPlaylists6.xml")
             put({"kind": "xml", "stick": "", "name": ""}, _xml_diff(p[:-3] + ".playlists.xml", xml))
     for n, ((uid, base), got) in enumerate(sorted(anlz.items())):
         root = os.path.join(where[uid], base) if uid else base
         items, went = [], set().union(*(f["files"] for (_, i), f in folds.items() if i == uid))
+        dfiles = (folds.get(("usb", uid)) or {}).get("dfiles") or {}
         for rel, b in sorted(got["files"].items()):
-            if os.path.realpath(os.path.join(root, rel)) in went:  # (a merge's: the song's own, gone with it)
+            real = os.path.realpath(os.path.join(root, rel))
+            if real in went:  # (a merge's: the song's own, gone with it)
                 continue
             a = _sha(os.path.join(root, rel))
             if _sha(b) != a:
                 ref = f"files/anlz-{n}/{rel}"
                 _link(b, os.path.join(nxt, ref))
-                items.append({"rel": rel, "b": ref, "a": a})
-        put({"kind": "anlz", "stick": uid, "name": got["name"], "base": base}, items)
+                items.append(dict({"rel": rel, "b": ref, "a": a}, **({"drop": dfiles[real]} if real in dfiles else {})))
+        put(dict({"kind": "anlz", "stick": uid, "name": got["name"], "base": base},
+                 **_left_by(items, folds.get(("usb", uid)))), items)
     tags = {}
     try:
         with open(os.path.join(nxt, "tags.jsonl")) as f:
@@ -1387,6 +1487,23 @@ def _end(dir, mark, volumes):
     _prune(dir, rows, history(dir))
     resume(dir)  # (a sync went after an Undo: Redo is gone with it)
     return sid
+
+
+def _merged(fold):
+    """A real merge in this library this sync (not only songs it took out)."""
+    return bool(fold and (fold["gone"] or fold["new"] or fold["live"]))
+
+
+def _left_by(items, fold):
+    """What a part's Undo needs to say what it leaves: {"drops": {a song only taken out: its file}, "merged": how
+    many songs a merge took}, of the ones in its items."""
+    out = {}
+    drops = {it["drop"] for it in items if it.get("drop") is not None}
+    if drops:
+        out["drops"] = {d: fold["drops"][d] for d in sorted(drops) if d in fold["drops"]}
+    if any(it.get("fold") for it in items):
+        out["merged"] = max(len(fold["gone"]), len(fold["new"]), 1)
+    return out
 
 
 def _size(path):
@@ -1490,22 +1607,47 @@ class Partway(Exception):
         self.part, self.kept = part, kept
 
 
-def _revert(dir, at, x, where, out, seq):
+def _revert(dir, at, x, where, out, seq, note=None):
     """One part back where it still holds what was written. at: the folder its files are in; out: where what's
-    there now is kept for Redo (None: not kept). Returns (the part for Redo or None, changes of yours left).
-    Raises Partway when it stops after some of its files (a library's own part goes in one write, or not at all)."""
+    there now is kept for Redo (None: not kept). Returns (the part for Redo or None, changes of yours left); a
+    library's part for Redo holds its log in "_items", written by the caller once the part is marked done. Raises
+    Partway when it stops after some of its files (a library's own part goes in one write, or not at all). note:
+    what it leaves as the sync made it, for the done line (_note), and the USBs whose older library is then written
+    again from the newer one ("stale")."""
+    note = note if note is not None else {}
+    place = x.get("name") or ""
     if x.get("fold"):  # (a whole library a merge was in: as it is; Duplicates' own Undo is the way back)
+        note.setdefault("whole", {})[x.get("lib") or x["kind"]] = sorted(
+            set(note.get("whole", {}).get(x.get("lib") or x["kind"], ())) | {place})
+        if x.get("stick") and x.get("lib") in ("usb", "pdb"):
+            note.setdefault("stale", set()).add(x["stick"])
         return None, 0
     base = _base(x, where)
-    redo = dict(x)
+    redo = {k: v for k, v in x.items() if k not in ("drops", "merged")}
     kind = x["kind"]
     items = _rlog(os.path.join(at, x["log"])) if x.get("log") else None
+    if items and x.get("drops") is not None:  # (a song the sync only took out: back while its file is there)
+        here = {d for d, p in x["drops"].items() if os.path.isfile(os.path.join(base, p) if base else p)}
+        stay = {it["drop"] for it in items if it.get("drop") is not None and it["drop"] not in here}
+        items = [it for it in items if it.get("drop") is None or it["drop"] in here]
+        if stay:
+            _tally(note, "gone", place, len(stay))
+            if x.get("stick") and kind in ("usb", "anlz"):
+                note.setdefault("stale", set()).add(x["stick"])
+    if x.get("merged"):
+        _tally(note, "merged", place, x["merged"])
+        if x.get("stick") and kind == "usb":
+            note.setdefault("stale", set()).add(x["stick"])
+    if kind == "crates" and x.get("to"):
+        _tally(note, "merged", place, len(x["to"]))
 
     def part(done):
         if not done or out is None:
             return None
         if kind == "file":
             return dict(redo, files=done)
+        if kind in ("mac", "usb", "engine", "xml", "records"):  # (its log: written once it's marked done, undo)
+            return dict(redo, log=f"{seq:03d}-{kind}.json.gz", _items=done)
         log = f"{seq:03d}-{kind}.json.gz"
         _wlog(os.path.join(out, log), done)
         return dict(redo, log=log)
@@ -1568,8 +1710,35 @@ def _files_back(dir, at, x, kind, root, base, items, out, seq, done):
             os.replace(target + ".crate-back", target)
         elif cur is not None:
             os.remove(target)  # (one the sync made: kept for Redo above)
-        done.append(dict(e, b=ref, a=_sha(target if kind == "crates" else os.path.join(at, e["b"])) if e["b"] else None))
+        done.append(dict({k: v for k, v in e.items() if k != "drop"}, b=ref,
+                         a=_sha(target if kind == "crates" else os.path.join(at, e["b"])) if e["b"] else None))
     return kept
+
+
+def _tally(note, what, place, n):
+    """note[what][place]: the most songs any one part there leaves (the same song is in several parts)."""
+    got = note.setdefault(what, {})
+    got[place] = max(got.get(place, 0), int(n or 0))
+
+
+def _note(note):
+    """What an Undo left as the sync made it, in plain words, a phrase each."""
+    s = lambda n: "" if n == 1 else "s"
+    out = []
+    for place, n in sorted((note.get("gone") or {}).items()):
+        out.append(f"{n} song{s(n)} {'stays' if n == 1 else 'stay'} "
+                   + (f"off {place}" if place else "out of rekordbox") + f" ({'its file is' if n == 1 else 'their files are'} gone)")
+    for place, n in sorted((note.get("merged") or {}).items()):
+        out.append(f"{n} song{s(n)} merged " + (f"on {place}" if place else "in rekordbox")
+                   + f" {'stays' if n == 1 else 'stay'} merged")
+    names = {"usb": "The rekordbox library on {}", "pdb": "The library for older decks on {}",
+             "engine": "The Engine DJ library on {}", "mac": "rekordbox's library"}
+    for lib, places in sorted((note.get("whole") or {}).items()):
+        for place in places:
+            out.append(names.get(lib, "A library").format(place or "the USB") + " stays as it is because a song was merged")
+    for place in sorted(note.get("older") or ()):
+        out.append(f"The library for older decks on {place or 'the USB'} stays as it is")
+    return out
 
 
 def _crate_back(src, target, base, to):
@@ -1613,6 +1782,64 @@ def _crate_back(src, target, base, to):
     os.replace(target + ".crate-back", target)
 
 
+def _older(x):
+    """A USB's older library (export.pdb), kept whole."""
+    return x["kind"] == "file" and x.get("lib") == "pdb" and bool(x.get("stick"))
+
+
+def _pdb_lists(dir, path):
+    """The Crate's lists in a USB's newer rekordbox library as its older one takes them (None: not read)."""
+    try:
+        import rekordbox_usb
+        got = rekordbox_usb.crate_lists({"usb": path, "backups": os.path.join(dir, "dj-backups"), "dir": dir})
+        return got[1] if got else None
+    except Exception:
+        return None
+
+
+def _pdb_write(dir, path, before):
+    """A USB's older library written again from its newer one, as a sync writes it (rekordbox_usb.older, its
+    checks and its own backup first). True once the two are in step."""
+    import rekordbox_usb
+    return rekordbox_usb.older({"usb": path, "backups": os.path.join(dir, "dj-backups"), "dir": dir},
+                               before=before) != rekordbox_usb.OPEN
+
+
+def _pdb_again(dir, path, before, name, uid, out, seq, note):
+    """After an Undo that left part of a USB's newer library as the sync made it (a merge, a song whose file is
+    gone): its older library written again from it, so the two list the same. Returns the part for Redo ([] when
+    nothing changed); where it can't be, the done line says so."""
+    if not path:  # (not plugged in any more)
+        note["older"] = sorted(set(note.get("older") or ()) | {name})
+        return []
+    pdb = os.path.join(path, WHERE["pdb"])
+    if not os.path.isfile(pdb):
+        return []
+    ref = f"files/{seq}/export.pdb"
+    os.makedirs(os.path.dirname(os.path.join(out, ref)), exist_ok=True)
+    shutil.copy2(pdb, os.path.join(out, ref))
+    was = _sha(pdb)
+    try:
+        ok = _pdb_write(dir, path, before)
+    except Exception as e:
+        print(f"sync undo couldn't write the library for older decks on {name}: {e}", file=sys.stderr)
+        ok = False
+    if not ok:
+        note["older"] = sorted(set(note.get("older") or ()) | {name})
+    now = _sha(pdb)
+    if now == was:
+        os.remove(os.path.join(out, ref))
+        return []
+    return [{"kind": "file", "lib": "pdb", "stick": uid, "name": name,
+             "files": [{"target": WHERE["pdb"], "b": ref, "a": now}]}]
+
+
+def left(dir, sid):
+    """What sync sid's Undo left as the sync made it, a plain phrase each ([]: all of it went back)."""
+    r = next((r for r in history(dir) if r["id"] == sid), None)
+    return _note(r.get("note") or {}) if r and r.get("undone") else []
+
+
 PART = {"mac": "rekordbox", "xml": "rekordbox", "usb": "rekordbox", "pdb": "the library for older decks",
         "engine": "Engine DJ", "tags": "Serato", "crates": "Serato", "anlz": "rekordbox's cue files",
         "records": "The Crate"}
@@ -1648,9 +1875,11 @@ def undo(dir, sid, volumes):
     except decklock.Busy:
         return "A sync is running: try again once it's done", 0
     try:
-        where = {i: p for _, p, i in _sticks(volumes)}
+        sticks = _sticks(volumes)
+        where = {i: p for _, p, i in sticks}
         plan = [(os.path.join(_root(dir), r["id"]), x, r, n) for r in todo for n, x in enumerate(r.get("parts") or ())
                 if n not in (r.get("partly") or ())]
+        plan = [p for p in plan if not _older(p[1])] + [p for p in plan if _older(p[1])]  # (older libraries last)
         stop = _need(dir, [(at, x) for at, x, _, _ in plan], where)
         if stop:
             return stop, 0
@@ -1659,6 +1888,9 @@ def undo(dir, sid, volumes):
         os.makedirs(out, exist_ok=True)
         back = _load(os.path.join(out, "parts.json"), []) if rest else []
         kept, stopped, wrote = 0, None, []
+        note = dict(rows[i].get("note") or {}) if rest else {}
+        note["stale"] = set(note.get("stale") or ())
+        pre = {u: _pdb_lists(dir, where.get(u)) for u in {x["stick"] for _, x, _, _ in plan if _older(x)}}
 
         def done(r, n=None):  # (written: kept for Redo, and marked, before the next part)
             if not wrote:  # (auto sync waits from the first write on)
@@ -1672,11 +1904,16 @@ def undo(dir, sid, volumes):
             if len(r.get("partly") or ()) >= len(r.get("parts") or ()):
                 r["undone"] = red
                 r.pop("partly", None)
+            rows[i]["note"] = dict(note, stale=sorted(note["stale"]))
             _save(os.path.join(out, "parts.json"), back)
             _save(os.path.join(dir, HISTORY), rows)
         for at, x, r, n in plan:
+            if _older(x) and (x["stick"] in note["stale"] or x.get("fold")):  # (written again from the newer one)
+                note["stale"].add(x["stick"])
+                done(r, n)
+                continue
             try:
-                part, k = _revert(dir, at, x, where, out, len(back))
+                part, k = _revert(dir, at, x, where, out, len(back), note)
             except Partway as e:
                 if e.part:
                     back.append(e.part)
@@ -1687,10 +1924,23 @@ def undo(dir, sid, volumes):
                 stopped = (x, e)
                 break
             kept += k
+            items = part.pop("_items", None) if part else None
             if part:
                 back.append(part)
-            done(r, n)
+            done(r, n)  # (marked done once it's written: Undo the rest never writes it again)
+            if items is not None:
+                try:
+                    _wlog(os.path.join(out, part["log"]), items)
+                except Exception as e:  # (written, but its Redo can't be kept: this Undo has none)
+                    print(f"sync undo couldn't keep the Redo of {part['kind']}: {e}", file=sys.stderr)
+                    back.remove(part)
+                    rows[i]["noRedo"] = True
+                    done(r)
         if not stopped:
+            names = {u: n for n, _, u in sticks}
+            for uid in sorted(note["stale"]):
+                back += _pdb_again(dir, where.get(uid), pre.get(uid), names.get(uid) or "", uid, out, len(back), note)
+            note["stale"] = set()
             for r in todo:
                 done(r)
         if stopped:
@@ -1742,6 +1992,8 @@ def redo(dir, sid, volumes):
     try:
         where = {i: p for _, p, i in _sticks(volumes)}
         plan = [(out, x) for x in _load(os.path.join(out, "parts.json"), [])][::-1]
+        if any(x.get("log") and not os.path.isfile(os.path.join(out, x["log"])) for _, x in plan):
+            return "That Undo can't be taken back any more", 0  # (an Undo stopped before it kept all its Redo)
         stop = _need(dir, plan, where)
         if stop:
             return stop, 0
@@ -1754,6 +2006,7 @@ def redo(dir, sid, volumes):
             if r.get("redo") == red:
                 r.pop("redo", None)
                 r.pop("redoSize", None)
+                r.pop("note", None)
         _save(os.path.join(dir, HISTORY), rows)
         shutil.rmtree(out, ignore_errors=True)  # (what it held is back in place; the sync's own log stays)
         resume(dir)

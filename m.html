@@ -546,11 +546,16 @@ function joins(list) {
 // What will change (safesync.py), at home: an automatic sync left cues of yours waiting (two apps changed the same
 // cue; the newer edit would replace the other): one line, Review lists them, Go lets them through and syncs. After
 // an Undo on the Mac, the automatic syncs wait: Sync now.
-let safeAt = null;
+let safeAt = null, safeWas = null;
+const safeWhen = t => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 async function safeNote(got) {
   if (HOME !== 'the Mac' || !isOn) { $('#safe').innerHTML = ''; return; }
   try { safeAt = got || await api('/m/api/safe', null, 8000); } catch (e) { return; }
   const F = safeAt, n = new Set((F.held || []).map(x => x.rel)).size, U = F.undo || {};
+  // an Undo's end, once: done, what it left as the sync made it, or what stopped it
+  if (safeWas && !U.running && U.at >= safeWas) toast(U.said || (U.redo ? 'Undo taken back.'
+    : ((U.left || []).length ? 'Undone, except: ' + U.left.join('; ') + '.' : 'Sync undone.')));
+  safeWas = U.running ? U.at || 1 : null;
   $('#safe').innerHTML = U.running ? '<div class="note"><span class="grow">Undoing a sync on your Mac…</span></div>'
     : F.rest ? '<div class="note"><span class="grow">Undo stopped partway</span><button data-safe="rest">Undo the rest</button></div>'
     : F.paused ? '<div class="note"><span class="grow">Auto sync paused after your Undo</span><button data-safe="go">Sync now</button></div>'
@@ -568,7 +573,10 @@ async function safeSend(sigs) {
   try { await safeNote(await api('/m/api/safe', {op: 'go', sigs})); toast('Sending to your decks.'); }
   catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
 }
-async function safeRest() {
+async function safeRest() {  // (syncs made since go back with it: named first, with Cancel)
+  const later = (safeAt && safeAt.later) || [];
+  if (later.length && !confirm(`Also undo ${many(later.length)} later ${later.length === 1 ? 'sync' : 'syncs'}?\n`
+    + later.map(x => `${safeWhen(x.at)} · ${many(x.n)} ${x.n === 1 ? 'change' : 'changes'}`).join('\n'))) return;
   try { await safeNote(await api('/m/api/safe', {op: 'rest'})); toast('Putting the rest back on your Mac.'); }
   catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
 }
