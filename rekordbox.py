@@ -206,6 +206,7 @@ def sync(db, job, models, running, db_file):
     gone = [c for c in gone if c not in lefts]
     late = [c for c in gone if nfc(c.FolderPath) in to]
     kept, passed = [], {}  # (a copy whose kept copy has no row here; {its row: the row that took its places})
+    tombs, revive = {}, {nfc(p) for p in job.get("revive") or []}  # (a merged-away copy's row: TOMBS)
     # ...unless its row holds something of yours a merge would lose (twins.apart): a beat grid of its own, a place in
     # a hot cue bank list. Then both rows stay and twins.py brings its file back as a question; after his Yes
     # (job["sure"]) it goes, its bank-list places moved to the copy that stays.
@@ -536,6 +537,7 @@ def sync(db, job, models, running, db_file):
     token = f"{os.getpid()}-{time.time():.6f}"
     wrote, mine_pend = {}, None  # (energy: the comments written, kept once the library holds them; mine_pend:
     # energy.unpend. Not "pend": that is the clock note's, above)
+    settled = []  # (merged-away copies whose rows got back what their tombs held: revived)
     try:
         if gone:
             for c in gone:
@@ -605,10 +607,13 @@ def sync(db, job, models, running, db_file):
                     stays.append(c)
                     continue
             if k is not c:
+                t = tomb_of(db, models, c, k) if nfc(c.FolderPath) in twinned else None
                 bank = getattr(models, "DjmdSongHotCueBanklist", None)
                 for b in db.query(bank).filter_by(ContentID=c.ID).all() if bank is not None else []:
                     b.ContentID = k.ID  # (his Yes: the place in the bank list goes with the song)
                 hand_over(db, models, c, k)
+                if t is not None:  # (what his Undo puts back on the copy when its file comes back: twins.back)
+                    tombs[nfc(c.FolderPath)] = sealed(db, models, t, k)
                 passed[str(c.ID)] = str(k.ID)
             forget(db, models, c)
         gone = [c for c in gone if c not in kept and c not in stays]
@@ -689,6 +694,7 @@ def sync(db, job, models, running, db_file):
                 db.delete_playlist(kid.pop(n))
                 db.flush()
             lay(own, final, kid)
+        settled = revived(db, models, have, revive, tomb_file(job), grids, {top, own}) if revive else []
         if running():  # (opened since the look above: it would write over all of this)
             db.rollback()
             note()
@@ -696,6 +702,7 @@ def sync(db, job, models, running, db_file):
         if keeps:
             gridedit.keep_older(job["dir"], keeps)  # (raises when it can't be written: nothing is joined)
         stage_offs()  # (raises when it can't be written: nothing is moved)
+        bury(job, tombs)  # (before the commit: a row that went always has its tomb; one that didn't is let go later)
         mine_pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
         db.commit()
     except Exception:
@@ -720,6 +727,8 @@ def sync(db, job, models, running, db_file):
                 pass  # (left pending: the next sync settles it by whether its row is still there)
         raise
     keep_offs()
+    if settled:
+        bury(job, {}, settled)
     unsettled = ""
     if keeps:
         try:
@@ -798,6 +807,124 @@ def hand_over(db, models, c, k):
     if int(c.DJPlayCount or 0) > int(k.DJPlayCount or 0):
         k.DJPlayCount = c.DJPlayCount
     db.flush()
+
+
+TOMBS = "rekordbox-tombs.json"  # {path: what the row of a merged-away copy held}: its Undo brings it back
+KEEPS = ("Rating", "ColorID", "Commnt", "DJPlayCount")  # (what hand_over gives the copy that stays)
+
+
+def tomb_file(job):
+    return os.path.join(job["dir"], TOMBS) if job.get("dir") else ""
+
+
+def tomb_of(db, models, c, k):
+    """What the row of a copy about to go (c) holds that rekordbox alone keeps, taken before hand_over: its rating,
+    colour, comment and play count, its analysis, and its place in every playlist, My Tag, history and hot cue bank
+    list (its cues come back through The Crate's own: dupes.unput)."""
+    plain = lambda v: v if isinstance(v, (int, float, str)) or v is None else str(v)
+    t = {"row": str(c.ID), "keep": str(k.ID), "was": {f: plain(getattr(c, f, None)) for f in KEEPS},
+         "kept": {f: plain(getattr(k, f, None)) for f in KEEPS}, "links": [], "bank": [],
+         "analysis": {f: plain(getattr(c, f, None)) for f in ("Analysed", "AnalysisDataPath", "BPM", "KeyID")}}
+    for name, col in list(LINKS.items()) + [("DjmdSongHotCueBanklist", "HotCueBanklistID")]:
+        m = getattr(models, name, None)
+        for r in db.query(m).filter_by(ContentID=c.ID).all() if m is not None else []:
+            t["bank" if name == "DjmdSongHotCueBanklist" else "links"].append(
+                [name, str(r.ID), str(getattr(r, col)), int(r.TrackNo or 0)])
+    return t
+
+
+def sealed(db, models, t, k):
+    """tomb_of()'s record once hand_over ran: which places moved to k (the very row) and which go with the row,
+    and what k took ("set")."""
+    for x in t["links"] + t["bank"]:
+        r = db.query(getattr(models, x[0])).filter_by(ID=x[1]).first()
+        x.append(bool(r is not None and str(r.ContentID) == str(k.ID)))
+    t["set"] = {f: getattr(k, f, None) for f in KEEPS if getattr(k, f, None) != t["kept"][f]}
+    t["set"] = {f: v if isinstance(v, (int, float, str)) or v is None else str(v) for f, v in t["set"].items()}
+    t["at"] = int(time.time())
+    return t
+
+
+def bury(job, tombs, done=()):
+    """The tombs file: tombs added, those revived (done) taken off. Written whole, then swapped in."""
+    p = tomb_file(job)
+    if not p or not (tombs or done):
+        return
+    try:
+        with open(p) as f:
+            have = json.load(f)
+        have = have if isinstance(have, dict) else {}
+    except (OSError, ValueError):
+        have = {}
+    have = {k: v for k, v in {**have, **tombs}.items() if k not in set(done)}
+    with open(p + ".tmp", "w") as f:
+        json.dump(have, f, indent=1, sort_keys=True)
+    os.replace(p + ".tmp", p)
+
+
+def revived(db, models, have, revive, file, share, crate):
+    """A merged-away copy whose file came back (twins.back, its Undo) and has a new row now: the row gets back what
+    its tomb holds. Its rating, colour, comment and play count (the copy that stays gives back what it took, while
+    it still has it); its analysis, while its files are there and its new row wasn't analysed again; its places in your playlists, My Tags and bank lists
+    (a place that moved to the copy that stays moves back; one that went with the row is put back where it was).
+    The Crate's own lists follow the library by themselves (crate: their folders). Returns the paths done."""
+    import uuid
+    try:
+        with open(file) as f:
+            tombs = json.load(f)
+    except (OSError, ValueError):
+        return []
+    folders = {str(p.ID) for p in crate if p is not None}
+    done = []
+    for p in sorted(revive):
+        t, n = tombs.get(p) if isinstance(tombs, dict) else None, have.get(p)
+        if not isinstance(t, dict):
+            continue
+        if db.get_content(ID=t["row"]) is not None:  # (its row never went: nothing to bring back)
+            done.append(p)
+            continue
+        if n is None:
+            continue  # (its file isn't in this run yet: next time)
+        k = db.get_content(ID=t["keep"])
+        for f, v in (t.get("was") or {}).items():
+            if v not in (None, "", 0, "0"):
+                setattr(n, f, v)
+        for f, v in (t.get("set") or {}).items():
+            if k is not None and getattr(k, f, None) == v:
+                setattr(k, f, (t.get("kept") or {}).get(f))
+        a = t.get("analysis") or {}
+        again = getattr(n, "AnalysisDataPath", None) not in (None, "", a.get("AnalysisDataPath"))
+        if not again and a.get("AnalysisDataPath") and os.path.isfile(share + a["AnalysisDataPath"]):
+            # (one rekordbox analysed again since it came back keeps that newer analysis: only the rest comes back)
+            for f, v in a.items():
+                if v not in (None, ""):
+                    setattr(n, f, v)
+        for name, rid, parent, no, moved in t.get("links", []) + t.get("bank", []):
+            m = getattr(models, name, None)
+            if m is None:
+                continue
+            if moved:
+                r = db.query(m).filter_by(ID=rid).first()
+                if r is not None and str(r.ContentID) == t["keep"]:
+                    if name == "DjmdSongPlaylist" and str(getattr(db.get_playlist(ID=parent), "ParentID", "")) in folders:
+                        continue  # (The Crate's own list: laid out above)
+                    r.ContentID = n.ID
+                continue
+            if name == "DjmdSongPlaylist":
+                pl = db.get_playlist(ID=parent)
+                if pl is None or pl.Attribute != 0 or str(pl.ParentID) in folders or \
+                        db.query(m).filter_by(PlaylistID=pl.ID, ContentID=n.ID).first() is not None:
+                    continue
+                count = db.query(m).filter_by(PlaylistID=pl.ID).count()
+                db.add_to_playlist(pl, n, track_no=max(1, min(int(no or 1), count + 1)))
+            elif name == "DjmdSongMyTag":
+                if db.query(m).filter_by(MyTagID=parent, ContentID=n.ID).first() is None:
+                    db.add(m.create(ID=str(uuid.uuid4()), MyTagID=parent, ContentID=n.ID, TrackNo=int(no or 0),
+                                    UUID=str(uuid.uuid4())))
+            db.flush()
+        db.flush()
+        done.append(p)
+    return done
 
 
 def forget(db, models, c):

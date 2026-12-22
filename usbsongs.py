@@ -741,7 +741,7 @@ def write_engine(s, writes, grid, backups):
     finally:
         con.close()
     if ok != "ok":
-        shutil.copy2(saved, db)
+        engine.restore(saved, db)
         raise RuntimeError("Engine DJ's library didn't pass its check after the change; put back as it was")
     try:
         os.remove(os.path.join(os.path.dirname(db), "._m.db"))
