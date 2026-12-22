@@ -212,15 +212,15 @@ BLANK = {"db": 0, "id": 0, "link": 0, "bpm": 0, "key": "", "length": 0, "bitrate
 
 
 def cued(dat):
-    """Does this analysis hold cue points (hot cues, memory cues, loops)?"""
-    from pyrekordbox.anlz import AnlzFile
+    """Does this analysis hold cue points (hot cues, memory cues, loops)? (Read by The Crate's own reader, which
+    knows every cue form rekordbox 7 writes.)"""
+    import cues
     for part in ("DAT", "EXT"):
         try:
             with open(dat[:-3] + part, "rb") as f:
-                a = AnlzFile.parse(f.read())
-            if any(t.content.count for tag in ("PCOB", "PCO2") for t in a.getall_tags(tag)):
-                return True
-        except Exception:
+                if cues.anlz_cues(f.read()):
+                    return True
+        except (OSError, ValueError, struct.error, IndexError, KeyError):
             pass
     return False
 
@@ -665,11 +665,11 @@ def mend(job, run, own, is_open=running):
     and rewrites whole when a cue changes; each mended file is written beside its place and swapped in, so it reads
     the old file or the new, and while it's open a file changed in the last minute is left for the next run (it may
     still be writing it). Songs outside The Crate's folder are only counted. Files found whole are remembered by
-    size and time (dj-anlz-ok.json; whole and not blank), so a run reads only what changed. What was said, "" when all were whole."""
+    size and time (dj-anlz-ok2.json; whole and not blank), so a run reads only what changed. What was said, "" when all were whole."""
     import cues
     usb = job["usb"].rstrip("/")
-    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok.json")  # (before: dj-anlz-whole.json, blank
-    # files cached too, so they were never looked at again)
+    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok2.json")  # (before: dj-anlz-ok.json, files
+    # with memory cues laid out the old way remembered as whole, cues.anlz_old; dj-anlz-whole.json, blank files too)
     try:
         with open(keep) as f:
             whole = json.load(f)

@@ -660,32 +660,60 @@ def anlz_rest(data):
                                          if name not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2")]
 
 
+def uncued(data):
+    """The analysis file without its cue lists, for pyrekordbox's reader (its grid, waveform, phrases): that reader
+    stops on the short cue entries rekordbox 7 itself writes (a hot cue with no name or colour), so a file
+    rekordbox reads well would look broken to it."""
+    head = struct.unpack(">I", data[4:8])[0]
+    out = data[:head] + b"".join(data[i:end] for name, i, end in parts(data)
+                                 if name not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2"))
+    return out[:8] + struct.pack(">I", len(out)) + out[12:]
+
+
+def compact(kind, v):
+    """A cue rekordbox 7 writes in its short form: a hot cue with no name and no colour (every other cue, and every
+    memory cue, has the long form). Dec 22: The Crate wrote every cue its own way and rekordbox showed songs with
+    memory cues with no waveform preview, no grid and no cues; this is rekordbox's own layout, checked byte for byte
+    against files rekordbox 7 wrote."""
+    return bool(kind) and not v.get("name") and not v.get("color")
+
+
 def pcob(kind, cues):
-    """One PCOB part (kind 1 hot cues, 0 memory) holding the given [(key, cue)] in order."""
+    """One PCOB part (kind 1 hot cues, 0 memory) holding the given [(key, cue)] in order, as rekordbox 7 writes it:
+    hot cues stand alone (no links), memory cues are linked in time order and the list's last index follows its
+    count; status 0 (1 for a short-form hot cue)."""
     body = b""
     for n, (key, v) in enumerate(cues):
         hot = letter(key) + 1 if kind else 0
-        loop = v.get("end")
-        body += b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, hot, 4, 0x10000, 0xFFFF if n == 0 else n - 1,
-                                      0xFFFF if n == len(cues) - 1 else n + 1, 2 if loop else 1, 0, 1000, v["ms"],
-                                      loop if loop else 0xFFFFFFFF) + bytes(16)
-    return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + len(body), kind, 0, len(cues), 0xFFFFFFFF) + body
+        loop, short = v.get("end"), compact(kind, v)
+        first = 0xFFFF if kind or n == 0 else n - 1
+        last = 0xFFFF if kind or n == len(cues) - 1 else n + 1
+        end = loop if loop else 0 if short else 0xFFFFFFFF
+        body += b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, hot, 1 if short else 0, 0 if short else 0x10000, first,
+                                      last, 2 if loop else 1, 0, 1000, v["ms"], end) + bytes(16)
+    tail = len(cues) - 1 if not kind and cues else 0xFFFFFFFF
+    return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + len(body), kind, 0, len(cues), tail) + body
 
 
 def pco2(kind, cues):
-    """One PCO2 part (the newer list, with names and colours), laid out as the Lexar's own files have it."""
+    """One PCO2 part (the newer list, with names and colours), as rekordbox 7 writes it: a short 44-byte entry for a
+    hot cue with no name or colour, else the long one (88 bytes plus the name) with the colour first in its tail."""
     body = b""
     for key, v in cues:
         hot = letter(key) + 1 if kind else 0
         loop = v.get("end")
-        name = (v["name"].encode("utf-16-be") + b"\0\0") if v.get("name") else b""
-        if kind and v.get("color"):
-            color = bytes([nearest(v["color"], HOT), *rgb(v["color"])])
+        if compact(kind, v):
+            e = struct.pack(">IBBBBII", hot, 2 if loop else 1, 0, 3, 0xE8, v["ms"], loop if loop else 0)
+            e += b"\x00\x03" + bytes(6) + struct.pack(">HHI", 0, 0, 0)
         else:
-            color = bytes(4)
-        cid = MEMORY.index(v["color"]) + 1 if not kind and v.get("color") in MEMORY else 0
-        e = struct.pack(">IBBBBIIB", hot, 2 if loop else 1, 0, 3, 0xE8, v["ms"], loop if loop else 0xFFFFFFFF, cid)
-        e += b"\x01" + bytes(6) + struct.pack(">HHI", 0, 0, len(name)) + name + color
+            name = (v["name"].encode("utf-16-be") + b"\0\0") if v.get("name") else b""
+            if kind and v.get("color"):
+                color = bytes([nearest(v["color"], HOT), *rgb(v["color"])]) + bytes(40)
+            else:
+                color = bytes(44)
+            cid = MEMORY.index(v["color"]) + 1 if not kind and v.get("color") in MEMORY else 0
+            e = struct.pack(">IBBBBIIBB", hot, 2 if loop else 1, 0, 3, 0xE8, v["ms"], loop if loop else 0xFFFFFFFF,
+                            cid, 1) + bytes(6) + struct.pack(">HHI", 0, 0, len(name)) + name + color
         body += b"PCP2" + struct.pack(">II", 16, 12 + len(e)) + e
     return b"PCO2" + struct.pack(">IIIHH", 20, 20 + len(body), kind, len(cues), 0) + body
 
@@ -701,21 +729,22 @@ def anlz_fits(v):
 
 def anlz_apply(data, cues, ext):
     """The analysis file with its cue lists made from cues ({key: cue}); every other part byte for byte as it was.
-    Lists the file lacks are added at its end; a cue left outside any list (anlz_ok) is dropped."""
+    The lists go where rekordbox 7 keeps them (hot list before memory list, each where the file's first list of that
+    part was): the .DAT holds hot cues A to C and every memory cue; the .EXT holds hot cues D to H in its old list,
+    every hot cue and every memory cue in its new one, and an empty old memory list. Lists the file lacks are added
+    at its end; a cue left outside any list (anlz_ok) is dropped."""
     cues = {k: v for k, v in cues.items() if v and anlz_fits(v)}  # (a time it can't hold is left out, never packed)
     hot = sorted((k, v) for k, v in cues.items() if k.startswith("hot:"))
     mem = sorted(((k, v) for k, v in cues.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
-    made = {(b"PCOB", 1): pcob(1, hot), (b"PCOB", 0): pcob(0, mem)}
     if ext:
-        made.update({(b"PCO2", 1): pco2(1, hot), (b"PCO2", 0): pco2(0, mem)})
+        made = {b"PCOB": pcob(1, [kv for kv in hot if letter(kv[0]) >= 3]) + pcob(0, []),
+                b"PCO2": pco2(1, hot) + pco2(0, mem)}
+    else:
+        made = {b"PCOB": pcob(1, [kv for kv in hot if letter(kv[0]) < 3]) + pcob(0, mem)}
     out, last = b"", 0
     for name, i, end in parts(data):
-        if name in (b"PCOB", b"PCO2"):
-            kind = struct.unpack(">I", data[i + 12:i + 16])[0]
-            out += data[last:i] + made.pop((name, kind), b"")
-            last = end
-        elif name in (b"PCPT", b"PCP2"):
-            out += data[last:i]
+        if name in (b"PCOB", b"PCO2", b"PCPT", b"PCP2"):
+            out += data[last:i] + made.pop(name, b"")
             last = end
     out += data[last:] + b"".join(made.values())
     return out[:8] + struct.pack(">I", len(out)) + out[12:]
@@ -736,11 +765,23 @@ def anlz_ok(data):
     """Is the analysis file whole: its length as its header says, each part starting where the one before ends, each
     cue list's count the cues in it, and no cue outside a list. rekordbox 7.3 leaves a .DAT file broken like that
     when a cue is deleted on a song on the USB (a hot cue left after its list, the counts and length not updated),
-    and then shows that song with no waveform and no cues."""
+    and then shows that song with no waveform and no cues. Memory cues laid out the old way (anlz_old) aren't whole
+    either: rekordbox 7 shows that song so too."""
     try:
         return _anlz_ok(data)
     except (struct.error, IndexError):  # (a part cut off at the file's end)
         return False
+
+
+def anlz_old(data):
+    """Does the file hold memory cues laid out as The Crate wrote them before 2026-12-22: a memory list (PCOB kind 0)
+    with cues and no last index (0xffffffff). rekordbox 7 never writes one so (it gives the list's count less one)
+    and shows that song with no waveform and no cues; anlz_apply lays them out as rekordbox does."""
+    for name, i, size in tags(data):
+        if name == b"PCOB" and data[i + 12:i + 16] == bytes(4) and struct.unpack(">H", data[i + 18:i + 20])[0] \
+                and data[i + 20:i + 24] == b"\xff\xff\xff\xff":
+            return True
+    return False
 
 
 def _anlz_ok(data):
@@ -757,7 +798,7 @@ def _anlz_ok(data):
             if anlz_entries(data, i, size, b"PCPT" if name == b"PCOB" else b"PCP2") != count:
                 return False
         end = i + size
-    return end == len(data)
+    return end == len(data) and not anlz_old(data)
 
 
 def anlz_blank(data, part):

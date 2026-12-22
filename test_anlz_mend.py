@@ -37,7 +37,22 @@ def broken(dat):
 
 
 def parsed(data):
-    return [t.type for t in AnlzFile.parse(data).tags]
+    """The file's parts in order, once pyrekordbox has read every part but its cue lists (it stops on the short cue
+    entries rekordbox 7 itself writes; cues.anlz_ok checks those)."""
+    AnlzFile.parse(cues.uncued(data))
+    return [n.decode() for n, _, _ in cues.parts(data)]
+
+
+def lists(data):
+    """Each cue list in the file: (part, kind 1 hot or 0 memory, its count, the cues it holds by our reader)."""
+    out = []
+    for name, i, end in cues.parts(data):
+        if name in (b"PCOB", b"PCO2"):
+            kind = struct.unpack(">I", data[i + 12:i + 16])[0]
+            count = struct.unpack(">H", data[i + 18:i + 20] if name == b"PCOB" else data[i + 16:i + 18])[0]
+            head = b"PMAI" + struct.pack(">II", 28, 28 + end - i) + bytes(16)
+            out.append((name.decode(), kind, count, sorted(cues.anlz_cues(head + data[i:end]))))
+    return out
 
 
 class Whole(unittest.TestCase):
@@ -45,11 +60,24 @@ class Whole(unittest.TestCase):
         dat, ext = made()
         self.assertTrue(cues.anlz_ok(dat) and cues.anlz_ok(ext))
         self.assertEqual(parsed(dat), ["PPTH", "PVBR", "PQTZ", "PWAV", "PWV2", "PCOB", "PCOB"])
-        a = AnlzFile.parse(dat)
-        hot = [t for t in a.tags if t.type == "PCOB" and t.content.cue_type == "hotcue"][0]
-        self.assertEqual(hot.content.count, 3)
-        self.assertEqual([(e.hot_cue, e.time) for e in hot.content.entries], [(1, 1000), (2, 2000), (3, 3000)])
         self.assertEqual(cues.anlz_cues(dat), cues.anlz_cues(ext))
+
+    def test_cues_lie_where_rekordbox_7_puts_them(self):
+        """Dec 22: rekordbox showed songs with memory cues with no waveform and no cues, on the USB and on the Mac,
+        until their files held each cue where rekordbox 7 itself puts it: the .DAT's hot list hot cues A to C, its
+        memory list every memory cue (in time order); the .EXT's old hot list hot cues D to H, its old memory list
+        empty, its new lists every hot and every memory cue."""
+        some = {k: {"ms": 1000 * n + 500, "name": "", "color": 0} for n, k in enumerate(
+            ["hot:A", "hot:B", "hot:C", "hot:D", "hot:H", "mem:9000", "mem:700"])}
+        some["mem:9000"]["ms"], some["mem:700"]["ms"] = 9000, 700
+        dat, ext = (cues.anlz_apply(d, some, e) for d, e in zip(made(), (False, True)))
+        hot, mem = ["hot:A", "hot:B", "hot:C", "hot:D", "hot:H"], ["mem:700", "mem:9000"]
+        self.assertEqual(lists(dat), [("PCOB", 1, 3, hot[:3]), ("PCOB", 0, 2, mem)])
+        self.assertEqual(lists(ext), [("PCOB", 1, 2, hot[3:]), ("PCOB", 0, 0, []), ("PCO2", 1, 5, hot),
+                                      ("PCO2", 0, 2, mem)])
+        self.assertTrue(cues.anlz_ok(dat) and cues.anlz_ok(ext))
+        self.assertEqual(cues.anlz_merged({"a.DAT": dat, "a.EXT": ext}), {k: cues.clean(v) for k, v in some.items()})
+        parsed(dat), parsed(ext)
 
     def test_broken_file_is_seen(self):
         dat, _ = made()
@@ -108,7 +136,6 @@ class RekordboxEdits(unittest.TestCase):
     def check(self, data, want):
         self.assertTrue(cues.anlz_ok(data))
         self.assertEqual(parsed(data)[:5], ["PPTH", "PVBR", "PQTZ", "PWAV", "PWV2"])
-        AnlzFile.parse(data)
         self.assertEqual(sorted(cues.anlz_cues(data)), want)
 
     def test_deleted_added_moved_on_the_usb_still_reads(self):
@@ -144,6 +171,27 @@ class RekordboxEdits(unittest.TestCase):
             self.check(f.read(), ["hot:A", "hot:B", "hot:C", "mem:500"])
 
 
+def old_layout(data, ext):
+    """data as The Crate wrote it before 2026-12-22 (rekordbox 7 then showed the song with no waveform and no cues):
+    every hot cue in the .DAT's hot list too, the memory cues in each file's PCOB memory list, and that list with no
+    last index (0xffffffff)."""
+    have = cues.anlz_cues(data)
+    hot = sorted((k, v) for k, v in have.items() if k.startswith("hot:"))
+    mem = sorted(((k, v) for k, v in have.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
+    made = {(b"PCOB", 1): cues.pcob(1, hot), (b"PCOB", 0): cues.pcob(0, mem)}
+    out, last = b"", 0
+    for name, i, end in cues.parts(data):
+        if name == b"PCOB":
+            kind = struct.unpack(">I", data[i + 12:i + 16])[0]
+            new = made[(name, kind)]
+            if kind == 0:
+                new = new[:20] + b"\xff\xff\xff\xff" + new[24:]
+            out += data[last:i] + new
+            last = end
+    out += data[last:]
+    return out[:8] + struct.pack(">I", len(out)) + out[12:]
+
+
 class Mend(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -162,6 +210,34 @@ class Mend(unittest.TestCase):
     def got(self, part):
         with open(self.usb + self.first[:-3] + part, "rb") as f:
             return f.read()
+
+    def test_memory_cues_laid_out_the_old_way_are_laid_out_as_rekordbox_does(self):
+        for part, data, ext in (("DAT", self.dat, False), ("EXT", self.ext, True)):
+            self.put(part, old_layout(data, ext))
+        for part, ext in (("DAT", False), ("EXT", True)):
+            self.assertTrue(cues.anlz_old(self.got(part)))
+            self.assertFalse(cues.anlz_ok(self.got(part)))
+        was = {p: self.got(p) for p in ("DAT", "EXT")}
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (1, []))
+        self.assertEqual(self.got("DAT"), self.dat)  # (rekordbox's layout, every other part byte for byte)
+        self.assertEqual(self.got("EXT"), self.ext)
+        self.assertEqual(cues.anlz_merged({p: self.got(p) for p in ("DAT", "EXT")}), cues.anlz_merged(was))
+        self.assertFalse(cues.anlz_old(self.got("DAT")) or cues.anlz_old(self.got("EXT")))
+        self.assertEqual(len(glob.glob(os.path.join(self.backups, "mend-anlz-LEXAR-*", "PIONEER", "USBANLZ", "P001",
+                                                    "00000001", "ANLZ0000.EXT"))), 1)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (0, []))
+
+    def test_rekordboxs_own_memory_list_is_never_rewritten(self):
+        self.put("DAT", self.dat)  # (the memory list's last index its count less one, as rekordbox 7 writes it)
+        self.assertFalse(cues.anlz_old(self.dat) or cues.anlz_old(self.ext))
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (0, []))
+        self.assertFalse(os.path.exists(self.backups))
+
+    def test_the_health_check_names_the_old_layout(self):
+        import health
+        self.put("DAT", old_layout(self.dat, False))
+        self.assertIn("old way", health.anlz_check(self.usb + self.first))
+        self.assertEqual(health.anlz_check(self.usb + self.first[:-3] + "EXT"), "")
 
     def test_mended_with_the_cues_the_ext_holds(self):
         n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
@@ -556,7 +632,7 @@ class FromMac(unittest.TestCase):
             self.assertTrue(cues.anlz_ok(got) and not cues.anlz_blank(got, part))
             self.assertEqual(cues.anlz_rest(got), cues.anlz_rest(rekordbox_usb.repath(mine, self.path)))
             self.assertEqual(sorted(cues.anlz_cues(got)), sorted(cues.anlz_cues(dat)))  # (the USB's cues win)
-            self.assertEqual(AnlzFile.parse(got).get("path"), self.path)
+            self.assertEqual(AnlzFile.parse(cues.uncued(got)).get("path"), self.path)
         self.assertEqual(self.got("2EX"), rekordbox_usb.repath(self.mac_2ex, self.path))  # (was missing)
         self.assertTrue(glob.glob(os.path.join(self.job["backups"], "mac-anlz-*", "PIONEER", "USBANLZ", "*", "*",
                                                "ANLZ0000.DAT")))
