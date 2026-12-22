@@ -19,7 +19,9 @@ tagged yet waits). rekordbox's second grid (PQT2, in the .EXT file) is taken out
 PQTZ is the one grid there.
 
 Standard library only at import (app.py uses put/undo/reset/page); run() uses the analyser's Python."""
-import fcntl, json, os, sys, time
+import fcntl, functools, json, os, sys, time
+
+import oneflight
 
 EDITS = "grid-edits.json"
 HISTORY = "grid-history.json"
@@ -161,6 +163,20 @@ def same(a, b):
     return min(d, bar - d) <= NEAR
 
 
+def _yours(f):
+    """A change you made to a song's grid (here, the phone, a Reset): its version moves on (oneflight.py), so a tab
+    still showing the grid from before can't save over it."""
+    @functools.wraps(f)
+    def change(dir, rel, *a, **k):
+        with oneflight.edits(dir):  # (taken before the grid lock, every time)
+            done = f(dir, rel, *a, **k)
+            if done is not None and done is not False:
+                oneflight.bump(dir, "grid:" + rel)
+            return done
+    return change
+
+
+@_yours
 def put(dir, rel, bpm, ms, was=None, why="you", t=None):
     """Your grid for a song (tempo, a downbeat in ms on rekordbox's clock); was: the grid it had (bpm, ms) before
     your first change, for Reset. The grid it replaces goes to the history. t: when it was made (a phone's edit, made
@@ -227,6 +243,7 @@ def _backs(rows, rel, c):
     return out
 
 
+@_yours
 def undo(dir, rel):
     """Your last grid for the song back (the one the last change replaced). A song you set no grid for: each app
     The Crate put the main app's grid in gets its own back, and keeps it (CARRY "keep"); the main app's stays as it
@@ -266,6 +283,7 @@ def can_undo(dir, rel):
     return bool(_backs(rows, rel, _read(dir, CARRY).get(rel)))
 
 
+@_yours
 def keep_lost(dir, rel, lost):
     """The songs moved by hand in two apps (CHECK "both"): each app whose grid lost gets its own back, and keeps
     it ("keep": on the song's grid-edits.json entry, else its CARRY note). Returns whether it was taken."""
@@ -287,6 +305,7 @@ def keep_lost(dir, rel, lost):
         return True
 
 
+@_yours
 def reset(dir, rel):
     """The grid the song had before you changed it, as a new change (Undo takes it back). A song that had no grid
     (one you tapped in): yours is let go, so each library's own grid counts again (tempo.py)."""

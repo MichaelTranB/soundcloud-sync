@@ -734,6 +734,37 @@ globalThis.fetch = async (url, o) => { if (o) sent.push(JSON.parse(o.body));
                                   {"op": "create", "name": "Fresh", "keys": ["a.mp3"]}])
         self.assertEqual(got[4], ["Added to Warm up.", "In Fresh."])
 
+    def test_a_rename_turned_away_is_kept_and_reload_puts_it_on(self):
+        # renamed here while another screen renamed it too: kept (held), said with Reload; Reload puts yours on the
+        # newer lists, with their version
+        got = run("""
+const window = globalThis; const sent = []; let v = 1, name = 'Warm up', refuse = true;
+globalThis.dispatchEvent = () => {}; globalThis.CustomEvent = function () {};
+globalThis.fetch = async (url, o) => {
+  if (!o) return { ok: true, status: 200, json: async () => ({ lists: [{ id: 'p1', name }], v }) };
+  const b = JSON.parse(o.body); sent.push(b);
+  if (refuse) { refuse = false; name = 'Other screen'; v = 2; return { ok: false, status: 409, json: async () => ({ stale: true, v }) }; }
+  name = b.name; v = 3; return { ok: true, status: 200, json: async () => ({ lists: [{ id: 'p1', name }], v }) };
+};
+%s
+(async () => {
+  await myLists.get(true);
+  let said = '';
+  try { await myLists.change({ op: 'rename', id: 'p1', name: 'Peak' }); } catch (e) { said = [e.message, e.held]; }
+  const held = myLists.held;
+  await myLists.reload();
+  console.log(JSON.stringify([said, held, sent, myLists.now, myLists.held]));
+})();
+""" % read("mylists.js"))
+        self.assertEqual(got[0], ["Changed on another screen.", True])
+        self.assertEqual(got[1], {"op": "rename", "id": "p1", "name": "Peak"})
+        self.assertEqual(got[2], [{"op": "rename", "id": "p1", "name": "Peak", "v": 1},
+                                  {"op": "rename", "id": "p1", "name": "Peak", "v": 2}])
+        self.assertEqual((got[3], got[4]), ([{"id": "p1", "name": "Peak"}], None))
+        page = read("dj.html")
+        self.assertEqual(page.count(".catch(mineHeld)"), 3)  # (the rename and both drags)
+        self.assertIn("link('Reload', () => myLists.reload()", page)
+
     def test_the_menus_carry_it(self):
         sm, page, cue = read("songmenu.js"), read("dj.html"), read("cueplaylist.js")
         self.assertIn("it.sub ? sub(", sm)  # (a line that opens a list of its own, with a ‹ back)
