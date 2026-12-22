@@ -2472,10 +2472,32 @@ def dupes_now(lib, sm):
     except (OSError, ValueError, AttributeError):
         usb = []
     try:
-        return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [])
+        return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [], engine=engine_copies())
     except Exception as e:  # (one list never takes the page down: the log says why)
         log_line(f"DUPES PROBLEM: {type(e).__name__}: {e}")
         return []
+
+
+_engine_seen = {"key": None, "found": []}
+
+
+def engine_copies():
+    """(your main USB, the songs its Engine library lists twice: engine.copies_of), read again only once that library
+    changed, and never while a run writes it; None without the USB or its library."""
+    import engine
+    usb = usb_plugged()
+    db = engine.db_path(usb) if usb else ""
+    try:
+        key = (usb, *[(st.st_mtime_ns, st.st_size) for st in map(os.stat, [db] + [db + "-wal"] * os.path.exists(db + "-wal"))])
+    except OSError:
+        return None
+    if _engine_seen["key"] != key and not dj.busy(DIR):
+        try:
+            _engine_seen.update(key=key, found=engine.copies_of(usb))
+        except Exception as e:  # (read again next time: the log says why)
+            log_line(f"DUPES PROBLEM: Engine DJ's library not read ({type(e).__name__}: {e})"[:300])
+            return None
+    return (usb, _engine_seen["found"]) if (_engine_seen["key"] or ("",))[0] == usb else None
 
 
 _dupes_job = {}  # Merge all safe ones: {"running", "done", "of", "n", "left"} (dupes_merging)
@@ -2487,9 +2509,9 @@ def decks_open():
     return next((a for a in ("rekordbox", "Engine DJ") if a in apps_open()), "")
 
 
-def dupes_locked(work):
+def dupes_locked(work, follow=True):
     """work() with the decks' libraries held (.dj.lock, as a run does), the decks following when it changed
-    something: its answer, or BUSY when a run has them."""
+    something (follow): its answer, or BUSY when a run has them."""
     try:
         lock = decklock.acquire(os.path.join(DIR, ".dj.lock"), exclusive=True, wait=0, what="Merging duplicates")
     except decklock.Busy:
@@ -2498,7 +2520,7 @@ def dupes_locked(work):
         said = work()
     finally:
         decklock.release(lock)
-    if not said:
+    if not said and follow:
         dj_run()  # (the decks follow)
     return said
 
@@ -2540,8 +2562,69 @@ def dupes_flush():
     import dupes
     if not dupes.waiting(DIR) or decks_open() or dj.busy(DIR):
         return
-    dupes_locked(lambda: "" if dupes.flush(DIR, OUT, dj.library(DIR, OUT), say=log_line, open_now=decks_open)[0]
-                 else "none")
+    lib = dj.library(DIR, OUT)
+    dupes_locked(lambda: "" if dupes.flush(DIR, OUT, lib, say=log_line, open_now=decks_open,
+                                           engine_do=lambda w: dupes_engine_do(w, lib))[0] else "none")
+
+
+def dupes_engine_do(w, lib):
+    """One of Engine DJ's copies that waited for it to close (dupes.flush): merged, or put back, now, on the USB it
+    was asked on ("" once done, else why); None while that USB isn't in (it waits on)."""
+    import dupes
+    usb = usb_plugged()
+    if not usb or os.path.basename(usb.rstrip("/")) != (w.get("engine") or {}).get("label"):
+        return None
+    if w.get("undo"):
+        return dupes.engine_unmerge(DIR, usb, w["gone"])
+    n, left = dupes.engine_merge(DIR, OUT, lib, usb, [[w["keep"], w["gone"], w.get("seen")]], smartedit.view(DIR))
+    return "" if n else (left[0][1] if left else dupes.CHANGED)
+
+
+def dupes_engine_post(body):
+    """Engine DJ's copies in the Duplicates list (dupes.py: engine), {"engine": [The Crate's file, Engine DJ's]}
+    with merge (and seen), no, unno or undo. Only on your main USB; while Engine DJ is open a merge or Undo waits for
+    it to close (dupes.wait), nothing written."""
+    import dupes
+    e = body.get("engine")
+    two = [str(x) for x in e][:2] if isinstance(e, list) and len(e) >= 2 and e[1] else None
+    if not two:
+        return "Nothing to do."
+    if body.get("no"):  # × Keep both
+        dupes.engine_apart(DIR, two[1])
+        return None
+    if body.get("unno"):
+        return dupes.engine_unapart(DIR, two[1]) or None
+    usb = usb_plugged()
+    if not usb:
+        return "Plug in your USB first."
+    if dj.busy(DIR):
+        return BUSY
+    label, there = os.path.basename(usb.rstrip("/")), "Engine DJ" in apps_open()
+    if body.get("undo"):
+        m = dupes.engine_merged(DIR).get(two[1])
+        if not m:
+            return "That copy wasn't merged."
+        if there:
+            dupes.wait(DIR, m["keep"], two[1], "Engine DJ", undo=True, engine={"lib": m["lib"], "label": m["label"]})
+            return None
+        return dupes_locked(lambda: dupes.engine_unmerge(DIR, usb, two[1]), follow=False) or None
+    if body.get("merge"):
+        lib = dj.library(DIR, OUT)
+        g = next((g for g in dupes_now(lib, smartedit.view(DIR)) if g["where"] == "engine" and g["gone"] == two[1]),
+                 None)
+        if g is None or g["keep"] != two[0]:
+            return "Engine DJ doesn't list those two twice any more."
+        if body.get("seen") and str(body["seen"]) != g["seen"]:
+            return dupes.CHANGED
+        if there:
+            dupes.wait(DIR, g["keep"], g["gone"], "Engine DJ", seen=g["seen"],
+                       engine={"deck": g["deck"], "crate": g["crate"], "lib": g["lib"], "label": label})
+            return None
+        def work():
+            n, left = dupes.engine_merge(DIR, OUT, lib, usb, [[g["keep"], g["gone"], g["seen"]]], smartedit.view(DIR))
+            return "" if n else (left[0][1] if left else dupes.CHANGED)
+        return dupes_locked(work, follow=False) or None
+    return "Nothing to do."
 
 
 _energy = {"at": 0.0}
@@ -2603,7 +2686,7 @@ def dj_state():
             s["deep"] = True  # 32-bit: no club deck plays it; its row offers a 24-bit copy
     import dupes
     pairs, back = twins.asks(DIR), twins.undoable(DIR)
-    later = {w["keep"]: w.get("for") or "rekordbox" for w in dupes.waiting(DIR) if w.get("undo")}
+    later = {w["keep"]: w.get("for") or "rekordbox" for w in dupes.waiting(DIR) if w.get("undo") and not w.get("engine")}
     for s in songs:  # the same song twice: a question on both rows, or the Undo of one made earlier (twins.py)
         if s["file"] in pairs:
             s["twin"] = pairs[s["file"]]
@@ -2613,6 +2696,18 @@ def dj_state():
                 s["emptied"] = True  # (its file was emptied from the Trash: Undo can't bring it back)
             if s["file"] in later:
                 s["unmerge"] = later[s["file"]]  # (Undo pressed while a deck was open: done once it closes)
+    usb_in = usb_plugged()
+    if usb_in:  # one of Engine DJ's copies folded into this song on the USB in now: its Undo (dupes.engine_merged)
+        import engine as _eng
+        label, kept = os.path.basename(usb_in.rstrip("/")), set(_eng._merged(DIR))
+        folded = {m["lib"]: (g, m) for g, m in dupes.engine_merged(DIR, kept).items() if m["label"] == label}
+        elater = {w["gone"]: w for w in dupes.waiting(DIR) if w.get("undo") and w.get("engine")}
+        for s in songs:
+            if s["file"] in folded:
+                g, m = folded[s["file"]]
+                s["enmerged"] = [m["keep"], g]
+                if g in elater:
+                    s["unmerge"], s["unwait"] = "Engine DJ", [m["keep"], g]
     kept = [r for r in gridedit.history(DIR) if r.get("why") == "older"]
     olds = {k.get("rel") for k in kept}
     for s in songs:  # an old rekordbox row's beat grid, kept when the row was folded into the song (its ⋯ menu)
@@ -4062,6 +4157,8 @@ def dj_post(path, body):
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:3] if isinstance(v, list) and len(v) >= 2 else None
+        if body.get("engine"):  # one of Engine DJ's copies on your USB
+            return dupes_engine_post(body)
         if body.get("no"):  # × Keep both
             if not pair(body["no"]):
                 return "Nothing to do."
@@ -4088,17 +4185,40 @@ def dj_post(path, body):
                 return None
             return dupes_locked(lambda: dupes.merge(DIR, OUT, lib, k, o, say=log_line, grid=bool(body.get("grid")),
                                                     seen=seen)) or None
-        if isinstance(body.get("all"), list):
-            pairs = [p for p in map(pair, body["all"]) if p]
-            if app:
-                now = {(g["keep"], g["gone"]): g for g in dupes.groups(DIR, OUT, lib, smartedit.view(DIR))
+        if isinstance(body.get("all"), list) or isinstance(body.get("engines"), list):
+            pairs = [p for p in map(pair, body.get("all") or []) if p]
+            ens, usb, sm = [p for p in map(pair, body.get("engines") or []) if p], usb_plugged(), smartedit.view(DIR)
+            if ens and not usb:
+                return "Plug in your USB first."
+            if ens and "Engine DJ" in apps_open():  # (Engine DJ's copies wait for it to close)
+                now = {g["gone"]: g for g in dupes_now(lib, sm) if g["where"] == "engine" and g["safe"]}
+                for k, o, *was in ens:
+                    if o in now and now[o]["keep"] == k and (was or [now[o]["seen"]])[0] == now[o]["seen"]:
+                        g = now[o]
+                        dupes.wait(DIR, k, o, "Engine DJ", seen=g["seen"], engine={
+                            "deck": g["deck"], "crate": g["crate"], "lib": g["lib"],
+                            "label": os.path.basename(usb.rstrip("/"))})
+                ens = []
+            if pairs and app:
+                now = {(g["keep"], g["gone"]): g for g in dupes.groups(DIR, OUT, lib, sm)
                        if g["where"] == "mac" and g["safe"]}
                 for k, o, *was in pairs:
                     if (k, o) in now and (was or [now[(k, o)]["seen"]])[0] == now[(k, o)]["seen"]:
                         dupes.wait(DIR, k, o, app, False, now[(k, o)]["seen"])
+                pairs = []
+            if not pairs and not ens:
                 return None
-            return dupes_merging(lambda step: dupes.merge_all(DIR, OUT, lib, pairs, smartedit.view(DIR), say=log_line,
-                                                              step=step), len(pairs)) or None
+
+            def work(step):  # (Engine DJ's in one go, one backup, then the Mac's one by one)
+                n, left = dupes.engine_merge(DIR, OUT, lib, usb, ens, sm, safe_only=True) if ens else (0, [])
+                if ens:
+                    step(len(ens), len(ens) + len(pairs))
+                if pairs:
+                    m, more = dupes.merge_all(DIR, OUT, lib, pairs, sm, say=log_line,
+                                              step=lambda i, of: step(len(ens) + i, len(ens) + of))
+                    n, left = n + m, left + more
+                return n, left
+            return dupes_merging(work, len(ens) + len(pairs)) or None
         return "Nothing to do."
     if path == "/api/dj/twins":  # the same song twice (twins.py): make one, keep both, or Undo one made
         a, b = str(body.get("a", "")), str(body.get("b", ""))

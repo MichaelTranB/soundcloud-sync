@@ -373,6 +373,42 @@ class Copies(Base):
         mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
         self.assertEqual((len(mine), self.crate_list()), (1, [mine[0][0]]))
 
+    def test_a_remembered_deck_row_with_no_file_kept_is_not_taken_as_it_is(self):
+        deck = self.sized(self.deck_row(DECK))
+        self.write()
+        data = engine.ledger.load(self.dir)  # (a record with the row and no file kept for it)
+        data["engine@u-1"].pop("deck_files", None)
+        engine.ledger.save(self.dir, data)
+        other = "../Contents/Nobody/Else/Something Else.mp3"  # (the deck has since pointed it at another file)
+        os.makedirs(os.path.dirname(os.path.join(self.usb, other[3:])))
+        with open(os.path.join(self.usb, other[3:]), "wb") as f:
+            f.write(b"\xff\xfb" + b"else" * 700)
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET path=?, filename='Something Else.mp3' WHERE id=?", (other, deck))
+        con.close()
+        self.analysed(deck)
+        self.write()
+        mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
+        self.assertEqual(len(mine), 1)  # (The Crate's own row: the one remembered isn't taken as it is)
+        self.assertEqual(self.crate_list(), [mine[0][0]])
+        self.assertEqual(self.q("SELECT path FROM Track WHERE id=?", deck), [(other,)])  # (left as it is)
+
+    def test_a_remembered_row_taken_again_as_a_bare_copy_has_its_file_kept_anew(self):
+        deck = self.sized(self.deck_row(DECK))
+        self.write()
+        moved = "../Contents/Emrys/CyberStep/CyberStep (1).mp3"  # (the deck pointed it at its own second file)
+        os.rename(os.path.join(self.usb, DECK[3:]), os.path.join(self.usb, moved[3:]))
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET path=?, filename='CyberStep (1).mp3' WHERE id=?", (moved, deck))
+        con.close()
+        self.write()  # (still bare and the same song for sure: used again, its file kept as it is now)
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        lib = engine.ledger.one(self.dir, "engine@u-1")
+        self.assertEqual(lib["deck_files"][str(deck)][0], moved)
+        self.analysed(deck)  # (then the deck analysed it, and he set a grid: still the one used, no second row)
+        self.write()
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+
     def test_a_remembered_deck_row_stays_through_any_rename_of_the_song(self):
         deck = self.sized(self.deck_row(DECK, title="Emrys", artist="CyberStep"))  # (both named the wrong way round)
         self.song = dict(self.song, title="Emrys", artist="CyberStep")

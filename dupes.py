@@ -16,6 +16,12 @@
            grid: restore; its rekordbox row's places, rating, analysis: rekordbox.py's tombs). Once the Trash was
            emptied it can't: nothing comes off the copy that stays (twins.EMPTIED). With rekordbox or Engine DJ open
            a merge or Undo waits (wait).
+  engine   on the USB, Engine DJ's own copy of a song (one it read in from a rekordbox export, under its Contents
+           folder, with no grid or cue of its own) beside The Crate's copy of it: Engine DJ lists it twice
+           (engine.copies_of). Merge folds Engine DJ's copy into The Crate's (engine.merge_copies: its playlist
+           places, prepare spots and rating move over; its file stays on the USB, out of Engine's library), the
+           library backed up first. Never by itself, never while Engine DJ is open (it waits), Undo puts that one
+           back (engine.unmerge). Safe by the same rules: no cues of yours on The Crate's copy, not a Spotify song.
   safe     what "Merge all safe ones" does: the copy that stays has no cues of yours (one where the song starts
            counts as none: smartedit.none_own) and nothing would need your eye (another version's name, seconds
            apart, the artist's own upload, a bank list, a beat grid of yours, the fingerprint alone, a copy got for
@@ -37,7 +43,10 @@ VARY = "its beat grid in rekordbox changes tempo, which can't move to the other 
 SAFE = ("the one that would go has cues you set",)  # (a question only because cues of yours are on it; a grid never)
 NONE = "neither copy plays through"
 CHANGED = "This pair changed since you looked. Look again."
-WAIT = "dupes-waiting.json"  # [{"keep", "gone", "grid", "seen" or "undo", "for", "at"}]: for when the decks close
+WAIT = "dupes-waiting.json"  # [{"keep", "gone", "grid", "seen" or "undo", "for", "at", "engine"}]: for when the decks close
+ENGINE = "dupes-engine.json"  # Engine DJ's copies: {"no": [its copy's file, kept apart], "merged": {its copy's file:
+#                               {"undo": engine.MERGED's id, "keep": The Crate's file, "lib": the song, "label", "at"}}}
+TWICE = "Engine DJ lists it twice"
 _wlock = threading.Lock()
 CHIP = {"the one that would go has cues you set": "Your cues move over", twins.GRID: "Your grid moves over",
         NONE: "Neither plays",
@@ -182,14 +191,16 @@ def spotify(s, fetched):
     return "liked" in s or "spotify.com/" in link or link.startswith("spotify:")
 
 
-def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
+def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None, engine=None):
     """The list: [{"id", "where": "mac", "keep", "gone", "why", "chip", "safe", "can", "grid", "waits", "seen",
     "copies": [{rel, title, artist, kind, kbps, length, cues, yours, lists, tags}]}] then [{"id", "where": "usb",
     "what", "fix", "do", "chip"}] for the USB's own. keep and gone are settled here, once (merge() does what this
     says or nothing). grid: "moves" (yours, onto a copy with none of its own), "two" (each has its own: the kept
     one's stays unless he picks), or "". seen: what the page was shown. sm: smartedit.view(); usb_items: the health
     check's items; wait: play files the health check hasn't (Merge), else only what is known; only: that pair's
-    group alone (a set of its two rels)."""
+    group alone (a set of its two rels). engine: (the USB, engine.copies_of() on it): Engine DJ's copies, as
+    [{"id", "where": "engine", "keep": The Crate's file, "gone": Engine DJ's, "deck", "crate": their rows, "lib": the
+    song, ...as the Mac's}] between the two (_engine)."""
     import tags
     by = {s["rel"]: s for s in songs}
     rec = twins.load(d)
@@ -197,14 +208,14 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
     pairs = [(by[q["a"]], by[q["b"]], q["why"]) for q in rec["ask"] if q["a"] in by and q["b"] in by]
     taken = {r for k, g, _ in pairs for r in (k["rel"], g["rel"])}
     pairs += [(k, g, FP) for k, g in _fingerprint(d, songs, taken, no)]
-    if not pairs and not usb_items:
+    if not pairs and not usb_items and not (engine and engine[1]):
         return []
     tracks = _jload(d, "cues-state.json", {}).get("tracks") or {}
     import gridedit
     lists, tv, f = _lists(d), tags.load(d).get("songs") or {}, twins.facts(d)
     smart, heard, mine = (sm or {}).get("songs") or {}, plays(d, wait), twins.cued(d)
     edits, counts = gridedit.load(d), _jload(d, "dj-analysis.json", {})
-    held = {tuple(twins.pair_of(w["keep"], w["gone"])): w for w in waiting(d) if not w.get("undo")}
+    held = {tuple(twins.pair_of(w["keep"], w["gone"])): w for w in waiting(d) if not w.get("undo") and not w.get("engine")}
     import review
     fetched = review.sources(d, src)
     out = []
@@ -220,11 +231,7 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
         for s in (k, g):
             v = view_of(d, s["rel"], tracks)
             views.append(sorted((x, c.get("ms"), c.get("name") or "", c.get("end")) for x, c in own(v).items()))
-            copies.append({"rel": s["rel"], "title": s.get("title") or "", "artist": s.get("artist") or "",
-                           "kind": os.path.splitext(s["rel"])[1][1:].upper(), "kbps": s.get("bitrate") or 0,
-                           "length": round(float(s.get("length") or 0), 1), "cues": len(own(v)),
-                           "yours": yours(v, smart.get(s["rel"])), "lists": lists.get(s["rel"], 0),
-                           "tags": len(tv.get(tags.nfc(s.get("key") or "")) or [])})
+            copies.append(_copy(s, v, smart, lists, tv))
         w = held.get(tuple(twins.pair_of(k["rel"], g["rel"])))
         seen = hashlib.sha1(json.dumps([k["rel"], g["rel"], why, grid, gg, kg, views,
                                         [[c[x] for x in ("rel", "cues", "lists", "tags")] for c in copies]],
@@ -236,12 +243,177 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None):
         out.append({"id": twins.pair_of(k["rel"], g["rel"]), "where": "mac", "keep": k["rel"], "gone": g["rel"],
                     "why": why, "asked": asked, "chip": chip, "safe": bool(safe), "can": why not in (VARY, NONE),
                     "grid": grid, "waits": bool(w), "seen": seen, "copies": copies})
+    folded, back = set(), thrown(d)
+    if engine and engine[1] and not only:
+        rows = _engine(d, engine[0], engine[1], by, tracks, lists, tv, smart, fetched, back)
+        out += rows
+        folded = {tags.nfc(os.path.join(engine[0], g["gone"])) for g in rows}
     for i in usb_items:
-        if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed":
+        if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed" or \
+                tags.nfc(i.get("where") or "") in folded or \
+                tags.nfc(os.path.basename(i.get("where") or "")) in back:  # (the same two, listed once: as Engine DJ's)
             continue
         out.append({"id": i.get("where") or "", "where": "usb", "what": i.get("what") or "", "do": i.get("do") or "",
                     "fix": i.get("fix") or "", "chip": "Made one next run" if i.get("fix") == "fixable" else "Yours"})
     return out
+
+
+def thrown(d):
+    """The file names of songs thrown back as wrong and asked for again (dj.coming): kept on the USB on purpose,
+    waiting for their new copy, so never listed here, nor merged away."""
+    import dj, tags
+    try:
+        return {tags.nfc(os.path.basename(p)) for p in dj.coming(d)}
+    except Exception:  # (unread: none left out, as before)
+        return set()
+
+
+def _copy(s, v, smart, lists, tv):
+    """One copy as the list shows it (s: the song, v: its cues)."""
+    import tags
+    return {"rel": s["rel"], "title": s.get("title") or "", "artist": s.get("artist") or "",
+            "kind": os.path.splitext(s["rel"])[1][1:].upper(), "kbps": s.get("bitrate") or 0,
+            "length": round(float(s.get("length") or 0), 1), "cues": len(own(v)),
+            "yours": yours(v, smart.get(s["rel"])), "lists": lists.get(s["rel"], 0),
+            "tags": len(tv.get(tags.nfc(s.get("key") or "")) or [])}
+
+
+def _eload(d):
+    v = _jload(d, ENGINE, {})
+    return {"no": [str(x) for x in v.get("no") or [] if x],
+            "merged": {str(k): m for k, m in (v.get("merged") or {}).items() if isinstance(m, dict) and m.get("undo")}}
+
+
+def _esave(d, v):
+    p = os.path.join(d, ENGINE)
+    with open(p + ".tmp", "w") as f:
+        json.dump(v, f, indent=1, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+
+
+def lib_of(d, usb, crate_file, by):
+    """The library song The Crate's file on this USB is the copy of (its record: usbcopy.py; else the same name),
+    or None."""
+    import engine, tags, usbcopy
+    f = tags.nfc(crate_file)
+    for top in engine.inside_of(usb):
+        if f.startswith(top[3:]):
+            inside = f[len(top) - 3:]
+            rel = ((usbcopy.entry(usbcopy.load(d), os.path.join(usb, top[3:-1])).get("files") or {})
+                   .get(inside) or {}).get("rel")
+            return by.get(rel) or by.get(inside) or next((s for r, s in by.items() if tags.nfc(r) == inside), None)
+    return None
+
+
+def _engine(d, usb, found, by, tracks, lists, tv, smart, fetched, back=frozenset()):
+    """Engine DJ's copies as the list's rows (groups()). Only where The Crate's copy is a song of the library: one
+    thrown back and waiting for its new copy (back: thrown()), or taken off the Mac, is never listed."""
+    import tags
+    rec, held = _eload(d), {w["gone"]: w for w in waiting(d) if w.get("engine") and not w.get("undo")}
+    no, out = {tags.nfc(x) for x in rec["no"]}, []
+    for c in found:
+        if tags.nfc(c["deck_file"]) in no or {tags.nfc(os.path.basename(c[x])) for x in ("crate_file", "deck_file")} & back:
+            continue
+        s = lib_of(d, usb, c["crate_file"], by)
+        if s is None:
+            continue
+        v = view_of(d, s["rel"], tracks)
+        k = dict(_copy(s, v, smart, lists, tv), rel=c["crate_file"], lib=s["rel"])
+        g = {"rel": c["deck_file"], "title": c["title"], "artist": c["artist"], "usb": True,
+             "kind": os.path.splitext(c["deck_file"])[1][1:].upper(), "kbps": 0, "length": 0, "cues": 0,
+             "yours": False, "lists": len(c["lists"]), "tags": 0}
+        w = held.get(c["deck_file"])
+        seen = hashlib.sha1(json.dumps([c["deck_file"], c["crate_file"], c["deck"], c["crate"], c["lists"],
+                                        sorted((x, q.get("ms")) for x, q in own(v).items()),
+                                        [k[x] for x in ("lib", "cues", "lists", "tags")]],
+                                       default=str).encode()).hexdigest()[:12]
+        out.append({"id": "engine:" + c["deck_file"], "where": "engine", "keep": c["crate_file"],
+                    "gone": c["deck_file"], "deck": c["deck"], "crate": c["crate"], "lib": k["lib"], "why": TWICE,
+                    "asked": "", "chip": "Waits for Engine DJ to close" if w else "Twice in Engine DJ",
+                    "safe": not w and not k["yours"] and not spotify(s, fetched),
+                    "can": True, "grid": "", "waits": bool(w), "seen": seen, "copies": [k, g]})
+    return out
+
+
+def engine_apart(d, gone):
+    """× (Keep both) on Engine DJ's copy: never listed again."""
+    v = _eload(d)
+    if gone not in v["no"]:
+        v["no"].append(gone)
+        _esave(d, v)
+
+
+def engine_unapart(d, gone):
+    v = _eload(d)
+    if gone not in v["no"]:
+        return "Those two aren't kept apart."
+    v["no"] = [x for x in v["no"] if x != gone]
+    _esave(d, v)
+    return ""
+
+
+def engine_done(d, rows, undo, label):
+    """Merged (rows: their groups() rows): each one's Undo kept (engine.unmerge with only=)."""
+    v = _eload(d)
+    for g in rows:
+        v["merged"][g["gone"]] = {"undo": undo, "keep": g["keep"], "lib": g.get("lib") or "", "label": label,
+                                  "at": int(time.time())}
+    v["merged"] = dict(sorted(v["merged"].items(), key=lambda kv: kv[1].get("at", 0))[-200:])
+    _esave(d, v)
+
+
+def engine_undone(d, gone):
+    v = _eload(d)
+    if v["merged"].pop(gone, None) is not None:
+        _esave(d, v)
+
+
+def engine_merge(d, src, songs, usb, rows, sm=None, safe_only=False):
+    """Engine DJ's copies made one as the page showed them (rows: [[keep, gone, seen]]), all in one go, the library
+    backed up first (engine.merge_copies): (merged, [(name, why)]). safe_only: Merge all safe ones."""
+    import engine
+    now = {g["gone"]: g for g in groups(d, src, songs, sm, engine=(usb, engine.copies_of(usb)))
+           if g["where"] == "engine"}
+    want, left = [], []
+    for k, o, *seen in rows:
+        g, name = now.get(o), os.path.basename(str(o))
+        if not g or g["keep"] != k:
+            left.append((name, "Engine DJ doesn't list it twice any more"))
+        elif (seen and seen[0] and seen[0] != g["seen"]) or (safe_only and not g["safe"]):
+            left.append((name, "it isn't a safe one any more" if safe_only and not g["safe"] else CHANGED))
+        else:
+            want.append(g)
+    if not want:
+        return 0, left
+    got = engine.merge_copies(usb, os.path.join(d, "dj-backups"), [(g["deck"], g["crate"]) for g in want])
+    done = {(int(a), int(b)) for a, b in got["merged"]}
+    ok = [g for g in want if (g["deck"], g["crate"]) in done]
+    left += [(os.path.basename(g["gone"]), got["why"] or CHANGED) for g in want if g not in ok]
+    if ok:
+        engine_done(d, ok, got["undo"], os.path.basename(usb.rstrip("/")))
+    return len(ok), left
+
+
+def engine_unmerge(d, usb, gone):
+    """Undo of one of Engine DJ's copies made one: it's back in Engine's library as it was (engine.unmerge, that one
+    alone). "" once back, else why."""
+    import engine
+    m = _eload(d)["merged"].get(gone)
+    if not m:
+        return "That copy wasn't merged."
+    got = engine.unmerge(usb, os.path.join(d, "dj-backups"), m["undo"], only=gone)
+    if got["why"]:
+        return got["why"][0].upper() + got["why"][1:] + "."
+    if not got["back"]:
+        return "Nothing to put back: Engine DJ lists it again, or its file left the USB."
+    engine_undone(d, gone)
+    return ""
+
+
+def engine_merged(d, kept=None):
+    """{Engine DJ's copy's file: its merge} for the ones whose Undo is still kept (kept: engine.MERGED's ids)."""
+    m = _eload(d)["merged"]
+    return {k: x for k, x in m.items() if kept is None or x["undo"] in kept}
 
 
 def _grid_edits(d):
@@ -494,14 +666,16 @@ def _wsave(d, rows):
     os.replace(p + ".tmp", p)
 
 
-def wait(d, keep, gone, app="rekordbox", grid=False, seen=None, undo=False):
+def wait(d, keep, gone, app="rekordbox", grid=False, seen=None, undo=False, engine=None):
     """Merge (or undo: its Undo) asked for with a deck open: nothing moves to or from the Trash and no cue or grid
-    changes until it closes."""
+    changes until it closes. engine: Engine DJ's copy's ({"deck", "crate", "lib"}), kept and gone their files."""
     with _wlock:
         rows = [w for w in _jload(d, WAIT, []) if isinstance(w, dict)
                 and twins.pair_of(w.get("keep", ""), w.get("gone", "")) != twins.pair_of(keep, gone)]
         row = {"keep": keep, "gone": gone, "undo": True} if undo else {"keep": keep, "gone": gone, "grid": bool(grid),
                                                                          "seen": seen}
+        if engine:
+            row["engine"] = dict(engine)
         _wsave(d, rows + [dict(row, **{"for": app, "at": int(time.time())})])
 
 
@@ -515,17 +689,22 @@ def unwait(d, keep, gone):
             _wsave(d, left)
 
 
-def flush(d, src, songs, say=print, measure=None, open_now=None):
+def flush(d, src, songs, say=print, measure=None, open_now=None, engine_do=None):
     """The waiting merges and Undos, done now that the decks are closed: each as it was shown, else let go (listed
     again). open_now(): the deck open now ("" for none), asked before each: one opening stops it there, the rest
-    still waiting. (done, [(name, why)])."""
+    still waiting. engine_do(w): one of Engine DJ's copies (its "" when done, else why; None: it waits on, as
+    without engine_do). (done, [(name, why)])."""
     n, left = 0, []
     for w in waiting(d):
         app = open_now() if open_now else ""
         if app:
             say(f"same song twice: {app} opened, so the merges and Undos left wait for it to close")
             break
-        if w.get("undo"):
+        if w.get("engine"):  # (Engine DJ's copy: merged or put back as one)
+            said = engine_do(w) if engine_do else None
+            if said is None:
+                continue
+        elif w.get("undo"):
             said = twins.undo(d, src, w["gone"])
         else:
             said = merge(d, src, songs, w["keep"], w["gone"], say, measure, grid=w.get("grid"), seen=w.get("seen"))

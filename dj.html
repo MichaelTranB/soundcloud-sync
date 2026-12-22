@@ -2025,6 +2025,7 @@ function menu(song) {
     song.merged && song.emptied && { note: 'Merged. The other file was emptied from the Trash, so it can\'t come back. Everything stays on this copy.' },
     song.merged && song.emptied && { label: 'Clear merge', run: () => post('/api/dj/twins', { undo: song.merged, clear: true }) },
     song.merged && !song.emptied && !song.unmerge && undo('Merged', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash, with its cues, tags and playlists', '/api/dj/twins', { undo: song.merged }),
+    song.enmerged && !song.unmerge && undo('Merged on your USB', 'Engine DJ lists its other copy (' + song.enmerged[1].split('/').pop() + ') again, in its playlists', '/api/dj/dupes', { engine: song.enmerged, undo: true }),
     song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
     song.mp3back && undo(/\.m4a$/i.test(song.file) ? 'Now M4A' : 'Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
     song.name && song.name.from !== undefined && undo('Renamed', 'It was "' + song.name.from + '"', '/api/dj/naming', { undo: song.file }),
@@ -2090,8 +2091,19 @@ const dupMoves = g => { const c = g.copies[1], m = [c.cues && many(c.cues, 'cue'
   return m.length ? m.join(', ') : ''; };
 // the page asked for what it showed (seen): the server refuses a pair that changed since, and the list comes again
 const dupSent = async (body, g) => { if (await post('/api/dj/dupes', body)) return true; raw = ''; load(true); return false; };
-const dupWaits = g => (S.dupes || []).find(h => h.where === 'mac' && h.keep === g.keep && h.gone === g.gone && h.waits);
+const dupWaits = g => (S.dupes || []).find(h => h.where === g.where && h.keep === g.keep && h.gone === g.gone && h.waits);
+// Engine DJ lists one song twice on the USB (dupes.py: engine): its copy folds into The Crate's; its file stays
+async function dupEngine(g) {
+  const [k, o] = g.copies, list = el('ul', { className: 'ceAskList' },
+    el('li', {}, el('b', { textContent: '✓' }), 'Stays: ' + fileOf(k.rel)),
+    el('li', {}, el('b', { textContent: '→' }), 'Folds in: ' + fileOf(o.rel), el('span', { textContent: o.lists ? ' · its ' + many(o.lists, 'playlist') + ' move over' : '' })));
+  if (!await askFirst({ title: 'Make "' + nameOf(k) + '" one in Engine DJ?', text: 'Engine DJ lists it twice. Its file stays on the USB.', list,
+    note: 'The USB\'s library is backed up first. Undo is in the song\'s ⋯ menu.', yes: 'Merge' })) return;
+  if (!await dupSent({ engine: [g.keep, g.gone], merge: true, seen: g.seen }, g)) return;
+  say(dupWaits(g) ? 'Merges once Engine DJ closes.' : 'Merged: Engine DJ lists it once.');
+}
 async function dupMerge(g) {
+  if (g.where === 'engine') return dupEngine(g);
   const [k, o] = g.copies, moves = dupMoves(g), list = el('ul', { className: 'ceAskList' },
     el('li', {}, el('b', { textContent: '✓' }), 'Stays: ' + fileOf(k.rel), el('span', { textContent: ' · ' + dupFmt(k) })),
     el('li', {}, el('b', { textContent: '→' }), 'To the Trash: ' + fileOf(o.rel), el('span', { textContent: ' · ' + dupFmt(o) })));
@@ -2105,16 +2117,19 @@ async function dupMerge(g) {
   const w = dupWaits(g); say(w ? 'Merges once ' + (w.chip.match(/for (.+) to close/) || [, 'your decks'])[1] + ' closes.' : 'Merged: kept ' + fileOf(k.rel) + '.');
 }
 async function dupKeep(g) {
-  if (!await post('/api/dj/dupes', { no: [g.keep, g.gone] })) return;
+  const en = g.where === 'engine' ? { engine: [g.keep, g.gone] } : null;
+  if (!await post('/api/dj/dupes', en ? { ...en, no: true } : { no: [g.keep, g.gone] })) return;
   say('Kept both copies of "' + nameOf(g.copies[0]) + '".');
-  $('note').append(' ', link('Undo', () => post('/api/dj/dupes', { unno: [g.keep, g.gone], why: g.asked }).then(ok => ok && say('Listed again.'))));
+  $('note').append(' ', link('Undo', () => post('/api/dj/dupes', en ? { ...en, unno: true } : { unno: [g.keep, g.gone], why: g.asked }).then(ok => ok && say('Listed again.'))));
 }
 async function dupAll(safe) {
   const list = el('ul', { className: 'ceAskList dupAsk' }, ...safe.map(g => { const m = dupMoves(g);
-    return el('li', {}, el('b', { textContent: '✓' }), nameOf(g.copies[0]), el('span', { textContent: ' · keeps ' + dupFmt(g.copies[0]) + ', ' + dupFmt(g.copies[1]) + ' to the Trash' + (m ? ' · ' + m + ' move' : '') })); }));
+    return el('li', {}, el('b', { textContent: '✓' }), nameOf(g.copies[0]), el('span', { textContent: g.where === 'engine' ? ' · Engine DJ lists it once' + (m ? ' · ' + m + ' move' : '') + ', its file stays on the USB'
+      : ' · keeps ' + dupFmt(g.copies[0]) + ', ' + dupFmt(g.copies[1]) + ' to the Trash' + (m ? ' · ' + m + ' move' : '') })); }));
   if (!await askFirst({ title: 'Merge ' + many(safe.length, 'song') + '?', text: 'Each keeps its better file. Cues, tags and playlists on the other copy move onto it, and the other copy goes to the Trash.',
     list, note: 'Left out: songs with cues or a beat grid of yours on either copy, and anything that needs a look. Each one\'s Undo is in its song\'s ⋯ menu.', yes: 'Merge ' + num(safe.length) })) return;
-  if (await dupSent({ all: safe.map(g => [g.keep, g.gone, g.seen]) }) && safe.some(dupWaits)) say('Merges once your decks close.');
+  const on = w => safe.filter(g => (g.where === 'engine') === w).map(g => [g.keep, g.gone, g.seen]);
+  if (await dupSent({ all: on(false), engines: on(true) }) && safe.some(dupWaits)) say('Merges once your decks close.');
 }
 // Merge all safe ones runs in the background (S.dupesJob): its progress up top while it runs, then what it did
 function dupJob() {
@@ -2131,7 +2146,7 @@ function dupName(text, small, k, isOpen) {
 }
 function dupRow(g) {
   const k = dupKey(g), isOpen = dupOpen.has(k), li = el('li', { className: 'dup' }), chip = el('span', { className: 'g', textContent: g.chip });
-  if (g.where !== 'mac') {  // the USB's own (health.py): made one by the check, with your decks closed
+  if (g.where === 'usb') {  // the USB's own (health.py): made one by the check, with your decks closed
     const go = g.fix === 'fixable' ? el('button', { className: 'ghost go', textContent: 'Merge' }) : '';
     if (go) go.onclick = async () => { if (await askFirst({ title: 'Merge the two copies on your USB?', text: 'Every deck library on the USB points at the copy that stays, and the other goes to the USB\'s Trash. Each library is backed up first.',
       note: 'It runs with rekordbox and Engine DJ closed. This one has no Undo.', yes: 'Merge' })) { ranAt = Date.now() / 1000; post('/api/dj/run', {}).then(ok => ok && say('Merging on your USB: done when its check finishes.')); } };
@@ -2139,35 +2154,37 @@ function dupRow(g) {
     if (isOpen) li.append(el('div', { className: 'dupC' }, el('span', { textContent: (g.what || '').replace(/^\w/, c => c.toUpperCase()) + (g.do ? '. ' + g.do : '') })));
     return li;
   }
-  const [a, b] = g.copies, on = playing === a.rel;
+  const [a, b] = g.copies, en = g.where === 'engine', hear = c => c.usb ? '' : en ? c.lib : c.rel, on = playing === hear(a);
   const play = el('button', { className: 'play' + (on ? ' on' : ''), textContent: on ? '❚❚' : '▶', title: on ? 'Stop' : 'Listen' });
   play.setAttribute('aria-label', (on ? 'Stop ' : 'Listen to ') + nameOf(a));
-  play.onclick = () => listen({ file: a.rel, title: nameOf(a), artist: a.artist });
+  play.onclick = () => listen({ file: hear(a), title: nameOf(a), artist: a.artist });
+  if (!hear(a)) play.disabled = true;
   const merge = g.can && !g.waits ? el('button', { className: 'ghost go', textContent: 'Merge' }) : '';
   if (merge) merge.onclick = () => dupMerge(g);
   const x = el('button', { className: 'x', textContent: '×', title: g.waits ? 'Don\'t merge' : 'Keep both' });
   x.setAttribute('aria-label', (g.waits ? 'Don\'t merge ' : 'Keep both copies of ') + nameOf(a));
   x.onclick = () => g.waits ? post('/api/dj/dupes', { unwait: [g.keep, g.gone] }).then(ok => ok && say('Not merged: both copies stay.')) : dupKeep(g);
-  li.append(el('div', { className: 'top' }, play, dupName(nameOf(a), (a.artist || 'Unknown artist') + ' · ' + dupFmt(a) + ' and ' + dupFmt(b), k, isOpen), el('div', { className: 'gs' }, chip), merge, x));
+  li.append(el('div', { className: 'top' }, play, dupName(nameOf(a), (a.artist || 'Unknown artist') + ' · ' + (en ? 'on your USB' : dupFmt(a) + ' and ' + dupFmt(b)), k, isOpen), el('div', { className: 'gs' }, chip), merge, x));
   if (isOpen) {
-    const line = (label, c) => { const p = playing === c.rel;
+    const line = (label, c) => { const p = playing === hear(c);
       return el('div', { className: 'dupC' }, el('b', { textContent: label }), el('span', { className: 'dupF', textContent: fileOf(c.rel) }),
         el('span', { textContent: [dupFmt(c), c.length ? clock(c.length) : '', c.cues ? many(c.cues, 'cue') + ' of yours' : '', c.lists ? 'in ' + many(c.lists, 'playlist') : '', c.tags ? many(c.tags, 'tag') : ''].filter(Boolean).join(' · ') }),
-        link(p ? 'Stop' : 'Listen', () => listen({ file: c.rel, title: nameOf(c), artist: c.artist }))); };
-    li.append(line('Stays', a), line('To the Trash', b));
+        hear(c) ? link(p ? 'Stop' : 'Listen', () => listen({ file: hear(c), title: nameOf(c), artist: c.artist })) : ''); };
+    li.append(line('Stays', a), line(en ? 'Folds in' : 'To the Trash', b));
     if (g.grid) li.append(el('div', { className: 'dupC' }, el('span', { textContent: g.grid === 'two' ? 'Each copy has a beat grid of yours: the copy that stays keeps its own.' : 'Your beat grid moves over.' })));
-    if (!/cues you set$/.test(g.why)) li.append(el('div', { className: 'dupC' }, el('span', { textContent: g.why.charAt(0).toUpperCase() + g.why.slice(1) + '.' })));
+    if (!en && !/cues you set$/.test(g.why)) li.append(el('div', { className: 'dupC' }, el('span', { textContent: g.why.charAt(0).toUpperCase() + g.why.slice(1) + '.' })));
   }
   return li;
 }
 function drawDupes(ul, words) {
-  const all = S.dupes || [], hay = g => (g.where === 'mac' ? [g.keep, g.gone, ...g.copies.map(c => c.title + ' ' + c.artist)] : [g.id, g.what || '']).join(' ').toLowerCase();
+  const all = S.dupes || [], hay = g => (g.where !== 'usb' ? [g.keep, g.gone, ...g.copies.map(c => c.title + ' ' + c.artist)] : [g.id, g.what || '']).join(' ').toLowerCase();
   const rows = all.filter(g => !words.length || words.every(w => hay(g).includes(w))), safe = all.filter(g => g.safe);
   const hd = el('li', { className: 'dupHd' }, el('span', { textContent: all.length ? many(all.length, 'song') + ' twice' : 'No song is here twice.' }), ask('hDupes', 'How Duplicates work'), dupJob());
   if (safe.length && !(S.dupesJob || {}).running) { const b = el('button', { className: 'ghost', textContent: 'Merge all safe ones (' + num(safe.length) + ')' }); b.onclick = () => dupAll(safe); hd.append(b); }
   ul.append(hd, notes2('hDupes', ['Two files of one song, found by their names and tags or by their sound, at the same length. A radio edit and an extended mix are never listed.',
     'Merge keeps the better file and moves your cues, beat grid, tags and playlists onto it. A beat grid already on the copy that stays is kept. The other copy goes to the Trash, never deleted for good; Undo is in the song\'s ⋯ menu.',
-    'With rekordbox or Engine DJ open, a merge waits for it to close. Merge all safe ones leaves out songs with cues of yours on the copy that stays or a beat grid of yours. × keeps both for good.']));
+    'With rekordbox or Engine DJ open, a merge waits for it to close. Merge all safe ones leaves out songs with cues of yours on the copy that stays or a beat grid of yours. × keeps both for good.',
+    'Twice in Engine DJ: Engine DJ lists one song as two on your USB. Merge folds its copy\'s playlists into The Crate\'s; its file stays on the USB.']));
   rows.forEach(g => ul.append(dupRow(g)));
   if (all.length && !rows.length) ul.append(el('div', { className: 'empty', textContent: 'No duplicates match.' }));
 }
@@ -2213,7 +2230,7 @@ function row(song) {
   if (song.left && !song.deep) li.append(el('div', { className: 'fix' }, 'Not converted: ' + song.left));
   if (song.name) li.append(nameLine(song));
   if (song.unmerge) li.append(el('div', { className: 'fix' }, 'Undo waits for ' + song.unmerge + ' to close',  // (Undo of a merge, pressed with a deck open)
-    link('Don\'t undo', () => post('/api/dj/dupes', { unwait: [song.file, song.merged] }).then(ok => ok && say('Not undone: the merge stays.')))));
+    link('Don\'t undo', () => post('/api/dj/dupes', { unwait: song.unwait || [song.file, song.merged] }).then(ok => ok && say('Not undone: the merge stays.')))));
   if (song.twin) {  // the same song twice, not sure enough to make one by itself (twins.py)
     const t = song.twin, ans = one => () => post('/api/dj/twins', { a: song.file, b: t.other, one });
     li.append(el('div', { className: 'fix', title: t.why + '. Merge: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists, with your cues; the other goes to the Trash (Undo in its ⋯ menu).' },

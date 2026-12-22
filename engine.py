@@ -405,10 +405,8 @@ def deck_copy(deck, r, usb, was=None, taken=(), known=None):
     used before only while it is still the file it was first used for (known: _file(); its tags may change with a
     rename): a row the deck has since pointed at another file, or one whose file changed size and length, is not."""
     import twins
-    if was is not None and was not in taken:
-        if any(i == was and file_there(usb, p) and _still(o, p, known)
-               for rows in deck.values() for i, o, _, p in rows):
-            return was
+    if was is not None and was not in taken and _used(deck, was, usb, known):
+        return was
     s = _song(r["path"], r["title"], r["artist"], r["length"])
     got = [i for i, o, free, p in deck.get(twins._base(s), ()) if free and i not in taken
            and twins._same(s, o) == "sure" and file_there(usb, p)]
@@ -424,13 +422,19 @@ def _file(deck, tid):
     return None
 
 
+def _used(deck, was, usb, known):
+    """The deck's row was (the one used before) is still the one: its file on the USB, and still the file it was
+    first used for (_still)."""
+    return any(i == was and file_there(usb, p) and _still(o, p, known) for rows in deck.values() for i, o, _, p in rows)
+
+
 def _still(o, p, known):
     """The deck's row (o, its path p, from deck_rows) is still the file The Crate first used it for (known: _file()),
     whatever its tags are now: the same path, and the same size or length (a tag written into the file changes its
-    size only). One remembered without its file (before Dec 22) is taken as it is."""
+    size only). One with no file kept is not (every row used has its file kept with it)."""
     import twins
     if not known:
-        return True
+        return False
     path, size, length = (list(known) + [None, None, None])[:3]
     if nfc(p or "") != nfc(path or ""):
         return False
@@ -600,57 +604,37 @@ def _may(usb, backups):
     return ""
 
 
-def merge_copies(usb, backups, pairs=None):
-    """Makes the songs listed twice one (copies_of()): the ones in pairs ([(deck row, The Crate's row)]), or all of
-    them (None). Each pair is looked at again first and left alone unless it is still one copies() finds. The library
-    is copied to the Mac first (dj-backups/), and what each one was is kept (dj-engine-merged.json) for unmerge().
-    Returns {"merged": [(deck, crate)], "undo": its Undo's id ("" when nothing changed), "backup", "why"}."""
-    out = {"merged": [], "undo": "", "backup": "", "why": _may(usb, backups)}
+def _edit(usb, backups, what, out, change):
+    """One change of merge_copies() or unmerge() to this USB's Engine library, made the one way: only when it may be
+    (_may), the decks' lock held (never while a USB sync writes the library), a version 3 library only, copied to the
+    Mac first (dj-backups/), written in one go and kept only once it adds up (_checked). change(con, uuid, db, saved,
+    app) makes it inside that write: None once it is kept (it calls _checked), else why nothing changed (taken back,
+    its copy dropped). out: the answer; its "why" says where it stopped."""
+    out["why"] = _may(usb, backups)
     if out["why"]:
         return out
     import decklock
     app = os.path.dirname(os.path.abspath(backups))
     try:  # (the deck runs' lock: never while a USB sync writes this library)
-        lock = decklock.acquire(os.path.join(app, ".dj.lock"), exclusive=True, what="Making Engine DJ's copies one")
+        lock = decklock.acquire(os.path.join(app, ".dj.lock"), exclusive=True, what=what)
     except decklock.Busy as e:
         out["why"] = e.why
         return out
     db, con = db_path(usb), None
     try:
-        label = os.path.basename(usb.rstrip("/"))
-        saved = backup(db, backups, label)
         con = sqlite3.connect(db, timeout=20, isolation_level=None)
         con.execute("PRAGMA foreign_keys=ON")
         info = con.execute("SELECT uuid, schemaVersionMajor FROM Information").fetchone()
-        if not info or info[1] != 3:
-            os.remove(saved)
+        if not info or info[1] != 3:  # (nothing written in a library The Crate doesn't know)
             out["why"] = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
             return out
-        uuid = info[0]
+        saved = backup(db, backups, os.path.basename(usb.rstrip("/")))
         con.execute("BEGIN IMMEDIATE")
-        inside = inside_of(usb)
-        now = copies(con, crate_rows(con, inside), inside, usb)
-        want = now if pairs is None else {int(d): int(c) for d, c in pairs if now.get(int(d)) == int(c)}
-        rows = [_fold(con, uuid, d, c) for d, c in sorted(want.items())]
-        if not rows:
+        why = change(con, info[0], db, saved, app)
+        if why is not None:
             con.execute("ROLLBACK")
             os.remove(saved)
-            out["why"] = "nothing to make one: each was changed since"
-            return out
-        undo = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}"
-        rec = {"uuid": uuid, "label": label, "when": time.time(), "backup": saved, "rows": rows}
-
-        def kept():
-            data = _merged(app)
-            data[undo] = rec
-            _keep_merged(app, data)
-
-        def undone():
-            data = _merged(app)
-            if data.pop(undo, None) is not None:
-                _keep_merged(app, data)
-        _checked(con, db, saved, kept, undone)
-        out.update(merged=sorted(want.items()), undo=undo, backup=saved)
+            out["why"] = why
         return out
     except Exception as e:
         try:
@@ -664,6 +648,40 @@ def merge_copies(usb, backups, pairs=None):
         if con is not None:
             con.close()
         decklock.release(lock)
+
+
+def merge_copies(usb, backups, pairs=None):
+    """Makes the songs listed twice one (copies_of()): the ones in pairs ([(deck row, The Crate's row)]), or all of
+    them (None). Each pair is looked at again first and left alone unless it is still one copies() finds. The library
+    is copied to the Mac first (dj-backups/), and what each one was is kept (dj-engine-merged.json) for unmerge().
+    Returns {"merged": [(deck, crate)], "undo": its Undo's id ("" when nothing changed), "backup", "why"}."""
+    out = {"merged": [], "undo": "", "backup": "", "why": ""}
+
+    def change(con, uuid, db, saved, app):
+        inside = inside_of(usb)
+        now = copies(con, crate_rows(con, inside), inside, usb)
+        want = now if pairs is None else {int(d): int(c) for d, c in pairs if now.get(int(d)) == int(c)}
+        rows = [_fold(con, uuid, d, c) for d, c in sorted(want.items())]
+        if not rows:
+            return "nothing to make one: each was changed since"
+        undo, taken, n = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}", _merged(app), 1
+        while undo in taken:  # (two merges in one second each keep their own Undo)
+            undo, n = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}-{n}", n + 1
+        rec = {"uuid": uuid, "label": os.path.basename(usb.rstrip("/")), "when": time.time(), "backup": saved,
+               "rows": rows}
+
+        def kept():
+            data = _merged(app)
+            data[undo] = rec
+            _keep_merged(app, data)
+
+        def undone():
+            data = _merged(app)
+            if data.pop(undo, None) is not None:
+                _keep_merged(app, data)
+        _checked(con, db, saved, kept, undone)
+        out.update(merged=sorted(want.items()), undo=undo, backup=saved)
+    return _edit(usb, backups, "Making Engine DJ's copies one", out, change)
 
 
 def _put_place(con, uuid, tid, k, p):
@@ -786,72 +804,42 @@ def _hand_over(con, uuid, tid, to, rating, rated=None, skip=()):
                 (*[tid] * len(tc), to))
 
 
-def unmerge(usb, backups, undo):
+def unmerge(usb, backups, undo, only=None):
     """Puts back what merge_copies() made one (undo: its id): each deck copy's row (a new id: Engine never gives one
     out twice) with its playlist places and prepared spots, and The Crate's row's rating as it was. One whose file
     left the USB, or that is back already, is left out, and keeps its Undo (the merge's Undo goes only once every
-    part of it is back). Returns {"back": how many, "why"}."""
-    out = {"back": 0, "why": _may(usb, backups)}
-    if out["why"]:
-        return out
-    import decklock
+    part of it is back). `only`: the one deck copy's file (copies_of()'s deck_file) to put back, the rest left as
+    they are. Returns {"back": how many, "why"}."""
+    out = {"back": 0, "why": ""}
     app = os.path.dirname(os.path.abspath(backups))
     data = _merged(app)
     rec = data.get(undo)
     if not rec:
         out["why"] = "that merge's Undo is no longer kept"
         return out
-    try:
-        lock = decklock.acquire(os.path.join(app, ".dj.lock"), exclusive=True, what="Putting Engine DJ's copies back")
-    except decklock.Busy as e:
-        out["why"] = e.why
-        return out
-    db, con = db_path(usb), None
-    try:
-        con = sqlite3.connect(db, timeout=20, isolation_level=None)
-        con.execute("PRAGMA foreign_keys=ON")
-        info = con.execute("SELECT uuid, schemaVersionMajor FROM Information").fetchone()
-        if not info or info[1] != 3:  # (as merge_copies(): nothing written in a library The Crate doesn't know)
-            out["why"] = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
-            return out
-        uuid = info[0]
+
+    def change(con, uuid, db, saved, app):
         if uuid != rec["uuid"]:
-            out["why"] = "that merge was on another USB's library"
-            return out
-        saved = backup(db, backups, os.path.basename(usb.rstrip("/")))
-        con.execute("BEGIN IMMEDIATE")
+            return "that merge was on another USB's library"
         left = []  # (each one not put back keeps its Undo: a throw-back of The Crate's row still hands it its lists)
         for r in rec["rows"]:
             path = _uncell(r["track"].get("path")) or ""
-            if con.execute("SELECT 1 FROM Track WHERE path=?", (path,)).fetchone() or \
+            if (only is not None and nfc(path[3:]) != nfc(only)) or \
+                    con.execute("SELECT 1 FROM Track WHERE path=?", (path,)).fetchone() or \
                     not os.path.isfile(os.path.join(usb, path[3:])):
                 left.append(r)
                 continue
             _put_back(con, uuid, r)
             out["back"] += 1
         if not out["back"]:
-            con.execute("ROLLBACK")
-            os.remove(saved)
-            return out
+            return ""
         _checked(con, db, saved)
         if left:  # (dropped only once the put back is kept: one stopped before leaves the Undo as it was)
             data[undo] = {**rec, "rows": left}
         else:
             data.pop(undo)
         _keep_merged(app, data)
-        return out
-    except Exception as e:
-        try:
-            if con is not None and con.in_transaction:
-                con.execute("ROLLBACK")
-        except sqlite3.ProgrammingError:
-            pass
-        out["why"] = str(e) or type(e).__name__
-        return out
-    finally:
-        if con is not None:
-            con.close()
-        decklock.release(lock)
+    return _edit(usb, backups, "Putting Engine DJ's copies back", out, change)
 
 
 def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
@@ -1071,8 +1059,10 @@ def write(usb, songs, lists, backups, mine=()):
                              files_was.get(str(keyed)))
             if twin:
                 ids[s["rel"]] = reused[s["rel"]] = twin
-                files[str(twin)] = files_was.get(str(twin)) if keyed == twin and files_was.get(str(twin)) else \
-                    _file(deck, twin)
+                # (the file kept only when the row was the one used before: one taken again as a bare copy of the
+                # same song, its file changed since, has its file now kept)
+                files[str(twin)] = files_was[str(twin)] if keyed == twin and \
+                    _used(deck, twin, usb, files_was.get(str(twin))) else _file(deck, twin)
                 if keyed != twin:
                     fresh.add(twin)  # (new to The Crate's lists)
                 continue
