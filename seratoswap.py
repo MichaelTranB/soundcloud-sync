@@ -30,6 +30,7 @@ def write(path, change, dir=None, crate=None):
         ours = usbcopy.mine(dir, crate, path)
     folder, name = os.path.split(path)
     tmp = os.path.join(folder, PREFIX + name)
+    was = seen(path) if os.environ.get(LOG) else None
     try:
         shutil.copy2(path, tmp)
         out = change(tmp)
@@ -37,6 +38,7 @@ def write(path, change, dir=None, crate=None):
             raise RuntimeError("Serato's tag would have changed the file's size; nothing written")
         os.utime(tmp, ns=(st.st_atime_ns, later(st.st_mtime_ns)))
         os.replace(tmp, path)
+        note(path, was)
     finally:
         for f in (tmp, os.path.join(folder, "._" + PREFIX + name), os.path.join(folder, "._" + name)):
             try:
@@ -46,6 +48,35 @@ def write(path, change, dir=None, crate=None):
     if ours:
         keep(dir, crate, path)
     return out
+
+
+LOG = "CRATE_SYNC_LOG"  # (set while a sync runs: its restore point's note of each tag it changed, safesync)
+
+
+def seen(path):
+    """What Serato keeps of the song's cues and grid now, as the restore point notes it: {"cues": {"<pad>": cue},
+    "grid": [tempo, downbeat] or None}; None for a file that can't be read."""
+    try:
+        import json
+        import serato
+        cues = serato.cues(path)
+        if cues is None:
+            return None
+        return json.loads(json.dumps({"cues": {str(p): c for p, c in cues.items()}, "grid": serato.grid(path)}))
+    except Exception:
+        return None
+
+
+def note(path, was):
+    """One tag change while a sync runs (was: seen() just before), for that sync's Undo."""
+    log = os.environ.get(LOG)
+    if not log or was is None:
+        return
+    now = seen(path)
+    if now is not None and now != was and os.path.isdir(os.path.dirname(log)):
+        import json
+        with open(log, "a") as f:
+            f.write(json.dumps({"path": os.path.abspath(path), "b": was, "a": now}) + "\n")
 
 
 def keep(dir, crate, path):

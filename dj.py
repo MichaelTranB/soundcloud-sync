@@ -1616,6 +1616,18 @@ def rebase(dir, uid, mount, tag):
         return moved
 
 
+def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False,
+            only=None, since=None):
+    """cues.py's job: the same one for a sync (cues) and for its dry run (plan's "What will change")."""
+    return {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"],
+            **({"undo": True, **({"only": only, "since": since} if only is not None else {})}
+               if undo else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {}}),
+            # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
+            # "Lexar 1" one day is still it)
+            **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
+               {"label": label(dir, stick)} if stick else {})}
+
+
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False, only=None,
          since=None):
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
@@ -1623,15 +1635,7 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     run's replaced ones back. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
         return "The DJ tools aren't set up on this Mac yet." if undo else None
-    job = {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"],
-           **({"undo": True, **({"only": only, "since": since} if only is not None else {})}
-                                                    if undo else {"rels": rels, "smart": smart,
-                                                                                   "keep": keep, "bars": bars,
-                                                                                   "look": look or {}}),
-           # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
-           # "Lexar 1" one day is still it)
-           **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
-              {"label": label(dir, stick)} if stick else {})}
+    job = cue_job(dir, src, stick, rels, undo, smart, keep, bars, look, follow, only, since)
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
@@ -1814,15 +1818,25 @@ def plan(dir, src, volumes):
     mine = None if mine is None else [(i, n, [r for r in rels if nfc(r) in on]) for i, n, rels in mine]
     out = {"adds": len(adds), "lists": safesync.lists_changed(dir, lists, mine), "cues": 0, "cueSongs": 0,
            "yours": [], "usb": name if stick else ""}
-    if stick and options(dir)["cues"] and os.path.exists(PY):
-        job = {"preview": True, "dir": dir, "src": src, "usb": stick, "label": lab, "rels": [s["rel"] for s in songs]}
+    o = options(dir)  # the cue runs the sync would make (once(): Main, then each kept USB plugged in), each dry
+    runs = [(stick, False)] if stick and (o["cues"] or o["smartCues"] != "off") else []
+    if not runs and smart_due(dir, src, songs, o["smartCues"], o["smartBars"], o["smartLook"], bool(stick)):
+        runs = [(stick, False)]
+    try:
+        runs += [(p, True) for n, p in usbroles.kept(dir, volumes) if p != stick and (o["cues"] or o["smartCues"] != "off")]
+    except Exception:
+        pass
+    for at, follow in runs if os.path.exists(PY) else ():
+        job = {**cue_job(dir, src, at, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
+                         bars=o["smartBars"], look=o["smartLook"], follow=follow), "preview": True}
         try:
             r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
                                input=json.dumps(job), capture_output=True, text=True, timeout=300)
             got = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
         except (subprocess.TimeoutExpired, ValueError, IndexError):
             got = {}
-        out.update(cues=got.get("cues", 0), cueSongs=got.get("songs", 0), yours=(got.get("yours") or [])[:200])
+        out.update(cues=out["cues"] + got.get("cues", 0), cueSongs=out["cueSongs"] + got.get("songs", 0),
+                   yours=(out["yours"] + (got.get("yours") or []))[:200])
     for y in out["yours"]:  # (each with the song's name as the page shows it)
         y["song"] = os.path.splitext(os.path.basename(y["rel"]))[0]
     return out
@@ -1839,9 +1853,13 @@ if __name__ == "__main__":
     elif "--undo-sync" in sys.argv:  # (on stdin, {"id", "redo"}: Sync history's Undo, or its Redo)
         job = json.load(sys.stdin)
         vol = os.environ.get("VOLUMES") or "/Volumes"
-        said = (safesync.redo if job.get("redo") else safesync.undo)(d, str(job.get("id") or ""), vol)
-        log(d, f"SYNC UNDO PROBLEM: {said}" if said else ("sync redone" if job.get("redo") else "sync undone"))
-        safesync.undo_said(d, said, redo=bool(job.get("redo")))
+        try:
+            said, kept = (safesync.redo if job.get("redo") else safesync.undo)(d, str(job.get("id") or ""), vol)
+        except Exception as e:  # (never a page left saying it's running)
+            said, kept = f"{'Redo' if job.get('redo') else 'Undo'} stopped: {e}"[:200], 0
+        log(d, f"SYNC UNDO PROBLEM: {said}" if said else ("sync redone" if job.get("redo") else "sync undone")
+            + (f", {kept} change{'s' * (kept != 1)} made since kept" if kept else ""))
+        safesync.undo_said(d, said, redo=bool(job.get("redo")), kept=kept)
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)
         job = json.load(sys.stdin)
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", only=job["files"], since=job.get("since")))

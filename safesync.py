@@ -9,8 +9,10 @@ you set are kept by each library's own rules), so the rest of a sync always goes
 Records, all in The Crate's folder: sync-safe.json (the last plan, the cues waiting, your yeses for them, the
 playlists last sent, an Undo's pause) and sync-history.json (each sync's restore point: dj-backups/syncs/<id>/).
 Stdlib only: cues.py runs it under The Crate's private Python, dj.py and app.py under the app's own."""
+import base64
 import contextlib
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -33,8 +35,6 @@ APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their p
 RECORDS = ("dj-written.json", "dj-lists-written.json", "cues-state.json", "dj-rekordbox-usb.json",
            "dj-engine-grids.json", "dj-rekordbox-anlz.json", "dj-rekordbox-copied.json", "names-shown.json",
            "grid-carry.json", "grid-edits.json", "smart-cues.json", "dj-engine-art.json", "dj-energy-wrote.json")
-NAMES = {"mac": "rekordbox", "usb": "USB", "pdb": "USB", "engine": "Engine DJ", "serato": "Serato", "anlz": "USB"}
-DBS = ("mac", "usb", "pdb", "engine")  # (a library file put back whole; anlz: analysis files, serato: crates)
 STAMP = r"(\d{8}-\d{6})(?:-\d+)?"
 
 
@@ -96,15 +96,18 @@ class Guard:
         self.ok, self.ask, self.plan = set(ok), ask, plan
         self.found, self.held = [], set()
 
-    def check(self, rel, key, win, lost):
-        """win: (place, its cue) that wins; lost: [(place, your cue there)] it replaces. True: go ahead."""
-        s = sig(rel, key, [(p, v) for p, v in lost] + [win])
+    def check(self, rel, key, win, lost, must=False, by=None):
+        """win: (place, its cue) that wins; lost: [(place, your cue there)] it replaces. True: go ahead. must: it
+        waits for your Go even with "Don't ask again" (a cue only Serato has, never seen to change: cues.serato_take).
+        by: what the conflict is made of, for its sig (default win and lost; one side's own, when the other's form
+        changes from run to run while it waits)."""
+        s = sig(rel, key, by if by is not None else [(p, v) for p, v in lost] + [win])
         lose = {}
         for p, v in lost:
             lose.setdefault(app(p), _ms(v))
         self.found.append({"rel": nfc(rel), "key": key, "sig": s, "win": {"app": app(win[0]), "ms": _ms(win[1])},
                            "lose": [{"app": a, "ms": m} for a, m in lose.items()]})
-        if self.plan or not self.ask or s in self.ok:
+        if self.plan or (not self.ask and not must) or s in self.ok:
             return True
         self.held.add((nfc(rel), key))
         return False
@@ -194,18 +197,20 @@ def status(dir, options=None):
     """What the page shows: the plan, the cues of yours waiting, the syncs to undo, an Undo's pause, the asks."""
     d = load(dir)
     o = options or {}
-    rows = [{k: r.get(k) for k in ("id", "at", "sticks", "libs", "undone", "redo")}
-            for r in history(dir)][::-1]
+    rows = [dict({k: r.get(k) for k in ("id", "at", "sticks", "libs", "undone", "redo")},
+                 size=(r.get("size") or 0) + (r.get("redoSize") or 0)) for r in history(dir)][::-1]
     p = paused(dir, d)
     return {"plan": d.get("plan"), "held": held(dir), "rows": rows, "paused": p,
             "ask": {k: bool(o.get(ASK[k], True)) for k in KINDS}, "undo": d.get("undoing")}
 
 
-def undo_said(dir, said, running=False, redo=False):
-    """Sync history's Undo or Redo: running, then done ("") or what stopped it, for the page."""
+def undo_said(dir, said, running=False, redo=False, kept=0):
+    """Sync history's Undo or Redo: running, then done ("") or what stopped it, for the page; kept: the changes you
+    made after that sync, left as you have them."""
     with _lock(dir):
         d = load(dir)
-        d["undoing"] = {"at": time.time(), "running": running, "said": said or "", "redo": bool(redo)}
+        d["undoing"] = {"at": time.time(), "running": running, "said": said or "", "redo": bool(redo),
+                        "kept": int(kept or 0)}
         save(dir, d)
 
 
@@ -225,8 +230,30 @@ def resume(dir):
             save(dir, d)
 
 
-# Restore points: every library a sync writes is copied first (each writer's own backup in dj-backups); a sync's
-# copies are kept together (hard links, so the writers' pruning never loses them), with The Crate's records
+# Restore points: what each sync changed, item by item (a library's row and field, an analysis file, a pad in
+# Serato's tag, a crate, a line of The Crate's records), with what it held before and what the sync wrote. Undo
+# puts back only what still holds what the sync wrote: anything you changed since stays as you have it (counted
+# for the page: "Kept 3 changes you made after this sync"). A library file that can't be read item by item is put
+# back only while it's still just as the sync left it. Nothing is ever swapped in whole over a change of yours.
+
+LOG = "CRATE_SYNC_LOG"  # (while a sync runs: where Serato's tag writes note what they changed, seratoswap.note)
+CAP = 2 * 1024 ** 3  # restore points together at most this, or 5% of the free disk if that's less
+SHARE = 0.05
+BIG = 2048  # (a value longer than this is kept as its hash where only a match is needed)
+# a library's own bookkeeping, changed with every write: it goes back with the row, never counted as yours
+BOOK = {"usn", "rb_local_usn", "created_at", "updated_at", "rb_data_status", "rb_local_data_status",
+        "rb_local_deleted", "rb_local_synced", "rb_insync_hash", "rb_insync_local_usn", "lastEditTime"}
+BOOK_TABLES = {"agentRegistry"}
+PLAIN = b"SQLite format 3\x00"
+WHERE = {"usb": "PIONEER/rekordbox/exportLibrary.db", "pdb": "PIONEER/rekordbox/export.pdb",
+         "engine": "Engine Library/Database2/m.db"}
+LIBS = {"mac": "rekordbox", "xml": "rekordbox", "usb": "USB", "pdb": "USB", "engine": "Engine DJ",
+        "tags": "Serato", "crates": "Serato"}
+# The private Python reads rekordbox's locked libraries and Serato's tags; the app's own can't (dj.py runs these)
+PY = os.environ.get("CRATE_PY") or next(
+    (p for p in map(os.path.expanduser, ("~/.local/share/crate-dj/python/bin/python3",
+                                         "~/.local/share/crate-dj/venv/bin/python")) if os.path.exists(p)), "")
+
 
 def _root(dir):
     return os.path.join(dir, "dj-backups", "syncs")
@@ -241,14 +268,14 @@ def _safe(name):
 
 
 def _sticks(volumes):
-    """The USBs plugged in: [(name, path, id)]."""
+    """The USBs plugged in: [(name, path, id)] (its name for an id where it has none)."""
     import usbroles
     out = []
     for name, path in usbroles.plugged(volumes):
         try:
-            out.append((name, path, usbroles.info(path, volumes)["id"] or ""))
+            out.append((name, path, usbroles.info(path, volumes)["id"] or name))
         except Exception:
-            out.append((name, path, ""))
+            out.append((name, path, name))
     return out
 
 
@@ -260,8 +287,35 @@ def _crates(path):
         return set()
 
 
+def _here():
+    """This Python reads every library (sqlcipher3, mutagen), or it's the private one doing it already (or there's
+    no private one: what can't be read here is then put back only whole, while untouched)."""
+    if os.environ.get("CRATE_SAFESYNC_IN") or not PY or not os.path.exists(PY):
+        return True
+    if os.environ.get("CRATE_SAFESYNC_SUB"):  # (the other route, for the tests)
+        return False
+    try:
+        import sqlcipher3  # noqa: F401
+        import mutagen  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _via(op, **kw):
+    """op run in the private Python: its answer."""
+    env = dict(os.environ, CRATE_SAFESYNC_IN="1")
+    env.pop("CRATE_SAFESYNC_SUB", None)
+    r = subprocess.run([PY, os.path.abspath(__file__), "--op", op], input=json.dumps(kw), capture_output=True,
+                       text=True, timeout=1800, env=env, cwd=os.path.dirname(os.path.abspath(__file__)))
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or ["it stopped"])[-1][:300])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
 def begin(dir, volumes):
-    """Before a sync: what's in dj-backups now, and copies of The Crate's records and its Serato crates."""
+    """Before a sync: what's in dj-backups now, and copies of The Crate's records and its Serato crates. Serato's
+    tag writes from now on note what they change (LOG)."""
     folder = os.path.join(dir, "dj-backups")
     os.makedirs(_root(dir), exist_ok=True)
     nxt = os.path.join(_root(dir), ".next")
@@ -282,15 +336,59 @@ def begin(dir, volumes):
             for f in have:
                 shutil.copy2(os.path.join(path, "_Serato_", "Subcrates", f), os.path.join(to, f))
             crates[uid or name] = sorted(have)
+    os.environ[LOG] = os.path.join(nxt, "tags.jsonl")
     return {"t": time.time(), "had": set(os.listdir(folder)), "crates": crates, "dir": nxt}
 
 
-def _same(a, b):
+# Values in the logs: bytes as base64; a long value the sync wrote as its hash (only ever matched)
+
+def _enc(v):
+    return {"$b": base64.b64encode(bytes(v)).decode()} if isinstance(v, (bytes, memoryview)) else v
+
+
+def _dec(v):
+    return base64.b64decode(v["$b"]) if isinstance(v, dict) and "$b" in v else v
+
+
+def _raw(v):
+    v = _dec(v)
+    return bytes(v) if isinstance(v, (bytes, memoryview)) else v.encode() if isinstance(v, str) else None
+
+
+def _mark(v):
+    b = _raw(v)
+    return {"$h": hashlib.sha1(b).hexdigest()} if b is not None and len(b) > BIG else _enc(v)
+
+
+def _is(cur, want):
+    """The value there now still the one in the log."""
+    if isinstance(want, dict) and "$h" in want:
+        b = _raw(cur)
+        return b is not None and hashlib.sha1(b).hexdigest() == want["$h"]
+    return _enc(cur) == want
+
+
+def _wlog(path, items):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with gzip.open(path + ".tmp", "wt") as f:
+        json.dump(items, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+def _rlog(path):
+    with gzip.open(path, "rt") as f:
+        return json.load(f)
+
+
+def _sha(path):
+    h = hashlib.sha1()
     try:
-        with open(a, "rb") as x, open(b, "rb") as y:
-            return x.read() == y.read()
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
     except OSError:
-        return False
+        return None
+    return h.hexdigest()
 
 
 def _link(src, to):
@@ -305,311 +403,779 @@ def _mac_db():
     return os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
 
 
+def _key(kind):
+    """The library's key, as pyrekordbox has it: used here alone, never shown or kept anywhere."""
+    from pyrekordbox.utils import deobfuscate
+    if kind == "mac":
+        from pyrekordbox.masterdb.database import BLOB
+    else:
+        from pyrekordbox.onelibrary.database import BLOB
+    return deobfuscate(BLOB)
+
+
+def _open(path, kind):
+    """A library: (connection, its key or None for a plain one)."""
+    with open(path, "rb") as f:
+        plain = f.read(16) == PLAIN
+    if plain:
+        import sqlite3
+        return sqlite3.connect(path, isolation_level=None), None
+    from sqlcipher3 import dbapi2
+    con = dbapi2.connect(path, isolation_level=None)
+    key = _key(kind)
+    con.execute("PRAGMA key=\"%s\"" % key.replace('"', '""'))
+    con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    return con, key
+
+
+def _q(n):
+    return '"' + n.replace('"', '""') + '"'
+
+
+def _tables(con, schema="main"):
+    """{table: (its columns, its key columns)}: virtual tables and their own tables left out."""
+    got = con.execute(f"SELECT name, sql FROM {schema}.sqlite_master WHERE type='table'").fetchall()
+    virt = [n for n, s in got if (s or "").upper().startswith("CREATE VIRTUAL")]
+    out = {}
+    for name, sql in got:
+        if name.startswith("sqlite_") or name in virt or any(name.startswith(v + "_") for v in virt):
+            continue
+        info = con.execute(f"PRAGMA {schema}.table_info({_q(name)})").fetchall()
+        out[name] = ([r[1] for r in info], [r[1] for r in sorted((r for r in info if r[5]), key=lambda r: r[5])])
+    return out
+
+
+def _copy_db(src, to):
+    for e in ("", "-wal"):  # (its -shm is only an index of the -wal: sqlite makes its own)
+        if os.path.isfile(src + e):
+            shutil.copy2(src + e, to + e)
+
+
+def _db_diff(before, after, kind, tmp):
+    """What a sync changed in a library, row by row: [{"t": table, "k": its key (None: a row without one, matched
+    whole), "b": the fields before (None: a row the sync added), "a": what the sync wrote (None: a row it took
+    out)}]."""
+    os.makedirs(tmp, exist_ok=True)
+    a, b = os.path.join(tmp, "after.db"), os.path.join(tmp, "before.db")
+    _copy_db(after, a)
+    _copy_db(before, b)
+    con, key = _open(a, kind)
+    try:
+        con.execute("ATTACH DATABASE ? AS b" + (" KEY ?" if key is not None else ""),
+                    (b, key) if key is not None else (b,))
+        ta, tb = _tables(con), _tables(con, "b")
+        items = []
+        for t, (cols, pk) in ta.items():
+            if t not in tb:
+                continue
+            common = [c for c in cols if c in tb[t][0]]
+            sel = ", ".join(map(_q, common))
+            new = con.execute(f"SELECT {sel} FROM main.{_q(t)} EXCEPT SELECT {sel} FROM b.{_q(t)}").fetchall()
+            old = con.execute(f"SELECT {sel} FROM b.{_q(t)} EXCEPT SELECT {sel} FROM main.{_q(t)}").fetchall()
+            ix = [common.index(c) for c in pk] if pk and all(c in common for c in pk) else None
+            if not ix:
+                items += [{"t": t, "k": None, "b": None, "a": {c: _mark(v) for c, v in zip(common, r)}} for r in new]
+                items += [{"t": t, "k": None, "b": {c: _enc(v) for c, v in zip(common, r)}, "a": None} for r in old]
+                continue
+            nw = {tuple(r[i] for i in ix): r for r in new}
+            ol = {tuple(r[i] for i in ix): r for r in old}
+            for k in list(nw) + [k for k in ol if k not in nw]:
+                n, o = nw.get(k), ol.get(k)
+                key_ = [_enc(x) for x in k]
+                if n and o:
+                    ch = [i for i, c in enumerate(common) if _enc(n[i]) != _enc(o[i])]
+                    if ch:
+                        items.append({"t": t, "k": key_, "b": {common[i]: _enc(o[i]) for i in ch},
+                                      "a": {common[i]: _mark(n[i]) for i in ch}})
+                elif n:
+                    items.append({"t": t, "k": key_, "b": None, "a": {c: _mark(v) for c, v in zip(common, n)}})
+                else:
+                    items.append({"t": t, "k": key_, "b": {c: _enc(v) for c, v in zip(common, o)}, "a": None})
+        return items
+    finally:
+        con.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _mine(t, c):
+    """A field that's yours to count (not the library's bookkeeping)."""
+    return t not in BOOK_TABLES and c not in BOOK
+
+
+def _db_revert(db, kind, items):
+    """items taken back where the library still holds what the sync wrote, in one go (its checks and its own
+    upkeep held off: the log has their changes too). Returns (the changes made, as a log for Redo; how many
+    changes of yours since were left)."""
+    con, _ = _open(db, kind)
+    done, kept = [], 0
+    try:
+        tabs = _tables(con)
+        con.execute("PRAGMA foreign_keys=OFF")
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            trig = con.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL").fetchall()
+            for name, _ in trig:
+                con.execute(f"DROP TRIGGER {_q(name)}")
+            order = [it for it in items if it["b"] is None] + [it for it in items if it["b"] and it["a"]] + \
+                [it for it in items if it["a"] is None]  # (rows out first, so a row put back never meets its copy)
+            for it in order:
+                t = it["t"]
+                if t not in tabs:
+                    continue
+                d, k = _db_one(con, t, tabs[t], it)
+                kept += k
+                if d:
+                    done.append(d)
+            for _, sql in trig:
+                con.execute(sql)
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+        try:
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
+        return done, kept
+    finally:
+        con.close()
+
+
+def _match(con, t, cols, want, key=None, pk=()):
+    """The row now with this key (or, for a row without one, matching want's fields): (rowid, {col: value})."""
+    if key is not None:
+        conds, args = [f"{_q(c)} IS ?" for c in pk], [_dec(v) for v in key]
+    else:
+        use = [c for c in want if c in cols and _mine(t, c) and not (isinstance(want[c], dict) and "$h" in want[c])]
+        conds, args = [f"{_q(c)} IS ?" for c in use], [_dec(want[c]) for c in use]
+    sql = f"SELECT rowid, {', '.join(map(_q, cols))} FROM {_q(t)}" + (" WHERE " + " AND ".join(conds) if conds else "")
+    try:
+        rows = con.execute(sql, args).fetchall()
+    except Exception:  # (a table without rowid)
+        sql = sql.replace("rowid, ", "NULL, ", 1)
+        rows = con.execute(sql, args).fetchall()
+    for r in rows:
+        cur = dict(zip(cols, r[1:]))
+        if key is not None or all(_is(cur[c], v) for c, v in want.items() if c in cur and _mine(t, c)):
+            return r[0], cur
+    return None, None
+
+
+def _db_one(con, t, tab, it):
+    cols, pk = tab
+    key = it["k"]
+    where = (" AND ".join(f"{_q(c)} IS ?" for c in pk), [_dec(v) for v in key]) if key is not None else None
+    if it["b"] is None:  # a row the sync added: out, unless it's changed since
+        rid, cur = _match(con, t, cols, it["a"], key, pk)
+        if cur is None:
+            return None, 0
+        if not all(_is(cur[c], v) for c, v in it["a"].items() if c in cur and _mine(t, c)):
+            return None, int(t not in BOOK_TABLES)
+        if where:
+            con.execute(f"DELETE FROM {_q(t)} WHERE {where[0]}", where[1])
+        else:
+            con.execute(f"DELETE FROM {_q(t)} WHERE rowid = ?", (rid,))
+        return {"t": t, "k": key, "b": {c: _enc(v) for c, v in cur.items()}, "a": None}, 0
+    if it["a"] is None:  # a row the sync took out: back, unless one's there in its place
+        want = {c: v for c, v in it["b"].items() if c in cols}
+        rid, cur = _match(con, t, cols, want, key, pk)
+        if cur is not None:
+            return None, int(key is not None and t not in BOOK_TABLES)
+        try:
+            con.execute(f"INSERT INTO {_q(t)} ({', '.join(map(_q, want))}) VALUES ({', '.join('?' * len(want))})",
+                        [_dec(v) for v in want.values()])
+        except Exception as e:
+            if "constraint" not in str(e).lower() and "unique" not in str(e).lower():
+                raise
+            return None, int(t not in BOOK_TABLES)
+        return {"t": t, "k": key, "b": None, "a": {c: _mark(_dec(v)) for c, v in want.items()}}, 0
+    _, cur = _match(con, t, cols, {}, key, pk)  # fields the sync changed: each back where it still holds the write
+    if cur is None:
+        return None, sum(1 for c in it["a"] if _mine(t, c))
+    back = [c for c, v in it["a"].items() if c in cur and _is(cur[c], v)]
+    mine = [c for c in it["a"] if _mine(t, c)]
+    kept = sum(1 for c in mine if c not in back)
+    if mine and not any(c in back for c in mine):
+        back = []  # (nothing of the sync's left in this row: its bookkeeping stays as it is too)
+    if not back:
+        return None, kept
+    con.execute(f"UPDATE {_q(t)} SET {', '.join(_q(c) + ' = ?' for c in back)} WHERE {where[0]}",
+                [_dec(it["b"][c]) for c in back] + where[1])
+    return {"t": t, "k": key, "b": {c: _enc(cur[c]) for c in back}, "a": {c: _mark(_dec(it["b"][c])) for c in back}}, kept
+
+
+# masterPlaylists6.xml (rekordbox's playlist tree beside its library): one playlist a line, by its Id
+
+def _nodes(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return None
+    out = {}
+    for line in lines:
+        m = re.search(r'<NODE\b[^>]*\bId="([^"]*)"', line)
+        if m:
+            out[m.group(1)] = line
+    return out
+
+
+def _xml_diff(before, after):
+    b, a = _nodes(before), _nodes(after)
+    if b is None or a is None:
+        return []
+    order = list(b)
+    out = []
+    for i, k in enumerate(order):
+        if a.get(k) != b[k]:
+            out.append({"id": k, "b": b[k], "a": a.get(k), "prev": order[i - 1] if i else None})
+    out += [{"id": k, "b": None, "a": v, "prev": None} for k, v in a.items() if k not in b]
+    return out
+
+
+def _xml_revert(path, items):
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return [], 0
+    ids = lambda: {m.group(1): n for n, line in enumerate(lines)
+                   for m in [re.search(r'<NODE\b[^>]*\bId="([^"]*)"', line)] if m}
+    done, kept = [], 0
+    for it in items:
+        at = ids()
+        n = at.get(it["id"])
+        cur = lines[n] if n is not None else None
+        if cur != it["a"]:
+            kept += 1  # (a playlist you changed since: as you have it)
+            continue
+        if it["b"] is None:
+            lines.pop(n)
+        elif n is not None:
+            lines[n] = it["b"]
+        else:
+            p = at.get(it["prev"])
+            if p is None:
+                p = next((i for i, line in enumerate(lines) if "</PLAYLISTS>" in line), len(lines)) - 1
+            lines.insert(p + 1, it["b"])
+        done.append({"id": it["id"], "b": cur, "a": it["b"], "prev": it.get("prev")})
+    if done:
+        with open(path + ".crate-tmp", "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        os.replace(path + ".crate-tmp", path)
+    return done, kept
+
+
+# The Crate's records (json): what the sync changed, a few levels in
+
+def _walk(v, path, depth, out):
+    if isinstance(v, dict) and depth:
+        for k, x in v.items():
+            _walk(x, path + [k], depth - 1, out)
+    else:
+        out[json.dumps(path)] = v
+
+
+def _json_diff(before, after, depth=4):
+    b, a = {}, {}
+    _walk(before, [], depth, b)
+    _walk(after, [], depth, a)
+    return [{"p": json.loads(k), "b": [b[k]] if k in b else [], "a": [a[k]] if k in a else []}
+            for k in set(a) | set(b) if (k in a) != (k in b) or a.get(k) != b.get(k)]
+
+
+def _json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _json_revert(path, items):
+    now = _json(path)
+    if now is None:
+        now = {}
+    done = []
+    for it in sorted(items, key=lambda it: len(it["p"])):
+        p = it["p"]
+        if not p:
+            if [now] == it["a"]:
+                done.append({"p": p, "b": [now], "a": it["b"]})
+                now = it["b"][0] if it["b"] else type(now)()
+            continue
+        box = now
+        for k in p[:-1]:
+            box = box.get(k) if isinstance(box, dict) else None
+        cur = [box[p[-1]]] if isinstance(box, dict) and p[-1] in box else []
+        if cur != it["a"]:
+            continue
+        if it["b"]:
+            box = now
+            for k in p[:-1]:
+                if box.get(k) is None:
+                    box[k] = {}
+                box = box[k]
+                if not isinstance(box, dict):
+                    break
+            else:
+                box[p[-1]] = it["b"][0]
+            if not isinstance(box, dict):
+                continue
+        elif isinstance(box, dict):
+            box.pop(p[-1], None)
+        done.append({"p": p, "b": cur, "a": it["b"]})
+    if done:
+        _save(path, now)
+    return done, 0
+
+
+# Serato's tags in the song files (cues and beat grid): each pad, and the grid, by itself
+
+def _tags_revert(base, items, out):
+    import seratoswap
+    import serato
+    done, kept = [], 0
+    for it in items:
+        path = it["path"] if os.path.isabs(it["path"]) else os.path.join(base, it["path"])
+        if not os.path.isfile(path):
+            continue
+        cur = seratoswap.seen(path)
+        if cur is None:
+            continue
+        b, a = it["b"] or {"cues": {}, "grid": None}, it["a"] or {"cues": {}, "grid": None}
+        pads, was = {}, {}
+        for pad in sorted(set(b.get("cues") or {}) | set(a.get("cues") or {})):
+            bv, av = (b.get("cues") or {}).get(pad), (a.get("cues") or {}).get(pad)
+            if bv == av:
+                continue
+            if (cur.get("cues") or {}).get(pad) == av:
+                pads[int(pad)], was[pad] = bv, av
+            else:
+                kept += 1
+        grid = None
+        if b.get("grid") != a.get("grid") and b.get("grid"):
+            if cur.get("grid") == a.get("grid"):
+                grid = b["grid"]
+            else:
+                kept += 1
+
+        def change(tmp):
+            if pads:
+                serato.add_cues(tmp, {p: v for p, v in pads.items()}, same_size=True, replace=True)
+            if grid:
+                serato.set_grid(tmp, grid[0], grid[1], same_size=True)
+        if pads or grid:
+            seratoswap.write(path, change)
+            done.append({"path": it["path"], "b": {"cues": {str(p): (cur.get("cues") or {}).get(str(p)) for p in pads},
+                                                   "grid": cur.get("grid") if grid else None},
+                         "a": {"cues": {str(p): v for p, v in pads.items()}, "grid": grid}})
+    return done, kept
+
+
+# One sync's restore point
+
 def end(dir, mark, volumes):
-    """After a sync: the copies it made become its restore point, one row of Sync history. A sync that wrote
+    """After a sync: what it changed becomes its restore point, one row of Sync history. A sync that changed
     nothing adds none."""
+    os.environ.pop(LOG, None)
     if not mark:
         return None
+    if not _here():
+        return _via("end", dir=dir, mark=dict(mark, had=sorted(mark["had"])), volumes=volumes)
+    return _end(dir, mark, volumes)
+
+
+def _order(f):
+    m = re.search(r"(\d{8}-\d{6})(?:-(\d+))?(?:\.[a-z]+)?$", f)
+    return (m.group(1), int(m.group(2) or 1)) if m else ("", 0)
+
+
+def _stick_of(path, sticks):
+    """(the USB's id and name, path inside it), or ("", "", path) on the Mac."""
+    for n, p, i in sticks:
+        if path == p or path.startswith(p.rstrip("/") + "/"):
+            return i, n, os.path.relpath(path, p)
+    return "", "", path
+
+
+def _end(dir, mark, volumes):
     folder = os.path.join(dir, "dj-backups")
     nxt = mark["dir"]
     try:
-        new = sorted(set(os.listdir(folder)) - mark["had"])
+        new = sorted(set(os.listdir(folder)) - set(mark["had"]), key=_order)
     except OSError:
         new = []
     sticks = _sticks(volumes)
-    by_safe = {_safe(n): (n, i) for n, _, i in sticks}
-    by_name = {n: (n, i) for n, _, i in sticks}
-    parts, libs, names = [], [], set()
-
-    def add(kind, saved, stick, target, extra=()):
-        parts.append({"kind": kind, "saved": saved, "stick": stick[1] if stick else "",
-                      "name": stick[0] if stick else "", "target": target, "extra": list(extra)})
-        libs.append(NAMES[kind])
-        if stick:
-            names.add(stick[0])
-
+    by_safe = {_safe(n): (n, p, i) for n, p, i in sticks}
+    by_name = {n: (n, p, i) for n, p, i in sticks}
+    first, anlz = {}, {}
     for f in new:
         p = os.path.join(folder, f)
-        if os.path.isfile(p) and re.fullmatch(r"rekordbox-master-" + STAMP + r"\.db", f):
-            add("mac", f, None, _mac_db(), [x for x in ("-wal",) if os.path.isfile(p + x)] +
-                ([".playlists.xml"] if os.path.isfile(p[:-3] + ".playlists.xml") else []))
-        elif os.path.isfile(p) and re.fullmatch(r"rekordbox-usb-(.+)-" + STAMP + r"\.db", f):
-            s = by_safe.get(re.fullmatch(r"rekordbox-usb-(.+)-" + STAMP + r"\.db", f).group(1))
-            if s:
-                add("usb", f, s, "PIONEER/rekordbox/exportLibrary.db",
-                    [x for x in ("-wal", "-shm") if os.path.isfile(p + x)])
-        elif os.path.isfile(p) and re.fullmatch(r"rekordbox-usb-(.+)-" + STAMP + r"\.pdb", f):  # (the older library)
-            s = by_safe.get(re.fullmatch(r"rekordbox-usb-(.+)-" + STAMP + r"\.pdb", f).group(1))
-            if s:
-                add("pdb", f, s, "PIONEER/rekordbox/export.pdb")
-        elif os.path.isfile(p) and re.fullmatch(r"(.+)-m-" + STAMP + r"\.db", f):
-            s = by_name.get(re.fullmatch(r"(.+)-m-" + STAMP + r"\.db", f).group(1))
-            if s:
-                add("engine", f, s, "Engine Library/Database2/m.db")
-        elif os.path.isdir(p) and re.fullmatch(r"[a-z]+-anlz-(.+)-" + STAMP, f):
-            s = by_safe.get(re.fullmatch(r"[a-z]+-anlz-(.+)-" + STAMP, f).group(1))
-            if s and not f.startswith(("grid-mac-", "edit-mac-")):  # (the Mac's own analysis files: not here)
-                add("anlz", f, s, "")
-    for n, path, uid in sticks:  # Serato's crates The Crate keeps: changed this sync?
+        m = (re.fullmatch(r"rekordbox-master-" + STAMP + r"\.db", f), re.fullmatch(r"rekordbox-usb-(.+)-" + STAMP + r"\.db", f),
+             re.fullmatch(r"rekordbox-usb-(.+)-" + STAMP + r"\.pdb", f), re.fullmatch(r"(.+)-m-" + STAMP + r"\.db", f),
+             re.fullmatch(r"[a-z]+(?:-[a-z]+)?-anlz-(.+)-" + STAMP, f))
+        if os.path.isfile(p) and m[0]:
+            first.setdefault(("mac", ""), (p, None))
+        elif os.path.isfile(p) and m[1] and by_safe.get(m[1].group(1)):
+            first.setdefault(("usb", by_safe[m[1].group(1)][2]), (p, by_safe[m[1].group(1)]))
+        elif os.path.isfile(p) and m[2] and by_safe.get(m[2].group(1)):
+            first.setdefault(("pdb", by_safe[m[2].group(1)][2]), (p, by_safe[m[2].group(1)]))
+        elif os.path.isfile(p) and m[3] and by_name.get(m[3].group(1)):
+            first.setdefault(("engine", by_name[m[3].group(1)][2]), (p, by_name[m[3].group(1)]))
+        elif os.path.isdir(p) and m[4]:
+            src = _load(os.path.join(p, ".from"), {}).get("base")
+            if src:
+                uid, name, base = _stick_of(src, sticks)
+            elif by_safe.get(m[4].group(1)):  # (a copy from before .from: the USB's own folder)
+                name, _, uid = by_safe[m[4].group(1)]
+                base = "."
+            else:
+                continue
+            got = anlz.setdefault((uid, base), {"name": name, "files": {}})
+            for b, _, fs in os.walk(p):
+                for x in fs:
+                    if x != ".from":
+                        got["files"].setdefault(os.path.relpath(os.path.join(b, x), p), os.path.join(b, x))
+    parts = []
+
+    def put(part, items, log=True):
+        if items:
+            if log:
+                part["log"] = f"{len(parts):02d}-{part['kind']}.json.gz"
+                _wlog(os.path.join(nxt, part["log"]), items)
+            part["n"] = len(items)
+            parts.append(part)
+
+    where = {i: p for _, p, i in sticks}
+    for (kind, uid), (p, stick) in first.items():
+        name = stick[0] if stick else ""
+        db = _mac_db() if kind == "mac" else os.path.join(stick[1], WHERE[kind])
+        if kind == "pdb" or not os.path.isfile(db):
+            whole = kind == "pdb"
+        else:
+            try:
+                put({"kind": kind, "stick": uid, "name": name}, _db_diff(p, db, kind, os.path.join(nxt, ".tmp")))
+                whole = False
+            except Exception:  # (a library this Python can't read: back only as a whole, while it's untouched)
+                whole = True
+        if whole and os.path.isfile(db):
+            files = []
+            for e in ("", "-wal"):
+                b, a = (p + e) if os.path.isfile(p + e) else None, _sha(db + e)
+                if (b and _sha(b)) != a:
+                    ref = None
+                    if b:
+                        ref = "files/" + os.path.basename(b)
+                        _link(b, os.path.join(nxt, ref))
+                    files.append({"target": (WHERE.get(kind, "") if kind != "mac" else db) + e, "b": ref, "a": a})
+            put({"kind": "file", "lib": kind, "stick": uid, "name": name, "files": files}, files, log=False)
+        if kind == "mac":
+            xml = os.path.join(os.path.dirname(db), "masterPlaylists6.xml")
+            put({"kind": "xml", "stick": "", "name": ""}, _xml_diff(p[:-3] + ".playlists.xml", xml))
+    for n, ((uid, base), got) in enumerate(sorted(anlz.items())):
+        root = os.path.join(where[uid], base) if uid else base
+        items = []
+        for rel, b in sorted(got["files"].items()):
+            a = _sha(os.path.join(root, rel))
+            if _sha(b) != a:
+                ref = f"files/anlz-{n}/{rel}"
+                _link(b, os.path.join(nxt, ref))
+                items.append({"rel": rel, "b": ref, "a": a})
+        put({"kind": "anlz", "stick": uid, "name": got["name"], "base": base}, items)
+    tags = {}
+    try:
+        with open(os.path.join(nxt, "tags.jsonl")) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                t = tags.setdefault(e["path"], {"b": e["b"]})
+                t["a"] = e["a"]
+    except OSError:
+        pass
+    per = {}
+    for path, t in tags.items():
+        if t["b"] != t["a"]:
+            uid, name, rel = _stick_of(path, sticks)
+            per.setdefault((uid, name), []).append({"path": rel, "b": t["b"], "a": t["a"]})
+    for (uid, name), items in sorted(per.items()):
+        put({"kind": "tags", "stick": uid, "name": name}, items)
+    for n, path, uid in sticks:  # The Crate's Serato crates
         key = uid or n
         before = set(mark["crates"].get(key, ()))
-        now = _crates(path)
-        saved = os.path.join(nxt, "serato", _safe(key))
-        if before != now or any(not _same(os.path.join(saved, f), os.path.join(path, "_Serato_", "Subcrates", f))
-                                for f in before & now):
-            parts.append({"kind": "serato", "saved": "serato/" + _safe(key), "stick": uid, "name": n,
-                          "target": "_Serato_/Subcrates", "extra": sorted(before)})
-            libs.append(NAMES["serato"])
-            names.add(n)
+        items = []
+        for f in sorted(before | _crates(path)):
+            ref = f"serato/{_safe(key)}/{f}" if f in before else None
+            a = _sha(os.path.join(path, "_Serato_", "Subcrates", f))
+            if (ref and _sha(os.path.join(nxt, ref))) != a:
+                items.append({"f": f, "b": ref, "a": a})
+        put({"kind": "crates", "stick": uid, "name": n}, items)
     if not parts:
         shutil.rmtree(nxt, ignore_errors=True)
         return None
+    for f in RECORDS:  # (with the libraries: the next sync sees nothing of yours in what an Undo put back)
+        b = _json(os.path.join(nxt, "crate", f))
+        a = _json(os.path.join(dir, f))
+        items = _json_diff(b if b is not None else {}, a if a is not None else {}) if a != b else []
+        put({"kind": "records", "file": f, "stick": "", "name": ""}, items)
     rows = [r for r in history(dir) if not r.get("undone")]  # (a sync after an Undo: that Undo stays)
     sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(mark["t"]))
-    while any(r["id"] == sid for r in rows):
+    while any(r["id"] == sid for r in history(dir)) or os.path.exists(os.path.join(_root(dir), sid)):
         sid += "x"
     at = os.path.join(_root(dir), sid)
     os.replace(nxt, at)
-    for x in parts:
-        if x["kind"] in DBS:
-            for e in [""] + x["extra"]:
-                src = os.path.join(folder, x["saved"][:-3] + e if e == ".playlists.xml" else x["saved"] + e)
-                _link(src, os.path.join(at, "files", os.path.basename(src)))
-        elif x["kind"] == "anlz":
-            for base, _, files in os.walk(os.path.join(folder, x["saved"])):
-                for f in files:
-                    src = os.path.join(base, f)
-                    _link(src, os.path.join(at, "files", os.path.relpath(src, folder)))
-    rows.append({"id": sid, "at": mark["t"], "sticks": sorted(names), "libs": list(dict.fromkeys(libs)),
-                 "parts": parts})
-    keep = rows[-KEEP:]
-    _save(os.path.join(dir, HISTORY), keep)
-    ids = {r["id"] for r in keep}
-    for f in os.listdir(_root(dir)):
-        if f not in ids and not f.startswith(".") and os.path.isdir(os.path.join(_root(dir), f)):
-            shutil.rmtree(os.path.join(_root(dir), f), ignore_errors=True)  # (a restore point dropped: its copies)
+    libs = [LIBS.get(x["kind"]) or ("USB" if x.get("stick") else "rekordbox") for x in parts if x["kind"] != "records"]
+    rows.append({"id": sid, "at": mark["t"], "sticks": sorted({x["name"] for x in parts if x.get("name")}),
+                 "libs": list(dict.fromkeys(libs)), "parts": parts, "size": _size(at)})
+    _prune(dir, rows, history(dir))
     resume(dir)  # (a sync went after an Undo: Redo is gone with it)
     return sid
+
+
+def _size(path):
+    seen, total = set(), 0
+    for b, _, fs in os.walk(path):
+        for f in fs:
+            try:
+                st = os.lstat(os.path.join(b, f))
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_size
+    return total
+
+
+def cap(dir):
+    try:
+        free = shutil.disk_usage(_root(dir)).free
+    except OSError:
+        free = CAP
+    return min(CAP, int(free * SHARE))
+
+
+def _prune(dir, rows, was):
+    """At most KEEP restore points, together at most cap(): the oldest go first, never the newest (an Undo's
+    Redo goes with its sync). Only a restore point that's dropped is ever removed; nothing else in the folder."""
+    keep = rows[-KEEP:]
+    limit = cap(dir)
+    while len(keep) > 1 and sum((r.get("size") or 0) + (r.get("redoSize") or 0) for r in keep) > limit:
+        keep = keep[1:]
+    _save(os.path.join(dir, HISTORY), keep)
+    ids = {r["id"] for r in keep}
+    for r in was + rows:
+        if r["id"] not in ids and os.path.isdir(os.path.join(_root(dir), r["id"])):
+            shutil.rmtree(os.path.join(_root(dir), r["id"]), ignore_errors=True)
 
 
 # Undo and Redo
 
 def apps_open():
-    out = []
-    for a in APPS:
-        try:
-            if subprocess.run(["/usr/bin/pgrep", "-x", a], capture_output=True).returncode == 0:
-                out.append("Serato DJ" if a.startswith("Serato") else a)
-        except OSError:
-            pass
-    return list(dict.fromkeys(out))
+    """The DJ apps running now, by their program's own name (rekordbox's helper, rekordboxAgent, isn't rekordbox)."""
+    try:
+        ps = subprocess.run(["/bin/ps", "-axo", "comm="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    running = {os.path.basename(line.strip()) for line in ps.splitlines()}
+    return list(dict.fromkeys("Serato DJ" if a.startswith("Serato") else a for a in APPS if a in running))
 
 
-def _aside(path, to):
-    """Moves a file out of the way into the restore point (never deleted)."""
-    if os.path.lexists(path):
-        os.makedirs(os.path.dirname(to), exist_ok=True)
-        shutil.move(path, to)
+def _base(x, where):
+    """Where a part's library is now: the USB's folder ("" on the Mac). KeyError: that USB isn't plugged in."""
+    return where[x["stick"]] if x.get("stick") else ""
 
 
-def _targets(rows, sticks):
-    """Each place to put back, from the earliest of these syncs' copies: [(part, where it is now, row)]. Raises
-    ValueError naming a USB that isn't plugged in."""
-    out, seen = [], set()
-    where = {i: p for _, p, i in sticks if i}
-    for r in rows:
-        for x in r.get("parts") or ():
-            if x["kind"] == "mac":
-                base = ""
-            else:
-                base = where.get(x.get("stick"))
-                if not base:
-                    raise ValueError(f"Plug in {x.get('name') or 'that USB'} first")
-            key = (x["kind"], x.get("stick"), x["target"], x["saved"] if x["kind"] == "anlz" else "")
-            if key in seen:
+def _need(rows, where):
+    """What stops these parts going back: a USB not plugged in, or a library put back only whole that changed
+    since. rows: [(folder its files are in, part)], in the order they go back."""
+    for _, x in rows:
+        if x.get("stick") and x["stick"] not in where:
+            return f"Plug in {x.get('name') or 'that USB'} first"
+    now = {}
+    for at, x in rows:
+        if x["kind"] != "file":
+            continue
+        base = _base(x, where)
+        for e in x["files"]:
+            target = os.path.join(base, e["target"]) if base else e["target"]
+            cur = now[target] if target in now else _sha(target)
+            if cur != e["a"]:
+                what = {"pdb": f"The library for older decks on {x.get('name') or 'the USB'}",
+                        "mac": "rekordbox's library", "usb": f"The rekordbox library on {x.get('name') or 'the USB'}",
+                        "engine": f"The Engine DJ library on {x.get('name') or 'the USB'}"}.get(x.get("lib"), "A library")
+                return f"{what} changed after this sync, so it can't be undone"
+            now[target] = _sha(os.path.join(at, e["b"])) if e["b"] else None
+    return ""
+
+
+def _keep_copy(dir, kind, db, name):
+    """Before an Undo writes a library: a copy, as its writer names its own (dj-backups)."""
+    folder = os.path.join(dir, "dj-backups")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    pre = {"mac": "rekordbox-master-", "usb": f"rekordbox-usb-{_safe(name)}-", "engine": f"{name}-m-"}[kind]
+    out, n = os.path.join(folder, f"{pre}{stamp}.db"), 1
+    while os.path.exists(out):
+        n += 1
+        out = os.path.join(folder, f"{pre}{stamp}-{n}.db")
+    _copy_db(db, out)
+
+
+def _revert(dir, at, x, where, out, seq):
+    """One part back where it still holds what was written. at: the folder its files are in; out: where what's
+    there now is kept for Redo (None: not kept). Returns (the part for Redo or None, changes of yours left)."""
+    base = _base(x, where)
+    redo = dict(x)
+    kind = x["kind"]
+    items = _rlog(os.path.join(at, x["log"])) if x.get("log") else None
+    if kind in ("mac", "usb", "engine"):
+        db = _mac_db() if kind == "mac" else os.path.join(base, WHERE[kind])
+        if not os.path.isfile(db):
+            return None, 0
+        _keep_copy(dir, kind, db, x.get("name") or "")
+        done, kept = _db_revert(db, kind, items)
+    elif kind == "xml":
+        done, kept = _xml_revert(os.path.join(os.path.dirname(_mac_db()), "masterPlaylists6.xml"), items)
+    elif kind == "records":
+        done, kept = _json_revert(os.path.join(dir, x["file"]), items)
+    elif kind == "tags":
+        done, kept = _tags_revert(base, items, out)
+    elif kind in ("anlz", "crates", "file"):
+        done, kept = [], 0
+        root = (os.path.join(base, x["base"]) if base else x["base"]) if kind == "anlz" else \
+            os.path.join(base, "_Serato_", "Subcrates") if kind == "crates" else base
+        for e in (items if kind != "file" else x["files"]):
+            name = e.get("rel") or e.get("f") or e.get("target")
+            target = os.path.join(root, name) if root else name
+            cur = _sha(target)
+            if cur != e["a"]:
+                kept += int(kind == "anlz")
                 continue
-            seen.add(key)
-            out.append((x, base, r))
-    return out
-
-
-def _put(dir, rows, sticks, snap):
-    """Puts each place back from rows' copies; what's there now goes to snap first (for Redo)."""
-    for x, base, r in _targets(rows, sticks):
-        at = os.path.join(_root(dir), r["id"])
-        if x["kind"] in DBS:
-            db = _mac_db() if x["kind"] == "mac" else os.path.join(base, x["target"])
-            parts = [("", x["saved"])] + [(e, x["saved"] + e) for e in x["extra"] if e != ".playlists.xml"]
-            back = os.path.join(snap, "files", x["kind"] + "-" + _safe(x.get("stick") or "mac"))
-            for e in ("", "-wal", "-shm"):  # (a newer -wal never replayed on an older library)
-                if os.path.isfile(db + e):
-                    _aside(db + e, os.path.join(back, os.path.basename(db) + e))
-            for e, f in parts:
-                shutil.copy2(os.path.join(at, "files", f), db + e)
-            if ".playlists.xml" in x["extra"]:
-                xml = os.path.join(os.path.dirname(db), "masterPlaylists6.xml")
-                if os.path.isfile(xml):
-                    shutil.copy2(xml, os.path.join(back, "masterPlaylists6.xml"))
-                shutil.copy2(os.path.join(at, "files", x["saved"][:-3] + ".playlists.xml"), xml)
-            _note(snap, x, base, back)
-        elif x["kind"] == "anlz":
-            src = os.path.join(at, "files", x["saved"])
-            back = os.path.join(snap, "files", "anlz-" + _safe(x.get("stick") or "") + "-" + x["saved"])
-            for b, _, fs in os.walk(src):
-                for f in fs:
-                    rel = os.path.relpath(os.path.join(b, f), src)
-                    to = os.path.join(base, rel)
-                    if os.path.isfile(to):
-                        os.makedirs(os.path.dirname(os.path.join(back, rel)), exist_ok=True)
-                        shutil.copy2(to, os.path.join(back, rel))
-                    os.makedirs(os.path.dirname(to), exist_ok=True)
-                    shutil.copy2(os.path.join(b, f), to)
-            _note(snap, x, base, back)
-        elif x["kind"] == "serato":
-            sub = os.path.join(base, x["target"])
-            back = os.path.join(snap, "files", "serato-" + _safe(x.get("stick") or ""))
-            os.makedirs(back, exist_ok=True)
-            for f in _crates(base):  # (The Crate's crates alone: yours are never touched)
-                shutil.move(os.path.join(sub, f), os.path.join(back, f))
-            for f in x["extra"]:
-                if os.path.isfile(os.path.join(at, x["saved"], f)):
-                    os.makedirs(sub, exist_ok=True)
-                    shutil.copy2(os.path.join(at, x["saved"], f), os.path.join(sub, f))
-            _note(snap, x, base, back)
-
-
-def _note(snap, x, base, back):
-    path = os.path.join(snap, "parts.json")
-    got = _load(path, [])
-    got.append({**x, "back": os.path.relpath(back, snap)})
-    _save(path, got)
-
-
-def _records(dir, src_dir, snap=None):
-    """The Crate's records back from src_dir (what's there now to snap first). Serato's tags in the songs aren't
-    put back with the libraries: what each copy was last given stays, so the next sync puts the cues back there."""
-    now = _load(os.path.join(dir, "cues-state.json"), {})
-    for f in RECORDS:
-        p = os.path.join(dir, f)
-        if snap and os.path.isfile(p):
-            os.makedirs(os.path.join(snap, "crate"), exist_ok=True)
-            shutil.copy2(p, os.path.join(snap, "crate", f))
-        if os.path.isfile(os.path.join(src_dir, f)):
-            shutil.copy2(os.path.join(src_dir, f), p + ".back")
-            os.replace(p + ".back", p)
-        elif snap and os.path.isfile(p):  # (one the sync made first: away, kept for Redo)
-            _aside(p, os.path.join(snap, "made", f))
-    st = _load(os.path.join(dir, "cues-state.json"), {})
-    if st and now:
-        for rel, t in (now.get("tracks") or {}).items():
-            gave = {k: v for k, v in t.items() if k.startswith("serato@")}
-            if gave and isinstance(st.get("tracks"), dict):
-                st["tracks"].setdefault(rel, {"truth": {}}).update(gave)
-        for k in ("seratoRead", "seratoKept"):
-            if k in now:
-                st[k] = now[k]
-        _save(os.path.join(dir, "cues-state.json"), st)
+            ref = None
+            if out is not None and cur is not None:
+                ref = f"files/{seq}/{len(done)}-{os.path.basename(target)}"
+                os.makedirs(os.path.dirname(os.path.join(out, ref)), exist_ok=True)
+                shutil.copy2(target, os.path.join(out, ref))
+            if e["b"]:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy2(os.path.join(at, e["b"]), target + ".crate-back")
+                os.replace(target + ".crate-back", target)
+            elif cur is not None:
+                os.remove(target)  # (one the sync made: kept for Redo above)
+            done.append(dict(e, b=ref, a=_sha(os.path.join(at, e["b"])) if e["b"] else None))
+        if kind == "file":
+            redo["files"] = done
+            return (redo if done and out is not None else None), kept
+    else:
+        return None, 0
+    if not done or out is None:
+        return None, kept
+    redo["log"] = f"{seq:03d}-{kind}.json.gz"
+    _wlog(os.path.join(out, redo["log"]), done)
+    return redo, kept
 
 
 def undo(dir, sid, volumes):
-    """Puts every library back as it was before sync sid (and the syncs since: they're undone with it). ""
-    when done, else what stops it, in plain words."""
+    """Takes back what sync sid changed (and the syncs since: they're undone with it), where it's still as they
+    left it. Returns (what stops it in plain words, or "" when done; how many changes of yours since were kept)."""
+    if not _here():
+        said, kept = _via("undo", dir=dir, sid=sid, volumes=volumes)
+        return said, kept
     import decklock
     open_ = apps_open()
     if open_:
-        return f"Close {' and '.join(open_)} first"
+        return f"Close {' and '.join(open_)} first", 0
     rows = history(dir)
     i = next((n for n, r in enumerate(rows) if r["id"] == sid), None)
     if i is None or rows[i].get("undone"):
-        return "That sync can't be undone any more"
-    todo = [r for r in rows[i:] if not r.get("undone")]
+        return "That sync can't be undone any more", 0
+    todo = [r for r in rows[i:] if not r.get("undone")][::-1]  # (the latest first)
     try:
         lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, wait=0)
     except decklock.Busy:
-        return "A sync is running: try again once it's done"
+        return "A sync is running: try again once it's done", 0
     try:
-        sticks = _sticks(volumes)
+        where = {i: p for _, p, i in _sticks(volumes)}
+        plan = [(os.path.join(_root(dir), r["id"]), x) for r in todo for x in r.get("parts") or ()]
+        stop = _need(plan, where)
+        if stop:
+            return stop, 0
+        red = "redo-" + time.strftime("%Y%m%d-%H%M%S")
+        out = os.path.join(_root(dir), sid, red)
+        os.makedirs(out, exist_ok=True)
+        said, kept, back = "", 0, []
         try:
-            _targets(todo, sticks)
-        except ValueError as e:
-            return str(e)
-        uid = "undo-" + time.strftime("%Y%m%d-%H%M%S")
-        snap = os.path.join(_root(dir), uid)
-        os.makedirs(snap, exist_ok=True)
-        try:
-            _put(dir, todo, sticks, snap)
-            _records(dir, os.path.join(_root(dir), sid, "crate"), snap)
-        except OSError as e:
-            return f"Undo stopped: {e}"
+            for at, x in plan:
+                part, k = _revert(dir, at, x, where, out, len(back))
+                kept += k
+                if part:
+                    back.append(part)
+        except Exception as e:
+            said = f"Undo stopped partway: {e}"[:200]
+        _save(os.path.join(out, "parts.json"), back)
         for r in todo:
-            r["undone"] = uid
-        rows[i]["redo"] = uid
+            r["undone"] = red
+        rows[i]["redo"] = red
+        rows[i]["redoSize"] = _size(out)
         _save(os.path.join(dir, HISTORY), rows)
         with _lock(dir):
             d = load(dir)
             d["paused"] = time.time()
             save(dir, d)
-        return ""
+        return said, kept
     finally:
         decklock.release(lock)
 
 
 def redo(dir, sid, volumes):
-    """Takes an Undo back: every library as it was just before that Undo."""
+    """Takes an Undo back: what it changed goes as it was just before it, where it's still as the Undo left it."""
+    if not _here():
+        said, kept = _via("redo", dir=dir, sid=sid, volumes=volumes)
+        return said, kept
     import decklock
     open_ = apps_open()
     if open_:
-        return f"Close {' and '.join(open_)} first"
+        return f"Close {' and '.join(open_)} first", 0
     rows = history(dir)
     row = next((r for r in rows if r["id"] == sid), None)
-    uid = row and row.get("redo")
-    snap = os.path.join(_root(dir), uid or "-")
-    if not uid or not os.path.isdir(snap):
-        return "That Undo can't be taken back any more"
+    red = row and row.get("redo")
+    out = os.path.join(_root(dir), sid, red or "-")
+    if not red or not os.path.isdir(out):
+        return "That Undo can't be taken back any more", 0
     try:
         lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, wait=0)
     except decklock.Busy:
-        return "A sync is running: try again once it's done"
+        return "A sync is running: try again once it's done", 0
     try:
-        sticks = {i: p for _, p, i in _sticks(volumes) if i}
-        parts = _load(os.path.join(snap, "parts.json"), [])
-        for x in parts:
-            if x["kind"] != "mac" and x.get("stick") not in sticks:
-                return f"Plug in {x.get('name') or 'that USB'} first"
-        for x in parts:
-            back = os.path.join(snap, x["back"])
-            base = "" if x["kind"] == "mac" else sticks[x["stick"]]
-            if x["kind"] in DBS:
-                db = _mac_db() if x["kind"] == "mac" else os.path.join(base, x["target"])
-                for e in ("-wal", "-shm"):
-                    if os.path.isfile(db + e) and not os.path.isfile(os.path.join(back, os.path.basename(db) + e)):
-                        _aside(db + e, os.path.join(snap, "undone", x["kind"], os.path.basename(db) + e))
-                for e in ("", "-wal", "-shm"):
-                    f = os.path.join(back, os.path.basename(db) + e)
-                    if os.path.isfile(f):
-                        shutil.copy2(f, db + e)
-                if os.path.isfile(os.path.join(back, "masterPlaylists6.xml")):
-                    shutil.copy2(os.path.join(back, "masterPlaylists6.xml"),
-                                 os.path.join(os.path.dirname(db), "masterPlaylists6.xml"))
-            elif x["kind"] == "anlz":
-                for b, _, fs in os.walk(back):
-                    for f in fs:
-                        shutil.copy2(os.path.join(b, f), os.path.join(base, os.path.relpath(os.path.join(b, f), back)))
-            elif x["kind"] == "serato":
-                sub = os.path.join(base, x["target"])
-                for f in _crates(base):
-                    _aside(os.path.join(sub, f), os.path.join(snap, "undone", "serato", f))
-                for f in os.listdir(back):
-                    shutil.copy2(os.path.join(back, f), os.path.join(sub, f))
-        _records(dir, os.path.join(snap, "crate"))
+        where = {i: p for _, p, i in _sticks(volumes)}
+        plan = [(out, x) for x in _load(os.path.join(out, "parts.json"), [])][::-1]
+        stop = _need(plan, where)
+        if stop:
+            return stop, 0
+        kept = 0
+        for at, x in plan:
+            kept += _revert(dir, at, x, where, None, 0)[1]
         for r in rows:
-            if r.get("undone") == uid:
+            if r.get("undone") == red:
                 r.pop("undone", None)
-            if r.get("redo") == uid:
+            if r.get("redo") == red:
                 r.pop("redo", None)
+                r.pop("redoSize", None)
         _save(os.path.join(dir, HISTORY), rows)
-        shutil.rmtree(snap, ignore_errors=True)  # (The Crate's own copy: what it held is back in place)
+        shutil.rmtree(out, ignore_errors=True)  # (what it held is back in place; the sync's own log stays)
         resume(dir)
-        return ""
+        return "", kept
     finally:
         decklock.release(lock)
+
+
+if __name__ == "__main__" and "--op" in os.sys.argv:
+    import sys
+    job = json.load(sys.stdin)
+    op = sys.argv[sys.argv.index("--op") + 1]
+    if op == "end":
+        job["mark"]["had"] = set(job["mark"]["had"])
+        print(json.dumps(_end(job["dir"], job["mark"], job["volumes"])))
+    else:
+        print(json.dumps(list((undo if op == "undo" else redo)(job["dir"], job["sid"], job["volumes"]))))

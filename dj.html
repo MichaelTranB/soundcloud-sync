@@ -2771,7 +2771,8 @@ function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs 
   if (c.dataset.s !== mark + said) c.dataset.s = mark + said, c.replaceChildren(...(mark ? [el('span', { className: 'spin' })] : []),
     el('span', { textContent: said }), ...(btn ? [el('button', { className: 'mini', textContent: btn, onclick: go })] : []));
   // an Undo's end, once: done, or what stopped it
-  if (safe.undoWas && !U.running && U.at >= safe.undoWas) say(''), toast(U.said || (U.redo ? 'Undo taken back.' : 'Sync undone. Auto sync waits until you press Send to decks.'), !!U.said);
+  if (safe.undoWas && !U.running && U.at >= safe.undoWas) say(''), toast(U.said || (U.redo ? 'Undo taken back.' : 'Sync undone. Auto sync waits until you press Send to decks.')
+    + (!U.said && U.kept ? ' Kept ' + num(U.kept) + (U.kept === 1 ? ' change' : ' changes') + ' you made after this sync.' : ''), !!U.said);
   safe.undoWas = U.running ? U.at || 1 : null;
 }
 function drawHist(F) {  // Sync history: each sync, newest first, with its own Undo (Redo on the one just undone)
@@ -2782,16 +2783,17 @@ function drawHist(F) {  // Sync history: each sync, newest first, with its own U
   s.hidden = !U.running && !bad; s.className = 'safeSaid' + (bad ? ' bad' : '');
   s.replaceChildren(...(U.running ? [el('span', { className: 'spin' }), 'Putting your libraries back…'] : [bad ? U.said : '']));
   const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const mb = b => b >= 1e6 ? size(Math.round(b / 1e6)) : Math.max(1, Math.round((b || 0) / 1e3)) + ' KB';  // (its restore point's size)
   box.replaceChildren(...(rows.length ? rows.map(r => {
     const what = (r.libs || []).join(', ') + ((r.sticks || []).length ? ' · ' + r.sticks.join(', ') : '');
     const b = r.undone && !r.redo ? '' : el('button', { className: 'ghost mini', textContent: r.undone ? 'Redo' : 'Undo', disabled: !!U.running });
     if (b) b.onclick = () => syncUndo(r);
-    return el('li', { title: what }, el('span', {}, el('b', { textContent: when(r.at) }), ' ', el('small', { textContent: (r.undone ? 'Undone · ' : '') + what })), b);
+    return el('li', { title: what }, el('span', {}, el('b', { textContent: when(r.at) }), ' ', el('small', { textContent: (r.undone ? 'Undone · ' : '') + what + ' · ' + mb(r.size) })), b);
   }) : [el('li', {}, el('small', { textContent: 'No syncs yet.' }))]));
 }
 async function syncUndo(r) {
   const redo = !!r.undone;
-  if (!redo && !await askFirst({ title: 'Undo this sync?', yes: 'Undo', text: 'rekordbox, Engine DJ, Serato and your USB go back to how they were before it, with the syncs after it.',
+  if (!redo && !await askFirst({ title: 'Undo this sync?', yes: 'Undo', text: 'What it changed in rekordbox, Engine DJ, Serato and your USB goes back, with the syncs after it. Anything you changed since stays.',
     note: 'Close your DJ apps first. Auto sync waits until you press Send to decks. Redo takes it back.' })) return;
   if (await post('/api/dj/sync-undo', { id: r.id, redo })) say(redo ? 'Taking the Undo back.' : 'Putting your libraries back.');
 }
