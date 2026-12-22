@@ -91,17 +91,60 @@ class OneCopy(unittest.TestCase):
     def test_the_menu_bar_held_by_a_copy_whose_app_is_gone_or_binned_goes_to_this_one(self):
         # (it can't be opened again: this copy closes it, takes the menu bar, and the jobs are written for this one)
         os.makedirs(self.support, exist_ok=True)
-        binned = self.copy(os.path.join(".Trash", "old"), 200)
         with open(os.path.join(self.support, ".menu.lock"), "a+") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
-            for gone in (binned, os.path.join(self.tmp, "Deleted", "The Crate.app")):
-                f.seek(0), f.truncate(), f.write(f"{os.getpid()}\n{gone}\n"), f.flush()
-                self.assertEqual(self.which(self.copy("Downloads", 90)), "go")
+            f.seek(0), f.truncate(), f.write(f"{os.getpid()}\n{os.path.join(self.tmp, 'Deleted', 'The Crate.app')}\n"), f.flush()
+            self.assertEqual(self.which(self.copy("Downloads", 90)), "go")
         with open(os.path.join(HERE, "mac", "TheCrate.swift")) as f:
             src = f.read()
         self.assertIn("guard beats(h.path) == true else { return .some(h.copy) }", src)
         start = src[src.index("func applicationDidFinishLaunching"):]
         self.assertLess(start.index("giveWayTo(take: true"), start.index("registerJobs(restartPage:"))
+
+    @unittest.skipUnless(shutil.which("cc"), "no C compiler on this Mac")
+    def test_a_reinstall_over_the_running_copy_takes_over(self):
+        # What the app writes: its pid and the place it was opened from. A reinstall then puts the running copy in the
+        # Trash and the new one where it was, so that place now holds the new copy: the running one is still the one
+        # in the Trash (it can't be opened again), and the new copy takes over instead of closing.
+        os.makedirs(self.support, exist_ok=True)
+        at = os.path.join(self.tmp, "Applications", "Re", "The Crate.app")
+        exe = os.path.join(at, "Contents", "MacOS", "The Crate")
+        os.makedirs(os.path.dirname(exe))
+        src = os.path.join(self.tmp, "wait.c")
+        with open(src, "w") as f:
+            f.write("#include <unistd.h>\nint main(void) { for (;;) pause(); }\n")
+        subprocess.run(["cc", "-o", exe, src], check=True)
+        self.copy(os.path.join("Applications", "Re"), 100)
+        running = subprocess.Popen([exe])
+        self.addCleanup(lambda: (running.kill(), running.wait()))
+        with open(os.path.join(self.support, ".menu.lock"), "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.seek(0), f.truncate(), f.write(f"{running.pid}\n{at}\n"), f.flush()
+            self.assertEqual(self.which(self.copy("Downloads", 100)), "yield\t" + at)  # (still there: it stays)
+            binned = os.path.join(self.tmp, ".Trash", "Re", "The Crate.app")
+            os.makedirs(os.path.dirname(binned))
+            os.rename(at, binned)
+            self.copy(os.path.join("Applications", "Re"), 100)  # (the new copy, the same version, where it was)
+            self.assertEqual(self.which(at), "go")
+            # moved somewhere else instead: it's that copy, so an older one opened where it was still gives way
+            moved = os.path.join(self.tmp, "Moved", "The Crate.app")
+            os.makedirs(os.path.dirname(moved))
+            os.rename(binned, moved)
+            self.assertEqual(self.which(at), "go")  # (the same version, and this one is in Applications)
+            self.copy(os.path.join("Applications", "Re"), 90)
+            self.assertEqual(self.which(at), "yield\t" + moved)
+
+    def test_a_copy_that_has_to_be_moved_first_never_closes_the_one_in_use(self):
+        # (opened from the disk image or the download: it says to move it, and the copy in use keeps running)
+        os.makedirs(self.support, exist_ok=True)
+        with open(os.path.join(self.support, ".menu.lock"), "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.seek(0), f.truncate(), f.write(f"{os.getpid()}\n{self.apps}\n"), f.flush()
+            self.assertEqual(self.which(self.copy(os.path.join("AppTranslocation", "X1"), 200)), "move")
+        with open(os.path.join(HERE, "mac", "TheCrate.swift")) as f:
+            start = f.read()
+        start = start[start.index("func applicationDidFinishLaunching"):]
+        self.assertLess(start.index("if mustMove(Bundle.main.bundlePath) { stop("), start.index("giveWayTo(take: true"))
 
     def test_the_menu_bar_quit_and_the_page_agree_on_what_keeps_going(self):
         with open(os.path.join(HERE, "mac", "TheCrate.swift")) as f:

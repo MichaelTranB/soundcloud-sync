@@ -171,11 +171,29 @@ func beats(_ path: String?) -> Bool? {
     return copyAt(path).map { me.beats($0) } ?? true
 }
 
+/// The app a running copy runs from now: the one it was opened from can be moved while it runs (a reinstall puts
+/// it in the Trash and a new copy where it was). nil: one it can't tell, or a process that isn't The Crate.
+func liveApp(_ pid: pid_t) -> String? {
+    var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard pid > 0, proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
+    var b = String(cString: buf)
+    for _ in 0..<3 { b = (b as NSString).deletingLastPathComponent }  // …/The Crate.app/Contents/MacOS/The Crate
+    guard b.hasSuffix(".app"), let data = fm.contents(atPath: b + "/Contents/Info.plist"),
+          let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          info["CFBundleIdentifier"] as? String == bundleID else { return nil }
+    return real(b)
+}
+
+/// Run from the download or the disk image, macOS hands the app a throwaway path: the jobs would lose it.
+func mustMove(_ path: String) -> Bool { path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") }
+
 /// nil: this copy goes on (and, taking, has the menu bar); else the copy in use it gives way to (nil inside:
 /// one it can't tell). jobs: check the jobs' copy too (never for a trial).
 func giveWayTo(take: Bool, jobs: Bool) -> Copy?? {
     if jobs, let j = jobsCopy(), !me.beats(j) { return .some(j) }
-    guard let h = menuHolder(take: take) else { return nil }
+    guard var h = menuHolder(take: take) else { return nil }
+    // the copy holding it is the app it runs from now, not where it was opened: one in the Trash always loses
+    if let live = liveApp(h.pid), live != h.path { h = (h.pid, live, copyAt(live)) }
     guard beats(h.path) == true else { return .some(h.copy) }
     if !take { return nil }
     let old = NSRunningApplication(processIdentifier: h.pid).flatMap {  // (the app's own, never a pid reused since)
@@ -292,16 +310,14 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // (before anything closes for this copy: one that has to be moved first never takes over)
+        if mustMove(Bundle.main.bundlePath) { stop("Move The Crate into your Applications folder, then open it from there.") }
         if case .some(let c) = giveWayTo(take: true, jobs: trial == nil) { giveWay(c) }
         // older copies still open from before this check: they close for this one
         for a in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             where trial == nil && a.processIdentifier != getpid() {
-            if let u = a.bundleURL, beats(real(u.path)) == true { a.terminate() }  // (or its app is gone)
-        }
-        // Run from the download or the disk image, macOS hands the app a throwaway path: the jobs would lose it.
-        let path = Bundle.main.bundlePath
-        if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
-            stop("Move The Crate into your Applications folder, then open it from there.")
+            let at = liveApp(a.processIdentifier) ?? a.bundleURL.map { real($0.path) }  // (where it runs from now)
+            if let at = at, beats(at) == true { a.terminate() }  // (or its app is gone, or in the Trash)
         }
         let before = (try? String(contentsOfFile: support + "/.build-id", encoding: .utf8)) ?? ""
         let first = before.isEmpty
@@ -436,8 +452,10 @@ func busyNow() -> String? {
 }
 
 let argv = CommandLine.arguments
-// `The Crate which`: what this copy would do if opened now, "go" or "yield<TAB>the copy in use" (the tests; reads only)
+// `The Crate which`: what this copy would do if opened now, "go", "yield<TAB>the copy in use" or "move" (it has to be
+// moved into Applications first) (the tests; reads only)
 if argv.count >= 2 && argv[1] == "which" {
+    if mustMove(Bundle.main.bundlePath) { print("move"); exit(0) }
     switch giveWayTo(take: false, jobs: true) {
     case .none: print("go")
     case .some(let c): print("yield\t" + (c?.path ?? ""))
