@@ -118,8 +118,8 @@ class EngineEnergy(EngineHand):
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
         self.assertEqual(energy.picks(self.dir), {})
         self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 6", "Energy 5"))
-        self.assertEqual(energy.old(self.dir), 1)  # (the page: "1 song keeps an old energy in your decks")
-        self.assertEqual(energy.fix_old(self.dir, 1), 1)  # Update it
+        self.assertEqual(energy.old(self.dir), 1)  # (the page: "1 song has an energy in your decks The Crate didn't write")
+        self.assertEqual(energy.use_old(self.dir, energy.listed(self.dir), every=True), 1)  # Use The Crate's for all
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
         self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 9", "Energy 5"))
         self.assertEqual(energy.old(self.dir), 0)
@@ -148,9 +148,72 @@ class EngineEnergy(EngineHand):
         self.assertEqual(energy.old(self.dir), 1)
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 8})
         self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (never written over by a run on its own)
-        self.assertEqual(energy.fix_old(self.dir, 1), 1)
+        self.assertEqual(energy.use_old(self.dir, energy.listed(self.dir), every=True), 1)
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 8})
         self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 8", "NA - Energy 9"))
+
+    def typed_before_install(self, typed):
+        """Energy N he typed in the deck before The Crate was installed: no mark, nothing of its own to tell it by."""
+        self.run_with(list(typed), {r: 0 for r in typed})  # (the rows, not rated yet: nothing written)
+        for r, c in typed.items():
+            self.his("UPDATE Track SET comment=? WHERE filename=?", c, r)
+        self.assertFalse(energy._read(self.dir, energy.WROTE))
+
+    def test_a_new_install_asks_about_an_energy_typed_before_it_keep_mine(self):
+        self.typed_before_install({"a.mp3": "Energy 8"})
+        rated_by_job(self.dir, {"a.mp3": 6})
+        for _ in range(3):  # (never written over, nor taken as his, by a run on its own)
+            self.run_with(["a.mp3"], {"a.mp3": 6})
+            self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir)), ("Energy 8", {}))
+        self.assertEqual(energy.asked(self.dir), {"n": 1, "rows": [["a.mp3", "Energy 8", 6]], "gave": 0})
+        self.assertEqual(energy.keep_old(self.dir, [["a.mp3", "Energy 7"]]), 0)  # (not what the page showed)
+        self.assertEqual(energy.keep_old(self.dir, [["a.mp3", "Energy 8"]]), 1)  # Keep mine
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 8})  # (his rating now, as one he typed)
+        for _ in range(2):
+            self.run_with(["a.mp3"], {"a.mp3": 8}, **{"a.mp3": {"energy_yours": True}})
+            self.assertEqual(self.comment("a.mp3"), "Energy 8")
+            self.assertEqual(energy.asked(self.dir)["n"], 0)  # (never asked about again)
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 8})
+
+    def test_a_new_install_use_the_crates_then_undo_puts_his_back(self):
+        self.typed_before_install({"a.mp3": "Energy 8"})
+        rated_by_job(self.dir, {"a.mp3": 6})
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(energy.use_old(self.dir, [["a.mp3", "Energy 8"]]), 1)  # Use The Crate's
+        self.assertEqual(energy.asked(self.dir), {"n": 0, "rows": [], "gave": 1})
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+        self.assertEqual(energy.undo_old(self.dir), 1)  # Undo
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")  # (his, put back)
+        self.assertEqual(energy.marks(self.dir, next(iter(energy._read(self.dir, energy.WROTE)))),
+                         {"a.mp3": {"Energy 6"}})  # (never marked as The Crate's own)
+        self.assertEqual((energy.picks(self.dir), energy.asked(self.dir)),
+                         ({}, {"n": 1, "rows": [["a.mp3", "Energy 8", 6]], "gave": 0}))  # (asked again, as before)
+        rated_by_job(self.dir, {"a.mp3": 7})
+        self.run_with(["a.mp3"], {"a.mp3": 7})
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")  # (never followed by its next rating)
+        self.assertEqual(energy.asked(self.dir)["rows"], [["a.mp3", "Energy 8", 7]])
+        self.assertEqual(energy.keep_old(self.dir, [["a.mp3", "Energy 8"]]), 1)  # Keep mine after all
+        self.run_with(["a.mp3"], {"a.mp3": 7})
+        self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir)), ("Energy 8", {"a.mp3": 8}))
+        self.assertEqual(energy._olds(self.dir), {"stuck": {}, "fix": {}, "gave": {}, "back": {}})
+
+    def test_use_the_crates_for_all_only_as_the_page_showed_it(self):  # (its confirm named those very songs)
+        self.typed_before_install({"a.mp3": "Energy 8", "b.mp3": "Energy 9"})
+        rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 5})
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 5})
+        before = energy._read(self.dir, energy.OLD)
+        self.assertEqual(energy.use_old(self.dir, [["a.mp3", "Energy 8"]], every=True), 0)  # (not the whole list)
+        self.assertEqual(energy.use_old(self.dir, [["a.mp3", "Energy 8"], ["b.mp3", "Energy 7"]], every=True), 0)
+        self.assertEqual(energy._read(self.dir, energy.OLD), before)  # (nothing done)
+        self.assertEqual(energy.use_old(self.dir, energy.listed(self.dir), every=True), 2)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 5})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 6", "Energy 5"))
+        self.assertEqual(energy.undo_old(self.dir), 2)  # (one Undo: every one it replaced)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 5})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 8", "Energy 9"))
+        self.assertEqual(energy.asked(self.dir)["n"], 2)
 
     def test_a_write_that_fails_leaves_no_mark_of_its_own(self):  # (else the empty row reads as one he cleared)
         from unittest import mock
@@ -184,7 +247,7 @@ class EngineEnergy(EngineHand):
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual(self.comment("a.mp3"), "Energy 7")  # (left alone)
         self.assertEqual((energy.picks(self.dir), energy.old(self.dir)), ({}, 1))  # (not his; on the page)
-        self.assertEqual(energy.fix_old(self.dir, 1), 1)
+        self.assertEqual(energy.use_old(self.dir, energy.listed(self.dir), every=True), 1)
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual(self.comment("a.mp3"), "Energy 6")
         self.his("UPDATE Track SET comment='Energy 9' WHERE filename='a.mp3'")  # (never one of its own: his)
@@ -283,7 +346,7 @@ class UsbEnergy(test_handmade.RekordboxUsbHand):
         self.run_with(["a.mp3"], {"a.mp3": 8})
         self.assertEqual(energy.picks(self.dir), {})  # (never taken as yours)
         self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (its own or yours: can't tell, so left alone)
-        self.assertEqual(energy.fix_old(self.dir, 1), 1)  # Update it
+        self.assertEqual(energy.use_old(self.dir, energy.listed(self.dir), every=True), 1)  # Use The Crate's for all
         self.run_with(["a.mp3"], {"a.mp3": 8})
         self.assertEqual((self.comment("a.mp3"), energy.old(self.dir)), ("Energy 8", 0))
 
@@ -448,9 +511,17 @@ class MacEnergy(test_handmade.RekordboxMacHand):
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual(energy.picks(self.dir), {})  # (sticks: never taken from that comment again)
         self.assertEqual((self.comment("a.mp3"), energy.old(self.dir)), ("Energy 9", 1))  # (his comment: on the page)
-        energy.fix_old(self.dir, 1)
+        self.assertEqual(energy.use_old(self.dir, [["a.mp3", "Energy 9"]]), 1)  # Use The Crate's
+        self.run_with(["a.mp3"], {"a.mp3": 6}, running=lambda: 1)
+        self.assertEqual(self.comment("a.mp3"), "Energy 9")  # (nothing written while rekordbox is open)
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir), energy.old(self.dir)), ("Energy 6", {}, 0))
+        self.assertEqual(energy.undo_old(self.dir), 1)  # Undo
+        self.run_with(["a.mp3"], {"a.mp3": 6}, running=lambda: 1)
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir), energy.old(self.dir)), ("Energy 9", {}, 1))
+        self.assertNotIn("Energy 9", json.dumps(self.wrote()))  # (his, put back: never marked as The Crate's)
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})

@@ -173,7 +173,7 @@ class Notes(unittest.TestCase):
         self.assertEqual(energy.row(mine, "Energy 6", lost, ours), (None, 0))  # (can't tell: left)
         self.assertEqual(energy.row(mine, "Energy 7", said, ours), (None, 0))  # (yours: left, your pick stays)
 
-    def test_how_a_row_stands(self):  # (judge: "" / heal / stuck / fix)
+    def test_how_a_row_stands(self):  # (judge: "" / heal / stuck / fix / back)
         ours = {"a.mp3": {"Energy 6", "Energy 7", "Energy 8"}}
         s, said, lost = {"rel": "a.mp3", "energy_tag": "Energy 8"}, {"a.mp3": {"Energy 6"}}, {}
         j = energy.judge
@@ -205,6 +205,18 @@ class Notes(unittest.TestCase):
         self.assertEqual(j(s, "Energy 9", lost, ours, drop=drop), (None, 0, "stuck"))
         self.assertEqual(j(s, "NA - Energy 9", said, ours, drop=drop), (None, 0, ""))  # (his words: left alone)
         self.assertEqual(j(s, "Energy 5", said, ours, drop=drop), (None, 5, ""))  # (a new one he types: his)
+        # Keep mine: his for good, never asked about again
+        self.assertEqual(j(s, "Energy 6", lost, ours, kept={"a.mp3": "Energy 6"}), (None, 0, ""))
+        self.assertEqual(j(s, "Energy 6", lost, new, kept={"a.mp3": "Energy 6"}), (None, 6, ""))
+        self.assertEqual(j(s, "Energy 9", said, ours, drop=drop, kept={"a.mp3": "Energy 9"}), (None, 0, ""))
+        self.assertEqual(j(s, "Energy 6", lost, new, kept={"a.mp3": "Energy 5"}), (None, 0, "stuck"))  # (that one)
+        # Undo: his goes back where The Crate's own went over it, then is asked about again, never taken as his
+        crate, back = {"a.mp3": {"Energy 8"}}, {"a.mp3": "Energy 6"}
+        self.assertEqual(j(s, "Energy 8", crate, ours, back=back), ("Energy 6", 0, "back"))
+        self.assertEqual(j(s, "Energy 6", crate, ours, back=back), (None, 0, "stuck"))
+        self.assertEqual(j(s, "Energy 6", crate, ours, back=back, kept=back), (None, 6, ""))  # (Keep mine since)
+        self.assertEqual(j(s, "warm-up", crate, ours, back=back), (None, 0, ""))  # (changed since: his, left)
+        self.assertEqual(j(dict(s, comment="from the file"), "Energy 8", crate, ours, back=back), (None, 0, ""))
 
     def test_a_write_that_fails_takes_back_only_its_own_pending(self):
         lib = "rekordbox@1"
@@ -247,7 +259,7 @@ class Notes(unittest.TestCase):
         energy.pick(self.d, "a.mp3", 4)
         self.assertEqual(energy.adopt(self.d, {"a.mp3": (3, "Energy 3")}), 0)  # (picked here: yours stays)
 
-    def test_old_energies_are_counted_and_put_right_only_on_the_button(self):
+    def test_old_energies_are_asked_about_and_put_right_only_on_a_button(self):
         energy._write(self.d, energy.NOTE, {"a.mp3": {"e": 8}, "b.mp3": {"e": 5}, "c.mp3": {"e": 4}})  # (a new install)
         a, b, c = ({"rel": r, "energy_tag": energy.tag(n)} for r, n in (("a.mp3", 8), ("b.mp3", 5), ("c.mp3", 4)))
         look = energy.Look(self.d, "engine@x", usb=True)
@@ -255,36 +267,72 @@ class Notes(unittest.TestCase):
         self.assertIsNone(look.row(b, "Energy 5"))  # (its rating now: its own again)
         self.assertIsNone(look.row(c, "NA - Energy 3"))  # (his)
         look.keep()
-        self.assertEqual(energy.old(self.d), 1)
+        self.assertEqual(energy.asked(self.d), {"n": 1, "rows": [["a.mp3", "Energy 6", 8]], "gave": 0})
         self.assertEqual(energy.marks(self.d, "engine@x"), {"b.mp3": {"Energy 5"}})
         self.assertEqual(energy.picks(self.d), {"c.mp3": 3})
-        self.assertEqual(energy.fix_old(self.d, 2), 0)  # (the list changed since the page showed it: nothing)
-        self.assertEqual(energy.fix_old(self.d, 0), 0)
+        self.assertEqual(energy.use_old(self.d, [["z.mp3", "Energy 6"]]), 0)  # (the list changed since: nothing)
+        self.assertEqual(energy.use_old(self.d, [["a.mp3", "Energy 7"]]), 0)
+        self.assertEqual(energy.use_old(self.d, []), 0)
         look = energy.Look(self.d, "engine@x", usb=True)  # (a run reading while he presses it)
-        self.assertEqual(energy.fix_old(self.d, 1), 1)
+        self.assertEqual(energy.use_old(self.d, [["a.mp3", "Energy 6"]]), 1)  # Use The Crate's
         self.assertEqual(energy.old(self.d), 0)
         self.assertIsNone(look.row(a, "Energy 6"))
         look.keep()
         self.assertEqual((energy.old(self.d), energy._olds(self.d)["fix"]), (0, {"engine@x": {"a.mp3": "Energy 6"}}))
         look = energy.Look(self.d, "engine@x", usb=True)
         self.assertEqual(look.row(a, "Energy 6"), "Energy 8")  # (put right at the next run)
-        self.assertIsNone(look.row(dict(a, rel="z.mp3"), "Energy 6"))  # (only the rows it counted)
+        self.assertIsNone(look.row(dict(a, rel="z.mp3"), "Energy 6"))  # (only the rows it was told)
         look.keep()
         self.assertEqual(energy._olds(self.d)["fix"], {"engine@x": {"a.mp3": "Energy 6"}})  # (until it is written)
         energy.mark(self.d, "engine@x", {"a.mp3": "Energy 8"})
         look = energy.Look(self.d, "engine@x", usb=True)
         self.assertIsNone(look.row(a, "Energy 8"))
         look.keep()
-        self.assertEqual(energy._olds(self.d), {"stuck": {}, "fix": {}})
+        self.assertEqual(energy._olds(self.d), {"stuck": {}, "fix": {}, "gave": {"engine@x": {"a.mp3": "Energy 6"}},
+                                                "back": {}})  # (what it replaced: kept for Undo)
+        self.assertEqual(energy.undo_old(self.d, [["a.mp3", "Energy 5"]]), 0)  # (not one it replaced)
+        self.assertEqual(energy.undo_old(self.d), 1)  # Undo
+        self.assertEqual(energy.asked(self.d), {"n": 1, "rows": [["a.mp3", "Energy 6", 8]], "gave": 0})
+        look = energy.Look(self.d, "engine@x", usb=True)
+        self.assertEqual(look.row(a, "Energy 8"), "Energy 6")  # (his goes back)
+        look.keep()
+        energy.mark(self.d, "engine@x", {"a.mp3": "Energy 6"})
+        self.assertEqual(energy.marks(self.d, "engine@x"), {"a.mp3": {"Energy 8"}, "b.mp3": {"Energy 5"}})  # (his)
+        self.assertEqual(energy.pending(self.d, "engine@x", {"a.mp3": "Energy 6"}), {})
+        look = energy.Look(self.d, "engine@x", usb=True)
+        self.assertIsNone(look.row(a, "Energy 6"))  # (asked about again, never taken as his unasked)
+        look.keep()
+        self.assertEqual((energy.picks(self.d), energy.old(self.d)), ({"c.mp3": 3}, 1))
+        self.assertEqual(energy.keep_old(self.d, [["a.mp3", "Energy 6"]]), 1)  # Keep mine
+        self.assertEqual(energy.picks(self.d), {"a.mp3": 6, "c.mp3": 3})
+        self.assertEqual(energy._typed(self.d)["from"], {"a.mp3": "Energy 6", "c.mp3": "NA - Energy 3"})
+        look = energy.Look(self.d, "engine@x", usb=True)
+        self.assertIsNone(look.row(a, "Energy 6"))
+        look.keep()
+        self.assertEqual(energy._olds(self.d), {"stuck": {}, "fix": {}, "gave": {}, "back": {}})
+        energy.hide_old(self.d)  # (the X: nothing to hide is fine)
+
+    def test_keep_mine_never_overwrites_a_pick_made_here_and_ends_a_drop(self):
+        energy._write(self.d, energy.OLD, {"stuck": {"engine@x": {"a.mp3": "Energy 6", "b.mp3": "Energy 9"}}})
+        energy.pick(self.d, "a.mp3", 4)
+        energy._write(self.d, energy.TYPED, {"from": {}, "drop": {"b.mp3": ["Energy 9", "NA - Energy 9"]}})
+        self.assertEqual(energy.keep_old(self.d, [["a.mp3", "Energy 6"]], every=True), 0)  # (not the whole list)
+        self.assertEqual(energy.keep_old(self.d, energy.listed(self.d), every=True), 2)  # Keep mine for all
+        self.assertEqual(energy.picks(self.d), {"a.mp3": 4, "b.mp3": 9})
+        self.assertEqual(energy._typed(self.d), {"from": {"a.mp3": "Energy 6", "b.mp3": "Energy 9"},
+                                                 "drop": {"b.mp3": ["NA - Energy 9"]}})
+        self.assertEqual(energy.asked(self.d)["n"], 0)
 
     def test_old_energies_move_over_to_a_librarys_new_name(self):
         energy._write(self.d, energy.NOTE, {"a.mp3": {"e": 8}})
-        energy._write(self.d, energy.OLD, {"stuck": {"rbusb@old@1": {"a.mp3": "Energy 6"}}, "fix": "junk"})
+        energy._write(self.d, energy.OLD, {"stuck": {"rbusb@old@1": {"a.mp3": "Energy 6"}}, "fix": "junk",
+                                           "gave": {"rbusb@old@1": {"b.mp3": "Energy 4"}}})
         self.assertEqual(energy.old(self.d), 1)
         look = energy.Look(self.d, "rbusb@new@1", "rbusb@old@1", usb=True)
         look.row({"rel": "a.mp3", "energy_tag": "Energy 8"}, "Energy 6")
         look.keep()
-        self.assertEqual(energy._olds(self.d), {"stuck": {"rbusb@new@1": {"a.mp3": "Energy 6"}}, "fix": {}})
+        self.assertEqual(energy._olds(self.d), {"stuck": {"rbusb@new@1": {"a.mp3": "Energy 6"}}, "fix": {},
+                                                "gave": {"rbusb@new@1": {"b.mp3": "Energy 4"}}, "back": {}})
 
     def test_status_while_it_runs_or_waits(self):
         p = os.path.join(self.d, energy.PROGRESS)
@@ -403,8 +451,11 @@ class Page(unittest.TestCase):
 
     def test_the_page_says_keep_your_mac_on_and_paused(self):  # (one term, as keep_open says it: the job runs on its own)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8") as f:
-            line = next(x for x in f if "if (f.energy) d.append" in x)
-        self.assertIn("Keep your Mac on", line)
+            page = f.read()
+        at = page.index("if (f.energy) d.append")
+        line = page[at:page.index(";\n", at)]  # (running and paused)
+        self.assertEqual(line.count("Keep your Mac on, lid open. "), 2)  # (running and paused: as app.KEEP)
+        self.assertNotIn("Keep your Mac on. ", line)
         self.assertNotIn("Keep The Crate open", line)
         self.assertIn("paused while", line)
 
@@ -433,31 +484,62 @@ class Page(unittest.TestCase):
         self.assertEqual(json.dumps(x, sort_keys=True), json.dumps(before, sort_keys=True))
         self.assertEqual((y["e"], y["em"]), (7, 1))
 
-    def test_old_energies_on_the_page_one_line_one_button(self):
+    def test_energy_the_crate_didnt_write_on_the_page(self):  # (one line, one button: a list, song by song)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertIn('<div class="alert hot" id="nrgAlert" role="status" hidden></div>', page)
-        self.assertIn("nrgAlert(S.energyOld || 0);", page)
-        at = page.index("function nrgAlert(n)")
-        body = page[at:page.index("\nfunction ", at)]  # (to the next function: main's deckAlert sits after it)
-        self.assertIn("' an old energy in your decks'", body)
-        self.assertIn("'Update all ' + num(n)", body)
-        self.assertIn("post('/api/dj/energy-old', { n })", body)
-        self.assertEqual(body.count("el('button'"), 1)  # (one button, no X: it goes once they are put right)
+        self.assertIn('<div class="alert hot deck" id="nrgAlert" role="status" hidden></div>', page)
+        self.assertIn("nrgAlert(S.energyOld || {});", page)
+        at = page.index("function nrgAlert(O)")
+        line = page[at:page.index("\nconst ", at)]
+        self.assertIn("' an energy in your decks The Crate didn\\'t write'", line)
+        self.assertIn("'Keep or replace'", line)
+        self.assertIn("$('nrgList').showModal()", line)
+        self.assertIn("'The Crate\\'s energy replaces yours on '", line)  # (the done line: Undo and the X)
+        self.assertIn("textContent: 'Undo', onclick: () => nrgUndo(true)", line)
+        self.assertIn("post('/api/dj/energy-old', { hide: true })", line)
+        at = page.index("function nrgList()")
+        sheet = page[at:page.index("\n}\n", at)]
+        for words in ("'Keep mine'", "'Use The Crate\\'s'", "'Keep mine for all'", "'Use The Crate\\'s for all'",
+                      "nrgN(c) + ' → ' + (n || '–')", "yes: 'Replace'", "'Replace your energy on '",
+                      "'Undo puts yours back.'"):
+            self.assertIn(words, sheet)
+        self.assertEqual(sheet.count("nrgUse(all, true)"), 1)  # (for all: only once the confirm says yes)
+        self.assertIn(".then(yes => yes && nrgUse(all, true))", sheet)
+        use = page[page.index("async function nrgUse("):page.index("\n}\n", page.index("async function nrgUse("))]
+        self.assertIn("link('Undo', () => nrgUndo(pairs))", use)  # (the ✓ carries Undo for those very ones)
+        self.assertIn('<dialog id="nrgList" class="sheet" aria-labelledby="nrgHead">', page)
+        self.assertIn('<h2 id="nrgHead">Energy in your decks</h2>', page)
+        self.assertIn("$('nrgClose').onclick = () => $('nrgList').close();", page)
 
-    def test_update_all_puts_right_only_what_the_page_counted(self):
+    def test_keep_use_and_undo_only_what_the_page_showed(self):
         import app
         d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        changed = "That list changed: look again."
         with mock.patch.object(app, "DIR", d), mock.patch.object(app, "dj_change") as ch:
-            self.assertEqual(app.dj_post("/api/dj/energy-old", {"n": 1}), "That list changed: look again.")
-            energy._write(d, energy.OLD, {"stuck": {"engine@x": {"a.mp3": "Energy 6"}, "rekordbox@1": {"a.mp3": "Energy 6"}}})
-            self.assertEqual(app.dj_post("/api/dj/energy-old", {"n": True}), "That list changed: look again.")
-            self.assertEqual(app.dj_post("/api/dj/energy-old", {"n": 2}), "That list changed: look again.")
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"use": [["a.mp3", "Energy 6"]]}), changed)
+            energy._write(d, energy.OLD, {"stuck": {"engine@x": {"a.mp3": "Energy 6"},
+                                                    "rekordbox@1": {"a.mp3": "Energy 6", "b.mp3": "Energy 9"}}})
+            for body in ({"n": 1}, {"use": True}, {"use": [["a.mp3", 6]]}, {"use": [["a.mp3", "Energy 7"]]},
+                         {"use": [["a.mp3", "Energy 6"]], "all": True}, {"keep": []}):  # (for all: the whole list)
+                self.assertEqual(app.dj_post("/api/dj/energy-old", body), changed)
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"undo": True}), "Nothing to put back.")
             ch.assert_not_called()
-            self.assertIsNone(app.dj_post("/api/dj/energy-old", {"n": 1}))  # (one song, in two libraries)
+            self.assertIsNone(app.dj_post("/api/dj/energy-old", {"use": [["a.mp3", "Energy 6"]]}))  # (two libraries)
             ch.assert_called_once_with("energy", 0)
-        self.assertEqual(energy._olds(d)["fix"], {"engine@x": {"a.mp3": "Energy 6"}, "rekordbox@1": {"a.mp3": "Energy 6"}})
-        self.assertEqual(energy.old(d), 0)
+            self.assertEqual(energy._olds(d)["fix"], {"engine@x": {"a.mp3": "Energy 6"},
+                                                      "rekordbox@1": {"a.mp3": "Energy 6"}})
+            self.assertEqual(energy.asked(d), {"n": 1, "rows": [["b.mp3", "Energy 9", 0]], "gave": 1})
+            self.assertIsNone(app.dj_post("/api/dj/energy-old", {"keep": [["b.mp3", "Energy 9"]], "all": True}))
+            self.assertEqual((energy.picks(d), energy.asked(d)["n"]), ({"b.mp3": 9}, 0))
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"undo": [["b.mp3", "Energy 9"]]}),
+                             "Nothing to put back.")  # (not one it replaced)
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"undo": "yes"}), "Nothing to put back.")
+            ch.reset_mock()
+            self.assertIsNone(app.dj_post("/api/dj/energy-old", {"undo": True}))  # Undo
+            ch.assert_called_once_with("energy", 0)
+            self.assertEqual(energy.asked(d), {"n": 1, "rows": [["a.mp3", "Energy 6", 0]], "gave": 0})
+            self.assertEqual(energy._olds(d)["fix"], {})
+            self.assertIsNone(app.dj_post("/api/dj/energy-old", {"hide": True}))
 
     def test_its_notes_never_go_in_git(self):  # (the app folder is the git checkout: an update must not trip on them)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gitignore"), encoding="utf-8") as f:
