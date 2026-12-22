@@ -2228,7 +2228,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
                 mp3 = {}
                 have, waiting = engine_read(usb, rels, mp3, engineseen.note(dir, usb))
                 places.append(Place("engine@" + label, "engine", have, True))
-                places[-1].mp3 = mp3
+                places[-1].mp3, places[-1].dir = mp3, dir  # (dir: its writes noted as The Crate's, engineseen.ours)
             except Exception as e:
                 problems.append(f"Engine on the USB couldn't be read: {e}")
                 unread.add("usb") if unread is not None else None  # (the cue redo waits for it too)
@@ -2369,8 +2369,15 @@ def drift(rel, places, truth, writes=None, done=None, skip=()):
     return out
 
 
-def apply(places, usb, writes, backups, problems, is_open):
-    """Writes each place's changes ({place name: {rel: {key: cue}}}); returns the names whose write went through."""
+def engine_running():
+    """Engine DJ open on this Mac (it holds the USB's Engine library open: never written under it)."""
+    import usbsongs
+    return usbsongs.running("engine")
+
+
+def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
+    """Writes each place's changes ({place name: {rel: {key: cue}}}); returns the names whose write went through.
+    deck_open: Engine DJ open now (engine_running), asked again just before Engine's own write."""
     done = set()
     for p in places:
         w = writes.get(p.name)
@@ -2378,11 +2385,18 @@ def apply(places, usb, writes, backups, problems, is_open):
             continue
         if p.kind != "engine" and is_open():  # rekordbox opened since the start: its files wait for next run
             continue
+        if p.kind == "engine" and (deck_open or engine_running)():  # (opened since the start: the same, said)
+            problems.append(f"{PLACES[p.kind]} couldn't take the cues: Engine DJ is open on this Mac (they go next run)")
+            continue
         try:
             if p.kind == "engine":
-                for rel, key in engine_write(usb, {**p.have, **getattr(p, "mp3", {})}, w, backups):
+                both = {**p.have, **getattr(p, "mp3", {})}
+                engineseen.note(getattr(p, "dir", None), usb)  # (the deck's own, up to now: then The Crate's write)
+                for rel, key in engine_write(usb, both, w, backups):
                     w[rel].pop(key, None)
                     problems.append(f"{rel}: no free loop on the Prime 4 for the loop at {when(int(key[4:]))}")
+                engineseen.ours(getattr(p, "dir", None), usb, [both[r]["id"] for r in w if (both.get(r) or {}).get("id")])
+                # (The Crate's own: never read back as a deck's edit, whatever time Engine stamps it with)
             elif p.kind == "mac":
                 import rekordbox
                 p.db.session.execute(__import__("sqlalchemy").text("PRAGMA wal_checkpoint(TRUNCATE)"))
@@ -2609,7 +2623,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 songs[r]["fill"] = list(fill)
                 songs[r].pop("filled", None)
         morder = {r for r in set(mend.get("order") or ()) | set(mend.get("fill") or {}) if r in mfix}
-        mpre, mafter = {}, {}
+        mpre, mwant, mput, mcues = {}, {}, {}, {}  # (Put them back: each song's cues before it, what each of its own
+        # steps set (the shared cue per key, what it wrote per place and key), and the ones it changed: its Undo's)
         redserato = {r: set(songs[r].pop("redserato", None) or ()) for r in redone}  # (USBs whose Serato tags the
         # redo couldn't be written to yet: it waits for each, even through runs without it, Codex; since when: no
         # longer than REDO_WAIT, nor for a USB forgotten in Options)
@@ -2740,18 +2755,25 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                         truth.pop(k, None)
                     else:
                         truth[k] = clean(v)
+                mwant[rel], mput[rel] = {}, {}
+                _mend_took((mpre[rel], {}), truth, {}, rel, mwant[rel], mput[rel])
             before = json.loads(json.dumps(truth))
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
             for p in places:  # (an MP3 first kept in step with Engine: rekordbox's cue wins a slot both have, the
                 if p.kind == "engine" and rel in CLOCK and p.name not in t:  # old one kept for Undo; one only on
                     bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})  # Engine comes in)
+            sure = rel in mfix and not _set_since(rel, places, bases, truth)  # (a cue set after its plan: his,
+            snap = _mend_snap(truth, writes, rel) if rel in mfix else None  # so its own fill looks again)
             smart_edit(rel, song, places, truth, bases, writes, True, edits)
             refilled = refill and song.get("fill") and rel not in pads \
-                and smart_refill(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel), rel in mfix)
+                and smart_refill(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel), sure)
             if rel in want and rel not in pads:
                 smart_place(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel))
             if (rel in redone or refilled or rel in morder) and rel not in pads:  # (the redo's pads, a refill's, in order:
                 smart_reorder(rel, song, places, truth, writes, True)  # yours keep theirs)
+            if snap:  # (what The Crate's own steps did to it after the fix, as its smart cues, its waiting parts in
+                # empty pads, its own cues back in order: its own too, for Undo; not merge()'s, below: a place's)
+                _mend_took(snap, truth, writes, rel, mwant[rel], mput[rel])
             redid = {k for k in set(before) | set(truth) if before.get(k) != truth.get(k)} | redkeys.get(rel, set()) \
                 if rel in redone else set()
             n0 = len(hist)
@@ -2791,28 +2813,42 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 brought[name] = brought.get(name, 0) + n
             for name, keys in w.items():
                 writes.setdefault(name, {}).setdefault(rel, {}).update(keys)
-            if rel in mfix:  # (cuemend: a cue it takes off comes off each place too, which merge() leaves; Undo puts
-                # every part back, a cue it put in an empty pad taken off again, the shared cues as they were)
-                for h in hist[n0:]:
-                    if h["rel"] == rel:
-                        h["redo"] = True
+            if rel in mfix:  # (cuemend: exactly the cues it changed, each as before and after it, the rows marked
+                # "mend": its Undo takes back those alone, where still as it left them; a cue set anywhere this run
+                # (a deck's move merged in) is no part of it. A cue it takes off comes off each place too, which
+                # merge() leaves; a cue it put in an empty pad comes off again)
+                mine = {k: [mpre[rel].get(k), v] for k, v in mwant[rel].items()
+                        if truth.get(k) == v and mpre[rel].get(k) != v}
+                put = dict(mput[rel])
                 for p in places:
                     have = p.cues(rel)
                     if have is None or not p.writable:
                         continue
-                    for k in sorted(set(mpre[rel]) - set(truth)):
+                    now = writes.get(p.name, {}).get(rel) or {}
+                    off = [k for k, (_, a) in mine.items() if a is None] + \
+                          [k for (name, k), v in put.items() if name == p.name and v is None and now.get(k) is None]
+                    for k in sorted(set(off)):
+                        put[(p.name, k)] = None
                         if have.get(k) is not None and not any(h["rel"] == rel and h["key"] == k and h["place"] == p.name
                                                                for h in hist[n0:]):
                             writes.setdefault(p.name, {}).setdefault(rel, {})[k] = None
-                            hist.append({"rel": rel, "key": k, "place": p.name, "old": have[k], "new": None,
-                                         "redo": True})
-                old_truth[rel] = {k: v for k, v in mpre[rel].items() if v is not None}
-                mafter[rel] = json.loads(json.dumps(truth))
+                            hist.append({"rel": rel, "key": k, "place": p.name, "old": have[k], "new": None})
+                no = object()
+                for h in hist[n0:]:
+                    if h["rel"] == rel and not h.get("lost") and (h["key"] in mine
+                                                                  or put.get((h["place"], h["key"]), no) == h["new"]):
+                        h["redo"] = h["mend"] = True
+                mput[rel] = put
+                if mine:
+                    mcues[rel] = mine
+                old_truth[rel] = {k: v for k, v in {**truth, **{k: b for k, (b, _) in mine.items()}}.items()
+                                  if v is not None}
             for p in places:  # (Engine's cues kept apart, which merge() never sees: for Undo too)
                 if p.cues(rel) is None and rel in getattr(p, "mp3", {}):
                     had = p.mp3[rel].get("cues") or {}
                     hist += [{"rel": rel, "key": k, "place": p.name, "old": had.get(k), "new": v,
-                              **({"redo": True} if rel in redone else {})}
+                              **({"redo": True} if rel in redone else {}),
+                              **({"redo": True, "mend": True} if (p.name, k) in mput.get(rel, {}) else {})}
                              for k, v in (writes.get(p.name, {}).get(rel) or {}).items() if had.get(k) != v]
             saved_bases[rel] = bases
             seen[rel] = smart_seen(rel, song, places, truth)
@@ -2877,6 +2913,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     h for h in undoable(hist) if h["rel"] == rel and h.get("redo") and not h.get("lost") and h["place"] in done
                     and h["key"] in (writes.get(h["place"]) or {}).get(rel, {})]
         smart_end(dir, data, seen, both)
+        mnotes = {r: _mend_notes(was, songs.get(r)) for r, was in mwas.items()}  # (its Undo: these parts alone)
+        mnotes = {r: d for r, d in mnotes.items() if d}
         # what each place holds now becomes its starting point for next time
         for rel in rels:
             t = state["tracks"][rel]
@@ -2904,11 +2942,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 sent[h["place"]] = sent.get(h["place"], 0) + 1
         hist = undoable(hist + [h for r, hs in redhist.items() for h in hs])  # (a redo finished in this run: what
         # the earlier runs of it did too, so its Undo takes back all of it)
-        if hist or old_truth or redone:
+        if hist or old_truth or redone or mfix:
             runs = load(os.path.join(dir, "cues-history.json"), [])
             runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb), "changes": hist,
                          "truth": old_truth, **({"redone": redone} if redone else {}),
-                         **({"mend": {"run": mend.get("run"), "was": mwas, "after": mafter}} if mafter else {})})
+                         **({"mend": {"run": mend.get("run"), "cues": mcues, "notes": mnotes}} if mfix else {})})
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
         save(os.path.join(dir, "cues-state.json"), state)
         if pads:
@@ -2943,6 +2981,45 @@ def _drift_log(dir, off):
 def smart_undone(edits, writes, done):
     """The songs whose edits still wait: a place that couldn't be written (held), or whose write didn't go through."""
     return set(edits) | {rel for name, w in writes.items() if name not in done for rel in w}
+
+
+def _set_since(rel, places, bases, truth):
+    """A cue set in a library since its last run, as merge reads an edit (neither what that run left there nor the
+    shared cue): Put them back's plan judged the song before it, so its fill is no longer sure."""
+    for p in places:
+        for key, v in (p.cues(rel) or {}).items():
+            base = (bases.get(p.name) or {}).get(key)
+            should = project(p.kind, key, truth[key], rel) if truth.get(key) else None
+            if v is not None and v != base and v != should and not same(p.kind, key, rel, v, base) \
+                    and not same(p.kind, key, rel, v, should):
+                return True
+    return False
+
+
+def _mend_snap(truth, writes, rel):
+    """Before a step of Put them back's own (cuemend.py): the shared cues and what each place gets."""
+    return json.loads(json.dumps(truth)), {name: dict(w.get(rel) or {}) for name, w in writes.items()}
+
+
+def _mend_took(snap, truth, writes, rel, want, put):
+    """What that step changed, into want ({key: the shared cue it set, None: took off}) and put ({(place, key): what
+    it wrote there})."""
+    t0, w0 = snap
+    for k in set(t0) | set(truth):
+        if t0.get(k) != truth.get(k):
+            want[k] = json.loads(json.dumps(truth.get(k)))
+    for name, w in writes.items():
+        for k, v in (w.get(rel) or {}).items():
+            if k not in w0.get(name, {}) or w0[name][k] != v:
+                put[(name, k)] = v
+
+
+def _mend_notes(was, now):
+    """The parts of a song's smart cue notes Put them back changed: {part: {"was"?, "now"?}} (left out: it had none)."""
+    now = now if isinstance(now, dict) else {}
+    no = object()
+    return {f: {**({"was": was[f]} if f in was else {}), **({"now": json.loads(json.dumps(now[f]))} if f in now else {})}
+            for f in sorted(set(was) | set(now)) if was.get(f, no) != now.get(f, no)}
 
 
 def smart_end(dir, data, seen, both):
@@ -3011,6 +3088,9 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None, s
         if ok:
             last["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
             save(path, runs)
+            if at is not None and last.get("mend"):  # (the page's alert says it: what went back, what stays)
+                import cuemend
+                cuemend.note(dir, undone={"at": at, "line": out[:1].upper() + out[1:]})
         return out
     # (Dec 20: every run since the Redo that redid these songs, as one: each pad goes back to what it was before the
     # first of them wherever it still holds a value any of them wrote. Was: each song from its newest run alone, so a
@@ -3141,7 +3221,9 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     ok = False
     src, usb = nfc(src).rstrip("/"), (usb or "").rstrip("/")
     backups = backups or os.path.join(dir, "dj-backups")
-    redone = last.get("redone") or {}
+    mend = last.get("mend") if isinstance(last.get("mend"), dict) else None  # (Put them back's: its own cues alone;
+    redone = {} if mend is not None else last.get("redone") or {}  # a redo that ended that run is no part of it)
+    kept = set()  # (its songs where something was set since: as they are, named in the line)
     rels = sorted({c["rel"] for c in last["changes"]} | set(last.get("truth", {})) | set(redone))
     problems = []
     places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, budget=0)
@@ -3150,6 +3232,8 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
         lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is
         known = []  # (the smart cues' notes, read once: each MP3's lead, for Engine's cues kept apart)
         for c in last["changes"]:
+            if mend is not None:  # (an edit that lost that run is no part of Put them back)
+                break
             if c.get("lost") and c["new"] is not None:  # (old None: a cue you took out, the newer one comes out)
                 lost[(c["rel"], c["key"])] = c["old"]
                 for p in places:
@@ -3184,6 +3268,8 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
             if c["place"].startswith("serato@"):  # (Serato's tags in the USB's song files: below)
                 continue
             p = next((p for p in places if p.name == c["place"]), None)
+            if mend is not None and not c.get("mend"):  # (a cue set anywhere that run, a deck's move: as it is)
+                continue
             if (c["old"] is None and not c.get("redo")) or c.get("lost") or (c["rel"], c["key"]) in lost:  # (added: stays, but for the redo's own; a lost edit's own Undo wins)
                 continue
             if (c["rel"], c["key"]) in stay:
@@ -3197,22 +3283,29 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
             if (have.get(c["key"]) == c["new"] or have.get(c["key"]) in c.get("news", ())) and \
                     have.get(c["key"]) != c["old"] and (c["old"] is not None or c["new"] is not None):
                 writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = c["old"]
+            elif mend is not None and have.get(c["key"]) != c["old"]:  # (changed there since: yours, it stays)
+                kept.add(c["rel"])
         done = apply(places, usb, writes, backups, problems, is_open)
         tags = serato_undo(dir, usb, [c for c in last["changes"] if c["place"].startswith("serato@") and
-                                      not (c["old"] is None and not c.get("redo")) and not c.get("lost")], left)
+                                      not (c["old"] is None and not c.get("redo")) and not c.get("lost") and
+                                      (mend is None or c.get("mend"))], left)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
         added = {(c["rel"], c["key"]) for c in last["changes"] if c.get("redo") and c["old"] is None}
         apart = {(p.name, r) for p in places if p.kind == "engine" for r in getattr(p, "mp3", {}) if p.cues(r) is None}
         if last.get("chain"):  # (only the pads put back: one he set since keeps his shared cue, or the next run
             # would put the old one over it)
             chain_truth(state, last, writes, done, apart)
-        after = (last.get("mend") or {}).get("after") or {}
         for rel, truth in ({} if last.get("chain") else last.get("truth", {})).items():
             t = state["tracks"].setdefault(rel, {})
-            if rel in after:  # (Undo of Put them back: a pad set since keeps its shared cue, as on the decks)
-                now, aft = t.get("truth") or {}, after[rel]
-                truth = {k: v for k, v in {**now, **{k: truth.get(k) for k in set(truth) | set(aft)
-                                                     if now.get(k) == aft.get(k)}}.items() if v is not None}
+            if mend is not None:  # (Undo of Put them back: each shared cue it changed, where still as it left it)
+                truth = dict(t.get("truth") or {})
+                for k, (b, a) in ((mend.get("cues") or {}).get(rel) or {}).items():
+                    if truth.get(k) != a:
+                        kept |= {rel} if truth.get(k) != b else set()
+                    elif b is None:
+                        truth.pop(k, None)
+                    else:
+                        truth[k] = b
             for key in set(t.get("truth") or {}) - set(truth):  # (a pad's shared cue gone again: what Serato's
                 # copy was given there, only added to an empty pad, is Serato's own now, never taken off, Codex;
                 # but for a redo's new pad: it comes off, so its starting point stays for the next run, Codex)
@@ -3240,10 +3333,22 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 for rel, was in redone.items():
                     data["songs"][rel] = {**was, "re": smartedit.VERSION}
                 save(os.path.join(dir, "smart-cues.json"), data)
-            if (last.get("mend") or {}).get("was"):  # (the songs' smart cue notes as before Put them back)
-                import smartedit
+            if mend is not None and mend.get("notes"):  # (the parts of the songs' smart cue notes it changed, where
+                import smartedit  # still as it left them: a redo, a rename or a mark since stays)
                 data = smartedit.load(dir)
-                data["songs"].update(last["mend"]["was"])
+                no = object()
+                for rel, parts in mend["notes"].items():
+                    song = data["songs"].get(rel)
+                    if not isinstance(song, dict):
+                        kept.add(rel)
+                        continue
+                    for f, d in parts.items():
+                        if song.get(f, no) != d.get("now", no):
+                            kept |= {rel} if song.get(f, no) != d.get("was", no) else set()
+                        elif "was" in d:
+                            song[f] = d["was"]
+                        else:
+                            song.pop(f, None)
                 save(os.path.join(dir, "smart-cues.json"), data)
             ok = True
     finally:
@@ -3263,6 +3368,10 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
         out += " (" + ", ".join(f"{k} {v}" for k, v in by.items() if v) + ")"
     if left:
         out += f"; {len(left)} wait until their library can be written (rekordbox closed, the USB in)"
+    if kept:  # (Put them back's Undo: what was set since, by name)
+        names = [os.path.splitext(os.path.basename(r))[0] for r in sorted(kept)]
+        out += "; what you set since stays on " + (names[0] if len(names) == 1 else
+                                                    f"{len(names)} songs ({', '.join(names[:3])}{', …' if len(names) > 3 else ''})")
     return ", ".join([out] + problems[:1]), ok
 
 
@@ -3278,7 +3387,8 @@ if __name__ == "__main__":
         import cuemend
         said, ok = cuemend.mend(job["dir"], job["src"], job.get("usb") or "", smart=job.get("smart") or False,
                                 keep=job.get("keep", True), bars=job.get("bars", True), look=job.get("look"),
-                                sync=sync)  # (this run's own: its USB's label is set here)
+                                sync=sync, h=job.get("h"), skip=job.get("skip") or ())  # (sync: this run's own,
+        # its USB's label is set here)
         print(said if ok else "PROBLEM: " + said)
     elif job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or "", only=job.get("only"), since=job.get("since"),

@@ -157,6 +157,21 @@ class Copies(Base):
         self.assertEqual(self.q("SELECT rating FROM Track WHERE id=?", crate), [(0,)])
         self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["why"], "that merge's Undo is no longer kept")
 
+    def test_its_own_changes_are_never_read_as_a_decks_cue_edit(self):
+        """engineseen: each change made here is noted just before it (the deck's own, up to then) and as The Crate's
+        just after it, by row (a row put back by the row it was), so no stamp of its own reads as a deck's edit."""
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        calls = []
+        with mock.patch("engineseen.note", lambda d, usb: calls.append("note")), \
+                mock.patch("engineseen.ours", lambda d, usb, tids, fresh=(): calls.append(("ours", tids))):
+            got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+            engine.unmerge(self.usb, self.backups, got["undo"])
+            back = self.at(DECK)[0][0]
+            self.write()
+        self.assertEqual(calls[:4], ["note", ("ours", [crate]), "note", ("ours", {back: deck})])
+        self.assertEqual((calls[4], calls[-1][0]), ("note", "ours"))
+
     def test_all_made_one_one_already_in_the_list_not_put_twice(self):
         deck, deck2 = self.two()
         crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]

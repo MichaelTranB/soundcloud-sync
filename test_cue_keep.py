@@ -152,6 +152,49 @@ class Seen(unittest.TestCase):
             self.assertEqual(cues.engine_read(self.usb, ["song.aiff"], None, {7: 1000.0})[0]["song.aiff"]["time"],
                              1000.0)
 
+    def test_the_crates_own_cue_write_is_never_a_decks_edit(self):
+        """The Crate puts cues on track 7 (Engine stamps it 5000; merge_copies keeps the old stamp): its time stays
+        the deck's last edit, 1000, till the deck changes its cues."""
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 1000.0})
+        self.change("UPDATE PerformanceData SET quickCues = ? WHERE trackId = 7", self.qc(b"cues The Crate put in"))
+        self.change("UPDATE Track SET lastEditTime = 5000 WHERE id = 7")
+        engineseen.ours(self.dir, self.usb, [7])
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 1000.0})
+        self.change("UPDATE PerformanceData SET quickCues = ? WHERE trackId = 7", self.qc(b"cues kept, stamp kept"))
+        engineseen.ours(self.dir, self.usb, [7])
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 1000.0})
+        self.change("UPDATE PerformanceData SET quickCues = ? WHERE trackId = 7", self.qc(b"cues moved on the deck"))
+        self.change("UPDATE Track SET lastEditTime = 6000 WHERE id = 7")
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 6000.0})
+
+    def test_a_row_put_back_keeps_its_old_rows_time_and_a_new_one_has_none(self):
+        engineseen.note(self.dir, self.usb)
+        for tid, at in ((8, 9000), (9, 9500)):
+            self.change("INSERT INTO Track VALUES (?, ?)", tid, at)
+            self.change("INSERT INTO PerformanceData VALUES (?, ?, ?)", tid, self.qc(b"put in by The Crate"), b"")
+        engineseen.ours(self.dir, self.usb, {8: 7})
+        engineseen.ours(self.dir, self.usb, [9], fresh=[9])
+        self.assertEqual(engineseen.note(self.dir, self.usb), {7: 1000.0, 8: 1000.0, 9: 0.0})
+
+    def test_engine_dj_opened_mid_run_gets_no_cues_and_says_so(self):
+        deck = cues.Place("engine@LEXAR", "engine", {REL: {"cues": {}}}, True)
+        problems, w = [], {"engine@LEXAR": {REL: {"hot:A": {"ms": 1000}}}}
+        with mock.patch.object(cues, "engine_write") as wrote:
+            self.assertEqual(cues.apply([deck], self.usb, w, self.dir, problems, lambda: False, lambda: True), set())
+        wrote.assert_not_called()
+        self.assertEqual(problems, ["the Prime 4 couldn't take the cues: Engine DJ is open on this Mac (they go next run)"])
+
+    def test_the_cues_it_puts_on_engine_are_noted_as_its_own(self):
+        deck = cues.Place("engine@LEXAR", "engine", {REL: {"cues": {}}}, True)
+        deck.have[REL]["id"], deck.dir = 7, self.dir
+        calls = []
+        with mock.patch.object(cues, "engine_write", lambda *a: calls.append("write") or []), \
+                mock.patch.object(engineseen, "note", lambda *a: calls.append("note")), \
+                mock.patch.object(engineseen, "ours", lambda d, usb, tids: calls.append(("ours", d, tids))):
+            done = cues.apply([deck], self.usb, {"engine@LEXAR": {REL: {"hot:A": {"ms": 1000}}}}, self.dir, [],
+                              lambda: False, lambda: False)
+        self.assertEqual((done, calls), ({"engine@LEXAR"}, ["note", "write", ("ours", self.dir, [7])]))
+
     def test_no_engine_library_no_times(self):
         self.assertEqual(engineseen.note(self.dir, os.path.join(self.tmp.name, "NONE")), {})
         self.assertEqual(engineseen.note("", self.usb), {})

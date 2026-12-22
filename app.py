@@ -3069,11 +3069,16 @@ def cue_mend_post(body):
     now = cuemend.status(DIR, dj.options(DIR)["smartCues"]) or {}
     if now.get("doing"):
         return None  # (under way: the alert shows how far)
-    if now.get("run") != body["go"]:
-        return "The list changed. Look it over again, then press Put them back."
-
-    p = subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend"], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+    if now.get("run") != body["go"] or cuemend.digest(cuemend.plan(DIR, dj.options(DIR)["smartCues"])) != body.get("h"):
+        return cuemend.CHANGED  # (the list he looked over is no longer what would go: the page opens the new one)
+    skip = [str(r) for r in body.get("skip") or () if isinstance(r, str)]
+    p = subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend"], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:  # (the same list again in the run itself, and the songs he left out)
+        p.stdin.write(json.dumps({"h": body.get("h"), "skip": skip}))
+        p.stdin.close()
+    except OSError:
+        pass
     cuemend.note(DIR, doing={"pid": p.pid, "n": now.get("n", 0)}, failed=None)  # (under way at once, a run in flight
     # finishing first: cues.py notes its own as it starts)
 
@@ -4767,7 +4772,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/dj/cue-mend":  # Put them back's confirm: each song and what it gets back (cuemend.py)
             import cuemend
             p = cuemend.plan(DIR, dj.options(DIR)["smartCues"])
-            return self.send(200, {"run": p["run"], "date": p["date"], "n": p["n"],
+            return self.send(200, {"run": p["run"], "date": p["date"], "n": p["n"], "hash": cuemend.digest(p),
                                    "songs": [{k: x[k] for k in ("rel", "name", "back", "fill", "order", "yours")}
                                              for x in p["songs"]]} if p else {"n": 0, "songs": []})
         if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform

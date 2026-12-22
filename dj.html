@@ -602,6 +602,8 @@
   .mendList summary > small.yours { color: var(--text); }
   .mendList ul { margin: .25rem 0 .4rem; padding: 0 0 0 1rem; list-style: none; }
   .mendList li { padding: 1px 0; } .mendList li span { color: var(--dim); }
+  .mendList .ms { display: flex; gap: .45rem; align-items: flex-start; } .mendList .ms > input { flex: none; margin: .45rem 0 0; }
+  .mendList .ms > details { flex: 1 1 auto; min-width: 0; } .mendFind { width: 100%; margin-top: 4px; }
   .mendList i { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; margin-right: .4rem; border: 1px solid var(--line); vertical-align: middle; }
   .ceAskBtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   dialog.ceAsk .ceDanger { background: var(--hot); color: #fff; border: 0; }
@@ -1253,7 +1255,8 @@ function mendAlert(M) {
   if (M.doing) a.replaceChildren(row(el('span', {}, el('span', { className: 'spin' }), 'Putting the cues back on ' + s(M.doing)),
     el('small', { textContent: 'Keep The Crate open' })));
   else if (M.done) a.replaceChildren(row(el('span', { textContent: M.done }),
-    el('button', { className: 'ghost', textContent: 'Undo', onclick: () => post('/api/dj/cue-mend', { undo: M.at }).then(ok => ok && say('Your cues are as they were before.')) }), x(M.at)));
+    el('button', { className: 'ghost', textContent: 'Undo', onclick: () => post('/api/dj/cue-mend', { undo: M.at }) }), x(M.at)));
+  else if (M.undone) a.replaceChildren(row(el('span', { textContent: M.undone }), x(M.at)));
   else a.replaceChildren(row(el('span', { textContent: 'The ' + M.date + ' deck import moved cues on ' + s(M.n) }),
     el('button', { textContent: 'Put them back', onclick: () => mendAsk() }), x(M.run)),
     ...(M.failed ? [el('small', { textContent: M.failed })] : []));
@@ -1263,9 +1266,12 @@ async function mendAsk() {
   try { const r = await fetch('/api/dj/cue-mend'); P = r.ok ? await r.json() : null; } catch (e) { P = null; }
   if (!P) return say('The app didn\'t answer. Try again in a moment.', true);
   if (!P.n) return say('Nothing to put back.');
-  const L = el('div', { className: 'mendList' });
+  const L = el('div', { className: 'mendList' }), rows = [];
+  const title = () => { const n = rows.filter(r => r.cb.checked).length, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
+    if (h) h.textContent = 'Put the cues back on ' + num(n) + (n === 1 ? ' song?' : ' songs?'); if (ok) ok.disabled = !n; };
   const song = x => {
-    const d = el('details'), mine = !!x.yours;
+    const d = el('details'), mine = !!x.yours, cb = el('input', { type: 'checkbox', checked: true, onchange: title });
+    cb.setAttribute('aria-label', x.name);
     d.append(el('summary', {}, el('span', { textContent: x.name, title: x.name }),
       el('small', { className: mine ? 'yours' : '', textContent: mine ? 'Your cues as you set them on ' + x.yours : num(x.back.length) + (x.back.length === 1 ? ' cue' : ' cues') })));
     d.ontoggle = () => { if (!d.open || d.children.length > 1) return;
@@ -1273,15 +1279,24 @@ async function mendAsk() {
         + (x.fill.length ? ', and ' + num(x.fill.length) + ' more in empty pads' : '') }))] : [];
       d.append(el('ul', {}, ...x.back.map(b => { const dot = el('i'); if (b.color) dot.style.background = b.color;
         return el('li', {}, dot, b.back + ' · ', el('span', { textContent: b.what })); }), ...crate)); };
-    return d; };
+    const r = { x, cb, row: el('div', { className: 'ms' }, cb, d) }; rows.push(r); return r.row; };
   // (his own cues first: those are the ones to look over)
   L.append(...P.songs.filter(x => x.yours).map(song), ...P.songs.filter(x => !x.yours).map(song));
+  const fold = t => (t || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const find = el('input', { type: 'search', className: 'mendFind', placeholder: 'Search ' + num(P.n) + (P.n === 1 ? ' song' : ' songs'),
+    oninput: () => { const q = fold(find.value.trim()); rows.forEach(r => { r.row.hidden = !!q && !fold(r.x.name).includes(q); }); } });
+  find.setAttribute('aria-label', 'Search the songs');
   const n = P.n, mine = P.songs.filter(x => x.yours).length;
   await askFirst({ title: 'Put the cues back on ' + num(n) + (n === 1 ? ' song?' : ' songs?'),
-    text: 'Each cue the ' + P.date + ' import moved goes back to where it was' + (mine ? ', and ' + num(mine) + (mine === 1 ? ' song gets' : ' songs get') + ' your cues as you set them' : '') + '. Open a song to see its cues.',
-    list: L, note: 'Cues your decks added stay, and so does anything you set since. rekordbox and Engine DJ need to be closed. Undo puts it all back.',
+    text: 'Each cue the ' + P.date + ' import moved goes back to where it was' + (mine ? ', and ' + num(mine) + (mine === 1 ? ' song gets' : ' songs get') + ' your cues as you set them' : '') + '. Untick a song to leave it as it is.',
+    list: el('div', {}, find, L), note: 'Cues your decks added stay, and so does anything you set since. rekordbox and Engine DJ need to be closed. Undo puts it all back.',
     yes: 'Put them back', working: 'Starting…',
-    go: async () => { if (!await post('/api/dj/cue-mend', { go: P.run })) throw new Error($('note').textContent || 'That didn\'t work.'); } });
+    go: async () => {
+      const skip = rows.filter(r => !r.cb.checked).map(r => r.x.rel);
+      if (await post('/api/dj/cue-mend', { go: P.run, h: P.hash, skip })) return;
+      const why = $('note').textContent || 'That didn\'t work.';
+      if (/list changed/i.test(why)) setTimeout(mendAsk);  // (the new list, to look over again)
+      throw new Error(why); } });
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
