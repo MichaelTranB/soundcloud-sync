@@ -16,11 +16,15 @@ The library is the SQLite file <USB>/Engine Library/Database2/m.db that the deck
   - keeps one playlist folder, "The Crate", in step. Nothing outside that folder is read or changed. What The Crate
     put in each list is kept on the Mac (ledger.py), so a song you added to or took out of a list, a list you
     reordered or deleted, stays as you left it: The Crate only adds its new songs and takes out only its own.
-Never touches the music files, and never takes a track out, with two exceptions: a row in The Crate's own folder
-whose file The Crate itself took off the USB (a song you threw back; usbcopy.py), which a deck would only show as
-missing; and a deck's own row for its copy of one of The Crate's songs that holds nothing of its own (copies()),
-whose playlist places pass to The Crate's row, so the song shows once, with its grid and cues. A file you moved or renamed there is found by its size (and name) and its row follows it, cues and all;
-one that can't be found keeps its row, with a PROBLEM line in the log. Before any change
+Never touches the music files, and never takes a track out, with one exception: a row in The Crate's own folder whose
+file The Crate itself took off the USB (a song you threw back; usbcopy.py), which a deck would only show as missing.
+A file you moved or renamed there is found by its size (and name) and its row follows it, cues and all; one that
+can't be found keeps its row, with a PROBLEM line in the log.
+The same song listed twice (Dec 22: Engine DJ read a rekordbox export in, its own copies under /Contents, then The
+Crate brought the same songs for its folder): a song new to the library whose copy the deck already has, with no
+grid, cue or loop of its own, gets no second row: The Crate's lists use the deck's row, whose own columns stay as they
+are. One listed twice already is never made one on a sync: copies_of() lists them (a dry run), merge_copies() makes
+the ones you pick one (backed up first) and unmerge() puts one back. Before any change
 the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the library version it knows
 (3.x); anything else is left alone with a line in the log. Standard library only."""
 import base64, hashlib, json, math, os, shutil, sqlite3, struct, subprocess, tempfile, time, unicodedata, zlib
@@ -365,6 +369,38 @@ def bare(qc, lp, beat):
         return False
 
 
+def _song(p, t, a, n):
+    """A Track row as twins.py reads a song."""
+    return {"rel": os.path.basename(p or ""), "title": t or "", "artist": a or "", "length": n}
+
+
+def deck_rows(con, inside, skip=()):
+    """The deck's own rows (outside The Crate's folders, inside: their "../Folder/" starts; none streamed), by their
+    base title: {base: [(id, song, bare)]}; bare: not analysed and no grid, cue or loop of its own."""
+    import twins
+    out = {}
+    for i, p, t, a, n, done, beat, qc, lp in con.execute(
+            "SELECT t.id, t.path, t.title, t.artist, t.length, t.isAnalyzed, p.beatData, p.quickCues, p.loops "
+            "FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE coalesce(t.streamingSource, '') = ''"):
+        if i in skip or not p or nfc(p).startswith(inside):
+            continue
+        s = _song(p, t, a, n)
+        if twins._base(s):
+            out.setdefault(twins._base(s), []).append((i, s, not done and bare(qc, lp, beat)))
+    return out
+
+
+def deck_copy(deck, r, was=None, taken=()):
+    """The deck's own row for its copy of a song The Crate is about to add (r: its row's columns), or None: one that
+    is the same song for sure (twins.py's rule: the same title and version, an artist shared, lengths within a
+    second), bare, or the one used for it before (was: the deck may have analysed it since), not taken by another."""
+    import twins
+    s = _song(r["path"], r["title"], r["artist"], r["length"])
+    got = [i for i, o, free in deck.get(twins._base(s), ()) if (free or i == was) and i not in taken
+           and twins._same(s, o) == "sure"]
+    return min(got) if got else None
+
+
 def copies(con, crate, inside):
     """A deck's own rows for its copy of one of The Crate's songs: {its row: The Crate's row}. Engine DJ reads a
     rekordbox export in (its own copies under /Contents), and The Crate later fetches the same song for its folder: the
@@ -373,24 +409,313 @@ def copies(con, crate, inside):
     is the same song for sure as exactly one of The Crate's rows (twins.py's rule: the same title and version, an
     artist shared, lengths within a second). crate: The Crate's rows' ids."""
     import twins
-    song = lambda p, t, a, n: {"rel": os.path.basename(p or ""), "title": t or "", "artist": a or "", "length": n}
     ours = {}
     for i, p, t, a, n in con.execute(f"SELECT id, path, title, artist, length FROM Track WHERE id IN "
                                      f"({','.join('?' * len(crate))})", tuple(crate)) if crate else ():
-        s = song(p, t, a, n)
+        s = _song(p, t, a, n)
         if twins._base(s):
             ours.setdefault(twins._base(s), []).append((i, s))
     out = {}
-    for i, p, t, a, n, done, beat, qc, lp in con.execute(
-            "SELECT t.id, t.path, t.title, t.artist, t.length, t.isAnalyzed, p.beatData, p.quickCues, p.loops "
-            "FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE coalesce(t.streamingSource, '') = ''"):
-        if i in crate or not p or nfc(p).startswith(inside) or done:
-            continue
-        s = song(p, t, a, n)
-        same = [k for k, o in ours.get(twins._base(s), ()) if twins._same(s, o) == "sure"]
-        if len(same) == 1 and bare(qc, lp, beat):
-            out[i] = same[0]
+    for base, rows in deck_rows(con, inside, skip=set(crate)).items():
+        for i, s, free in rows:
+            same = [k for k, o in ours.get(base, ()) if twins._same(s, o) == "sure"]
+            if free and len(same) == 1:
+                out[i] = same[0]
     return out
+
+
+def inside_of(usb):
+    """The starts of the paths of The Crate's folders on this USB (its folder, and the ones it had before)."""
+    return tuple(nfc(f"../{m}/") for m in [place.web(usb)] + place.others(usb))
+
+
+def crate_rows(con, inside):
+    return {i for i, p in con.execute("SELECT id, path FROM Track") if p and nfc(p).startswith(inside)}
+
+
+def lists_of(con, tid):
+    """The titles of the playlists a row is in."""
+    return [t for (t,) in con.execute("SELECT p.title FROM PlaylistEntity e JOIN Playlist p ON p.id = e.listId "
+                                      "WHERE e.trackId=? ORDER BY p.title", (tid,))]
+
+
+def copies_of(usb):
+    """The dry run: the songs this USB's Engine library lists twice, a deck's own copy with nothing of its own beside
+    The Crate's (copies()), nothing changed. [{"deck": its row, "crate": The Crate's row, "title", "artist",
+    "deck_file", "crate_file" (paths on the USB), "lists": the deck copy's playlists}]; [] without a library."""
+    db = db_path(usb)
+    if not os.path.isfile(db):
+        return []
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=20)
+    try:
+        info = con.execute("SELECT schemaVersionMajor FROM Information").fetchone()
+        if not info or info[0] != 3:
+            return []
+        inside = inside_of(usb)
+        out = []
+        for d, c in sorted(copies(con, crate_rows(con, inside), inside).items()):
+            (t, a, dp), (cp,) = (con.execute("SELECT title, artist, path FROM Track WHERE id=?", (d,)).fetchone(),
+                                 con.execute("SELECT path FROM Track WHERE id=?", (c,)).fetchone())
+            out.append({"deck": d, "crate": c, "title": t or "", "artist": a or "", "deck_file": dp[3:],
+                        "crate_file": cp[3:], "lists": lists_of(con, d)})
+        return out
+    finally:
+        con.close()
+
+
+MERGED = "dj-engine-merged.json"  # each merge's Undo: {its id: {"uuid", "label", "when", "backup", "rows": [...]}}
+
+
+def _cell(v):
+    return {"b64": base64.b64encode(v).decode()} if isinstance(v, bytes) else v
+
+
+def _uncell(v):
+    return base64.b64decode(v["b64"]) if isinstance(v, dict) and "b64" in v else v
+
+
+def _merged(app):
+    try:
+        with open(os.path.join(app, MERGED)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _keep_merged(app, data):
+    data = dict(sorted(data.items(), key=lambda kv: kv[1].get("when", 0))[-50:])  # (the last 50 kept)
+    fd, tmp = tempfile.mkstemp(dir=app, prefix=".merged-", suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=0, sort_keys=True, ensure_ascii=False)
+    os.replace(tmp, os.path.join(app, MERGED))
+
+
+def _fold(con, uuid, tid, k):
+    """One deck copy made one with The Crate's row: its playlist places pass to it (in the same spot; never twice in
+    one list), its prepared spots too, its rating where The Crate's has none, then its row goes (its file stays on
+    the USB). Returns what Undo needs to put it back."""
+    cols = [c for (_, c, *_) in con.execute("PRAGMA table_info(Track)")]
+    track = dict(zip(cols, con.execute("SELECT * FROM Track WHERE id=?", (tid,)).fetchone()))
+    pcols = [c for (_, c, *_) in con.execute("PRAGMA table_info(PerformanceData)")]
+    perf = con.execute("SELECT * FROM PerformanceData WHERE trackId=?", (tid,)).fetchone()
+    places = []
+    for e, lid, ref, nxt in con.execute("SELECT id, listId, membershipReference, nextEntityId FROM PlaylistEntity "
+                                        "WHERE trackId=? AND databaseUuid=?", (tid, uuid)).fetchall():
+        prev = con.execute("SELECT id FROM PlaylistEntity WHERE nextEntityId=? AND listId=?", (e, lid)).fetchone()
+        twice = con.execute("SELECT 1 FROM PlaylistEntity WHERE listId=? AND trackId=? AND databaseUuid=?",
+                            (lid, k, uuid)).fetchone()
+        places.append({"id": e, "list": lid, "ref": ref, "next": nxt, "prev": prev[0] if prev else None,
+                       "moved": not twice})
+        if twice:
+            con.execute("DELETE FROM PlaylistEntity WHERE id=?", (e,))  # (the list's chain closes up: the schema's rule)
+        else:
+            con.execute("UPDATE PlaylistEntity SET trackId=? WHERE id=?", (k, e))
+    prep = []
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='PreparelistEntity'").fetchone():
+        there = con.execute("SELECT 1 FROM PreparelistEntity WHERE trackId=?", (k,)).fetchone()
+        for i, n in con.execute("SELECT id, trackNumber FROM PreparelistEntity WHERE trackId=?", (tid,)).fetchall():
+            prep.append({"id": i, "n": n, "moved": not there})
+            con.execute("UPDATE PreparelistEntity SET trackId=? WHERE id=?", (k, i)) if not there else \
+                con.execute("DELETE FROM PreparelistEntity WHERE id=?", (i,))
+    rating = con.execute("SELECT rating FROM Track WHERE id=?", (k,)).fetchone()[0]
+    con.execute("UPDATE Track SET rating=? WHERE id=? AND coalesce(rating, 0)=0", (track.get("rating"), k))
+    con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its PerformanceData goes with it: the schema's rule)
+    return {"crate": k, "track": {c: _cell(v) for c, v in track.items()},
+            "perf": {c: _cell(v) for c, v in zip(pcols, perf)} if perf else None, "places": places, "prep": prep,
+            "rating": rating, "rated": con.execute("SELECT rating FROM Track WHERE id=?", (k,)).fetchone()[0]}
+
+
+def _checked(con, db, saved):
+    """The change kept, once it adds up: else taken back (or the library put back from its copy) with the reason."""
+    bad = con.execute("PRAGMA foreign_key_check").fetchall()
+    if bad:
+        con.execute("ROLLBACK")
+        raise RuntimeError(f"the change didn't add up ({len(bad)} loose links); the library was left as it was")
+    con.execute("COMMIT")
+    if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        con.close()
+        shutil.copy2(saved, db)
+        raise RuntimeError("the library didn't pass its check after the change; put back as it was")
+
+
+def _may(usb, backups):
+    """Why this USB's Engine library may not be changed now ("" when it may)."""
+    if not os.path.isfile(db_path(usb)):
+        return "this USB has no Engine library"
+    import usbroles, usbsongs
+    if not usbroles.guard(os.path.dirname(os.path.abspath(backups)), usb, "Engine DJ"):
+        return "it isn't your main USB or one you keep up to date"
+    if usbsongs.running("engine"):
+        return "Engine DJ is open on this Mac"
+    return ""
+
+
+def merge_copies(usb, backups, pairs=None):
+    """Makes the songs listed twice one (copies_of()): the ones in pairs ([(deck row, The Crate's row)]), or all of
+    them (None). Each pair is looked at again first and left alone unless it is still one copies() finds. The library
+    is copied to the Mac first (dj-backups/), and what each one was is kept (dj-engine-merged.json) for unmerge().
+    Returns {"merged": [(deck, crate)], "undo": its Undo's id ("" when nothing changed), "backup", "why"}."""
+    out = {"merged": [], "undo": "", "backup": "", "why": _may(usb, backups)}
+    if out["why"]:
+        return out
+    import decklock
+    app = os.path.dirname(os.path.abspath(backups))
+    try:  # (the deck runs' lock: never while a USB sync writes this library)
+        lock = decklock.acquire(os.path.join(app, ".dj.lock"), exclusive=True, what="Making Engine DJ's copies one")
+    except decklock.Busy as e:
+        out["why"] = e.why
+        return out
+    db, con = db_path(usb), None
+    try:
+        label = os.path.basename(usb.rstrip("/"))
+        saved = backup(db, backups, label)
+        con = sqlite3.connect(db, timeout=20, isolation_level=None)
+        con.execute("PRAGMA foreign_keys=ON")
+        info = con.execute("SELECT uuid, schemaVersionMajor FROM Information").fetchone()
+        if not info or info[1] != 3:
+            os.remove(saved)
+            out["why"] = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
+            return out
+        uuid = info[0]
+        con.execute("BEGIN IMMEDIATE")
+        inside = inside_of(usb)
+        now = copies(con, crate_rows(con, inside), inside)
+        want = now if pairs is None else {int(d): int(c) for d, c in pairs if now.get(int(d)) == int(c)}
+        rows = [_fold(con, uuid, d, c) for d, c in sorted(want.items())]
+        if not rows:
+            con.execute("ROLLBACK")
+            os.remove(saved)
+            out["why"] = "nothing to make one: each was changed since"
+            return out
+        _checked(con, db, saved)
+        undo = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}"
+        data = _merged(app)
+        data[undo] = {"uuid": uuid, "label": label, "when": time.time(), "backup": saved, "rows": rows}
+        _keep_merged(app, data)
+        out.update(merged=sorted(want.items()), undo=undo, backup=saved)
+        return out
+    except Exception as e:
+        try:
+            if con is not None and con.in_transaction:
+                con.execute("ROLLBACK")
+        except sqlite3.ProgrammingError:
+            pass
+        out["why"] = str(e) or type(e).__name__
+        return out
+    finally:
+        if con is not None:
+            con.close()
+        decklock.release(lock)
+
+
+def _put_place(con, uuid, tid, k, p):
+    """A playlist place back on the deck copy's row: the same entry where it moved, else back in its old spot (at the
+    end of the list when that spot changed since)."""
+    if p["moved"]:
+        return con.execute("UPDATE PlaylistEntity SET trackId=? WHERE id=? AND trackId=? AND databaseUuid=?",
+                           (tid, p["id"], k, uuid)).rowcount
+    if not con.execute("SELECT 1 FROM Playlist WHERE id=?", (p["list"],)).fetchone() or con.execute(
+            "SELECT 1 FROM PlaylistEntity WHERE listId=? AND trackId=? AND databaseUuid=?", (p["list"], tid, uuid)
+    ).fetchone():
+        return 0
+    e = p["id"] if not con.execute("SELECT 1 FROM PlaylistEntity WHERE id=?", (p["id"],)).fetchone() else None
+    spot = p["prev"] is not None and con.execute("SELECT 1 FROM PlaylistEntity WHERE id=? AND listId=? AND "
+                                                 "nextEntityId=?", (p["prev"], p["list"], p["next"])).fetchone()
+    first = p["prev"] is None and (not p["next"] or con.execute(
+        "SELECT 1 FROM PlaylistEntity WHERE id=? AND listId=? AND id NOT IN (SELECT nextEntityId FROM PlaylistEntity "
+        "WHERE listId=?)", (p["next"], p["list"], p["list"])).fetchone())
+    if spot or first:
+        nxt = p["next"]
+    else:  # at the end
+        nxt, last = 0, con.execute("SELECT id FROM PlaylistEntity WHERE listId=? AND nextEntityId=0",
+                                   (p["list"],)).fetchone()
+    cur = con.execute("INSERT INTO PlaylistEntity (id, listId, trackId, databaseUuid, nextEntityId, "
+                      "membershipReference) VALUES (?, ?, ?, ?, ?, ?)", (e, p["list"], tid, uuid, nxt, p["ref"]))
+    before = p["prev"] if spot else (None if first else (last[0] if last else None))
+    if before is not None:
+        con.execute("UPDATE PlaylistEntity SET nextEntityId=? WHERE id=?", (cur.lastrowid, before))
+    return 1
+
+
+def unmerge(usb, backups, undo):
+    """Puts back what merge_copies() made one (undo: its id): each deck copy's row (a new id: Engine never gives one
+    out twice) with its playlist places and prepared spots, and The Crate's row's rating as it was. One whose file
+    left the USB, or that is back already, is left out. Returns {"back": how many, "why"}."""
+    out = {"back": 0, "why": _may(usb, backups)}
+    if out["why"]:
+        return out
+    import decklock
+    app = os.path.dirname(os.path.abspath(backups))
+    data = _merged(app)
+    rec = data.get(undo)
+    if not rec:
+        out["why"] = "that merge's Undo is no longer kept"
+        return out
+    try:
+        lock = decklock.acquire(os.path.join(app, ".dj.lock"), exclusive=True, what="Putting Engine DJ's copies back")
+    except decklock.Busy as e:
+        out["why"] = e.why
+        return out
+    db, con = db_path(usb), None
+    try:
+        con = sqlite3.connect(db, timeout=20, isolation_level=None)
+        con.execute("PRAGMA foreign_keys=ON")
+        uuid = con.execute("SELECT uuid FROM Information").fetchone()[0]
+        if uuid != rec["uuid"]:
+            out["why"] = "that merge was on another USB's library"
+            return out
+        saved = backup(db, backups, os.path.basename(usb.rstrip("/")))
+        con.execute("BEGIN IMMEDIATE")
+        for r in rec["rows"]:
+            t = {c: _uncell(v) for c, v in r["track"].items()}
+            k = r["crate"]
+            if con.execute("SELECT 1 FROM Track WHERE path=?", (t["path"],)).fetchone() or \
+                    not os.path.isfile(os.path.join(usb, (t["path"] or "")[3:])):
+                continue
+            was = t.pop("id")
+            if t.get("originDatabaseUuid") == uuid and t.get("originTrackId") == was:
+                t["originDatabaseUuid"], t["originTrackId"] = None, None  # (its own: the schema's rule gives the new id)
+            cols = [c for (_, c, *_) in con.execute("PRAGMA table_info(Track)") if c in t]
+            tid = con.execute(f"INSERT INTO Track ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                              [t[c] for c in cols]).lastrowid
+            if r["perf"]:
+                pc = {c: _uncell(v) for c, v in r["perf"].items() if c != "trackId"}  # (the deck's own schema adds
+                con.execute(f"INSERT INTO PerformanceData (trackId, {', '.join(pc)}) VALUES (?{', ?' * len(pc)}) "  # its
+                            f"ON CONFLICT(trackId) DO UPDATE SET {', '.join(c + '=excluded.' + c for c in pc)}",  # row)
+                            (tid, *pc.values()))
+            con.execute("UPDATE Track SET lastEditTime=? WHERE id=?", (t.get("lastEditTime"), tid))  # (as it was)
+            for p in r["places"]:
+                _put_place(con, uuid, tid, k, p)
+            for p in r["prep"]:
+                if p["moved"]:
+                    con.execute("UPDATE PreparelistEntity SET trackId=? WHERE id=? AND trackId=?", (tid, p["id"], k))
+                else:
+                    free = not con.execute("SELECT 1 FROM PreparelistEntity WHERE id=?", (p["id"],)).fetchone()
+                    con.execute("INSERT INTO PreparelistEntity (id, trackId, trackNumber) VALUES (?, ?, ?)",
+                                (p["id"] if free else None, tid, p["n"]))
+            con.execute("UPDATE Track SET rating=? WHERE id=? AND rating IS ?", (r["rating"], k, r["rated"]))
+            out["back"] += 1
+        if not out["back"]:
+            con.execute("ROLLBACK")
+            os.remove(saved)
+        else:
+            _checked(con, db, saved)
+        data.pop(undo)
+        _keep_merged(app, data)
+        return out
+    except Exception as e:
+        try:
+            if con is not None and con.in_transaction:
+                con.execute("ROLLBACK")
+        except sqlite3.ProgrammingError:
+            pass
+        out["why"] = str(e) or type(e).__name__
+        return out
+    finally:
+        if con is not None:
+            con.close()
+        decklock.release(lock)
 
 
 def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
@@ -498,6 +823,7 @@ def write(usb, songs, lists, backups, mine=()):
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
         looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
+        deck, reused, reused_was = None, {}, lib.get("deck_rows") or {}  # (the deck's own copies used: deck_copy())
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
         def art_id(h):
@@ -596,6 +922,17 @@ def write(usb, songs, lists, backups, mine=()):
                         con.execute("UPDATE Track SET comment=? WHERE id=?", (to, tid))
                         wrote[s["rel"]] = to
                 continue
+            # the deck's own copy of this song, with nothing of its own (Engine DJ read a rekordbox export in): no
+            # second row (the deck would list it twice); The Crate's lists use the deck's row, whose own columns
+            # stay as the deck has them
+            if deck is None:
+                deck = deck_rows(con, inside_of(usb))
+            twin = deck_copy(deck, r, reused_was.get(s["rel"]), set(ids.values()))
+            if twin:
+                ids[s["rel"]] = reused[s["rel"]] = twin
+                if reused_was.get(s["rel"]) != twin:
+                    fresh.add(twin)  # (new to The Crate's lists)
+                continue
             if not r["comment"] and s.get("energy_tag"):
                 r["comment"] = wrote[s["rel"]] = s["energy_tag"]
             r.update({"albumArtId": art_id(pic) if pic else no_cover(), "rating": 0, "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1,
@@ -608,6 +945,10 @@ def write(usb, songs, lists, backups, mine=()):
             fresh.add(cur.lastrowid)
             added += 1
             ready += analyse(cur.lastrowid, s, True)
+        if reused:
+            lib["deck_rows"] = reused
+        else:
+            lib.pop("deck_rows", None)
         # A row in The Crate's own folder whose file The Crate itself took off the USB (a song you threw back) goes
         # too, the same as in the USB's rekordbox library: a deck would only show it as a missing file. A file that
         # left some other way (moved, renamed or deleted by hand) is looked for by its size and name and its row
@@ -656,23 +997,6 @@ def write(usb, songs, lists, backups, mine=()):
                     continue
                 hold.add(tid)
                 missing.append(at)
-        # A deck's own copy of one of these songs with nothing of its own (copies()): its playlist places pass to
-        # The Crate's row (never twice in one list), then its row goes; its file stays on the USB, untouched
-        folded = copies(con, set(ids.values()), tuple(nfc(f"../{m}/") for m in [music] + place.others(usb))) \
-            if on_usb else {}
-        pre = con.execute("SELECT 1 FROM sqlite_master WHERE name='PreparelistEntity'").fetchone()
-        for tid, k in folded.items():
-            con.execute("UPDATE PlaylistEntity SET trackId=? WHERE trackId=? AND databaseUuid=? AND listId NOT IN "
-                        "(SELECT listId FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?)", (k, tid, uuid, k, uuid))
-            con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
-            if pre:
-                con.execute("UPDATE PreparelistEntity SET trackId=? WHERE trackId=?", (k, tid))
-            con.execute("UPDATE Track SET rating=(SELECT rating FROM Track WHERE id=?) WHERE id=? AND "
-                        "coalesce(rating, 0)=0", (tid, k))
-            con.execute("DELETE FROM Track WHERE id=?", (tid,))
-            swap[tid] = k
-            forget.add(tid)
-        have = {p: v for p, v in have.items() if v[0] not in folded}
         new_missing = sorted(set(missing) - set(lib.get("missing", [])))
         lib["missing"] = sorted(missing)
         # The Crate's folder of playlists: made once (not again if you deleted it), then each list inside it kept in

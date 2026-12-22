@@ -1,7 +1,8 @@
-"""The Engine DJ library on a USB (engine.py): a deck's own copy of one of The Crate's songs (Engine DJ reads a
-rekordbox export in, its copies under /Contents) is made one with The Crate's row, his playlists kept in place; and a
-library that fails its check after a change says so, never "closed database" (Dec 22). Temp folders only; never a
-real USB.
+"""The Engine DJ library on a USB (engine.py), the same song listed twice (Dec 22: Engine DJ read a rekordbox
+export in, its copies under /Contents, then The Crate brought the same songs): a song new to the library whose copy
+the deck has bare gets no second row; one listed twice already is never made one on a sync, only listed (a dry run)
+and made one when asked, backed up first, with Undo; and a library that fails its check after a change says so,
+never "closed database". Temp folders only; never a real USB.
 
     python3 -m unittest test_engine_copies"""
 import os, sqlite3, struct, sys, unittest
@@ -64,43 +65,129 @@ class Copies(Base):
         names = dict(self.q("SELECT id, filename FROM Track"))
         return [names.get(t[e]) for e in engine.chain([(e, n) for e, n, _ in ents])]
 
-    def write(self):
-        return engine.write(self.usb, [self.song], [("All songs", [self.song])], self.backups)
+    def write(self, songs=None):
+        songs = songs or [self.song]
+        return engine.write(self.usb, songs, [("All songs", songs)], self.backups)
 
-    def test_the_decks_own_copy_joins_the_crates_row(self):
-        gone = self.deck_row(DECK)
-        other = self.deck_row("../Contents/Someone/Else/Else.mp3", title="Else", artist="Someone")
-        said = self.write()
-        self.assertIn("listed twice made one", said)
-        self.assertFalse(self.q("SELECT 1 FROM Track WHERE id=?", gone))
-        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Else.mp3"])  # (his list: the same song, same spot)
-        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", other))
-        self.assertEqual(self.q("SELECT rating FROM Track WHERE filename='Emrys - CyberStep.mp3'"), [(3,)])
-        self.assertTrue(os.path.isfile(os.path.join(self.usb, DECK[3:])))  # (its file stays, untouched)
-        self.assertNotIn("listed twice", self.write() or "")  # (once)
-        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Else.mp3"])
+    def crate_list(self):
+        """The Crate's own list "All songs" (in its folder), by row."""
+        return [t for (t,) in self.q("SELECT e.trackId FROM PlaylistEntity e JOIN Playlist p ON p.id = e.listId "
+                                     "WHERE p.title='All songs' AND p.parentListId IN (SELECT id FROM Playlist WHERE "
+                                     "title=? AND parentListId=0)", engine.FOLDER)]
 
-    def test_one_already_in_the_list_is_not_put_twice(self):
+    def at(self, path):
+        return self.q("SELECT id FROM Track WHERE path=?", path)
+
+    def two(self):
+        """Two songs listed twice: The Crate's rows first, the deck's own copies after (in his list "Bass")."""
+        self.put("Someone - Else.mp3", 2)
+        self.other = {"rel": "Someone - Else.mp3", "title": "Else", "artist": "Someone", "length": 205.0}
+        self.write([self.song, self.other])
+        return self.deck_row(DECK), self.deck_row("../Contents/Someone/Else/Else.mp3", title="Else", artist="Someone")
+
+    def test_a_new_song_whose_bare_copy_the_deck_has_gets_no_second_row(self):
+        deck = self.deck_row(DECK)
+        cols = self.q("SELECT * FROM Track WHERE id=?", deck)
         self.write()
-        con = sqlite3.connect(self.db, isolation_level=None)
-        lid = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
-                          "isExplicitlyExported) VALUES ('Bass', 0, 1, 0, 0, 1)").lastrowid
-        mine = con.execute("SELECT id FROM Track WHERE filename='Emrys - CyberStep.mp3'").fetchone()[0]
-        con.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, membershipReference) "
-                    "VALUES (?, ?, 'u-1', 0, 0)", (lid, mine))
+        self.assertEqual(self.q("SELECT count(*) FROM Track"), [(1,)])  # (no second row)
+        self.assertEqual(self.crate_list(), [deck])  # (The Crate's list uses the deck's row)
+        self.assertEqual(self.bass(), ["CyberStep.mp3"])
+        self.assertEqual(self.q("SELECT * FROM Track WHERE id=?", deck), cols)  # (its own columns as they were)
+        self.assertEqual(self.q("SELECT beatData FROM PerformanceData WHERE trackId=?", deck), [(None,)])
+        self.write()
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        con = sqlite3.connect(self.db, isolation_level=None)  # (the deck analysed it since: still the one it uses)
+        con.execute("UPDATE Track SET isAnalyzed=1 WHERE id=?", (deck,))
+        con.execute("UPDATE PerformanceData SET beatData=? WHERE trackId=?", (b"his grid", deck))
         con.close()
-        self.deck_row(DECK)  # (the deck's copy comes in later, in the same list)
         self.write()
-        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3"])
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
 
-    def test_a_copy_with_its_own_grid_or_another_song_stays(self):
-        kept = [self.deck_row(DECK, beat=b"his grid"),  # (a grid of its own: his work, never folded)
+    def test_a_copy_with_its_own_grid_or_another_song_leaves_the_crate_its_own_row(self):
+        kept = [self.deck_row(DECK, beat=b"his grid"),  # (a grid of its own: his work)
                 self.deck_row("../Contents/Emrys/CyberStep/CyberStep VIP.mp3", title="CyberStep (VIP)"),
                 self.deck_row("../Contents/Other/CyberStep.mp3", artist="Somebody Else"),
                 self.deck_row("../Contents/Emrys/Long/CyberStep.mp3", length=209)]  # (4 seconds longer)
-        self.assertNotIn("listed twice", self.write() or "")
-        for tid in kept:
-            self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", tid), tid)
+        before = [self.q("SELECT * FROM Track WHERE id=?", t) for t in kept]
+        self.write()
+        mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(self.crate_list(), [mine[0][0]])
+        self.assertEqual([self.q("SELECT * FROM Track WHERE id=?", t) for t in kept], before)
+
+    def test_a_sync_never_makes_the_two_one(self):
+        deck, _ = self.two()
+        said = self.write([self.song, self.other])
+        self.assertNotIn("twice", said or "")
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
+
+    def test_the_dry_run_lists_them_and_changes_nothing(self):
+        deck, deck2 = self.two()
+        with open(self.db, "rb") as f:
+            was = f.read()
+        got = engine.copies_of(self.usb)
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        self.assertEqual([(g["deck"], g["lists"]) for g in got], [(deck, ["Bass"]), (deck2, ["Bass"])])
+        self.assertEqual((got[0]["crate"], got[0]["title"], got[0]["artist"], got[0]["deck_file"], got[0]["crate_file"]),
+                         (crate, "CyberStep", "Emrys", DECK[3:], "SoundCloud Sync/Emrys - CyberStep.mp3"))
+        with open(self.db, "rb") as f:
+            self.assertEqual(f.read(), was)
+        self.assertEqual(engine.copies_of(os.path.join(self.tmp, "nothing")), [])
+
+    def test_one_made_one_then_put_back(self):
+        deck, deck2 = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        cols = dict(zip([c for (_, c, *_) in self.q("PRAGMA table_info(Track)")],
+                        self.q("SELECT * FROM Track WHERE id=?", deck)[0]))
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        self.assertEqual((got["merged"], got["why"]), ([(deck, crate)], ""))
+        self.assertTrue(os.path.isfile(got["backup"]))  # (the library copied to the Mac first)
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck2))  # (only the one picked)
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Else.mp3"])  # (his list: the same song, same spot)
+        self.assertEqual(self.q("SELECT rating FROM Track WHERE id=?", crate), [(3,)])
+        self.assertTrue(os.path.isfile(os.path.join(self.usb, DECK[3:])))  # (its file stays, untouched)
+        self.assertEqual([g["deck"] for g in engine.copies_of(self.usb)], [deck2])
+        back = engine.unmerge(self.usb, self.backups, got["undo"])
+        self.assertEqual(back, {"back": 1, "why": ""})
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
+        now = dict(zip(cols, self.q("SELECT * FROM Track WHERE path=?", DECK)[0]))
+        self.assertEqual({c: v for c, v in now.items() if c != "id"}, {c: v for c, v in cols.items() if c != "id"})
+        self.assertEqual(self.q("SELECT rating FROM Track WHERE id=?", crate), [(0,)])
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["why"], "that merge's Undo is no longer kept")
+
+    def test_all_made_one_one_already_in_the_list_not_put_twice(self):
+        deck, deck2 = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        con = sqlite3.connect(self.db, isolation_level=None)  # (The Crate's row is in "Bass" too, first)
+        lid = con.execute("SELECT id FROM Playlist WHERE title='Bass'").fetchone()[0]
+        head = con.execute("SELECT id FROM PlaylistEntity WHERE listId=? AND id NOT IN (SELECT nextEntityId FROM "
+                           "PlaylistEntity WHERE listId=?)", (lid, lid)).fetchone()[0]
+        con.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, membershipReference) "
+                    "VALUES (?, ?, 'u-1', ?, 0)", (lid, crate, head))
+        con.close()
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "CyberStep.mp3", "Else.mp3"])
+        got = engine.merge_copies(self.usb, self.backups)
+        self.assertEqual(sorted(d for d, _ in got["merged"]), [deck, deck2])
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Someone - Else.mp3"])
+        self.assertEqual(engine.copies_of(self.usb), [])
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 2)
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "CyberStep.mp3", "Else.mp3"])
+
+    def test_one_changed_since_or_engine_open_is_left_alone(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        with mock.patch("usbsongs.running", lambda app: True):
+            got = engine.merge_copies(self.usb, self.backups)
+        self.assertEqual((got["merged"], got["why"]), ([], "Engine DJ is open on this Mac"))
+        con = sqlite3.connect(self.db, isolation_level=None)  # (he set a cue on the deck's copy since the list)
+        con.execute("UPDATE PerformanceData SET beatData=? WHERE trackId=?", (b"his grid", deck))
+        con.close()
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        self.assertEqual(got["merged"], [])
+        self.assertIn("changed since", got["why"])
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
 
     def test_a_failed_check_says_why(self):
         real = sqlite3.connect
