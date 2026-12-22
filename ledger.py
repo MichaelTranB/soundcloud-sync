@@ -71,15 +71,17 @@ def find(d, key, *old):
     return next((k for k in (key,) + old if k and k in data), key)
 
 
-def keep(d, key, lib, was=None):
+def keep(d, key, lib, was=None, also=()):
     """This library's record from now on; read again and written under the lock, so another library's record
-    written meanwhile stays. `was`: the old name it was found under (find()), which then goes."""
+    written meanwhile stays. `was`: the old name it was found under (find()), which then goes; `also`: more old
+    names of this same library, joined into it (serato.record), which go too."""
+    olds = [k for k in (was, *also) if k and k != key]
     with held(d):
         data = load(d)
-        if data.get(key) != lib or (was and was != key and was in data):
+        if data.get(key) != lib or any(k in data for k in olds):
             data[key] = lib
-            if was and was != key:
-                data.pop(was, None)
+            for k in olds:
+                data.pop(k, None)
             save(d, data)
 
 

@@ -246,20 +246,32 @@ def swap_right(old, new, heard=()):
     return True if va and not vt else False if vt and not va else None
 
 
+def swapped(old, new):
+    """new is old's artist and title the other way round (a version in brackets may have moved with them)."""
+    return all(x.get(f) for x in (old, new) for f in ("artist", "title")) and \
+        related(new["artist"], old["title"]) and related(new["title"], old["artist"])
+
+
+def wrong_way(old, new, heard=()):
+    """Writing new over old would swap a song's artist and title the wrong way round (swap_right says old is right).
+    The one rule every writer of a name asks (recheck, review.py's playlist name), so no two of them undo each other
+    each sync (Dec 22: "Everybody · Kanye West..." and "Kanye West... · Everybody" took turns every minute)."""
+    return swapped(old, new) and swap_right(old, new, heard) is False
+
+
 def recheck(d, src, songs=None):
-    """The swaps of artist and title The Crate wrote before swap_right that it says were wrong: put back (undo),
-    and, where its sound says so, not asked about again. The number put back."""
+    """The swaps of artist and title The Crate wrote by itself that swap_right says were wrong: put back (undo),
+    and, where its sound says so, not asked about again. A name you picked or tidied yourself stays. The number put
+    back."""
     rec, n = load(d), 0
     songs = songs if songs is not None else _songs(d, src)
     for rel, f in list(rec["fixed"].items()):
         ar, ti = f.get("artist"), f.get("title")
-        if not ar or not ti or None in ar or None in ti:
-            continue
-        if not (related(ar[1], ti[0]) and related(ti[1], ar[0])):  # (not a swap)
+        if not ar or not ti or None in ar or None in ti or f.get("yours"):
             continue
         old, new = {"artist": ar[0], "title": ti[0]}, {"artist": ar[1], "title": ti[1]}
         heard = _heard(songs[rel]) if rel in songs else []
-        if swap_right(old, new, heard) is not False:
+        if not wrong_way(old, new, heard):
             continue
         if rel not in songs or not os.path.isfile(os.path.join(src, rel)):  # (its file gone: nothing to put back)
             continue
@@ -394,9 +406,10 @@ def _went(rec, rel, **names):
                 w[field].append(v)
 
 
-def apply(d, src, song, way, how="", seen=None):
+def apply(d, src, song, way, how="", seen=None, yours=False):
     """Writes this name into the song's file. The name it had is kept for the undo. seen: what the record held when
-    a job looked at the song (_mark): if you acted on the song since (a pick, Undo, "It's fine"), yours stays."""
+    a job looked at the song (_mark): if you acted on the song since (a pick, Undo, "It's fine"), yours stays.
+    yours: you picked this name (a pick, Tidy on the page): no job of The Crate's puts it back by itself."""
     rel, path = song["rel"], os.path.join(src, song["rel"])
     import credit
     way = credit.keep(d, rel, way, src)  # a song credited to its maker keeps that credit in any name written later
@@ -412,7 +425,8 @@ def apply(d, src, song, way, how="", seen=None):
             old = rec["fixed"].get(rel) or {}
             rec["fixed"][rel] = {"title": [(old.get("title") or [before.get("title")])[0], way["title"]] if "title" in before or "title" in old else None,
                                  "artist": [(old.get("artist") or [before.get("artist")])[0], way["artist"]] if "artist" in before or "artist" in old else None,
-                                 "shown": old.get("shown") or shown, "at": int(time.time())}
+                                 "shown": old.get("shown") or shown, "at": int(time.time()),
+                                 **({"yours": True} if yours or old.get("yours") else {})}
             _went(rec, rel, title=[song.get("title"), before.get("title")], artist=[song.get("artist"), before.get("artist")])
             credit.wrote(d, rel, way)
         save(d, rec)
@@ -584,7 +598,7 @@ def pick(d, src, rel, n):
     l = look(songs[rel], rel in got(d, src), rec) if rel in songs else None
     if not l or not 1 <= n <= len(l["ways"]):
         raise SystemExit(f"no way {n} for {rel}")
-    return apply(d, src, songs[rel], l["ways"][n - 1], " (your pick)")
+    return apply(d, src, songs[rel], l["ways"][n - 1], " (your pick)", yours=True)
 
 
 if __name__ == "__main__":

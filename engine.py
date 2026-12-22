@@ -16,9 +16,10 @@ The library is the SQLite file <USB>/Engine Library/Database2/m.db that the deck
   - keeps one playlist folder, "The Crate", in step. Nothing outside that folder is read or changed. What The Crate
     put in each list is kept on the Mac (ledger.py), so a song you added to or took out of a list, a list you
     reordered or deleted, stays as you left it: The Crate only adds its new songs and takes out only its own.
-Never touches the music files, and never takes a track out, with one exception: a row in The Crate's own folder
+Never touches the music files, and never takes a track out, with two exceptions: a row in The Crate's own folder
 whose file The Crate itself took off the USB (a song you threw back; usbcopy.py), which a deck would only show as
-missing. A file you moved or renamed there is found by its size (and name) and its row follows it, cues and all;
+missing; and a deck's own row for its copy of one of The Crate's songs that holds nothing of its own (copies()),
+whose playlist places pass to The Crate's row, so the song shows once, with its grid and cues. A file you moved or renamed there is found by its size (and name) and its row follows it, cues and all;
 one that can't be found keeps its row, with a PROBLEM line in the log. Before any change
 the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the library version it knows
 (3.x); anything else is left alone with a line in the log. Standard library only."""
@@ -352,6 +353,46 @@ def chain(rows):
     return out + sorted(set(nxt) - set(out))  # (a broken chain: the rest after, never lost)
 
 
+
+def bare(qc, lp, beat):
+    """A row with nothing of its own: no beat grid, no hot cue, no loop (a blob that can't be read counts as some)."""
+    if beat:
+        return False
+    try:
+        import cues
+        return not cues.engine_cues(qc, lp, 44100.0)
+    except Exception:
+        return False
+
+
+def copies(con, crate, inside):
+    """A deck's own rows for its copy of one of The Crate's songs: {its row: The Crate's row}. Engine DJ reads a
+    rekordbox export in (its own copies under /Contents), and The Crate later fetches the same song for its folder: the
+    deck lists it twice, its playlists on the copy with no grid or cues (Dec 22: "CyberStep" twice on a USB). Only a
+    row outside The Crate's folders (inside: their "../Folder/" starts), not analysed, with no grid, cue or loop, that
+    is the same song for sure as exactly one of The Crate's rows (twins.py's rule: the same title and version, an
+    artist shared, lengths within a second). crate: The Crate's rows' ids."""
+    import twins
+    song = lambda p, t, a, n: {"rel": os.path.basename(p or ""), "title": t or "", "artist": a or "", "length": n}
+    ours = {}
+    for i, p, t, a, n in con.execute(f"SELECT id, path, title, artist, length FROM Track WHERE id IN "
+                                     f"({','.join('?' * len(crate))})", tuple(crate)) if crate else ():
+        s = song(p, t, a, n)
+        if twins._base(s):
+            ours.setdefault(twins._base(s), []).append((i, s))
+    out = {}
+    for i, p, t, a, n, done, beat, qc, lp in con.execute(
+            "SELECT t.id, t.path, t.title, t.artist, t.length, t.isAnalyzed, p.beatData, p.quickCues, p.loops "
+            "FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE coalesce(t.streamingSource, '') = ''"):
+        if i in crate or not p or nfc(p).startswith(inside) or done:
+            continue
+        s = song(p, t, a, n)
+        same = [k for k, o in ours.get(twins._base(s), ()) if twins._same(s, o) == "sure"]
+        if len(same) == 1 and bare(qc, lp, beat):
+            out[i] = same[0]
+    return out
+
+
 def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
     """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
     written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds.
@@ -597,6 +638,23 @@ def write(usb, songs, lists, backups, mine=()):
                     continue
                 hold.add(tid)
                 missing.append(at)
+        # A deck's own copy of one of these songs with nothing of its own (copies()): its playlist places pass to
+        # The Crate's row (never twice in one list), then its row goes; its file stays on the USB, untouched
+        folded = copies(con, set(ids.values()), tuple(nfc(f"../{m}/") for m in [music] + place.others(usb))) \
+            if on_usb else {}
+        pre = con.execute("SELECT 1 FROM sqlite_master WHERE name='PreparelistEntity'").fetchone()
+        for tid, k in folded.items():
+            con.execute("UPDATE PlaylistEntity SET trackId=? WHERE trackId=? AND databaseUuid=? AND listId NOT IN "
+                        "(SELECT listId FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?)", (k, tid, uuid, k, uuid))
+            con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
+            if pre:
+                con.execute("UPDATE PreparelistEntity SET trackId=? WHERE trackId=?", (k, tid))
+            con.execute("UPDATE Track SET rating=(SELECT rating FROM Track WHERE id=?) WHERE id=? AND "
+                        "coalesce(rating, 0)=0", (tid, k))
+            con.execute("DELETE FROM Track WHERE id=?", (tid,))
+            swap[tid] = k
+            forget.add(tid)
+        have = {p: v for p, v in have.items() if v[0] not in folded}
         new_missing = sorted(set(missing) - set(lib.get("missing", [])))
         lib["missing"] = sorted(missing)
         # The Crate's folder of playlists: made once (not again if you deleted it), then each list inside it kept in
@@ -651,10 +709,15 @@ def write(usb, songs, lists, backups, mine=()):
         total = len(ids)
         return (f"{total} tracks in the library ({added} new, {ready} analysed by The Crate, {by_deck} by the deck), "
                 f"{lists_now} playlists in \"{FOLDER}\"" + (f"; {gone} taken out (no longer on the USB)" if gone else "")
-                + (f"; {followed} followed to where you moved or renamed them" if followed else "") + said(new_missing))
+                + (f"; {followed} followed to where you moved or renamed them" if followed else "")
+                + (f"; {len(folded)} listed twice made one (the deck's own copy's playlists now on this one)"
+                   if folded else "") + said(new_missing))
     except Exception:
-        if con.in_transaction:
-            con.execute("ROLLBACK")
+        try:  # (a library that failed its check was closed and put back above: nothing is left to roll back, and
+            if con.in_transaction:  # asking a closed one would hide the real reason behind "closed database")
+                con.execute("ROLLBACK")
+        except sqlite3.ProgrammingError:
+            pass
         raise
     finally:
         con.close()
