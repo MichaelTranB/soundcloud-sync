@@ -1409,7 +1409,8 @@ def _my_lists_do(body):
 _kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
 # The files in the Crate's folder that dj.library reads (test_tags checks this against what it opens): only these
 # say the library changed, never the lock files, logs and notes the app writes all the time.
-LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv", "dj-friends.json", "dj-moved.tsv",
+LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv", "dj-energy-mine.json", "dj-energy.json",
+                 "dj-friends.json", "dj-moved.tsv",
                  "dj-replaced.tsv", "dj-sc-rows.json", "dj-settings.json", "dj-tempo-taps.json", "dj-tempo.json",
                  "free.tsv", "genres.json", "library.tsv", "liked-settings.json", "liked.json", "names.json",
                  "recognised.json", "safety-ok.tsv", "sc-imports.json", "soulseek-moved.tsv", "soulseek.tsv",
