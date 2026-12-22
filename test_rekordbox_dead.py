@@ -187,6 +187,60 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(in_list(both.ID), sorted([str(live), str(new.ID)]))  # (the one dropped, put back)
         self.assertEqual(dj.reviving(self.dir), [])  # (done once)
 
+    def merged_then_sync_undo(self, **more):
+        """A twin merged in a sync (its file in the Trash), then that sync's Undo (Sync history): the merge stays."""
+        import safesync, sqlite3, tempfile
+        from unittest import mock
+        self.put("a (2).mp3", 11, where=self.src)
+        self.write(["a.mp3", "a (2).mp3"])
+        twin, live = self.cid("a (2).mp3"), self.cid("a.mp3")
+        self.db.get_content(ID=twin).Rating = 4
+        self.db.commit()
+        both, solo = self.mine(live, twin), self.db.create_playlist("Solo")
+        self.db.add_to_playlist(solo, twin)
+        self.db.commit()
+        both, solo = str(both.ID), str(solo.ID)
+        path, trash = os.path.join(self.src, "a (2).mp3"), os.path.join(self.tmp, ".Trash", "a (2).mp3")
+        os.makedirs(os.path.dirname(trash))
+        os.replace(path, trash)
+        vols = tempfile.mkdtemp(dir=self.tmp)
+        for p in (mock.patch.dict(os.environ, {"REKORDBOX_DB": self.file, "CRATE_SAFESYNC_IN": "1"}),
+                  mock.patch.object(safesync, "apps_open", lambda: [])):
+            p.start()
+            self.addCleanup(p.stop)
+        mark = safesync.begin(self.dir, vols)
+        self.write(["a.mp3"], dir=self.dir, forget=[path], handover={path: os.path.join(self.src, "a.mp3")},
+                   twins=[path], **more)
+        sid = safesync.end(self.dir, mark, vols)
+        self.assertIsNone(self.db.get_content(ID=twin))
+        self.db.session.close()
+        self.assertEqual(safesync.undo(self.dir, sid, vols)[0], "")
+        self.db.session.expire_all()
+        con = sqlite3.connect(self.file)
+        try:
+            rows = con.execute("SELECT ID, FolderPath FROM djmdContent").fetchall()
+            places = con.execute("SELECT PlaylistID, ContentID FROM djmdSongPlaylist").fetchall()
+            lost = con.execute("SELECT count(*) FROM djmdSongPlaylist WHERE ContentID NOT IN "
+                               "(SELECT ID FROM djmdContent)").fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual([i for i, fp in rows if fp == path], [])  # (no row at the file in the Trash)
+        self.assertEqual([i for i, fp in rows if os.path.basename(fp or "").startswith("a")], [str(live)])  # once
+        self.assertEqual(sorted(c for pl, c in places if pl == solo), [str(live)])  # (the place it took)
+        self.assertEqual(sorted(c for pl, c in places if pl == both), [str(live)])  # (listed once)
+        self.assertEqual(lost, 0)
+        self.assertEqual(self.db.get_content(ID=live).Rating, 4)  # (what it took from the copy that went)
+        return safesync.history(self.dir)
+
+    def test_a_merge_in_the_duplicates_list_stays_after_sync_undo(self):
+        path = os.path.join(self.src, "a (2).mp3")
+        rows = self.merged_then_sync_undo(sure=[path])  # (his Yes in Duplicates: twins.sure)
+        self.assertTrue(rows[0].get("undone"))
+
+    def test_an_automatic_twin_merge_stays_after_sync_undo(self):
+        rows = self.merged_then_sync_undo()
+        self.assertTrue(rows[0].get("undone"))
+
     def test_undo_of_a_merge_keeps_an_analysis_rekordbox_made_of_the_copys_new_row_since(self):
         self.put("a (2).mp3", 11, where=self.src)
         self.write(["a.mp3", "a (2).mp3"])

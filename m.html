@@ -552,6 +552,7 @@ async function safeNote(got) {
   try { safeAt = got || await api('/m/api/safe', null, 8000); } catch (e) { return; }
   const F = safeAt, n = new Set((F.held || []).map(x => x.rel)).size, U = F.undo || {};
   $('#safe').innerHTML = U.running ? '<div class="note"><span class="grow">Undoing a sync on your Mac…</span></div>'
+    : F.rest ? '<div class="note"><span class="grow">Undo stopped partway</span><button data-safe="rest">Undo the rest</button></div>'
     : F.paused ? '<div class="note"><span class="grow">Auto sync paused after your Undo</span><button data-safe="go">Sync now</button></div>'
     : n ? `<div class="note"><span class="grow">Cues differ on ${many(n)} ${n === 1 ? 'song' : 'songs'}</span><button data-safe="review">Review</button></div>` : '';
 }
@@ -559,11 +560,16 @@ const safeCue = k => /^hot:/.test(k) ? 'Hot cue ' + k.slice(4) : /^mem:/.test(k)
 $('#safe').onclick = e => {
   const b = e.target.closest('[data-safe]'); if (!b || !safeAt) return;
   if (b.dataset.safe === 'go') return safeSend([]);
+  if (b.dataset.safe === 'rest') return safeRest();
   $('#safeList').innerHTML = (safeAt.held || []).map(x => `<div><b>${esc(x.song || x.rel.split('/').pop().replace(/\.[^.]+$/, ''))}</b><span class="dim">${esc(safeCue(x.key))} · ${esc((x.win || {}).app || '')}'s wins</span></div>`).join('');
   $('#safeM').showModal();
 };
 async function safeSend(sigs) {
   try { await safeNote(await api('/m/api/safe', {op: 'go', sigs})); toast('Sending to your decks.'); }
+  catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
+}
+async function safeRest() {
+  try { await safeNote(await api('/m/api/safe', {op: 'rest'})); toast('Putting the rest back on your Mac.'); }
   catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
 }
 $('#safeGo').onclick = () => { $('#safeM').close(); safeSend((safeAt.held || []).map(x => x.sig)); };

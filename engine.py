@@ -847,6 +847,15 @@ def _put_prep(con, tid, k, p):
                 (p["id"] if free else None, tid, p["n"]))
 
 
+def _folded(*a, **k):
+    """Sync history notes a merge's or a forget's own (safesync.folded): the sync's Undo leaves it as it is."""
+    try:
+        import safesync
+    except ImportError:
+        return
+    safesync.folded(*a, **k)
+
+
 def _put_back(con, uuid, r, onto=None):
     """One deck copy's row back from what merge_copies() kept of it (r): its row (a new id: Engine never gives one out
     twice) with its analysis, then its playlist places and prepared spots, and The Crate's row's rating and play
@@ -1261,6 +1270,7 @@ def write(usb, songs, lists, backups, mine=()):
                         path = _uncell(x["track"].get("path"))  # your playlists' places on it (its file is the deck's)
                         onto = con.execute("SELECT id FROM Track WHERE path=?", (path,)).fetchone()
                         back.append((_put_back(con, uuid, x, onto[0] if onto else None), x))
+                        _folded("engine", usb, live=back[-1][0], new=True)  # (all of it: the merge's own undone)
                         put_back.append((u, _uncell(x["track"].get("id")), tid))
                     k = ids.get(keep)
                     if back and not (k and k != tid):  # (and what you gave it since: your lists, cues, rating)
@@ -1274,6 +1284,7 @@ def write(usb, songs, lists, backups, mine=()):
                         con.execute("UPDATE Track SET rating=(SELECT rating FROM Track WHERE id=?) WHERE id=? AND "
                                     "coalesce(rating, 0)=0", (tid, k))
                         swap[tid] = k
+                    _folded("engine", usb, gone=tid, live=k if k and k != tid else None)
                     con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
                     con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its cues and grid go with it: the schema's rule)
                     del have[p]

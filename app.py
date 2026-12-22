@@ -5203,7 +5203,7 @@ class Handler(BaseHTTPRequestHandler):
             got, err = tags_do(body)
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
         if self.path == "/m/api/safe":  # the cues of yours waiting, or the syncs paused after an Undo: Go, at home
-            err = safe_answer({"sigs": body.get("sigs"), "go": True}) if body.get("op") == "go" else "bad request"
+            err = safe_op(body)
             return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR)))
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
@@ -5965,6 +5965,17 @@ def safe_undo(body):
     _safe["undo"] = threading.Thread(target=go, daemon=True)
     _safe["undo"].start()
     return None
+
+
+def safe_op(body):
+    """The phone's: Go (the cues of yours waiting, or the syncs paused after an Undo), or Undo the rest."""
+    op = body.get("op")
+    if op == "go":
+        return safe_answer({"sigs": body.get("sigs"), "go": True})
+    if op == "rest":  # (an Undo that stopped partway: on from where it stopped)
+        rest = safesync.status(DIR).get("rest")
+        return safe_undo({"id": rest}) if rest else "Nothing left to undo"
+    return "bad request"
 
 
 def safe_state(options):

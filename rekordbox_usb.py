@@ -1170,6 +1170,15 @@ def gone_said(m):
             + ", ".join(m[:5]) + (" ..." if len(m) > 5 else ""))
 
 
+def _folded(*a, **k):
+    """Sync history notes a merge's or a forget's own (safesync.folded): the sync's Undo leaves it as it is."""
+    try:
+        import safesync
+    except ImportError:
+        return
+    safesync.folded(*a, **k)
+
+
 def one(job, master=None, is_open=running):
     """The newer library (exportLibrary.db): what was said, "" when it was in step already."""
     from sqlalchemy import text
@@ -1524,6 +1533,9 @@ def one(job, master=None, is_open=running):
                 gone_rows.append(o)
                 keep = twins.stay(handed, p[len(inside):] if p.startswith(inside) else p, o.get("size") or 0)
                 k = own[at[keep]]["id"] if keep in at and at[keep] in own else None
+                _folded("usb", usb, gone=o["id"], live=k if k and k != o["id"] else None,
+                        files=[usb + o["anlz"][:-3] + part for part in PARTS] if o["anlz"].startswith("/PIONEER/USBANLZ/")
+                        and o["anlz"].count("/") == 5 else ())
                 if k and k != o["id"]:  # one of the same song twice: what you gave it passes to the copy that stays
                     passed[o["id"]] = k
                     run("UPDATE playlist_content SET content_id = :k WHERE content_id = :i AND playlist_id NOT IN "

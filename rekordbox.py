@@ -785,10 +785,20 @@ POINTS = ["ContentActiveCensor", "ContentCue", "ContentFile", "DjmdActiveCensor"
 LINKS = {"DjmdSongPlaylist": "PlaylistID", "DjmdSongMyTag": "MyTagID", "DjmdSongHistory": "HistoryID"}
 
 
+def _folded(*a, **k):
+    """Sync history notes a merge's or a forget's own (safesync.folded): the sync's Undo leaves it as it is."""
+    try:
+        import safesync
+    except ImportError:
+        return
+    safesync.folded(*a, **k)
+
+
 def hand_over(db, models, c, k):
     """The copy that stays (k) takes what you gave the one that goes (c): its place in every playlist, yours and
     The Crate's, at the same position (the very row, re-pointed), its My Tags and history, and its rating, colour,
     comment and play count where k has none. A list or tag that already holds k keeps k's own place."""
+    _folded("mac", gone=c.ID, live=k.ID)
     for name, col in LINKS.items():
         m = getattr(models, name, None)
         if m is None:
@@ -929,6 +939,7 @@ def revived(db, models, have, revive, file, share, crate):
 
 def forget(db, models, c):
     import datetime
+    _folded("mac", gone=c.ID)
     now, moved = datetime.datetime.now(), []
     for name in POINTS:
         m = getattr(models, name, None)

@@ -336,6 +336,72 @@ class History(unittest.TestCase):
         self.assertTrue(all(r.get("undone") for r in safesync.history(self.d)))
         self.assertEqual(safesync.undo(self.d, first, self.v), ("That sync can't be undone any more", 0))
 
+    def flaky(self, kind=None):
+        """_revert, failing once: at this kind of part (None: the first), a USB pulled out or a disk full."""
+        real, calls = safesync._revert, []
+
+        def go(dir, at, x, *a):
+            if not calls and (kind is None or x["kind"] == kind):
+                calls.append(1)
+                raise OSError("No such file or directory")
+            return real(dir, at, x, *a)
+        return mock.patch.object(safesync, "_revert", go)
+
+    def test_an_undo_that_stops_partway_finishes_with_undo_the_rest(self):
+        sid = self.sync(2)
+        with self.flaky("crates"):  # (after the libraries, the analysis files and the tags: they go first)
+            said, kept = safesync.undo(self.d, sid, self.v)
+        self.assertEqual(said, "Undo stopped partway, at Serato on LEXAR")
+        st = safesync.status(self.d)
+        self.assertEqual((st["rest"], st["rows"][0]["rest"], st["rows"][0]["undone"]), (sid, True, None))
+        self.assertEqual(self.macs(), [("1", "One", 0, 1), ("2", "Two", 0, 1)])  # (the parts it reached are back)
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One",)])
+        self.assertEqual(text(self.crate), "crate 2")  # (the rest isn't, yet)
+        self.assertEqual(json.loads(text(self.rec)), {"rekordbox": ["a.mp3", "s2.mp3"]})
+        self.assertTrue(safesync.paused(self.d))
+        self.assertEqual(safesync.redo(self.d, sid, self.v), (safesync.REST, 0))
+        self.assertEqual(safesync.undo(self.d, sid, self.v), ("", 0))  # Undo the rest: on from where it stopped
+        self.assertEqual(self.macs(), [("1", "One", 0, 1), ("2", "Two", 0, 1)])
+        self.assertEqual(safesync._nodes(self.xml), {"10": '<NODE Id="10" Name="House"/>'})
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One",)])
+        self.assertEqual(sql(self.eng, "SELECT id, title, lastEditTime FROM Track"), [(1, "One", 1)])
+        self.assertEqual((text(self.pdb), text(self.dat), text(self.ext), text(self.crate)),
+                         ("pdb 1", "anlz 1", "grid 1", "crate 1"))
+        self.assertEqual(serato.cues(self.song), {})
+        self.assertEqual(json.loads(text(self.rec)), {"rekordbox": ["a.mp3"]})
+        st = safesync.status(self.d)
+        self.assertEqual((st["rest"], st["rows"][0]["rest"], bool(st["rows"][0]["undone"]), bool(st["rows"][0]["redo"])),
+                         (None, False, True, True))
+        self.assertEqual(safesync.redo(self.d, sid, self.v)[0], "")  # (Redo takes both runs back)
+        self.assertEqual(self.macs(), [("1", "One 2", 2, 2), ("2", "Two", 0, 1), ("s2", "New 2", 0, 1)])
+        self.assertEqual((text(self.pdb), text(self.crate)), ("pdb 2", "crate 2"))
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One 2",)])
+
+    def test_a_sync_between_takes_the_rest_with_it_and_no_redo(self):
+        sid = self.sync(2)
+        with self.flaky("crates"):
+            safesync.undo(self.d, sid, self.v)
+        later = self.sync(3)  # (Sync now, pressed before Undo the rest)
+        self.assertEqual(safesync.status(self.d)["rest"], sid)
+        self.assertEqual(safesync.undo(self.d, sid, self.v), ("", 0))  # the rest, and the sync since
+        self.assertEqual(self.macs(), [("1", "One", 0, 1), ("2", "Two", 0, 1)])
+        self.assertEqual((text(self.pdb), text(self.crate)), ("pdb 1", "crate 1"))
+        rows = {r["id"]: r for r in safesync.status(self.d)["rows"]}
+        self.assertEqual((bool(rows[sid]["undone"]), rows[sid]["redo"], bool(rows[later]["undone"])), (True, None, True))
+        self.assertFalse(os.path.exists(os.path.join(safesync._root(self.d), sid, safesync._load(
+            os.path.join(self.d, safesync.HISTORY), [])[0].get("undone") or "x")))
+
+    def test_an_undo_that_stops_before_any_write_changes_nothing(self):
+        sid = self.sync(2)
+        with self.flaky():
+            said, _ = safesync.undo(self.d, sid, self.v)
+        self.assertRegex(said, r"^Undo couldn't change .+, so nothing changed: try again$")
+        st = safesync.status(self.d)
+        self.assertEqual((st["rest"], st["rows"][0]["undone"], st["paused"]), (None, None, False))
+        self.assertEqual(self.macs()[0], ("1", "One 2", 2, 2))
+        self.assertEqual(safesync.undo(self.d, sid, self.v), ("", 0))
+        self.assertEqual(self.macs()[0], ("1", "One", 0, 1))
+
     def test_a_sync_after_an_undo_keeps_that_undo(self):
         sid = self.sync(2)
         safesync.undo(self.d, sid, self.v)
@@ -381,6 +447,105 @@ class History(unittest.TestCase):
         self.assertEqual(sql(self.eng, "SELECT id FROM Track ORDER BY id"), [(1,), (102,)])
         self.assertEqual(sql(self.eng, "SELECT id, nextListId FROM Playlist"), [(1, None)])
         self.assertEqual(sql(self.eng, "SELECT id, listId, trackId FROM PlaylistEntity"), [(50, 1, 102)])
+        self.assertEqual(sql(self.eng, "PRAGMA foreign_key_check"), [])
+
+    def lib_sync(self, mac=None, usb=None, eng=None):
+        """One sync that writes only what it's handed: (mac, usb, eng) each a function of that library's path."""
+        mark = safesync.begin(self.d, self.v)
+        for f, path, keep in ((mac, self.mac, lambda: rekordbox.backup(self.mac, self.b)),
+                              (usb, self.usb, lambda: rekordbox_usb.backup(self.usb, self.b, "LEXAR")),
+                              (eng, self.eng, lambda: engine.backup(self.eng, self.b, "LEXAR"))):
+            if f:
+                keep()
+                f(path)
+        return safesync.end(self.d, mark, self.v)
+
+    def cue_tables(self):
+        sql(self.mac, "CREATE TABLE djmdCue (ID TEXT PRIMARY KEY, ContentID TEXT, Kind INTEGER, InMsec INTEGER,"
+                      " rb_local_usn INTEGER);"
+                      "CREATE TABLE djmdSongPlaylist (ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT);"
+                      "INSERT INTO djmdCue VALUES ('c1', '1', 3, 1000, 1), ('m1', '1', 0, 8000, 1),"
+                      " ('c2', '2', 1, 2000, 1);"
+                      "INSERT INTO djmdSongPlaylist VALUES ('e1', '10', '1'), ('e2', '10', '2');")
+        sql(self.usb, "CREATE TABLE cue (cue_id INTEGER PRIMARY KEY, content_id INTEGER, kind INTEGER, inUsec INTEGER);"
+                      "INSERT INTO cue VALUES (1, 1, 3, 1000000);")
+
+    def test_a_merge_on_the_usb_and_in_engine_stays_after_undo(self):
+        sql(self.usb, "INSERT INTO content VALUES (2, 'One (2)'), (3, 'Three');"
+                      "CREATE TABLE playlist_content (playlist_id INTEGER, content_id INTEGER, sequenceNo INTEGER);"
+                      "INSERT INTO playlist_content VALUES (5, 2, 1), (5, 3, 2);")
+        sql(self.eng, "INSERT INTO Track VALUES (2, 'One (2)', 3, 1); INSERT INTO PlaylistEntity VALUES (60, 1, 2);")
+
+        def usb(db):  # (rekordbox_usb's gone loop: the copy that went hands its places to the one that stays)
+            safesync.folded("usb", self.stick, gone=2, live=1)
+            sql(db, "DELETE FROM playlist_content WHERE content_id = 2; INSERT INTO playlist_content VALUES (5, 1, 1);"
+                    "DELETE FROM content WHERE content_id = 2; UPDATE content SET title = 'Uno' WHERE content_id = 1;")
+
+        def eng(db):  # (engine's: its places and its rating to the one that stays, then its row out)
+            safesync.folded("engine", self.stick, gone=2, live=1)
+            sql(db, "UPDATE PlaylistEntity SET trackId = 1 WHERE trackId = 2; UPDATE Track SET rating = 3 WHERE id = 1;"
+                    "DELETE FROM Track WHERE id = 2; UPDATE Track SET title = 'Uno' WHERE id = 1;")
+        sid = self.lib_sync(usb=usb, eng=eng)
+        self.assertEqual(safesync.undo(self.d, sid, self.v)[0], "")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One"), (3, "Three")])
+        self.assertEqual(sorted(sql(self.usb, "SELECT * FROM playlist_content")), [(5, 1, 1), (5, 3, 2)])
+        self.assertEqual(sql(self.eng, "SELECT id, title, rating FROM Track ORDER BY id"), [(1, "One", 3)])
+        self.assertEqual(sql(self.eng, "SELECT id, listId, trackId FROM PlaylistEntity"), [(60, 1, 1)])
+
+    def test_a_serato_crate_keeps_the_copy_that_stays_after_undo(self):
+        import serato
+        for r in ("Music/a (2).mp3", "Music/b.mp3"):
+            song(os.path.join(self.stick, r))
+        before = serato.crate(["/Music/a (2).mp3", "/Music/b.mp3", "/Music/gone.mp3"])
+        with open(self.crate, "wb") as f:
+            f.write(before)
+        os.rename(os.path.join(self.stick, "Music/a (2).mp3"), os.path.join(self.d, "a2"))  # (to the Trash)
+        mark = safesync.begin(self.d, self.v)
+        safesync.folded("serato", self.stick, gone="/Music/a (2).mp3", live="/Music/a.mp3")
+        with open(self.crate, "wb") as f:
+            f.write(serato.crate(["/Music/a.mp3", "/Music/b.mp3"]))
+        sid = safesync.end(self.d, mark, self.v)
+        self.assertEqual(safesync.undo(self.d, sid, self.v)[0], "")
+        with open(self.crate, "rb") as f:
+            self.assertEqual(serato.tracks(f.read()), ["/Music/a.mp3", "/Music/b.mp3"])  # (its place; none in the Trash)
+
+    def test_a_pad_you_set_since_keeps_your_cue(self):
+        self.cue_tables()
+        sid = self.lib_sync(mac=lambda db: sql(db, "DELETE FROM djmdCue WHERE ID IN ('c1', 'm1')"),
+                            usb=lambda db: sql(db, "DELETE FROM cue WHERE cue_id = 1"))
+        sql(self.mac, "INSERT INTO djmdCue VALUES ('c9', '1', 3, 5000, 2)")  # (you set pad C again, after the sync)
+        sql(self.usb, "INSERT INTO cue VALUES (9, 1, 3, 5000000)")
+        said, kept = safesync.undo(self.d, sid, self.v)
+        self.assertEqual(said, "")
+        self.assertGreaterEqual(kept, 2)  # (counted in "set since")
+        self.assertEqual(sql(self.mac, "SELECT ID, Kind, InMsec FROM djmdCue WHERE ContentID = '1' ORDER BY ID"),
+                         [("c9", 3, 5000), ("m1", 0, 8000)])  # (your pad C only; the memory cue elsewhere is back)
+        self.assertEqual(sql(self.usb, "SELECT cue_id, kind, inUsec FROM cue"), [(9, 3, 5000000)])
+
+    def test_a_cue_or_list_entry_of_a_song_deleted_since_stays_out(self):
+        self.cue_tables()
+        sql(self.eng, "INSERT INTO PlaylistEntity VALUES (70, 1, 1)")
+        sid = self.lib_sync(mac=lambda db: sql(db, "DELETE FROM djmdCue WHERE ID = 'c2';"
+                                                   "DELETE FROM djmdSongPlaylist WHERE ID = 'e2';"),
+                            eng=lambda db: sql(db, "DELETE FROM PlaylistEntity WHERE id = 70"))
+        sql(self.mac, "DELETE FROM djmdContent WHERE ID = '2'")  # (you deleted the song since)
+        sql(self.eng, "DELETE FROM PerformanceData WHERE trackId = 1; DELETE FROM Track WHERE id = 1;")
+        said, kept = safesync.undo(self.d, sid, self.v)
+        self.assertEqual(said, "")
+        self.assertGreaterEqual(kept, 3)
+        self.assertEqual(sql(self.mac, "SELECT ID FROM djmdCue WHERE ContentID = '2'"), [])
+        self.assertEqual(sql(self.mac, "SELECT ID FROM djmdSongPlaylist ORDER BY ID"), [("e1",)])
+        self.assertEqual(sql(self.eng, "SELECT id FROM PlaylistEntity"), [])
+        self.assertEqual(sql(self.eng, "PRAGMA foreign_key_check"), [])
+
+    def test_the_links_are_checked_after_the_write(self):
+        sql(self.eng, "INSERT INTO PlaylistEntity VALUES (70, 1, 1)")
+        sid = self.lib_sync(eng=lambda db: sql(db, "DELETE FROM PlaylistEntity WHERE id = 70"))
+        sql(self.eng, "DELETE FROM PerformanceData WHERE trackId = 1; DELETE FROM Track WHERE id = 1;")
+        with mock.patch.object(safesync, "_lacks", lambda *a: []):  # (the check before the write missed it)
+            said, kept = safesync.undo(self.d, sid, self.v)
+        self.assertEqual((said, kept), ("", 1))
+        self.assertEqual(sql(self.eng, "SELECT id FROM PlaylistEntity"), [])
         self.assertEqual(sql(self.eng, "PRAGMA foreign_key_check"), [])
 
     def test_a_sync_that_wrote_nothing_adds_no_row(self):
@@ -787,6 +952,11 @@ S.safe.rows = [{ id: 'a', at: now, libs: ['rekordbox', 'USB'], sticks: ['LEXAR']
                { id: 'b', at: now - 60, libs: ['Engine DJ'], sticks: ['LEXAR'], size: 2e6, undone: 'redo-x', redo: 'redo-x' }];
 drawHist(S.safe);
 out.hist = $('syncRows').children.map(li => [li.all('small')[0].textContent, li.all('button').map(b => b.textContent)]);
+S.safe.rows[0].rest = true; S.safe.rest = 'a'; S.safe.paused = true; S.safe.undo = { said: 'Undo stopped partway, at Serato on LEXAR', at: now };
+drawHist(S.safe); drawSafe();
+out.rest = [$('syncRows').children.map(li => [li.all('small')[0].textContent, li.all('button').map(b => b.textContent)]),
+            $('syncHistSay').hidden, chip.textContent];
+chip.all('button')[0].onclick(); out.restGo = posts.pop();
 S.safe = { plan: { at: now, adds: 3, cues: 0, lists: 0, yours: [] }, ask: { adds: false, cues: true, lists: true }, held: [], rows: [] };
 safe.force = false; sheet.open = true; drawSafe();
 out.quiet = [!sheet.open, posts.pop()];
@@ -822,6 +992,9 @@ class Page(unittest.TestCase):
         self.assertTrue(out["gone"])
         self.assertEqual(out["hist"], [["rekordbox, USB · LEXAR · 3 KB", ["Undo"]],
                                        ["Undone · Engine DJ · LEXAR · 2 MB", ["Redo"]]])
+        self.assertEqual(out["rest"], [[["Stopped partway · rekordbox, USB · LEXAR · 3 KB", ["Undo the rest"]],
+                                        ["Undone · Engine DJ · LEXAR · 2 MB", []]], True, "Undo stopped partwayUndo the rest"])
+        self.assertEqual(out["restGo"], ["/api/dj/sync-undo", {"id": "a", "redo": False}])  # (no ask: on from where it stopped)
         self.assertEqual(out["quiet"], [True, ["/api/dj/sync-answer", {"go": True, "never": [], "sigs": []}]])
 
 
@@ -831,9 +1004,21 @@ class Phone(unittest.TestCase):
     def test_the_phone_has_the_sheet_and_the_chip(self):
         m = text(os.path.join(HERE, "m.html"))
         for s in ('<dialog id="safeM"', "/m/api/safe", "Cues differ on", "Auto sync paused after your Undo",
-                  'data-safe="review"', 'data-safe="go"'):
+                  'data-safe="review"', 'data-safe="go"', 'data-safe="rest"', "Undo the rest"):
             self.assertIn(s, m)
         self.assertIn('"/m/api/safe"', text(os.path.join(HERE, "app.py")))
+
+    def test_undo_the_rest_from_the_phone(self):
+        import app
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        said = []
+        with mock.patch.object(app, "DIR", d), mock.patch.object(app, "safe_undo", lambda b: said.append(b)):
+            self.assertEqual(app.safe_op({"op": "rest"}), "Nothing left to undo")
+            safesync._save(os.path.join(d, safesync.HISTORY), [{"id": "s1", "at": 1, "parts": [], "rest": "redo-1"}])
+            self.assertIsNone(app.safe_op({"op": "rest"}))
+            self.assertEqual(app.safe_op({"op": "bogus"}), "bad request")
+        self.assertEqual(said, [{"id": "s1"}])
 
 
 if __name__ == "__main__":

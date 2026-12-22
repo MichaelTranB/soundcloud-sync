@@ -88,6 +88,7 @@
   .safeSaid.bad { color: var(--bad); }
   .safeSaid .spin { width: .7rem; height: .7rem; margin-right: .4rem; }
   .safeHist li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .safeHist li > button { flex: none; white-space: nowrap; }
   .optHd { font-size: 13px; color: var(--dim); margin: 18px 0 0; }
   .alert details { flex: 1 1 260px; }
   .alert summary { cursor: pointer; }
@@ -2972,7 +2973,9 @@ function drawSafe() {
 }
 function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs paused after it, or cues of yours waiting
   const c = $('safeChip'), U = F.undo || {}, songs = new Set((F.held || []).map(x => x.rel)).size;
-  const [mark, said, btn, go] = U.running ? ['spin', U.redo ? 'Taking the Undo back…' : 'Undoing a sync…'] : F.paused ? ['', 'Auto sync paused after your Undo', 'Sync now', () => $('run').click()]
+  const [mark, said, btn, go] = U.running ? ['spin', U.redo ? 'Taking the Undo back…' : 'Undoing a sync…']
+    : F.rest ? ['', 'Undo stopped partway', 'Undo the rest', () => syncRest(F.rest)]
+    : F.paused ? ['', 'Auto sync paused after your Undo', 'Sync now', () => $('run').click()]
     : songs ? ['', 'Cues differ on ' + num(songs) + (songs === 1 ? ' song' : ' songs'), 'Review', () => safeOpen(true)] : ['', ''];
   c.hidden = !said;
   if (c.dataset.s !== mark + said) c.dataset.s = mark + said, c.replaceChildren(...(mark ? [el('span', { className: 'spin' })] : []),
@@ -2983,19 +2986,20 @@ function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs 
   safe.undoWas = U.running ? U.at || 1 : null;
 }
 function drawHist(F) {  // Sync history: each sync, newest first, with its own Undo (Redo on the one just undone)
-  const rows = F.rows || [], U = F.undo || {}, box = $('syncRows'), k = JSON.stringify([rows, U.running, U.said]);
+  const rows = F.rows || [], U = F.undo || {}, box = $('syncRows'), k = JSON.stringify([rows, U.running, U.said, F.rest]);
   if (box.dataset.s === k) return;
   box.dataset.s = k;
-  const s = $('syncHistSay'), bad = !U.running && !!U.said && Date.now() / 1000 - (U.at || 0) < 3600;
+  const s = $('syncHistSay'), bad = !U.running && !!U.said && !F.rest && Date.now() / 1000 - (U.at || 0) < 3600;
   s.hidden = !U.running && !bad; s.className = 'safeSaid' + (bad ? ' bad' : '');
   s.replaceChildren(...(U.running ? [el('span', { className: 'spin' }), 'Putting your libraries back…'] : [bad ? U.said : '']));
   const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const mb = b => b >= 1e6 ? size(Math.round(b / 1e6)) : Math.max(1, Math.round((b || 0) / 1e3)) + ' KB';  // (its restore point's size)
   box.replaceChildren(...(rows.length ? rows.map(r => {
     const what = (r.libs || []).join(', ') + ((r.sticks || []).length ? ' · ' + r.sticks.join(', ') : '');
-    const b = r.undone && !r.redo ? '' : el('button', { className: 'ghost mini', textContent: r.undone ? 'Redo' : 'Undo', disabled: !!U.running });
-    if (b) b.onclick = () => syncUndo(r);
-    return el('li', { title: what }, el('span', {}, el('b', { textContent: when(r.at) }), ' ', el('small', { textContent: (r.undone ? 'Undone · ' : '') + what + ' · ' + mb(r.size) })), b);
+    const b = r.rest ? el('button', { className: 'mini', textContent: 'Undo the rest', disabled: !!U.running })  // (only it, till it's done)
+      : (r.undone && !r.redo) || F.rest ? '' : el('button', { className: 'ghost mini', textContent: r.undone ? 'Redo' : 'Undo', disabled: !!U.running });
+    if (b) b.onclick = () => r.rest ? syncRest(r.id) : syncUndo(r);
+    return el('li', { title: what }, el('span', {}, el('b', { textContent: when(r.at) }), ' ', el('small', { textContent: (r.rest ? 'Stopped partway · ' : r.undone ? 'Undone · ' : '') + what + ' · ' + mb(r.size) })), b);
   }) : [el('li', {}, el('small', { textContent: 'No syncs yet.' }))]));
 }
 async function syncUndo(r) {
@@ -3003,6 +3007,9 @@ async function syncUndo(r) {
   if (!redo && !await askFirst({ title: 'Undo this sync?', yes: 'Undo', text: 'What it changed in rekordbox, Engine DJ, Serato and your USB goes back, with the syncs after it. Anything you changed since stays.',
     note: 'Close your DJ apps first. Auto sync waits until you press Send to decks. Redo takes it back.' })) return;
   if (await post('/api/dj/sync-undo', { id: r.id, redo })) say(redo ? 'Taking the Undo back.' : 'Putting your libraries back.');
+}
+async function syncRest(id) {  // an Undo that stopped partway: on from where it stopped (no ask: he asked once)
+  if (await post('/api/dj/sync-undo', { id, redo: false })) say('Putting the rest back.');
 }
 // Your USBs (usbroles.py): Main gets every update; Backup ones are kept up to date too; Off ones are never written.
 const ROLE_SAY = { main: 'Main', keep: 'Keep up to date', off: 'Leave alone' };
