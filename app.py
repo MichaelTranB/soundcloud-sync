@@ -2473,7 +2473,7 @@ def dj_state():
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
             "rbWait": waiting.view(DIR, rb_open),
             "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
-            "grids": grid_check(at, plugged),
+            "grids": grid_check(at, plugged), "energyOld": energy.old(DIR),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -3986,6 +3986,12 @@ def dj_post(path, body):
             return "Pick 1 to 10."
         energy.pick(DIR, f, n)
         dj_change("energy", 15)
+        return None
+    if path == "/api/dj/energy-old":  # Update all N: the old "Energy N"s the page counts get the song's rating now,
+        n = body.get("n")  # only while the deck still holds that very comment, at the next run (energy.fix_old)
+        if not isinstance(n, int) or isinstance(n, bool) or not energy.fix_old(DIR, n):
+            return "That list changed: look again."
+        dj_change("energy", 0)
         return None
     if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete, Don't get
         return song_do(body)

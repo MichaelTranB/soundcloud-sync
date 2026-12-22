@@ -9,7 +9,7 @@ import json, os, sqlite3, sys, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import energy, test_handmade  # noqa: E402
+import energy, engine, test_handmade  # noqa: E402
 from test_handmade import EngineHand, song  # noqa: E402
 
 try:
@@ -40,6 +40,23 @@ def rated_by_job(d, levels):
     for rel, n in levels.items():
         energy._keep(note, rel, {"e": n})
     energy._write(d, energy.NOTE, note)
+
+
+def broken(sql, how):
+    """Engine DJ's library, with one statement failing (a USB pulled or full mid-write): how(con, sql) instead."""
+    from unittest import mock
+    real = sqlite3.connect
+
+    class Con:
+        def __init__(self, con):
+            self.con = con
+
+        def execute(self, q, *a):
+            return how(self.con, q) if q == sql else self.con.execute(q, *a)
+
+        def __getattr__(self, n):
+            return getattr(self.con, n)
+    return mock.patch.object(engine.sqlite3, "connect", lambda *a, **k: Con(real(*a, **k)))
 
 
 def lose_marks(d):
@@ -101,17 +118,78 @@ class EngineEnergy(EngineHand):
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
         self.assertEqual(energy.picks(self.dir), {})
         self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 6", "Energy 5"))
+        self.assertEqual(energy.old(self.dir), 1)  # (the page: "1 song keeps an old energy in your decks")
+        self.assertEqual(energy.fix_old(self.dir, 1), 1)  # Update it
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 9", "Energy 5"))
+        self.assertEqual(energy.old(self.dir), 0)
+        rated_by_job(self.dir, {"a.mp3": 9, "b.mp3": 7})
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 7})
+        self.assertEqual(self.comment("b.mp3"), "Energy 7")  # (it held the rating then: its own again, follows)
 
-    def test_his_energy_typed_back_over_a_new_rating_is_his(self):
-        rated_by_job(self.dir, {"a.mp3": 7})
+    def test_marks_lost_a_row_holding_its_rating_now_follows_again(self):
+        rated_by_job(self.dir, {"a.mp3": 6})
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        lose_marks(self.dir)
+        self.run_with(["a.mp3"], {"a.mp3": 6})  # (holds exactly its rating now: marked as its own, nothing written)
+        rated_by_job(self.dir, {"a.mp3": 8})
+        self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+        self.assertEqual((energy.picks(self.dir), energy.old(self.dir)), ({}, 0))
+
+    def test_a_new_install_never_takes_an_old_energy_as_his(self):  # (no mark, no rating before: an old install's?)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 6})
+        self.his("UPDATE Track SET comment='NA - Energy 9' WHERE filename='b.mp3'")
+        lose_marks(self.dir)
+        rated_by_job(self.dir, {"a.mp3": 8, "b.mp3": 8})
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 8})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 6", "NA - Energy 9"))  # (left)
+        self.assertEqual(energy.picks(self.dir), {"b.mp3": 9})  # (his own words: his; the bare one: never)
+        self.assertEqual(energy.old(self.dir), 1)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 8})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (never written over by a run on its own)
+        self.assertEqual(energy.fix_old(self.dir, 1), 1)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 8})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 8", "NA - Energy 9"))
+
+    def test_a_write_that_fails_leaves_no_mark_of_its_own(self):  # (else the empty row reads as one he cleared)
+        from unittest import mock
+
+        def fail(con, q):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def bad(con, q):
+            return type("Row", (), {"fetchone": lambda self: ("damaged",)})()
+        for sql, how in (("COMMIT", fail), ("PRAGMA integrity_check", bad)):
+            with self.subTest(sql):
+                self.run_with(["a.mp3"], {"a.mp3": 0})  # (a row of its own, its comment empty: not rated yet)
+                with broken(sql, how), mock.patch.object(energy, "pending", wraps=energy.pending) as p, \
+                        self.assertRaises(Exception):
+                    self.run_with(["a.mp3"], {"a.mp3": 6})
+                p.assert_called_once()
+                self.assertEqual(self.comment("a.mp3") or "", "")
+                self.assertFalse([k for k in energy._read(self.dir, energy.WROTE) if k.startswith(energy.PENDING)])
+                self.run_with(["a.mp3"], {"a.mp3": 6})
+                self.assertEqual(self.comment("a.mp3"), "Energy 6")
+                self.his("UPDATE Track SET comment='' WHERE filename='a.mp3'")  # (cleared for the next one)
+                energy._write(self.dir, energy.WROTE, {})
+
+    def test_a_rating_of_its_own_on_a_usb_is_never_taken_as_his(self):  # (a cloned stick shares the library:
+        rated_by_job(self.dir, {"a.mp3": 7})                                # its "Energy 7" may be the other's)
         self.run_with(["a.mp3"], {"a.mp3": 7})
         rated_by_job(self.dir, {"a.mp3": 6})  # (re-rated: a better copy)
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (he never typed: it follows)
         self.his("UPDATE Track SET comment='Energy 7' WHERE filename='a.mp3'")
         self.run_with(["a.mp3"], {"a.mp3": 6})
-        self.assertEqual(self.comment("a.mp3"), "Energy 7")
-        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7})
+        self.assertEqual(self.comment("a.mp3"), "Energy 7")  # (left alone)
+        self.assertEqual((energy.picks(self.dir), energy.old(self.dir)), ({}, 1))  # (not his; on the page)
+        self.assertEqual(energy.fix_old(self.dir, 1), 1)
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+        self.his("UPDATE Track SET comment='Energy 9' WHERE filename='a.mp3'")  # (never one of its own: his)
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual((energy.picks(self.dir), energy.old(self.dir)), ({"a.mp3": 9}, 0))
 
     def test_marks_lost_his_own_words_still_count_as_his(self):
         rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 6, "c.mp3": 6})
@@ -205,6 +283,29 @@ class UsbEnergy(test_handmade.RekordboxUsbHand):
         self.run_with(["a.mp3"], {"a.mp3": 8})
         self.assertEqual(energy.picks(self.dir), {})  # (never taken as yours)
         self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (its own or yours: can't tell, so left alone)
+        self.assertEqual(energy.fix_old(self.dir, 1), 1)  # Update it
+        self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual((self.comment("a.mp3"), energy.old(self.dir)), ("Energy 8", 0))
+
+    def test_a_write_that_fails_leaves_no_mark_of_its_own(self):  # (else the empty row reads as one he cleared)
+        from unittest import mock
+        self.run_with(["a.mp3"], {"a.mp3": 0})  # (a row of its own, its comment empty: not rated yet)
+        real = self.rb.opened
+
+        def opened(f):
+            lib = real(f)
+
+            def pulled():
+                raise OSError("the USB was pulled")
+            lib.session.commit = pulled
+            return lib
+        with mock.patch.object(self.rb, "opened", opened), \
+                mock.patch.object(energy, "pending", wraps=energy.pending) as p, self.assertRaises(Exception):
+            self.run_with(["a.mp3"], {"a.mp3": 6})
+        p.assert_called_once()
+        self.assertFalse([k for k in energy._read(self.dir, energy.WROTE) if k.startswith(energy.PENDING)])
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})
@@ -308,6 +409,48 @@ class MacEnergy(test_handmade.RekordboxMacHand):
         self.run_with(["a.mp3"], {"a.mp3": 6}, comments={"a.mp3": "from the file"})
         self.assertEqual(self.comment("a.mp3"), "")
         self.assertFalse(any(self.wrote().values()))  # (never one of its own there)
+
+    def test_a_write_that_fails_leaves_no_mark_of_its_own(self):  # (else the empty row reads as one he cleared)
+        from unittest import mock
+        self.run_with(["a.mp3"], {"a.mp3": 0})  # (a row of its own, its comment empty: not rated yet)
+        with mock.patch.object(self.db, "commit", side_effect=OSError("disk full")), \
+                mock.patch.object(energy, "pending", wraps=energy.pending) as p, self.assertRaises(OSError):
+            self.run_with(["a.mp3"], {"a.mp3": 6})
+        p.assert_called_once()
+        self.db.session.expire_all()
+        self.assertEqual(self.comment("a.mp3") or "", "")
+        self.assertFalse([k for k in self.wrote() if k.startswith(energy.PENDING)])
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+
+    def test_a_write_that_fails_after_its_commit_still_knows_its_own(self):  # (pyrekordbox: then its playlist file)
+        from unittest import mock
+        self.run_with(["a.mp3"], {"a.mp3": 0})
+        real = self.db.commit
+
+        def late():
+            real()
+            raise OSError("the playlist file couldn't be written")
+        with mock.patch.object(self.db, "commit", side_effect=late), self.assertRaises(OSError):
+            self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.db.session.expire_all()
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+        self.assertEqual([v for k, v in self.wrote().items() if k.startswith(energy.PENDING)], [{"a.mp3": "Energy 6"}])
+        self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir)), ("Energy 8", {}))
+
+    def test_back_to_the_crates_rating_sticks_over_one_typed_in_rekordbox(self):
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.set("a.mp3", "Energy 9")
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 9})  # (his)
+        energy.pick(self.dir, "a.mp3", 0)  # "The Crate's rating" on the page
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(energy.picks(self.dir), {})  # (sticks: never taken from that comment again)
+        self.assertEqual((self.comment("a.mp3"), energy.old(self.dir)), ("Energy 9", 1))  # (his comment: on the page)
+        energy.fix_old(self.dir, 1)
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir), energy.old(self.dir)), ("Energy 6", {}, 0))
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})

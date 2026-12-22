@@ -166,11 +166,125 @@ class Notes(unittest.TestCase):
         self.assertEqual(energy.row(s, "", lost, ours), ("Energy 8", 0))
         self.assertEqual(energy.row(dict(s, comment="from the file"), "", lost, ours), (None, 0))
         self.assertEqual(energy.row({"rel": "z.mp3"}, "Energy 6", lost, ours), (None, 0))  # not rated yet: waits
-        self.assertEqual(energy.row({"rel": "new.mp3"}, "Energy 6", lost, ours), (None, 6))  # rated (couldn't be)
+        self.assertEqual(energy.row({"rel": "new.mp3"}, "Energy 6", lost, ours), (None, 0))  # (bare, nothing to tell it by)
+        self.assertEqual(energy.row({"rel": "new.mp3"}, "8A - Energy 6", lost, ours), (None, 6))  # (his own words: his)
         mine = dict(s, energy_tag="Energy 9", energy_yours=True)
         self.assertEqual(energy.row(mine, "Energy 6", said, ours), ("Energy 9", 0))  # your pick follows over its own
         self.assertEqual(energy.row(mine, "Energy 6", lost, ours), (None, 0))  # (can't tell: left)
         self.assertEqual(energy.row(mine, "Energy 7", said, ours), (None, 0))  # (yours: left, your pick stays)
+
+    def test_how_a_row_stands(self):  # (judge: "" / heal / stuck / fix)
+        ours = {"a.mp3": {"Energy 6", "Energy 7", "Energy 8"}}
+        s, said, lost = {"rel": "a.mp3", "energy_tag": "Energy 8"}, {"a.mp3": {"Energy 6"}}, {}
+        j = energy.judge
+        self.assertEqual(j(s, "Energy 8", lost, ours), (None, 0, "heal"))  # its rating now, mark lost: its own again
+        self.assertEqual(j(s, "Energy 6", lost, ours), (None, 0, "stuck"))  # its old one or his: left, on the page
+        self.assertEqual(j(s, "Energy 6", lost, ours, fix={"a.mp3": "Energy 6"}), ("Energy 8", 0, "fix"))  # Update all
+        self.assertEqual(j(s, "Energy 6", lost, ours, fix={"a.mp3": "Energy 7"}), (None, 0, "stuck"))  # (that very one)
+        self.assertEqual(j(s, "NA - Energy 6", lost, ours), (None, 6, ""))  # (his words around it: his, never written over)
+        self.assertEqual(j(dict(s, comment="from the file"), "Energy 6", lost, ours), (None, 0, ""))
+        self.assertEqual(j(dict(s, energy_yours=True), "Energy 8", lost, ours), (None, 0, ""))  # (his pick: not healed)
+        self.assertEqual(j({"rel": "a.mp3"}, "Energy 6", lost, ours), (None, 0, ""))  # (not rated yet: waits)
+        # a new install: no mark, no rating before; a bare one may be an old install's
+        new = {"a.mp3": {"Energy 8"}}
+        self.assertEqual(j(s, "Energy 6", lost, new), (None, 0, "stuck"))
+        self.assertEqual(j(s, "Energy 6", lost, new, fix={"a.mp3": "Energy 6"}), ("Energy 8", 0, "fix"))
+        self.assertEqual(j(s, "8A - Energy 6", lost, new), (None, 6, ""))  # (Mixed In Key's, or his words: his)
+        self.assertEqual(j(s, "", lost, new), ("Energy 8", 0, ""))
+        self.assertEqual(j(s, "Energy 6", lost, {"a.mp3": {"Energy 8", "Energy 7"}}), (None, 6, ""))  # (rated before)
+        self.assertEqual(j(s, "Energy 6", lost, {"a.mp3": {"Energy 8", "Energy 7"}}, was={"a.mp3": "Energy 6"}),
+                         (None, 0, "stuck"))  # (noted stuck before a new rating: stays so)
+        # a USB: a cloned stick holds the same library, so one of its own, past or present, is never taken as his
+        self.assertEqual(j(s, "Energy 7", said, ours, usb=True), (None, 0, "stuck"))
+        self.assertEqual(j(s, "Energy 7", said, ours), (None, 7, ""))  # (on the Mac: his)
+        self.assertEqual(j(s, "Energy 9", said, ours, usb=True), (None, 9, ""))  # (never its own: his)
+        self.assertEqual(j(s, "Energy 6", said, ours, usb=True), ("Energy 8", 0, ""))  # (its mark: follows)
+        # one he went back to The Crate's rating from (pick 0) is never taken as his again
+        drop = {"a.mp3": ["Energy 9", "NA - Energy 9"]}
+        self.assertEqual(j(s, "Energy 9", said, ours, drop=drop), (None, 0, "stuck"))
+        self.assertEqual(j(s, "Energy 9", lost, ours, drop=drop), (None, 0, "stuck"))
+        self.assertEqual(j(s, "NA - Energy 9", said, ours, drop=drop), (None, 0, ""))  # (his words: left alone)
+        self.assertEqual(j(s, "Energy 5", said, ours, drop=drop), (None, 5, ""))  # (a new one he types: his)
+
+    def test_a_write_that_fails_takes_back_only_its_own_pending(self):
+        lib = "rekordbox@1"
+        self.assertEqual(energy.pending(self.d, lib, {}), {})
+        energy.pending(self.d, lib, {"a.mp3": "Energy 8"})  # (a run that stopped: the row may hold it)
+        before = energy.pending(self.d, lib, {"a.mp3": "Energy 9", "b.mp3": "Energy 5"})
+        self.assertEqual(before, {"a.mp3": "Energy 8"})
+        energy.unpend(self.d, lib, {"a.mp3": "Energy 9", "b.mp3": "Energy 5"}, before)  # (its commit failed)
+        self.assertEqual(energy.marks(self.d, lib), {"a.mp3": {"Energy 8"}})  # (the stopped run's kept, as it was)
+        energy.unpend(self.d, lib, {"a.mp3": "Energy 8"}, None)  # (pending() never ran: nothing)
+        self.assertEqual(energy.marks(self.d, lib), {"a.mp3": {"Energy 8"}})
+        p = energy.pending(self.d, "engine@x", {"c.mp3": "Energy 3", "d.mp3": "Energy 4"})
+        energy.unpend(self.d, "engine@x", {"c.mp3": "Energy 3", "d.mp3": "Energy 4"}, p, held={"d.mp3"})
+        self.assertEqual(energy.marks(self.d, "engine@x"), {"d.mp3": {"Energy 4"}})  # (the row holds it all the same)
+        energy.unpend(self.d, "engine@x", {"d.mp3": "Energy 4"}, p)
+        self.assertNotIn(energy.PENDING + "engine@x", energy._read(self.d, energy.WROTE))
+        energy.pending(self.d, lib, {"b.mp3": "Energy 2"})  # (a later run's own: never taken back by an older one)
+        energy.unpend(self.d, lib, {"b.mp3": "Energy 5"}, {})
+        self.assertEqual(energy.marks(self.d, lib), {"a.mp3": {"Energy 8"}, "b.mp3": {"Energy 2"}})
+
+    def test_heal_keeps_a_row_as_written_where_it_was_kept_under_an_old_name(self):
+        energy.mark(self.d, "rbusb@born:1@2026", {"a.mp3": "Energy 5"})
+        energy.heal(self.d, "rbusb@id:x@2026", {}, "rbusb@born:1@2026")
+        self.assertNotIn("rbusb@id:x@2026", energy._read(self.d, energy.WROTE))
+        energy.heal(self.d, "rbusb@id:x@2026", {"b.mp3": "Energy 8"}, "rbusb@born:1@2026")
+        self.assertEqual(energy.marks(self.d, "rbusb@id:x@2026", "rbusb@born:1@2026"),
+                         {"a.mp3": {"Energy 5"}, "b.mp3": {"Energy 8"}})
+
+    def test_back_to_the_crates_rating_sticks_over_the_deck_comment_it_was_taken_from(self):
+        self.assertEqual(energy.adopt(self.d, {"a.mp3": (9, "Energy 9")}), 1)
+        self.assertEqual(energy.picks(self.d), {"a.mp3": 9})
+        energy.pick(self.d, "a.mp3", 0)  # "The Crate's rating"
+        self.assertEqual(energy.adopt(self.d, {"a.mp3": (9, "Energy 9")}), 0)  # (that very comment: never again)
+        self.assertEqual(energy.picks(self.d), {})
+        self.assertEqual(energy.adopt(self.d, {"a.mp3": (7, "Energy 7")}), 1)  # (a new one he types: his)
+        energy.pick(self.d, "a.mp3", 0)
+        energy.pick(self.d, "a.mp3", 0)
+        energy.pick(self.d, "b.mp3", 0)  # (none taken from the deck: nothing noted)
+        self.assertEqual(energy._typed(self.d), {"from": {}, "drop": {"a.mp3": ["Energy 9", "Energy 7"]}})
+        energy.pick(self.d, "a.mp3", 4)
+        self.assertEqual(energy.adopt(self.d, {"a.mp3": (3, "Energy 3")}), 0)  # (picked here: yours stays)
+
+    def test_old_energies_are_counted_and_put_right_only_on_the_button(self):
+        energy._write(self.d, energy.NOTE, {"a.mp3": {"e": 8}, "b.mp3": {"e": 5}, "c.mp3": {"e": 4}})  # (a new install)
+        a, b, c = ({"rel": r, "energy_tag": energy.tag(n)} for r, n in (("a.mp3", 8), ("b.mp3", 5), ("c.mp3", 4)))
+        look = energy.Look(self.d, "engine@x", usb=True)
+        self.assertIsNone(look.row(a, "Energy 6"))  # (an old install's or his: can't tell)
+        self.assertIsNone(look.row(b, "Energy 5"))  # (its rating now: its own again)
+        self.assertIsNone(look.row(c, "NA - Energy 3"))  # (his)
+        look.keep()
+        self.assertEqual(energy.old(self.d), 1)
+        self.assertEqual(energy.marks(self.d, "engine@x"), {"b.mp3": {"Energy 5"}})
+        self.assertEqual(energy.picks(self.d), {"c.mp3": 3})
+        self.assertEqual(energy.fix_old(self.d, 2), 0)  # (the list changed since the page showed it: nothing)
+        self.assertEqual(energy.fix_old(self.d, 0), 0)
+        look = energy.Look(self.d, "engine@x", usb=True)  # (a run reading while he presses it)
+        self.assertEqual(energy.fix_old(self.d, 1), 1)
+        self.assertEqual(energy.old(self.d), 0)
+        self.assertIsNone(look.row(a, "Energy 6"))
+        look.keep()
+        self.assertEqual((energy.old(self.d), energy._olds(self.d)["fix"]), (0, {"engine@x": {"a.mp3": "Energy 6"}}))
+        look = energy.Look(self.d, "engine@x", usb=True)
+        self.assertEqual(look.row(a, "Energy 6"), "Energy 8")  # (put right at the next run)
+        self.assertIsNone(look.row(dict(a, rel="z.mp3"), "Energy 6"))  # (only the rows it counted)
+        look.keep()
+        self.assertEqual(energy._olds(self.d)["fix"], {"engine@x": {"a.mp3": "Energy 6"}})  # (until it is written)
+        energy.mark(self.d, "engine@x", {"a.mp3": "Energy 8"})
+        look = energy.Look(self.d, "engine@x", usb=True)
+        self.assertIsNone(look.row(a, "Energy 8"))
+        look.keep()
+        self.assertEqual(energy._olds(self.d), {"stuck": {}, "fix": {}})
+
+    def test_old_energies_move_over_to_a_librarys_new_name(self):
+        energy._write(self.d, energy.NOTE, {"a.mp3": {"e": 8}})
+        energy._write(self.d, energy.OLD, {"stuck": {"rbusb@old@1": {"a.mp3": "Energy 6"}}, "fix": "junk"})
+        self.assertEqual(energy.old(self.d), 1)
+        look = energy.Look(self.d, "rbusb@new@1", "rbusb@old@1", usb=True)
+        look.row({"rel": "a.mp3", "energy_tag": "Energy 8"}, "Energy 6")
+        look.keep()
+        self.assertEqual(energy._olds(self.d), {"stuck": {"rbusb@new@1": {"a.mp3": "Energy 6"}}, "fix": {}})
 
     def test_status_while_it_runs_or_waits(self):
         p = os.path.join(self.d, energy.PROGRESS)
@@ -319,13 +433,38 @@ class Page(unittest.TestCase):
         self.assertEqual(json.dumps(x, sort_keys=True), json.dumps(before, sort_keys=True))
         self.assertEqual((y["e"], y["em"]), (7, 1))
 
+    def test_old_energies_on_the_page_one_line_one_button(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn('<div class="alert hot" id="nrgAlert" role="status" hidden></div>', page)
+        self.assertIn("nrgAlert(S.energyOld || 0);", page)
+        body = page[page.index("function nrgAlert(n)"):page.index("function usbAlert(H)")]
+        self.assertIn("' an old energy in your decks'", body)
+        self.assertIn("'Update all ' + num(n)", body)
+        self.assertIn("post('/api/dj/energy-old', { n })", body)
+        self.assertEqual(body.count("el('button'"), 1)  # (one button, no X: it goes once they are put right)
+
+    def test_update_all_puts_right_only_what_the_page_counted(self):
+        import app
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(app, "DIR", d), mock.patch.object(app, "dj_change") as ch:
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"n": 1}), "That list changed: look again.")
+            energy._write(d, energy.OLD, {"stuck": {"engine@x": {"a.mp3": "Energy 6"}, "rekordbox@1": {"a.mp3": "Energy 6"}}})
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"n": True}), "That list changed: look again.")
+            self.assertEqual(app.dj_post("/api/dj/energy-old", {"n": 2}), "That list changed: look again.")
+            ch.assert_not_called()
+            self.assertIsNone(app.dj_post("/api/dj/energy-old", {"n": 1}))  # (one song, in two libraries)
+            ch.assert_called_once_with("energy", 0)
+        self.assertEqual(energy._olds(d)["fix"], {"engine@x": {"a.mp3": "Energy 6"}, "rekordbox@1": {"a.mp3": "Energy 6"}})
+        self.assertEqual(energy.old(d), 0)
+
     def test_its_notes_never_go_in_git(self):  # (the app folder is the git checkout: an update must not trip on them)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gitignore"), encoding="utf-8") as f:
             ignored = f.read().split("\n")
-        for name in (energy.NOTE, energy.MINE, energy.WROTE, energy.PROGRESS, energy.LOCK):
+        for name in (energy.NOTE, energy.MINE, energy.TYPED, energy.WROTE, energy.OLD, energy.PROGRESS, energy.LOCK):
             self.assertIn(name, ignored)
             self.assertIn(name + (".tmp" if name != energy.LOCK else ""), ignored)
-        for name in (energy.MINE, energy.WROTE):  # (pick() and mark() lock them while they write)
+        for name in (energy.MINE, energy.WROTE, energy.OLD):  # (pick(), mark() and Look.keep() lock them while they write)
             self.assertIn(name + ".lock", ignored)
 
 

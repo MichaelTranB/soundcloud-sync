@@ -449,7 +449,7 @@ def write(usb, songs, lists, backups, mine=()):
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
-        ours_said, crate_tags, wrote, typed = energy.marks(app, key), energy.own(app), {}, {}  # (energy.py: "Energy N")
+        looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
         def art_id(h):
@@ -543,9 +543,7 @@ def write(usb, songs, lists, backups, mine=()):
                 # there last, and the song's own file has no comment (that one is the song's); yours stays
                 if not s.get("comment"):
                     now_said = con.execute("SELECT comment FROM Track WHERE id=?", (tid,)).fetchone()[0] or ""
-                    to, n = energy.row(s, now_said, ours_said, crate_tags)
-                    if n:
-                        typed[s["rel"]] = n  # (an "Energy N" you typed in Engine DJ: your rating)
+                    to = looked.row(s, now_said)  # (an "Energy N" you typed in Engine DJ: your rating, at looked.keep())
                     if to is not None:
                         con.execute("UPDATE Track SET comment=? WHERE id=?", (to, tid))
                         wrote[s["rel"]] = to
@@ -637,7 +635,7 @@ def write(usb, songs, lists, backups, mine=()):
             lists_in(con, own, uuid, (), lib, fresh, hold, forget, now,
                      plan=lambda current: ledger.mine(rec, current, mine, hold))
         changed = con.total_changes - before
-        energy.adopt(app, typed)
+        looked.keep()
         if seen_covers != was_covers:
             keep_covers(backups, seen_covers)
         if kept != was_kept:
@@ -651,12 +649,17 @@ def write(usb, songs, lists, backups, mine=()):
         if bad:
             con.execute("ROLLBACK")
             raise RuntimeError(f"the change didn't add up ({len(bad)} loose links); the library was left as it was")
-        energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
-        con.execute("COMMIT")
+        pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
+        try:
+            con.execute("COMMIT")
+        except Exception:
+            energy.unpend(app, key, wrote, pend)  # (not written: taken back)
+            raise
         ok = con.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":
             con.close()
             shutil.copy2(saved, db)
+            energy.unpend(app, key, wrote, pend)  # (put back as it was: none of them is there)
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
         energy.mark(app, key, wrote)

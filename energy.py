@@ -9,14 +9,21 @@ song's own comment (Mixed In Key's, or yours). The decks get it as "Energy N" in
 writes it, only where that field is empty or still holds exactly what The Crate wrote there last, in that very
 library (WROTE): a comment you typed in a deck, or one you cleared, is never written over, and an "Energy N" you
 typed becomes your rating. With that library's note lost, a comment that is one of The Crate's own anywhere (own())
-may be its or yours, so it is left alone (row()).
+may be its or yours, so it is left alone (row()); one that holds exactly its rating now is its own again (heal()).
+A row whose bare "Energy N" it can't tell from yours (Look: its mark lost, nothing of The Crate's to tell it by, a
+cloned USB's, one you gave back) is never taken as yours nor written over: the page counts them (old()), and its
+one button puts those very comments right (fix_old()).
 The job waits while a DJ app is open (never a beat lost mid-set), and runs in the background otherwise (taskpolicy -b,
 two songs at a time at most). Standard library only, but measure() needs the private Python (numpy)."""
 import fcntl, json, os, re, sys, time
 
 NOTE = "dj-energy.json"  # {rel: {"size", "mtime", "v", "f": the measures, "e": 1..10 (0: couldn't be read)}}
 MINE = "dj-energy-mine.json"  # {rel: 1..10}: your own picks
+TYPED = "dj-energy-typed.json"  # {"from": {rel: the deck comment a pick of yours was taken from (adopt)},
+#                                  "drop": {rel: [such comments you went back to The Crate's rating from (pick 0)]}}
 WROTE = "dj-energy-wrote.json"  # {library: {rel: the comment The Crate last wrote on that song's row there}}
+OLD = "dj-energy-old.json"  # {"stuck": {library: {rel: a bare "Energy N" there it can't tell from yours (Look)}},
+#                               "fix": {library: {rel: one of those you asked it to put right (fix_old)}}}
 PROGRESS = ".energy-progress"  # "done<TAB>of<TAB>pid<TAB>the DJ app it waits for" while the job runs (status())
 LOCK = ".energy.lock"
 V = 1  # the measure's version: a new one re-rates every song
@@ -110,8 +117,17 @@ def picks(dir):
     return {k: int(v) for k, v in _read(dir, MINE).items() if isinstance(v, int) and 1 <= v <= 10}
 
 
+def _typed(dir):
+    t = _read(dir, TYPED)
+    fr, dr = t.get("from"), t.get("drop")
+    return {"from": {r: c for r, c in fr.items() if c and isinstance(c, str)} if isinstance(fr, dict) else {},
+            "drop": {r: [c for c in v if isinstance(c, str)] for r, v in dr.items() if isinstance(v, list)}
+            if isinstance(dr, dict) else {}}
+
+
 def pick(dir, rel, n):
-    """Your rating for one song (1 to 10), or 0 to go back to The Crate's."""
+    """Your rating for one song (1 to 10), or 0 to go back to The Crate's. One taken from a comment you typed in a
+    deck (adopt) is then never taken from that very comment again: The Crate's rating sticks (TYPED "drop")."""
     p = os.path.join(dir, MINE)
     with open(p + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
@@ -120,25 +136,41 @@ def pick(dir, rel, n):
             mine[rel] = int(n)
         else:
             mine.pop(rel, None)
+            t = _typed(dir)
+            c = t["from"].pop(rel, None)
+            if c:
+                if c not in t["drop"].setdefault(rel, []):
+                    t["drop"][rel].append(c)
+                _write(dir, TYPED, t)
         _write(dir, MINE, mine)
 
 
 def adopt(dir, found):
-    """Ratings you typed into a deck ({rel: 1..10}): kept as your picks, where you hadn't picked one here."""
+    """Ratings you typed into a deck ({rel: 1..10, or (1..10, the comment it was read from)}): kept as your picks,
+    where you hadn't picked one here, and never from a comment you went back to The Crate's rating from (pick 0)."""
     if not found:
         return 0
     p = os.path.join(dir, MINE)
     with open(p + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        mine = _read(dir, MINE)
-        new = {r: n for r, n in found.items() if r not in mine and 1 <= int(n) <= 10}
+        mine, t, new, said = _read(dir, MINE), _typed(dir), {}, False
+        for r, v in found.items():
+            n, c = v if isinstance(v, (tuple, list)) else (v, "")
+            if r in mine or not 1 <= int(n) <= 10 or (c and c in t["drop"].get(r, ())):
+                continue
+            new[r] = int(n)
+            if c:
+                t["from"][r], said = c, True
         if new:
             mine.update(new)
             _write(dir, MINE, mine)
+            if said:
+                _write(dir, TYPED, t)
     return len(new)
 
 
 TAG = re.compile(r"\benergy\s*[:=-]?\s*(10|[1-9])\b", re.I)
+BARE = re.compile(r"Energy (10|[1-9])")  # (a whole comment exactly as The Crate writes it: tag())
 
 
 def tagged(comment):
@@ -233,15 +265,63 @@ def mark(dir, lib, wrote, *old):
 
 def pending(dir, lib, wrote):
     """What is about to be written in a deck library, kept just before its commit (mark() settles it after), beside
-    what a run that stopped left pending there (never dropped before it is settled)."""
+    what a run that stopped left pending there (never dropped before it is settled). Returns what was pending there
+    before, for unpend()."""
     if not wrote:
-        return
+        return {}
     p = os.path.join(dir, WROTE)
     with open(p + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         all_ = _read(dir, WROTE)
         was = all_.get(PENDING + lib)
-        all_[PENDING + lib] = {**(was if isinstance(was, dict) else {}), **wrote}
+        before = dict(was) if isinstance(was, dict) else {}
+        all_[PENDING + lib] = {**before, **wrote}
+        _write(dir, WROTE, all_)
+    return before
+
+
+def unpend(dir, lib, wrote, before, held=()):
+    """A commit that didn't happen, or a library put back as it was: what pending() kept of this run's is taken back
+    (what a run before had left pending kept as it was), so a row it never wrote isn't read as one it did (an empty
+    one as cleared by you, a later write marked with what never went in). `before`: what pending() returned (None:
+    it never ran). `held`: rows that hold what was written all the same (pyrekordbox commits, then writes its
+    playlist file, which can fail): theirs stays pending."""
+    if before is None or not wrote:
+        return
+    p = os.path.join(dir, WROTE)
+    with open(p + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        all_ = _read(dir, WROTE)
+        v = all_.get(PENDING + lib)
+        if not isinstance(v, dict):
+            return
+        for r, c in wrote.items():
+            if r in held or v.get(r) != c:
+                continue
+            if r in before:
+                v[r] = before[r]
+            else:
+                del v[r]
+        if v:
+            all_[PENDING + lib] = v
+        else:
+            all_.pop(PENDING + lib, None)
+        _write(dir, WROTE, all_)
+
+
+def heal(dir, lib, held, *old):
+    """Rows holding exactly The Crate's rating now where this library's mark for them was lost: kept as written there
+    (the row holds it already: nothing to commit), so they follow its next rating instead of staying put. `old`: as
+    marks() (a library with none under `lib` yet starts from the one it had under a name before)."""
+    if not held:
+        return
+    p = os.path.join(dir, WROTE)
+    with open(p + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        all_ = _read(dir, WROTE)
+        if not isinstance(all_.get(lib), dict):
+            all_[lib] = dict(next((all_[k] for k in old if k and isinstance(all_.get(k), dict)), {}))
+        all_[lib].update(held)
         _write(dir, WROTE, all_)
 
 
@@ -260,31 +340,143 @@ def own(dir):
     return out
 
 
-def row(s, cur, said, ours):
+def row(s, cur, said, ours, **how):
     """One deck row's energy: (its new comment, or None to leave it; the rating you typed there, 1..10, or 0).
     s: the song (its "rel", "was", "comment", "energy_tag", "energy_yours"); cur: the row's comment now; said: what
-    The Crate last wrote in this library (marks()); ours: own().
+    The Crate last wrote in this library (marks()); ours: own(); how: judge()'s.
     While this library keeps its mark for the row, only that mark (or the song's rating now) is The Crate's there: it
     follows the rating. Any other comment is yours, an "Energy N" in it your rating ("Energy 7" typed back over The
     Crate's 6, even where it once rated the song 7 or another library still holds its 7), and an empty one you cleared.
     With the mark lost (a new Mac, a damaged note), a comment that is one of The Crate's own anywhere (ours) may be its
-    or yours: it is left alone, and never taken as yours. A song whose own file has a comment keeps it in the decks,
-    and one The Crate hasn't rated yet waits (it can't tell)."""
+    or yours: it is left alone, and never taken as yours. So is a bare "Energy N" with nothing of The Crate's to tell
+    it by (a new install: no mark, no rating before; an old install's may be its). A song whose own file has a
+    comment keeps it in the decks, and one The Crate hasn't rated yet waits (it can't tell)."""
+    return judge(s, cur, said, ours, **how)[:2]
+
+
+def judge(s, cur, said, ours, usb=False, was=None, drop=None, fix=None):
+    """row(), with how the row stands: (its new comment or None, the rating you typed there or 0, "" / "heal" (it
+    holds The Crate's rating now, its mark lost: heal()) / "stuck" (a bare "Energy N" it can't tell from yours,
+    left: OLD) / "fix" (one of those you asked it to put right: written)).
+    usb: a USB's library (a cloned stick has the same one: its mark may be the other stick's, so a bare one of The
+    Crate's own, past or present, is never taken as yours there); was: this library's rows noted stuck last time
+    ({rel: comment}: one stays so after a new rating); drop: TYPED "drop"; fix: OLD "fix" for this library."""
     cur, want, yours = cur or "", s.get("energy_tag") or "", bool(s.get("energy_yours"))
     rels = [r for r in (s.get("rel"), s.get("was")) if r]
     last = set().union(*(said.get(r, ()) for r in rels))
     now = {want} if want and not yours else set()
     pool = set().union(*(ours.get(r, ()) for r in rels)) | now
     known = bool(last or pool) or any(r in ours for r in rels)
+    bare = bool(BARE.fullmatch(cur))
+    given = any(cur in (drop or {}).get(r, ()) for r in rels)  # (you went back to The Crate's rating from it)
     if last:
         to = comment(cur, want, cur) if cur in last | now else None  # (its own brought up to date; yours kept)
-        typed = tagged(cur) if cur not in last | now and not yours else 0
+        his = cur not in last | now
+        cant = his and bare and (given or (usb and cur in pool))
     else:
         to = comment(cur, want, None)  # (an empty one gets it; any other stays)
-        typed = tagged(cur) if cur not in pool and known and not yours else 0  # (one of its own: can't tell)
+        his = cur not in pool and known  # (one of its own: can't tell)
+        cant = bare and (not his or given or not pool - now or any((was or {}).get(r) == cur for r in rels))
+    typed = tagged(cur) if his and not cant and not given and not yours else 0
+    state = ""
     if s.get("comment"):
         to = None  # (the song's own comment is the song's)
-    return to, typed
+    elif cant and want and cur != want:
+        if any((fix or {}).get(r) == cur for r in rels):
+            to, state = want, "fix"
+        else:
+            state = "stuck"
+    elif not last and not yours and want and cur == want:
+        state = "heal"
+    return to, typed, state
+
+
+def _olds(dir):
+    o, out = _read(dir, OLD), {}
+    for k in ("stuck", "fix"):
+        v = o.get(k) if isinstance(o.get(k), dict) else {}
+        out[k] = {lib: {r: c for r, c in rows.items() if isinstance(c, str)} for lib, rows in v.items()
+                  if isinstance(rows, dict)}
+    return out
+
+
+def _old_change(dir, change):
+    p = os.path.join(dir, OLD)
+    with open(p + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        o = _olds(dir)
+        was = json.dumps(o, sort_keys=True)
+        out = change(o)
+        if json.dumps(o, sort_keys=True) != was:
+            _write(dir, OLD, o)
+    return out
+
+
+def old(dir):
+    """How many songs keep an old "Energy N" in a deck that The Crate can't tell from yours (Look): the page's line."""
+    return len({r for rows in _olds(dir)["stuck"].values() for r in rows})
+
+
+def fix_old(dir, n):
+    """The page's button: every row old() counts gets the song's rating now (yours where you picked one) at its
+    library's next run, only while it still holds that very comment. n: the count the page showed. Returns it, or 0
+    when the list changed since (nothing done)."""
+    def change(o):
+        if not n or len({r for rows in o["stuck"].values() for r in rows}) != n:
+            return 0
+        for lib, rows in o["stuck"].items():
+            o["fix"].setdefault(lib, {}).update(rows)
+        o["stuck"] = {}
+        return n
+    return _old_change(dir, change)
+
+
+class Look:
+    """One deck library's energy, row by row (each writer: one Look, row() for each row it reads, keep() once they
+    are all read, before its commit): the ratings you typed there kept as yours (adopt), the rows that hold its
+    rating now with their mark lost marked as its own (heal), and the bare "Energy N"s it can't tell from yours
+    noted for the page (old()), those you asked it to put right written. `old`: the names the library was kept
+    under before (marks()); usb: judge()'s."""
+
+    def __init__(self, dir, lib, *old, usb=False):
+        self.dir, self.lib, self.usb = dir, lib, usb
+        self.old = tuple(k for k in old if k and k != lib)
+        self.said, self.ours, o = marks(dir, lib, *old), own(dir), _olds(dir)
+        self.was, self.fix = {}, {}
+        for k in reversed((lib,) + self.old):  # (this name's own over what it had under the ones before)
+            self.was.update(o["stuck"].get(k) or {})
+            self.fix.update(o["fix"].get(k) or {})
+        self.drop = _typed(dir)["drop"]
+        self.typed, self.held, self.stuck, self.fixing = {}, {}, {}, {}
+
+    def row(self, s, cur):
+        """The row's new comment, or None to leave it (judge())."""
+        to, n, state = judge(s, cur, self.said, self.ours, self.usb, self.was, self.drop, self.fix)
+        rel, cur = s.get("rel"), cur or ""
+        if n:
+            self.typed[rel] = (n, cur)
+        if state:
+            {"heal": self.held, "stuck": self.stuck, "fix": self.fixing}[state][rel] = cur
+        return to
+
+    def keep(self):
+        adopt(self.dir, self.typed)
+        heal(self.dir, self.lib, self.held, *self.old)
+
+        def change(o):
+            for k in self.old:  # (moved over to this name)
+                o["stuck"].pop(k, None)
+                o["fix"].pop(k, None)
+            fix = {r: c for r, c in (o["fix"].get(self.lib) or {}).items()
+                   if r in self.fixing or self.fix.get(r) != c}  # (one the row no longer holds goes; asked since: kept)
+            fix.update(self.fixing)  # (kept until the row no longer holds it: a write that fails tries again)
+            stuck = {r: c for r, c in self.stuck.items() if fix.get(r) != c}
+            for k, v in (("fix", fix), ("stuck", stuck)):
+                if v:
+                    o[k][self.lib] = v
+                else:
+                    o[k].pop(self.lib, None)
+        _old_change(self.dir, change)
 
 
 def stale(note, rel, st):

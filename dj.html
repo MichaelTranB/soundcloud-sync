@@ -819,6 +819,7 @@
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
   <div class="alert hot" id="gridAlert" role="status" hidden></div>
+  <div class="alert hot" id="nrgAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1097,6 +1098,17 @@ function gridAlert(G) {
       el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]
     : [el('span', { textContent: s(n) + ' need' + (n === 1 ? 's' : '') + ' analysing in rekordbox' }),
       el('button', { textContent: 'Open in rekordbox', onclick: () => post('/api/dj/grid-analyse', {}).then(ok => ok && say('rekordbox is opening them. Select them, then right-click > Analyze Track.')) })]));
+}
+// an old "Energy N" in a deck that The Crate can't tell from one typed there (energy.Look): its one button puts
+// those very comments right at the next run
+function nrgAlert(n) {
+  const a = $('nrgAlert'), key = n + (S.busy ? '/busy' : '');
+  a.hidden = !n || !!S.busy;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  a.replaceChildren(el('span', { textContent: num(n) + ' song' + (n === 1 ? ' keeps' : 's keep') + ' an old energy in your decks' }),
+    el('button', { textContent: n === 1 ? 'Update it' : 'Update all ' + num(n),
+      onclick: () => post('/api/dj/energy-old', { n }).then(ok => ok && (say('Updating them in your decks.'), load())) }));
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
@@ -2040,6 +2052,7 @@ function draw() {
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   usbAlert(S.health);
   gridAlert(S.grids || {});
+  nrgAlert(S.energyOld || 0);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');

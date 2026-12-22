@@ -1242,18 +1242,16 @@ def one(job, master=None, is_open=running):
         # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where it is empty or still
         # exactly what The Crate wrote there last, and the song's own file has no comment; one you typed stays (an
         # "Energy N" of yours becomes your rating)
-        ours_said, crate_tags, typed, recomment, wrote = energy.marks(app, key, *was_keys), energy.own(app), {}, [], {}
+        looked, recomment, wrote, pend = energy.Look(app, key, *was_keys, usb=True), [], {}, None
         for s in songs:
             o = own.get(at[s["rel"]])
             if o is None:
                 continue
             cur = o.get("comment") or ""
-            want, n = energy.row(s, cur, ours_said, crate_tags)
-            if n:
-                typed[s["rel"]] = n
+            want = looked.row(s, cur)
             if want is not None:  # (never where the song's own file has a comment: energy.row)
                 recomment.append((s, cur, want))
-        energy.adopt(app, typed)
+        looked.keep()
         new_missing = sorted(set(missing) - set(rec.get("missing", [])))
         rec["missing"] = sorted(missing)
         # Analysis The Crate filed where rekordbox wouldn't have (its track moved, or from before it knew where a
@@ -1566,13 +1564,14 @@ def one(job, master=None, is_open=running):
                     run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
                 lay(mt, final, kid)
             run("UPDATE property SET numberOfContents = (SELECT count(*) FROM content)")
-            energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
+            pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
             lib.session.commit()
         except Exception:
             lib.session.rollback()
             clear(copied)
             put_back(usb, grids, added)
             keep_marks(job, mk, mk0)  # (files written over in place stay, and stay The Crate's)
+            energy.unpend(app, key, wrote, pend)  # (not written: taken back)
             raise
         keep_marks(job, mk, mk0)
         run("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1582,6 +1581,7 @@ def one(job, master=None, is_open=running):
             put_back(usb, grids, added)
             if saved:
                 restore(saved, db_file)
+                energy.unpend(app, key, wrote, pend)  # (put back as it was: none of them is there)
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
         ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)

@@ -302,6 +302,11 @@ dj-energy-mine.json.lock
 dj-energy-wrote.json
 dj-energy-wrote.json.tmp
 dj-energy-wrote.json.lock
+dj-energy-typed.json
+dj-energy-typed.json.tmp
+dj-energy-old.json
+dj-energy-old.json.tmp
+dj-energy-old.json.lock
 .energy-progress
 .energy.lock
 .energy-progress.tmp

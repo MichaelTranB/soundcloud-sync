@@ -452,18 +452,16 @@ def sync(db, job, models, running, db_file):
     # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where the Comment is empty or still
     # holds exactly what The Crate wrote there last, and the song's own file has no comment (one you cleared in
     # rekordbox stays clear); one you typed (an "Energy N" of yours becomes your rating) stays
-    said_last, crate_tags, recomment, typed = energy.marks(app, key), energy.own(app), [], {}
+    looked, recomment = energy.Look(app, key), []
     for s in songs:
         c = have.get(nfc(path[s["rel"]]))
         if c is None:
             continue
         cur = c.Commnt or ""
-        want, n = energy.row(s, cur, said_last, crate_tags)
-        if n:
-            typed[s["rel"]] = n
+        want = looked.row(s, cur)
         if want is not None:
             recomment.append((s["rel"], cur, want))
-    energy.adopt(app, typed)
+    looked.keep()
     current = [(nfc(p.Name), members(p)) for p in kids]
     plan = ledger.plan(look, current, ids(wanted), (), (), {str(c.ID) for c in gone} | {str(d.ID) for d, _ in merges},
                        {str(d.ID): str(l.ID) for d, l in merges}) if top else ([], [])
@@ -536,7 +534,8 @@ def sync(db, job, models, running, db_file):
     keeps = []  # (what an old row held that the song's row has its own of: grid-history.json, written before the
     # commit (pending) so a row is never gone without them; a write that fails stops the join; settled once it's in)
     token = f"{os.getpid()}-{time.time():.6f}"
-    wrote = {}  # (energy: the comments written, kept once the library holds them)
+    wrote, mine_pend = {}, None  # (energy: the comments written, kept once the library holds them; mine_pend:
+    # energy.unpend. Not "pend": that is the clock note's, above)
     try:
         if gone:
             for c in gone:
@@ -697,10 +696,17 @@ def sync(db, job, models, running, db_file):
         if keeps:
             gridedit.keep_older(job["dir"], keeps)  # (raises when it can't be written: nothing is joined)
         stage_offs()  # (raises when it can't be written: nothing is moved)
-        energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
+        mine_pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
         db.commit()
     except Exception:
         db.rollback()
+        if mine_pend is not None:  # (pyrekordbox commits, then writes its playlist file: a row may hold its comment all the same)
+            try:
+                said_now = {nfc(c.FolderPath): c.Commnt or "" for c in db.get_content().all() if c.FolderPath}
+                holds = {r for r, t in wrote.items() if r in path and said_now.get(nfc(path[r])) == t}
+            except Exception:
+                holds = set(wrote)  # (can't tell: all left pending, as The Crate's)
+            energy.unpend(app, key, wrote, mine_pend, holds)
         if staged:  # (pyrekordbox commits, then writes its playlist file: a row moved all the same keeps its clock)
             try:
                 keep_offs({str(c.ID): c.FolderPath for c in db.get_content().all()})
