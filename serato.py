@@ -83,6 +83,85 @@ def library(usb, old=False):
     return f"serato@{usbcopy.volume(at) if old else usbcopy.ident(at)}@{born}"
 
 
+SHIFT = 26 * 3600  # (the farthest two clocks are apart: UTC-12 to UTC+14)
+
+
+def _off(a, b):
+    """How far one birth time is from another, in whole milliseconds (None: either isn't one)."""
+    try:
+        return round((float(a) - float(b)) * 1000)
+    except ValueError:
+        return None
+
+
+def shifted(d, key):
+    """This library's record kept under another name that is only a clock shift of this one: the same stick, its
+    _Serato_ folder's birth time off by whole quarter hours, at most a day apart. A FAT stick keeps local time with
+    no time zone, so the Mac reads the folder's birth time an hour off after a daylight-saving or time zone change
+    (or another disk driver): the same folder, which a stick formatted or Serato made again never is but by a
+    1-in-900 chance (Dec 22: the Lexar's crates under two names, each run undoing the other's). The stick by The
+    Crate's note on it ("id:"), or by when The Crate's folder was made ("born:"), read off by the very same shift;
+    one known only by its name and size is never joined (another stick like it could be)."""
+    import ledger
+    stick, _, born = key.rpartition("@")
+    kind, _, made = stick.partition("@")[2].partition(":")
+    if kind not in ("id", "born") or _off(born, 0) is None:
+        return []
+    out = []
+    for k in ledger.load(d):
+        a, _, b = k.rpartition("@")
+        gap = _off(b, born)
+        if k == key or gap is None or not 0 < abs(gap) <= SHIFT * 1000 or gap % 900_000:
+            continue
+        if a == stick if kind == "id" else (a.partition("@")[2].partition(":")[0] == "born"
+                                             and _off(a.partition("@")[2].partition(":")[2], made) == gap):
+            out.append(k)
+    return sorted(out)
+
+
+def joined(lib, others):
+    """One record from this library's records under clock-shifted names (shifted()). Each ran in turn and took
+    what the other wrote for his edits: a song either of them put in a crate is The Crate's; a song he took out,
+    or an order of his, only if every record that knows the crate saw it; the place a song was written at, the
+    songs seen and the crates made, from all of them."""
+    import copy
+    lib = copy.deepcopy(lib)
+    for o in others:
+        o = o if isinstance(o, dict) else {}
+        if not lib:
+            lib = copy.deepcopy(o)
+            continue
+        lists = lib.setdefault("lists", {})
+        for n, e in o.get("lists", {}).items():
+            if n not in lists:
+                lists[n] = copy.deepcopy(e)
+                continue
+            m = lists[n]
+            m["ours"] = sorted(set(m.get("ours", [])) | set(e.get("ours", [])))
+            m["dropped"] = sorted(set(m.get("dropped", [])) & set(e.get("dropped", [])))
+            m.setdefault("alt", []).append(list(e.get("last") or []))
+            if not e.get("his"):
+                m.pop("his", None)
+        lib["made"] = sorted(set(lib.get("made", [])) | set(o.get("made", [])))
+        if "seen" in lib or "seen" in o:
+            lib["seen"] = sorted(set(lib.get("seen", [])) | set(o.get("seen", [])))
+        lib["paths"] = {**o.get("paths", {}), **lib.get("paths", {})}
+        for k in ("order", "mine"):
+            if k not in lib and k in o:
+                lib[k] = copy.deepcopy(o[k])
+    return lib
+
+
+def record(d, usb):
+    """This library's record: (the name it is kept under from now on, the name it was found under, the record,
+    the other names of it that join it and go)."""
+    import ledger
+    name = library(usb)
+    was = ledger.find(d, name, library(usb, old=True))
+    also = [k for k in shifted(d, name) if k != was]
+    lib = joined(ledger.one(d, was), [ledger.one(d, k) for k in also]) if also else ledger.one(d, was)
+    return name, was, lib, also
+
 # ---- a crate line whose file The Crate renamed on the USB (in a layout folder) ----------------------------------
 
 _BY = re.compile(r"\s*(?:&|,|;|\s(?:x|feat\.?|ft\.?|featuring|with)\s)\s*", re.I)
@@ -204,10 +283,12 @@ def settles(usb, app, src, f, memo=None):
     song = lambda r: bool(r) and not r.startswith("path:") and os.path.isfile(os.path.join(src, r))
     line = unicodedata.normalize("NFC", os.path.relpath(f, usb)).replace(os.sep, "/")
     led = os.path.join(app, "")
-    lib = ledger.one(led, ledger.find(led, library(usb), library(usb, old=True)))
+    memo = {} if memo is None else memo
+    if "lib" not in memo:  # (read once for every line)
+        memo["lib"] = record(led, usb)[2]
+    lib = memo["lib"]
     paths = lib.get("paths", {}) if isinstance(lib, dict) else {}
     full = dj.moves(app, src)
-    memo = {} if memo is None else memo
 
     def deck():  # (the deck's songs where they sit on the USB, read once)
         if "at" not in memo:
@@ -365,9 +446,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     import ledger
     serato_dir = os.path.join(usb, "_Serato_")
     led = os.path.join(app or serato_dir, "")
-    name, olds = library(usb), [library(usb, old=True)]
-    was = ledger.find(led, name, *olds) if app else name
-    lib = ledger.one(led, was) if app else {}
+    name, was, lib, also = record(led, usb) if app else (library(usb), library(usb), {}, [])
     rel_of = {path(at[r]): r for r in at}
     went = []
 
@@ -467,6 +546,13 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     seen |= {swaps[k] for k in seen if k in swaps}  # (a song renamed: the same song, not new here)
     fresh = {r for _, rs in want for r in rs if r not in seen}  # a song no crate of The Crate's had: new here
     hold = {r for r in at if r not in there}  # its file isn't on the USB now: its line stays where it is
+    for f, keys in current:  # (records joined: the last lines written are the ones the crate holds now)
+        e = lib.get("lists", {}).get(f)
+        if e and "alt" in e:
+            if [str(k) for k in keys] in e["alt"] and [str(k) for k in keys] != e.get("last"):
+                e["last"] = [str(k) for k in keys]
+    for e in lib.get("lists", {}).values():
+        e.pop("alt", None)
     lists_now, delete = ledger.plan(lib, current, want, fresh, hold, swap=swaps)
     lib["seen"] = sorted(seen | {r for _, rs in want for r in rs})
     wrote = gone = 0
@@ -539,7 +625,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
                            if not r.startswith("path:") and r in at}}
         if library(usb) != name:  # (the library was made just now: its record goes under its own name)
             name = library(usb)
-        ledger.keep(led, name, lib, was)
+        ledger.keep(led, name, lib, was, also)
     if not wrote and not gone:
         return ""
     n = len([f for f, _ in lists_now if f != FOLDER + ".crate"])
