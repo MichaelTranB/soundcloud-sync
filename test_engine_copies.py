@@ -335,31 +335,61 @@ class Copies(Base):
         self.assertEqual(con.execute("SELECT count(*) FROM PreparelistEntity").fetchone(), (1,))
         con.close()
 
-    def test_a_remembered_deck_row_pointed_at_another_song_is_not_used(self):
+    def test_a_remembered_deck_row_pointed_at_another_file_is_not_used(self):
         deck = self.deck_row(DECK)
         self.write()
         self.assertEqual(self.crate_list(), [deck])
-        con = sqlite3.connect(self.db, isolation_level=None)  # (the deck's row is another song now)
-        con.execute("UPDATE Track SET title='Something Else', artist='Nobody', length=300 WHERE id=?", (deck,))
+        other = "../Contents/Nobody/Else/Something Else.mp3"  # (the deck's row moved to another song's file)
+        os.makedirs(os.path.dirname(os.path.join(self.usb, other[3:])))
+        with open(os.path.join(self.usb, other[3:]), "wb") as f:
+            f.write(b"\xff\xfb" + b"else" * 700)
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET path=?, filename='Something Else.mp3' WHERE id=?", (other, deck))
         con.close()
         self.analysed(deck)  # (no longer bare either: only the one remembered could be used)
         self.write()
         mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
         self.assertEqual((len(mine), self.crate_list()), (1, [mine[0][0]]))
-        self.assertEqual(self.q("SELECT title, artist, length FROM Track WHERE id=?", deck),
-                         [("Something Else", "Nobody", 300)])  # (left as it is)
+        self.assertEqual(self.q("SELECT path FROM Track WHERE id=?", deck), [(other,)])  # (left as it is)
         lib = engine.ledger.one(self.dir, "engine@u-1")
         self.assertNotIn("Emrys - CyberStep.mp3", lib.get("deck_rows") or {})
+        self.assertNotIn(str(deck), lib.get("deck_files") or {})
 
-    def test_a_remembered_deck_row_he_retitled_on_the_deck_is_still_used(self):
-        deck = self.deck_row(DECK)
-        self.write()
+    def sized(self, tid):
+        """The deck's row has its file's size, as Engine DJ writes it."""
         con = sqlite3.connect(self.db, isolation_level=None)
-        con.execute("UPDATE Track SET title='CyberStep (my edit)' WHERE id=?", (deck,))
+        con.execute("UPDATE Track SET fileBytes=? WHERE id=?", (os.path.getsize(os.path.join(self.usb, DECK[3:])), tid))
+        con.close()
+        return tid
+
+    def test_a_remembered_deck_row_whose_file_changed_size_and_length_is_not_used(self):
+        deck = self.sized(self.deck_row(DECK))
+        self.write()
+        con = sqlite3.connect(self.db, isolation_level=None)  # (another song's file put at the same path)
+        con.execute("UPDATE Track SET fileBytes=99, length=300 WHERE id=?", (deck,))
         con.close()
         self.analysed(deck)
         self.write()
+        mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
+        self.assertEqual((len(mine), self.crate_list()), (1, [mine[0][0]]))
+
+    def test_a_remembered_deck_row_stays_through_any_rename_of_the_song(self):
+        deck = self.sized(self.deck_row(DECK, title="Emrys", artist="CyberStep"))  # (both named the wrong way round)
+        self.song = dict(self.song, title="Emrys", artist="CyberStep")
+        self.write()
+        self.assertEqual(self.crate_list(), [deck])
+        self.analysed(deck)  # (his grid on it now)
+        for title, artist in (("CyberStep", "Emrys"),  # (The Crate puts its name the right way round)
+                              ("CyberStep (GRiZ Flip)", "Emrys, Someone")):  # (another version's name, by mistake)
+            self.song = dict(self.song, title=title, artist=artist)
+            self.write()
+            self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        con = sqlite3.connect(self.db, isolation_level=None)  # (a tag of his written into the deck's file: its size)
+        con.execute("UPDATE Track SET fileBytes=fileBytes+512, title='CyberStep (my edit)' WHERE id=?", (deck,))
+        con.close()
+        self.write()
         self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        self.assertEqual(self.bass(), ["CyberStep.mp3"])
 
     def test_undo_puts_every_list_place_back(self):
         deck, _ = self.two()

@@ -204,6 +204,8 @@ def missing(d, src, lib=None, look=False):
             continue  # (no title inside: the decks show its file name, "COSTA - ...", which credits the maker)
         if rel in rec["songs"]:
             continue  # credited before, and its name was changed since (Undo, another app): that name stays
+        if ((names.get("fixed") or {}).get(rel) or {}).get("yours"):
+            continue  # a name you picked: it stays as you picked it, never credited over (naming.apply, Dec 22)
         if naming.look({**s, "artist": artist, "title": title}, False, names):
             continue  # a name naming.py would put right first (the artist inside the title, swapped): credited after
         if look and turned(d, rel, artist, title, known[link]):
