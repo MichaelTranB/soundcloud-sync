@@ -1,37 +1,82 @@
-// The page to send a friend (src/get.js, GET /get): one Copy button for the install line, three short steps with a
-// picture each, and every way in links to it (the front page, Asked, the invite page, Connect a Mac, the approve email).
+// The page to send a friend (src/get.js, GET /get): signed in (so let in), one Download for Mac button and four short
+// steps with a picture each; signed out, Sign in to download, which comes back here. The Terminal line sits under
+// Other ways. Every way in links to it (the front page, the invite page, Connect a Mac, the approve email, the phone's
+// Your account).
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
 import vm from 'node:vm';
 import {start, signIn} from './harness.mjs';
-import {LINE} from '../src/get.js';
-import {inText} from '../src/signup.js';
+import {LINE, DMG} from '../src/get.js';
+import {safeNext} from '../src/auth.js';
+import {inText, inLink} from '../src/signup.js';
 
 let env;
 before(async () => { env = await start({INVITE_ONLY: '1', INVITES: 'jo@example.com'}); });
 after(() => env.stop());
 
-test('/get: the line, one Copy button, three steps with a picture each; no sign-in needed', async () => {
+test('/get signed out: Sign in to download, back to /get; no download link', async () => {
   const r = await env.client()('/get');
   assert.equal(r.status, 200);
   assert.match(r.data, /<title>Get The Crate on your Mac/);
+  assert.match(r.data, /<a class="btn go" id="dl" href="\/signin\?next=\/get">Sign in to download<\/a>/);  // (id dl: a phone hides it, so Share link is its one red button)
+  assert.match(r.data, /New here\? <a href="\/">Create account<\/a>/);
+  assert.doesNotMatch(r.data, /\/get\/mac|<ol/);
   assert.ok(r.data.includes(`<code class="cmd" id="line">${LINE}</code>`));
-  assert.equal(r.data.match(/<button/g).length, 1);
-  assert.match(r.data, /<button id="copy" type="button">Copy<\/button>/);
+});
+
+test('/get signed in: Download for Mac, four steps with a picture each, worded as macOS words its buttons', async () => {
+  const jo = await signIn(env, 'jo@example.com');
+  const r = await jo('/get');
+  assert.equal(r.status, 200);
+  assert.match(r.data, /<a class="btn go" id="dl" href="\/get\/mac">Download for Mac<\/a>/);
+  assert.doesNotMatch(r.data, /Sign in to download/);
   const steps = r.data.match(/<li>[\s\S]*?<\/li>/g);
-  assert.equal(steps.length, 3);
+  assert.equal(steps.length, 4);
   for (const li of steps) assert.match(li, /<svg /);
-  assert.match(steps[0], /⌘ Space, type Terminal, press Return/);
-  assert.match(steps[1], /⌘ V, then Return/);
-  assert.match(steps[2], /Wait for The Crate to open/);
-  assert.match(steps[2], /5 to 15 minutes, longer if Apple’s tools need to download\. If a window asks, click Install, then Agree\./);
-  assert.doesNotMatch(r.data, /9be36b|28c840|febc2e|ff5f57|About 5 minutes/);  // (brand red and white, never green or amber; an honest time)
-  assert.equal(steps[1].match(/<circle [^>]*r="2" fill="#3a3a48"\/>/g).length, 3);  // (Terminal's window dots: grey)
-  assert.match(r.data, /navigator\.clipboard\.writeText/);
-  assert.match(r.data, /Copied ✓/);
-  assert.match(r.data, /id="notMac" hidden>Open this page on your Mac/);  // (a phone: says so, once)
-  assert.doesNotMatch(r.data, /Full Disk Access|again/);  // (the page asks for that switch itself, only if needed)
+  assert.match(steps[0], /<b>Open TheCrate\.dmg<\/b><span>In Downloads\. Drag The Crate onto Applications\.<\/span>/);
+  assert.match(steps[1], /<b>Open The Crate<\/b><span>In Applications\. When it says “The Crate” Not Opened, click Done\.<\/span>/);
+  assert.match(steps[1], />Move to Trash<[\s\S]*>Done</);  // (macOS's two buttons, Done the red one)
+  assert.match(steps[2], /<b>Click Open Anyway<\/b><span>In System Settings, <a href="x-apple\.systempreferences:com\.apple\.preference\.security">Privacy &amp; Security<\/a>, near the bottom\. Type your Mac password\. If it asks once more, click Open\.<\/span>/);
+  assert.match(steps[3], /<b>Sign in<\/b><span>In The Crate, click Sign in with your browser, then Connect this Mac\.<\/span>/);
+  assert.equal(steps[0].match(/<circle [^>]*r="2" fill="#3a3a48"\/>/g).length, 3);  // (the disk image window's dots: grey)
+  assert.doesNotMatch(r.data, /9be36b|28c840|febc2e|ff5f57/);  // (brand red and white, never green or amber)
+  assert.match(r.data, /<details class="more"><summary>Other ways<\/summary>\s*<code class="cmd" id="line">/);
+  assert.match(r.data, /<button id="copy" class="q" type="button">Copy<\/button>/);
+  assert.deepEqual(r.data.match(/<a class="btn go"[^>]*>/g), ['<a class="btn go" id="dl" href="/get/mac">']);  // (one red action)
+  assert.match(r.data, /<div id="notMac" hidden><p class="warn">Open this page on your Mac\.<\/p><button id="share" type="button">Share link<\/button><\/div>/);
+  assert.doesNotMatch(r.data, /Full Disk Access|again/);
+});
+
+test('/get/mac: signed in, on to the disk image; signed out, Sign in first', async () => {
+  const out = await env.client()('/get/mac', {redirect: 'manual'});
+  assert.equal(out.status, 302);
+  assert.equal(out.headers.get('Location'), '/signin?next=/get');
+  const jo = await signIn(env, 'jo@example.com');
+  const r = await jo('/get/mac', {redirect: 'manual'});
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get('Location'), DMG);
+  assert.equal(r.headers.get('Cache-Control'), 'no-store');
+  assert.equal(DMG, 'https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/TheCrate.dmg');  // (mac/release.sh's)
+  assert.match(readFileSync(new URL('../../mac/release.sh', import.meta.url), 'utf8'), /TheCrate\.dmg/);
+  const own = await start({MAC_DMG: 'https://example.com/own/TheCrate.dmg'});
+  try {
+    const c = await signIn(own, 'any@example.com');
+    assert.equal((await c('/get/mac', {redirect: 'manual'})).headers.get('Location'), 'https://example.com/own/TheCrate.dmg');
+  } finally { await own.stop(); }
+});
+
+test('Sign in to download comes back to /get, never another site', async () => {
+  assert.equal(safeNext('/get'), '/get');
+  for (const n of ['/get/mac', '//evil.example/get', 'https://evil.example/get', '/get?x=1']) assert.equal(safeNext(n), '/m/');
+  const c = env.client();
+  await c('/auth/email', {method: 'POST', form: {email: 'jo@example.com', next: '/get'}});
+  const {link} = await env.db.prepare('SELECT link FROM outbox WHERE email = ? ORDER BY id DESC LIMIT 1').bind('jo@example.com').first();
+  const r = await c('/auth/link', {method: 'POST', form: {t: new URL(link).searchParams.get('t')}, redirect: 'manual'});
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get('Location'), '/get');
+  assert.match((await c('/get')).data, /Download for Mac/);
+  assert.match((await c('/signin?next=/get')).data, /name="next" value="\/get"/);
 });
 
 test('the line is get.sh\'s, from main, and the README\'s', () => {
@@ -43,7 +88,7 @@ test('the line is get.sh\'s, from main, and the README\'s', () => {
 test('Copy says Copied ✓ only when a copy worked; else the line is selected: Press ⌘C', async () => {
   const js = (await env.client()('/get')).data.match(/<script>(\{const b=document\.getElementById\('copy'\)[\s\S]*?)<\/script>/)[1];
   const press = async (clip, exec) => {
-    const els = {copy: {textContent: 'Copy'}, line: {textContent: LINE}, notMac: {hidden: true}};
+    const els = {copy: {textContent: 'Copy'}, line: {textContent: LINE}, notMac: {hidden: true}, share: {}};
     let copied = null, picked = null;
     vm.runInNewContext(js, {
       navigator: {userAgent: 'Macintosh', maxTouchPoints: 0,
@@ -62,19 +107,52 @@ test('Copy says Copied ✓ only when a copy worked; else the line is selected: P
   assert.deepEqual(await press(false, 'throws'), ['Press ⌘C', null, true]);
 });
 
+test('a phone (the account sheet links here): no download, Open this page on your Mac with Share link', async () => {
+  const js = (await (await signIn(env, 'jo@example.com'))('/get')).data
+    .match(/<script>(\{const b=document\.getElementById\('copy'\)[\s\S]*?)<\/script>/)[1];
+  const open = (nav, ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', touch = 5) => {
+    const els = {copy: {}, line: {textContent: LINE}, notMac: {hidden: true}, share: {textContent: 'Share link'},
+      dl: {gone: false, remove() { this.gone = true; }}};
+    vm.runInNewContext(js, {navigator: {userAgent: ua, maxTouchPoints: touch, ...nav}, location: {origin: 'https://crate.test'},
+      document: {getElementById: id => els[id]}, setTimeout: () => 0, clearTimeout: () => {}});
+    return els;
+  };
+  let shared = null;
+  const a = open({share: async o => { shared = o; }});
+  assert.equal(a.notMac.hidden, false);
+  assert.equal(a.dl.gone, true);
+  await a.share.onclick();
+  assert.equal(shared.url, 'https://crate.test/get');  // (the share sheet: AirDrop, Messages, Mail)
+  let copied = null;
+  const b = open({clipboard: {writeText: async t => { copied = t; }}});
+  await b.share.onclick();
+  assert.equal(copied, 'https://crate.test/get');
+  assert.equal(b.share.textContent, 'Copied ✓');
+  const c = open({clipboard: {writeText: async () => { throw new Error('no'); }}});
+  await c.share.onclick();
+  assert.equal(c.share.textContent, 'https://crate.test/get');  // (neither works: the link itself, to read off)
+  const ipad = open({}, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5);
+  assert.equal(ipad.notMac.hidden, false);
+  const mac = open({}, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0);
+  assert.equal(mac.notMac.hidden, true);
+  assert.equal(mac.dl.gone, false);
+});
+
 test('every way in links to it', async () => {
   const c = env.client();
-  assert.match((await c('/')).data, /href="\/get">Get The Crate on your Mac/);
+  assert.match((await c('/')).data, /href="\/get">Download for Mac/);
   const asked = await c('/join/ask', {method: 'POST', form: {name: 'Sam', email: 'sam@example.com', password: 'their-pass-1'},
     headers: {'CF-Connecting-IP': '203.0.113.9'}});
-  assert.match(asked.data, /<a class="btn" href="\/get">Get The Crate on your Mac<\/a>/);
+  assert.match(asked.data, /click Download for Mac\.<\/p><p><a href="\/signin\?next=\/get">Sign in<\/a>/);
+  assert.doesNotMatch(asked.data, /href="\/get"/);  // (not let in yet: nothing to download)
   const jo = await signIn(env, 'jo@example.com');
-  assert.match((await jo('/link')).data, /No Crate on it yet\? <a href="\/get">Get it<\/a>/);
-  for (const first of [true, false]) {
-    const t = inText('https://crate.test', first);
-    assert.match(t, /https:\/\/crate\.test\/signin/);
-    assert.match(t, /Get The Crate on your Mac:\n\nhttps:\/\/crate\.test\/get$/);
-  }
+  assert.match((await jo('/link')).data, /No Crate on it yet\? <a href="\/get">Download for Mac<\/a>/);
+  assert.equal(inLink('https://crate.test'), 'https://crate.test/signin?next=/get');
+  assert.equal(inText('https://crate.test', true), 'You\'re in on The Crate. Sign in with this email (the first time, you pick your password), then click Download for Mac:\n\nhttps://crate.test/signin?next=/get');
+  assert.equal(inText('https://crate.test', false), 'You\'re in on The Crate. Sign in, then click Download for Mac:\n\nhttps://crate.test/signin?next=/get');
   const src = readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
-  assert.match(src.slice(src.indexOf('export async function joinPage')), /No Crate on your Mac yet\? <a href="\/get">Get it<\/a>/);
+  assert.match(src.slice(src.indexOf('export async function joinPage')), /No Crate on your Mac yet\? <a href="\/get">Download for Mac<\/a>/);
+  const m = readFileSync(new URL('../../m.html', import.meta.url), 'utf8');  // (the phone's Your account, on the cloud)
+  assert.match(m, /<button id="acctMac" type="button">Download for Mac<\/button>/);
+  assert.match(m, /\$\('#acctMac'\)\.onclick = \(\) => \{ location\.href = API \+ '\/get'; \};/);
 });

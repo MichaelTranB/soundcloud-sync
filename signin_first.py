@@ -8,7 +8,8 @@ connected, no code, no browser. Create account: name, email and password; the cl
 connects it by itself. "Use offline for now" always opens the app (for LATER_DAYS), so the app is never locked.
 A connected Mac whose account has no password yet (made before passwords) is asked once for one: "Set a password"
 (cloud.set_password), or "Not now" (for LATER_DAYS); it is also in Options > Cloud.
-Other ways (a browser that is signed in already): the old code, the cloud's page opened with it (start, reopen).
+Sign in with your browser (the browser that downloaded The Crate is signed in already): a code, the cloud's page opened
+with it, one Connect this Mac click there (start, reopen). The email is optional for it.
 
 Passwords are only ever sent to the cloud: never kept, logged or shown here.
 State in signin-first.json: {"email", "name", "asked" (time Create account was sent), "ticket", "url", "later" (time
@@ -26,7 +27,7 @@ import cloud
 
 STATE = "signin-first.json"
 LATER_DAYS = 7       # "Use offline for now": the app opens without the screen for this long, then it shows again
-KEEP_HOURS = 24      # Other ways: the Mac keeps a code good this long after asking (one every 10 minutes)
+KEEP_HOURS = 24      # Sign in with your browser: a code kept good this long after asking (one every 10 minutes)
 WAIT_DAYS = 14       # Create account: the Mac looks for Michael's yes this long (every POLL seconds)
 POLL = 20
 RENEW_GAP = 300      # seconds: never two new codes closer than this (the cloud allows 20 an hour from one address)
@@ -212,10 +213,13 @@ def valid_email(email):
 
 
 def start(dir, email, opener=_open, on_connected=None):
-    """Other ways: a code and the browser opened at the cloud's page. None, or what went wrong."""
+    """Sign in with your browser: a code and the browser opened at the cloud's page. The email is optional (it only
+    fills the page's email box when the browser isn't signed in); one typed must be an address. None, or what went
+    wrong."""
     email = (email or "").strip().lower()
-    if not valid_email(email):
+    if email and not valid_email(email):
         return "Type your email address."
+    email = email or load(dir).get("email", "")
     url = cloud.find(dir)
     if not url:
         _change(dir, error=AWAY)
@@ -235,14 +239,11 @@ def start(dir, email, opener=_open, on_connected=None):
 
 def reopen(dir, opener=_open, on_connected=None):
     """Open sign-in page again: the same code while it's good, else a new one."""
-    s = load(dir)
-    if not s.get("email"):
-        return "Type your email address."
-    st = cloud.status(dir)
+    email, st = load(dir).get("email", ""), cloud.status(dir)
     if not st.get("code"):
-        return start(dir, s["email"], opener, on_connected)
+        return start(dir, email, opener, on_connected)
     url = (cloud.load(dir).get("pending") or {}).get("url") or cloud.find(dir) or ""
-    opener(page_link(url.rstrip("/"), st["code"], s["email"]))
+    opener(page_link(url.rstrip("/"), st["code"], email))
     return None
 
 
@@ -263,8 +264,8 @@ def later(dir):
 
 
 def keeping(dir):
-    """True while Create account waits for Michael, or a code from Other ways is kept good (after a restart, the wait
-    goes on)."""
+    """True while Create account waits for Michael, or a code from Sign in with your browser is kept good (after a
+    restart, the wait goes on)."""
     s = load(dir)
     if has_account(dir):
         return False
@@ -291,8 +292,8 @@ def _wait_yes(dir, sleep):
 
 
 def keep(dir, on_connected=None, sleep=time.sleep):
-    """In the background: Create account's wait for Michael's yes; or Other ways' code, a new one when it runs out,
-    until connected or KEEP_HOURS later. One at a time."""
+    """In the background: Create account's wait for Michael's yes; or Sign in with your browser's code, a new one when
+    it runs out, until connected or KEEP_HOURS later. One at a time."""
     with _lock:
         if _keeping[0]:
             return

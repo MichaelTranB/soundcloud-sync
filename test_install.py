@@ -486,7 +486,7 @@ class OneSwitchLeft(unittest.TestCase):
 
     def test_brand_colours_no_new_green(self):
         """Red on dark, white text, never green or amber; the switch in the picture is macOS's own blue, and
-        /get's Terminal window dots are grey (second review: they were macOS's red, amber and green)."""
+        /get's window dots are grey (second review: they were macOS's red, amber and green)."""
         html = text("index.html")
         card = html[html.index('<section class="oneswitch'):html.index('<section class="start"')]
         css = html[html.index("  /* One switch left"):html.index("  .start {")]

@@ -78,9 +78,33 @@ class Gate(unittest.TestCase):
             self.assertEqual(asked, [])  # (never a request to join without a password)
             keep.assert_called_once()
             got = sf.state(self.dir)
-            self.assertEqual((got["gate"], got["step"], got["code"]), (True, "start", "BCDF-GHJK"))  # (shown under Other ways)
+            self.assertEqual((got["gate"], got["step"], got["code"]), (True, "start", "BCDF-GHJK"))  # (shown under the button)
             sf.later(self.dir)  # (Use offline for now while waiting: the app opens)
             self.assertFalse(sf.state(self.dir)["gate"])
+
+    def test_sign_in_with_your_browser_needs_no_email(self):  # (the browser that downloaded The Crate is signed in)
+        opened = []
+        with mock.patch.object(cloud, "token", return_value=""), \
+                mock.patch.object(cloud, "find", return_value="https://crate.test"), \
+                mock.patch.object(cloud, "connect_start", return_value={"code": "BCDF-GHJK", "link": "https://crate.test/link"}), \
+                mock.patch.object(cloud, "status", return_value={}), \
+                mock.patch.object(sf, "keep"):
+            self.assertIsNone(sf.start(self.dir, "  ", opened.append))
+            self.assertIsNone(sf.reopen(self.dir, opened.append))  # (Open sign-in page, nothing typed ever)
+            sf._change(self.dir, email="kim@example.com")
+            self.assertIsNone(sf.start(self.dir, "", opened.append))  # (one typed before still fills the page's box)
+            self.assertEqual(sf.load(self.dir)["email"], "kim@example.com")
+        with mock.patch.object(cloud, "status", return_value={"code": "BCDF-GHJK"}), \
+                mock.patch.object(cloud, "find", return_value="https://crate.test"):
+            sf._change(self.dir, email="")
+            self.assertIsNone(sf.reopen(self.dir, opened.append))  # (the same code while it's good)
+        self.assertEqual(opened, ["https://crate.test/link?code=BCDF-GHJK"] * 2
+                         + ["https://crate.test/link?code=BCDF-GHJK#email=kim%40example.com", "https://crate.test/link?code=BCDF-GHJK"])
+        page = text("signin.html")
+        self.assertNotIn("<details", page)  # (a visible button, never behind Other ways)
+        self.assertIn('<button type="button" class="alt" id="byCode">Sign in with your browser</button>', page)
+        self.assertLess(page.index('id="go">Sign in<'), page.index('id="byCode"'))
+        self.assertIn("if (e && !$('email').checkValidity())", page)
 
     def test_sign_in_needs_an_email_and_says_when_the_cloud_is_away(self):
         with mock.patch.object(cloud, "token", return_value=""):
@@ -111,7 +135,7 @@ class Gate(unittest.TestCase):
         self.assertLess(src.index("if self.starting() is not False:"), src.index("signin_first.needed(DIR)"))
         page = text("signin.html")
         for words in ("Sign in", "Create account", "Waiting for Michael to let you in", "Use offline for now",
-                      "Set a password", "Save password", "Not now", "Other ways", 'type="password"'):
+                      "Set a password", "Save password", "Not now", "Sign in with your browser", 'type="password"'):
             self.assertIn(words, page)
 
     def test_the_old_connected_mac_with_no_password_is_asked_once(self):

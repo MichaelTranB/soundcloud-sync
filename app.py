@@ -5698,7 +5698,7 @@ def cloud_post(body):
 
 def signin_first_post(body):
     """The sign-in screen (signin_first.py): {op: signin, email, password} | {op: create, name, email, password} |
-    {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Other ways: the code) | {op: open} |
+    {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Sign in with your browser: the code; email optional) | {op: open} |
     {op: forgot} (the cloud's Forgot password? page, in the browser) | {op: later}. None, or what went wrong. A password is passed on to the cloud only, never kept or logged."""
     op = body.get("op")
     s = lambda k, n: str(body.get(k) or "")[:n]

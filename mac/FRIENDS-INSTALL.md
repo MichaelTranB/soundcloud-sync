@@ -7,8 +7,9 @@ You need a Mac on macOS 12 or later, Apple silicon (M1 or newer) or Intel.
 
 ## Install
 
-1. Download **TheCrate.dmg**: https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/TheCrate.dmg
-   (or use the copy Michael sent you), then double-click it.
+1. On The Crate's website, sign in and click **Download for Mac** (or download **TheCrate.dmg**:
+   https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/TheCrate.dmg, or use the copy Michael
+   sent you), then double-click it.
 2. Drag **The Crate** onto the **Applications** folder in that window.
 3. Eject the disk image (the eject button beside "The Crate" in Finder's sidebar).
 
