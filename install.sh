@@ -1,6 +1,13 @@
 #!/bin/zsh
 # Sets up the three background jobs on this Mac: the page (always on), the nightly sync, and the
 # copy-to-USB that fires whenever a drive is plugged in. Safe to run again.
+# Friends start with get.sh, piped from main (the cloud's /get page copies this line; the same line again updates):
+#   curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh
+# get.sh has no comments, so its notes are here. Its text pasted into Terminal must work too, and a bracketed paste
+# reads every line before any setopt runs, so a # there is a command; nor !, apostrophes, exit or a password. It is one
+# function called on its last line, so a download cut off part way runs nothing. It waits for Apple's command line
+# tools by itself, a check every 10 s: up to 3 hours while Apple's install window is up (a slow download), 45 minutes
+# when none shows, and stops once that window closes without them (Not Now, Cancel). Then it runs this, CRATE_OPEN=1.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 DIR="${0:A:h}"
 AGENTS="$HOME/Library/LaunchAgents"
@@ -54,7 +61,7 @@ EOF
   if clang -O2 -Wall -o "$HELPER" "$DIR/crate-helper.c" &&
      codesign --force --sign - --identifier com.thecrate.helper "$APPDIR"; then
     echo "$SRC_SHA" > "$DIR/.crate-helper.sha"
-    echo "Crate Helper built. Turn it on once: System Settings > Privacy & Security > Full Disk Access."
+    echo "Crate Helper built."  # (its one switch, Full Disk Access, the page guides: One switch left)
   else
     echo "Crate Helper build FAILED (needs the Xcode command line tools); the jobs start without it"
     rm -f "$HELPER"
@@ -109,7 +116,9 @@ job com.thecrate.sync "<key>ProgramArguments</key><array>$(run sync "<string>$DI
 job com.thecrate.usb "<key>ProgramArguments</key><array>$(run usb "<string>$DIR/usb.sh</string>")</array>
 <key>StartOnMount</key><true/>" usb_busy "A copy to the USB is running: it finishes first."
 
-# "The Crate" in Applications (and Launchpad): opens the page.
+# "The Crate" in Applications (and Launchpad): opens the page. A friend's first install (the line pasted, CRATE_OPEN)
+# also puts it in the Dock, once: never twice, never on a background update (no Dock restart with no one there, maybe
+# mid-gig), and never back after it was taken out. .in-dock, written by every run, marks it decided.
 APP="$HOME/Applications/The Crate.app"
 if [ ! -d "$APP" ] && mkdir -p "$HOME/Applications" && osacompile -o "$APP" -e 'open location "http://localhost:4780"'; then
   IS="$(mktemp -d)/crate.iconset"; mkdir -p "$IS"
@@ -119,14 +128,20 @@ if [ ! -d "$APP" ] && mkdir -p "$HOME/Applications" && osacompile -o "$APP" -e '
   done
   iconutil -c icns "$IS" -o "$APP/Contents/Resources/applet.icns" && touch "$APP"
   rm -rf "${IS:h}"
+  if [ -n "$CRATE_OPEN" ] && [ ! -e "$DIR/.in-dock" ] && ! defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q "/The%20Crate.app/"; then
+    TILE="<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>file://${APP// /%20}/</string>"
+    defaults write com.apple.dock persistent-apps -array-add "$TILE<key>_CFURLStringType</key><integer>15</integer></dict></dict></dict>" &&
+      killall Dock 2>/dev/null  # (the Dock shows it once it restarts)
+  fi
 fi
+touch "$DIR/.in-dock"  # (an install from before it, app there or not, counts as decided too)
 
 echo "Done. The Crate is at http://localhost:4780 (or open The Crate from Applications)."
-# Run from get.sh (a friend's first install): open the page, and the one macOS switch the helper needs.
+# Run from get.sh (the line pasted into Terminal): the page, once it answers, in front of Terminal. Its one macOS
+# switch (Full Disk Access, only for SoundCloud sign-ins) the page itself asks for when it's needed: One switch left.
 if [ -n "$CRATE_OPEN" ]; then
-  sleep 2; open "http://localhost:4780"
-  if [ -n "$NEW_HELPER" ] && [ -x "$HELPER" ]; then
-    open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"; open -R "$APPDIR"
-    echo "Last step: drag \"Crate Helper\" from the Finder window into the Full Disk Access list, and switch it on."
-  fi
+  for i in {1..30}; do curl -s -o /dev/null --max-time 2 "http://localhost:4780" && break; sleep 1; done
+  open "http://localhost:4780"
+  B="$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("http://localhost:4780")).path.js' 2>/dev/null)"
+  if [ -d "$B" ]; then open -a "$B"; fi  # (the browser it opened in, brought to the front)
 fi

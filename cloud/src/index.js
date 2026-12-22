@@ -11,6 +11,7 @@ import * as profile from './profile.js';
 import * as signup from './signup.js';
 import * as password from './password.js';
 import * as sender from './sender.js';
+import {getPage} from './get.js';
 import {json, fail, cookie, esc} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -42,6 +43,7 @@ async function route(req, env, ctx) {
   // the front page (ask to join) and sign-in
   if (path === '/' && m === 'GET') return signup.home(req, env);
   if (path === '/signin' && m === 'GET') return auth.signinPage(req, env);
+  if (path === '/get' && m === 'GET') return getPage();  // (the page to send a friend: The Crate on their Mac)
   if (path === '/auth/apple/callback' && m === 'POST') return auth.oidcBack(req, env, 'apple');
   if (path === '/auth/device' && m === 'POST') return auth.deviceStart(req, env);
   if (path === '/auth/device/token' && m === 'POST') return auth.deviceToken(req, env);
