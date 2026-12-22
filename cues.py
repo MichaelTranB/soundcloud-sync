@@ -1116,7 +1116,7 @@ def anlz_backup(usb, files, backups, kind="cues"):
         to = os.path.join(out, os.path.relpath(p, usb))
         os.makedirs(os.path.dirname(to), exist_ok=True)
         shutil.copy2(p, to)
-    if os.path.isdir(out):  # (where they're from: Sync history's Undo puts each back there, safesync)
+    if os.path.isdir(out) and kind != "mend":  # (where they're from: Sync history's Undo puts each back there, safesync; Put them back keeps its own)
         with open(os.path.join(out, ".from"), "w") as f:
             json.dump({"base": os.path.abspath(usb)}, f)
     mine = sorted(f for f in os.listdir(backups) if f.startswith(label + "-"))
