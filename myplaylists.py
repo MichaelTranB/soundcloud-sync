@@ -300,29 +300,38 @@ def deck(d, songs=None, remember=True):
     """For the decks: [(id, name, [rels])] in your order, the songs here only, each once. A Smartlist is filled
     from its rules over `songs` (the library: dj.library) and left out when no songs are given. One that is broken
     (why(): its page shows the error chip and its fix) keeps the songs the decks were last given for it
-    (ON_DECKS, noted each time unless `remember` is off: the pages' look), never none, never every song; and
-    when that note can't be read, the decks' run stops here so each deck's folder of them is left as it is, as
-    for a playlists file that won't read."""
+    (ON_DECKS, noted each time unless `remember` is off: the pages' look), never none, never every song: the note
+    keeps all of them (a song missing from one reading of the library is not dropped for good), the decks get
+    those here. Where none of them is here, or the note has none for one a deck holds (the note lost), its id is
+    marked ledger.KEEP: each deck's copy of it stays exactly as it is. When the note can't be read, the decks'
+    run stops here so each deck's folder of them is left as it is, as for a playlists file that won't read."""
     v = load(d)
     if v.get("damaged"):  # (never taken as no playlists: that would empty every deck's folder of them)
         raise Damaged(damaged(v))
     ctx = _smart_ctx(d, v, songs) if songs is not None and any(p.get("rules") for p in v["lists"]) else None
-    was, now, out = _on_decks(d) if ctx is not None else None, {}, []
+    was, now, out, held = _on_decks(d) if ctx is not None else None, {}, [], None
     for p in v["lists"]:
         if p.get("rules"):
             if ctx is None:
                 continue
             if not broken(p["rules"], ctx):
-                rels = smart_rels(p["rules"], ctx)
+                rels = now[p["id"]] = smart_rels(p["rules"], ctx)
             elif was is None and remember:
                 raise Damaged(f"What your decks have of {p['name']} can't be read, so your playlists on them were "
                               "left as they are.")
-            elif p["id"] not in (was or {}):  # (broken since it was made: never given to the decks)
-                continue
+            elif p["id"] not in (was or {}):  # (broken since it was made, or its note lost)
+                if remember:
+                    held = _on_a_deck(d) if held is None else held
+                    if p["id"] in held:  # (a deck has it: its copy stays as it is, never deleted)
+                        out.append((_keep(p["id"]), p["name"], []))
+                continue  # (never given to the decks: it stays off them)
             else:  # (of them, the songs still here)
-                here = {s.get("rel") for s in songs}
-                rels = [r for r in was[p["id"]] if r in here]
-            now[p["id"]] = rels
+                here = {nfc(s.get("rel")) for s in songs}
+                now[p["id"]] = was[p["id"]]
+                rels = [r for r in was[p["id"]] if nfc(r) in here]
+                if not rels and was[p["id"]] and remember:  # (none here this run: each deck's copy as it is)
+                    out.append((_keep(p["id"]), p["name"], []))
+                    continue
             out.append((p["id"], p["name"], rels))
         else:
             out.append((p["id"], p["name"], list(dict.fromkeys(i["rel"] for i in p["items"] if i.get("rel")))))
@@ -332,6 +341,21 @@ def deck(d, songs=None, remember=True):
 
 
 ON_DECKS = "smartlists-on-decks.json"  # {Smartlist id: [rel]}: what the decks were last given of each
+
+
+def _keep(id):
+    import ledger
+    return ledger.KEEP + id
+
+
+def _on_a_deck(d):
+    """The ids of your playlists some deck holds a copy of (each deck's record, ledger.py)."""
+    import ledger
+    out = set()
+    for lib in ledger.load(d).values():
+        ids = (lib.get("mine") or {}).get("ids") if isinstance(lib, dict) and isinstance(lib.get("mine"), dict) else None
+        out |= set(ids) if isinstance(ids, dict) else set()
+    return out
 
 
 def _on_decks(d):
@@ -703,13 +727,25 @@ def goes_by_genre(d, names):
 
 
 def genre_renamed(d, old, new):
-    """A genre renamed (not merged): its new name in every Smartlist's rules, so each picks the songs it did."""
+    """A genre renamed (not merged): its new name in every Smartlist's rules, so each picks the songs it did. Saved
+    before the genres are; returns what puts those rules back (each one not changed since), for a genres save that
+    then fails: a rule never names a genre your songs don't have."""
     import genres
+    was, then = {}, {}
     with _edit(d) as v:
         for p in v["lists"]:
             for r in (p.get("rules") or {}).get("rules") or []:
                 if r.get("f") == "genre" and any(genres.norm(x) == genres.norm(old) for x in r.get("is") or []):
+                    was.setdefault(p["id"], json.loads(json.dumps(p["rules"])))
                     r["is"] = list(dict.fromkeys(new if genres.norm(x) == genres.norm(old) else x for x in r["is"]))
+        then = {i: json.loads(json.dumps(find(v, i)["rules"])) for i in was}
+
+    def undo():
+        with _edit(d) as v:
+            for p in v["lists"]:
+                if p["id"] in was and p.get("rules") == then[p["id"]]:
+                    p["rules"] = was[p["id"]]
+    return undo
 
 
 def uses_tags(d):

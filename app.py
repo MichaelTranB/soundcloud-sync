@@ -4152,7 +4152,7 @@ def dj_post(path, body):
         tempo.tap(DIR, key, f)
         dj_run(0)
         return None
-    g, renamed = genres.load(DIR), None
+    g, undo = genres.load(DIR), None
     if path == "/api/dj/genres" and isinstance(body.get("keys"), list):  # ticked songs: add a genre, or move to it
         how = "add" if body.get("add") else "move" if body.get("move") else ""
         name = genre_name(body.get("add") or body.get("move"))
@@ -4194,10 +4194,28 @@ def dj_post(path, body):
         renamed = None if merge or not was else (was, genres.find(g, new))
         cfg = layout.load(DIR)  # not EDM before, not EDM now (a merge goes by the genre it joins)
         rest = [x for x in cfg["other"] if x.casefold() != was.casefold()]
+        other = None
         if len(rest) < len(cfg["other"]):
-            layout.save(DIR, other=rest if merge else [*rest, genres.find(g, new)])
+            other = rest if merge else [*rest, genres.find(g, new)]
         elif not merge and genres.norm(new) == genres.norm(OTHER_GENRE):  # deleted into "Other": not EDM
-            layout.save(DIR, other=[*cfg["other"], genres.find(g, new)])
+            other = [*cfg["other"], genres.find(g, new)]
+        if other is not None:
+            layout.save(DIR, other=other)
+        back = None
+        if renamed and renamed[1]:  # the Smartlists' rules before the genres: one that can't be saved, no rename
+            try:
+                back = myplaylists.genre_renamed(DIR, *renamed)
+            except (myplaylists.Damaged, myplaylists.Refused) as e:
+                if other is not None:  # (nothing changed: EDM or not as before too)
+                    with contextlib.suppress(Exception):
+                        layout.save(DIR, other=cfg["other"])
+                return str(e)
+
+        def undo():  # (the genres couldn't be saved: the rules and EDM or not as they were)
+            with contextlib.suppress(Exception):
+                back and back()
+            with contextlib.suppress(Exception):
+                other is not None and layout.save(DIR, other=cfg["other"])
     elif path == "/api/dj/list" and "words" in body and not body.get("add"):  # the words that mean a genre
         err = genres.set_words(g, str(body.get("genre") or ""), body.get("words"))
         if err:
@@ -4230,9 +4248,12 @@ def dj_post(path, body):
     if path == "/api/dj/run":  # Send to decks
         sync_fix_usb()
         return None
-    genres.save(DIR, g)
-    if renamed and renamed[1]:
-        myplaylists.genre_renamed(DIR, *renamed)
+    try:
+        genres.save(DIR, g)
+    except Exception:  # (the Smartlists' rules back: "is not House" with House renamed would pick every song)
+        if undo:
+            undo()
+        raise
     dj_change("genre", 15)
     return None
 

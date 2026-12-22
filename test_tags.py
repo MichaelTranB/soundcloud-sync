@@ -619,6 +619,28 @@ class NeverGrows(Temp):
             self.assertEqual(json.load(f), {on["id"]: got["Warmup only"], off["id"]: got["Not warmup"]})
         self.assertIn("smartlists-on-decks.json\n", read(".gitignore"))
 
+    def test_a_short_read_never_cuts_what_the_decks_had(self):  # (the fourth review's probe: [a, b] -> [a] -> [])
+        import ledger
+        w, _ = mp.create(self.d, "Warmup", ["s0.mp3", "s1.mp3"])
+        on = self.smart("Warmup only", {"f": "list", "is": ["m:" + w["id"]]})
+        self.assertEqual(self.deck()["Warmup only"], ["s0.mp3", "s1.mp3"])
+        with mp._edit(self.d) as v:  # (Warmup taken out by hand: broken)
+            v["lists"] = [p for p in v["lists"] if p["id"] != w["id"]]
+
+        def noted():
+            with open(os.path.join(self.d, mp.ON_DECKS)) as f:
+                return json.load(f)[on["id"]]
+        short = [s for s in self.songs() if s["rel"] != "s1.mp3"]
+        self.assertEqual({n: r for _, n, r in mp.deck(self.d, short)}["Warmup only"], ["s0.mp3"])
+        self.assertEqual(noted(), ["s0.mp3", "s1.mp3"])  # (one short reading of the library never cuts it for good)
+        none = [s for s in self.songs() if s["rel"] not in ("s0.mp3", "s1.mp3")]
+        got = [x for x in mp.deck(self.d, none) if x[1] == "Warmup only"]
+        self.assertEqual(got, [(ledger.KEEP + on["id"], "Warmup only", [])])  # (never written empty)
+        rec = {"ids": {on["id"]: "Warmup only"}}
+        self.assertEqual(ledger.mine(rec, [("Warmup only", ["k0", "k1"])], got), ([("Warmup only", ["k0", "k1"])], [], []))
+        self.assertEqual(noted(), ["s0.mp3", "s1.mp3"])
+        self.assertEqual(self.deck()["Warmup only"], ["s0.mp3", "s1.mp3"])  # (all back: all of it again)
+
     def test_the_phone_gets_one_button_that_does_the_fix(self):  # (the third review)
         import app
         w, _ = mp.create(self.d, "Warmup", ["s0.mp3"])
@@ -748,6 +770,25 @@ class NeverGrows(Temp):
         self.assertTrue(tags.load(self.d)["damaged"])
         self.assertTrue(tags.view(self.d)["problem"])
         self.assertEqual(tags.do(self.d, {"op": "put", "keys": ["file:s2"], "add": [dark]}, {"file:s2"})[0], None)
+
+    def test_a_genre_rename_that_cant_be_saved_changes_nothing(self):  # (the fourth review)
+        import app, genres, layout
+        self.smart("Not house", {"f": "genre", "is": ["House"], "not": True})
+        layout.save(self.d, other=["House"])  # (not EDM)
+        before, edm, g0 = self.deck(), layout.load(self.d)["other"], genres.load(self.d)
+        with mock.patch.object(app, "DIR", self.d), mock.patch.object(app, "dj_change", lambda *a: None):
+            with mock.patch.object(mp, "_save", side_effect=mp.Refused("Your playlists couldn't be saved, so nothing "
+                                                                        "was changed. Try again.")):
+                self.assertEqual(app.dj_post("/api/dj/list", {"rename": "House", "to": "Deep House"}),
+                                 "Your playlists couldn't be saved, so nothing was changed. Try again.")
+            self.assertEqual(genres.load(self.d), g0)
+            with mock.patch.object(genres, "save", side_effect=OSError("full")):  # (the genres can't be: rules back)
+                with self.assertRaises(OSError):
+                    app.dj_post("/api/dj/list", {"rename": "House", "to": "Deep House"})
+            self.assertEqual(genres.load(self.d), g0)
+        self.assertEqual(mp.load(self.d)["lists"][0]["rules"]["rules"][0]["is"], ["House"])
+        self.assertEqual(layout.load(self.d)["other"], edm)
+        self.assertEqual(self.deck(), before)  # ("is not House" never picks every song)
 
     def test_genres_renamed_merged_or_taken_off(self):
         import app, genres

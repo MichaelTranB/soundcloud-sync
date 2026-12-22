@@ -185,6 +185,24 @@ class Ledger(unittest.TestCase):
         final, gone, ren = ledger.mine(rec, final, [])
         self.assertEqual((final, gone), ([("Warm up", ["9"])], ["warm up (2)"]))
 
+    def test_a_list_kept_as_it_is(self):  # (the fourth review: a Smartlist that can't be worked out this run)
+        rec = {"ids": {"p1": "Warm up", "p2": "Closing"}}
+        cur = [("Warm up", ["2", "1"]), ("Closing", ["3"]), ("His", ["9"])]
+        wanted = [("p3", "warm up", [4]), (ledger.KEEP + "p1", "Renamed", []), ("p2", "Closing", [3])]
+        for _ in range(2):  # (its songs, its name, its place: never deleted, never emptied)
+            final, gone, ren = ledger.mine(rec, cur, wanted)
+            self.assertEqual((final, gone, ren), ([("warm up (2)", ["4"]), ("Warm up", ["2", "1"]), ("Closing", ["3"]),
+                                                  ("His", ["9"])], [], []))
+            self.assertEqual(rec["ids"]["p1"], "Warm up")
+            cur = final
+        final, gone, ren = ledger.mine(rec, cur, [("p1", "Warm up", [1])])  # (worked out again: it follows the page)
+        self.assertEqual((final, gone), ([("Warm up", ["1"]), ("His", ["9"])], ["warm up (2)", "Closing"]))
+        rec = {}  # (a deck without it: none is made there, and no folder for it)
+        self.assertEqual(ledger.mine(rec, [], [(ledger.KEEP + "p1", "Warm up", [])]), ([], [], []))
+        self.assertEqual(rec["ids"], {})
+        self.assertFalse(ledger.makes([(ledger.KEEP + "p1", "Warm up", [])]))
+        self.assertTrue(ledger.makes([(ledger.KEEP + "p1", "Warm up", []), ("p2", "Closing", [])]))
+
     def test_the_folder_is_only_the_one_the_crate_made(self):
         rec = {}
         self.assertEqual(ledger.mine_folder(rec, {7: "The Crate"}), (None, "My playlists"))
@@ -239,6 +257,29 @@ class EngineMine(th.Base):
         self.assertEqual(self.members("House"), ["a.mp3", "b.mp3"])
 
     his, add, tid = th.EngineHand.his, th.EngineHand.add, th.EngineHand.tid
+
+    def test_a_broken_smartlist_whose_note_is_lost_stays_on_the_deck(self):  # (the fourth review's probe)
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        lib = [dict(self.s[r], key="file:" + r, mtime=time.time(), bpm=124, musical_key="Am", playlist="", lists=[])
+               for r in rels]
+        w, _ = mp.create(self.dir, "Warmup", ["c.mp3", "a.mp3"])
+        on, _ = mp.smart_create(self.dir, "Warmup only", {"rules": [{"f": "list", "is": ["m:" + w["id"]]}]})
+        self.write(rels, mp.deck(self.dir, lib))
+        had = self.members("Warmup only", self.own())
+        self.assertEqual(sorted(had), ["a.mp3", "c.mp3"])
+        note = os.path.join(self.dir, mp.ON_DECKS)
+        shutil.move(note, os.path.join(self.tmp, "lost.json"))  # (the note lost)
+        x, _ = mp.create(self.dir, "Closing", ["b.mp3"])
+        never, _ = mp.smart_create(self.dir, "Closing only", {"rules": [{"f": "list", "is": ["m:" + x["id"]]}]})
+        with mp._edit(self.dir) as v:  # (both lists taken out by hand: both Smartlists broken)
+            v["lists"] = [p for p in v["lists"] if p["id"] not in (w["id"], x["id"])]
+        for _ in range(2):
+            out = mp.deck(self.dir, lib)
+            self.assertNotIn(never["id"], {i[len(ledger.KEEP):] if i.startswith(ledger.KEEP) else i for i, _, _ in out})
+            self.write(rels, out)
+            self.assertEqual(self.members("Warmup only", self.own()), had)  # (never deleted, exactly as it was)
+            self.assertEqual(self.q("SELECT title FROM Playlist WHERE parentListId=?", self.own()), [("Warmup only",)])
+        self.assertEqual(mp.deck(self.dir, lib, remember=False), [])  # (the page's look)
 
     def test_a_folder_of_yours_with_that_name_is_never_touched(self):
         rels = ["a.mp3", "b.mp3", "c.mp3"]
