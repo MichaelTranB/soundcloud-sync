@@ -51,6 +51,7 @@ QUIT_WAIT = 120  # seconds rekordbox gets to quit and let go of the sticks
 LONGEST = 6 * 3600  # waiting longer than this for The Crate's own work: given up, nothing ejected
 SHOW = 600  # seconds the page shows how it went
 MARGIN = 3600  # (on top of every wait it has: a run older than that, not done, has stopped. _stale)
+AGAIN_WAIT = 300  # seconds the sync's last copy (.usb-again) counts as going with no copy running
 
 PIDS = {".running": "the sync", ".usb-copy": "the copy", ".rebuilding": "the rebuild"}
 LOCKS = {".dj.lock": "the decks' update", ".health.lock": "the USB check", ".usb-mp3.lock": "the MP3 copy",
@@ -291,13 +292,20 @@ def _due(dir):
     return _alive(_first(p) or "x")
 
 
+_lone = {}  # (each .usb-again, by its time: when busy() first saw it with no copy running)
+
+
 def busy(dir, skip=()):
     """What The Crate is doing to a USB right now ("the copy", "the sync"...), else "". Ejecting waits for it.
     skip: lock files this run holds itself."""
     for name, what in PIDS.items():
         if _alive(_first(os.path.join(dir, name)) or "x"):
             return what
-    if os.path.exists(os.path.join(dir, ".usb-again")):  # (the sync's last copy, about to go on)
+    try:  # (the sync's last copy, about to go on: app.usb_follow starts it within a minute. One still here
+        made = os.stat(os.path.join(dir, ".usb-again")).st_mtime_ns  # minutes after no copy runs is stale)
+    except OSError:
+        made = None
+    if made is not None and time.time() - _lone.setdefault((dir, made), time.time()) < AGAIN_WAIT:
         return "the copy"
     if _due(dir):
         return "the decks' update"
@@ -542,10 +550,10 @@ def _all(dir, quit_rb, settle):
                  at=time.time())
         _save(dir, s)
         return 0
-    left_by_rb, seen, said, tried = set(), settle, "", False
+    left_by_rb, seen, said = set(), settle, ""
     if quit_rb and rb_open():
         held = rb_holds(found)
-        said, tried = _quit_rekordbox(dir, s, found), True
+        said = _quit_rekordbox(dir, s, found)
         if said:  # (it didn't quit, or isn't allowed to be asked: the sticks it uses stay, and Try again)
             left_by_rb = set(held)
         seen = True  # (the decks' libraries catch up once rekordbox has gone: app.rekordbox_closes)
@@ -595,8 +603,8 @@ def _all(dir, quit_rb, settle):
             for row, path in rows:  # (one that went before the rest of its drive: safe once the rest went after it)
                 if row["state"] == "busy" and not os.path.isdir(path):
                     _gone(row, near.get(path, ()))
-            again = (any(r["state"] == "busy" for r, _ in rows) or bool(kept)
-                     or (tried and any(r["state"] == "left" for r, _ in rows)))  # (a stick still in after a quit)
+            # (any stick still in has Try again, one rekordbox took while it waited too: Try again asks it to quit)
+            again = any(r["state"] in ("busy", "left") for r, _ in rows) or bool(kept)
             s.update(phase="done", said=said or ("" if rows else "No USB plugged in."), again=again)
             break
         seen = True

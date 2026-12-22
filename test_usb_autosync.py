@@ -411,6 +411,21 @@ class ReviewFixes(Twins):
             app.usb_follow()
         self.assertEqual(ran, [])  # (never started again every 30 s)
 
+    def test_the_last_copy_that_waited_is_dropped_when_main_is_off(self):  # (else Eject all waits hours for it)
+        import app, ejectall
+        self.main_off()
+        again = os.path.join(self.dir, ".usb-again")
+        with open(again, "w") as f:  # (usb.sh: the sync's last copy, asked while another copy ran)
+            f.write(f"{A}\t{self.a}\n")
+        ran = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
+                mock.patch.object(app, "sync_running", lambda: False), \
+                mock.patch.object(app.subprocess, "Popen", lambda *a, **k: ran.append(a)):
+            app.usb_follow()
+        self.assertFalse(os.path.exists(again))
+        self.assertEqual(ran, [])  # (Auto sync off: no copy either)
+        self.assertEqual(ejectall.busy(self.dir), "")  # (the eject goes at once)
+
     def test_the_weekly_check_after_the_upgrade(self):
         import app
         self.unplug("Lexar 1")

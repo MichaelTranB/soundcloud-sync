@@ -5045,6 +5045,8 @@ def usb_follow():
         return
     main = usb_plugged()  # (your main one, by its id)
     if main and not usbroles.may_sync(DIR, main):  # (Auto sync off: it waits for Send to decks, never retried)
+        with contextlib.suppress(OSError):  # (so does the sync's last copy that waited: kept, it would hold Eject
+            os.remove(again)                 # all, backups and MP3 copies for as long as the USB is in)
         return
     mount = usb and os.path.isdir(f"/Volumes/{usb}") and main
     if not mount:

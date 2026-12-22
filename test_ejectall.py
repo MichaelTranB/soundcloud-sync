@@ -402,6 +402,16 @@ class NeverMidSync(Base):
                 fcntl.flock(f, fcntl.LOCK_UN)
         self.assertEqual(ejectall.busy(self.dir), "")
 
+    def test_a_last_copy_left_with_no_copy_running_stops_counting(self):  # (never hours of waiting for nothing)
+        again = os.path.join(self.dir, ".usb-again")
+        with mock.patch.object(ejectall, "AGAIN_WAIT", 0.2):
+            open(again, "w").close()
+            self.assertEqual(ejectall.busy(self.dir), "the copy")  # (app.usb_follow starts it in a moment)
+            time.sleep(0.3)
+            self.assertEqual(ejectall.busy(self.dir), "")
+            os.utime(again)  # (a new one: counts again)
+            self.assertEqual(ejectall.busy(self.dir), "the copy")
+
     def test_waits_for_the_decks_update(self):
         self.stick("Lexar", "A")
         f = open(os.path.join(self.dir, ".dj.lock"), "a")
@@ -776,6 +786,24 @@ class Rekordbox(Base):
         self.assertIn("isn't allowed to quit rekordbox", self.usblog())
         quit = [c for c in self.fake.calls if c[0] == "/usr/bin/osascript"]
         self.assertEqual(len(quit), 1)
+
+    def test_one_rekordbox_took_while_it_waited_offers_try_again(self):  # (closed at the press: never asked)
+        self.fake.rb, self.fake.open["Lexar"] = False, []
+        mark = os.path.join(self.dir, ".usb-copy")
+        with open(mark, "w") as f:  # (a copy running: the eject waits for it)
+            f.write(f"{os.getpid()} copying 20 \n")
+
+        def opens():  # (meanwhile he opens rekordbox and it loads the stick, then the copy ends)
+            self.fake.rb, self.fake.open["Lexar"] = True, [("777", "rekordbox")]
+            os.replace(mark, mark + ".over")
+        later = threading.Timer(0.3, opens)
+        later.start()
+        self.addCleanup(later.cancel)
+        s = self.run_it()
+        self.assertEqual(self.fake.ejected, ["Spare"])
+        row = next(r for r in s["sticks"] if r["name"] == "Lexar")
+        self.assertEqual((row["state"], row["said"]), ("left", '"Lexar" left plugged in: rekordbox is using it'))
+        self.assertTrue(s["again"])  # (Try again: it asks to quit rekordbox then)
 
     def test_a_quit_that_times_out_is_still_waited_for(self):  # (osascript itself gave up: rekordbox may still go)
         self.fake.quit_says = (127, b"")
