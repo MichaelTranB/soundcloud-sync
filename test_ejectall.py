@@ -839,11 +839,25 @@ class Page(unittest.TestCase):
     def test_keep_open_line(self):
         import app
         wait = {"phase": "waiting", "said": "Ejecting once the copy is done"}
-        self.assertEqual(app.keep_open("", None, {}, False, (), wait), "Waiting to eject your USBs · keep your Mac on")
-        self.assertEqual(app.keep_open("", None, {}, False, (), {"phase": "ejecting"}), "Ejecting your USBs · keep your Mac on")
+        self.assertEqual(app.keep_open("", None, {}, False, (), wait), "Waiting to eject your USBs" + app.KEEP)
+        self.assertEqual(app.keep_open("", None, {}, False, (), {"phase": "ejecting"}), "Ejecting your USBs" + app.KEEP)
         self.assertEqual(app.keep_open("", {"done": 5, "total": 20}, {}, False, (), wait),
-                         "Copying songs to your USB · 5 of 20, then ejecting your USBs · keep your Mac on")
+                         "Copying songs to your USB · 5 of 20, then ejecting your USBs" + app.KEEP)
         self.assertEqual(app.keep_open("", None, {}, False, (), {"phase": "done"}), "")
+        # a job writing to the USB (keep_work) comes first too: Eject all USBs waits for it
+        self.assertEqual(app.keep_open("", None, {}, False, (), wait, usb="Backing up your USB · 3 of 40"),
+                         "Backing up your USB · 3 of 40, then ejecting your USBs" + app.KEEP)
+        self.assertEqual(app.keep_open("", None, {}, False, (), wait, work=["Making AIFFs"]), "Waiting to eject your USBs" + app.KEEP)
+
+    def test_keep_now_carries_the_eject(self):  # (the page's line and the menu-bar Quit's both see Eject all USBs)
+        import app
+        app._kept.update(was="", at=0.0)
+        with mock.patch.object(app, "keep_work", return_value=("", [])), \
+                mock.patch.object(app, "usb_copy", return_value=None), mock.patch.object(app.scimport, "status", return_value=[]), \
+                mock.patch.object(app.ejectall, "status", return_value={"phase": "ejecting"}):
+            self.assertEqual(app.keep_now(""), "Ejecting your USBs" + app.KEEP)
+            self.assertEqual(app.keep_now("", None, [], {"phase": "waiting"}), "Waiting to eject your USBs" + app.KEEP)
+        app._kept.update(was="", at=0.0)
 
 
 if __name__ == "__main__":

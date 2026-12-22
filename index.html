@@ -805,8 +805,8 @@ $('fdaCopy').onclick = async () => {
   if (ok) b.t = setTimeout(() => { b.textContent = 'Copy the install line'; }, 3000);
 };
 
-// The one line up top while a USB copy, songs going to the phone or a sync needs the Mac on (app.keep_open)
-function keepOpen(s) { const k = $('keepOpen'); k.hidden = !s.keepOpen; k.lastElementChild.textContent = s.keepOpen || ''; }
+// The one line up top while work needs the Mac on (app.keep_open), then a minute of its done line (no dot)
+function keepOpen(s) { const k = $('keepOpen'), say = s.keepOpen || ''; k.hidden = !say; k.firstElementChild.hidden = say.startsWith('✓'); k.lastElementChild.textContent = say; }
 let version = '', updateAsked = false;
 function render(s) {
   keepOpen(s);

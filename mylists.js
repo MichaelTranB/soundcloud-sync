@@ -3,22 +3,41 @@
 // myLists.menu(files) is the "Add to playlist ▸" line for a song's ⋯ (songmenu.js: its playlists, then New playlist…).
 // Every change fires a 'mylists' event on window with the new lists.
 (function () {
-  let lists = null, got = 0, asking = null;
+  let lists = null, got = 0, asking = null, v;
   const tell = () => dispatchEvent(new CustomEvent('mylists', { detail: lists }));
   async function get(force) {
     if (!force && lists && Date.now() - got < 5000) return lists;
     if (asking) return asking;
     asking = fetch('/api/my-playlists').then(r => { if (!r.ok) throw new Error("Your playlists didn't load. Try again."); return r.json(); })
-      .then(j => { lists = j.lists || []; got = Date.now(); myLists.busy = j.busy || []; myLists.problem = j.problem || ''; tell(); return lists; })
+      .then(j => { lists = j.lists || []; got = Date.now(); v = j.v; myLists.busy = j.busy || []; myLists.problem = j.problem || ''; tell(); return lists; })
       .finally(() => { asking = null; });
     return asking;
   }
-  async function change(body) {
-    const r = await fetch('/api/my-playlists', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // A reorder, a move or a rename says the version of the lists it was made on (oneflight.py). Changed on another
+  // screen since: the newer lists come in, and yours goes on again by itself when the part it changes is as you saw
+  // it; else it's kept (myLists.held, an error with held) until reload() puts it on the newer lists.
+  const part = (all, b) => { const p = (all || []).find(p => p.id === b.id) || {};
+    return JSON.stringify(b.op === 'order' ? (all || []).map(p => p.id) : b.op === 'rename' ? p.name : (p.items || []).map(i => i.key)); };
+  async function change(body, again) {
+    const mine = ['order', 'move', 'rename'].includes(body.op), saw = mine && part(lists, body);
+    const r = await fetch('/api/my-playlists', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mine && v != null ? { ...body, v } : body) });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 409 && j.stale && !again) {
+      const now = await get(true).catch(() => null);
+      if (now && part(now, body) === saw) return change(body, true);
+      myLists.held = body; tell();
+      throw Object.assign(new Error('Changed on another screen.'), { held: true });
+    }
     if (!r.ok) throw new Error(j.error || "That didn't go through. Try again.");
+    if (j.v != null) v = j.v;
     if (j.lists) { lists = j.lists; got = Date.now(); tell(); }
     return j;
+  }
+  async function reload() {
+    const b = myLists.held; if (!b) return null;
+    myLists.held = null;
+    try { await get(true); return await change(b, true); } catch (e) { myLists.held = b; tell(); throw e; }
   }
   const songs = n => n === 1 ? '1 song' : n + ' songs';
   // the playlists to put `files` in, and a new one; `done(line)` is told what happened
@@ -33,5 +52,6 @@
     ]);
   }
   const menu = (files, done) => ({ label: 'Add to playlist ▸', sub: () => pick(files, done) });
-  window.myLists = { get, change, pick, menu, busy: [], get now() { return lists; } };
+  window.myLists = { get, change, reload, pick, menu, busy: [], held: null, get now() { return lists; } };
+  if (window.addEventListener) addEventListener('beforeunload', e => { if (myLists.held) { e.preventDefault(); e.returnValue = ''; } });
 })();

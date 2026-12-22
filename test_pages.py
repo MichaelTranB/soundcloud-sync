@@ -265,6 +265,40 @@ setTimeout(() => console.log(JSON.stringify(sent)), 300);
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(json.loads(r.stdout), [["a.mp3", None, "A1"], ["a.mp3", "A1", "A2"]])
 
+    def test_a_change_turned_away_is_kept_and_put_back_before_another_song_loads(self):
+        """Another screen changed the same pad: your save is turned away (409). What you did is kept with it, so even
+        after the deck's pads are read again it goes back on; loading another song asks first, and Keep mine puts it
+        on the newer copy (theirs stays) before the song goes. Closing the page asks too."""
+        js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
+        part = js[js.index("  const per = g =>"):js.index("  const now =")] + js[js.index("  const snapshot = D =>"):js.index("  // ---- the waveforms")]
+        code = """
+const posts = []; let refuse = true; const quant = false, decks = [], isUsb = () => false, tick = () => false;
+const $ = () => null; function drawPads() {} function drawTools() {} function say() {}
+global.fetch = (u, o) => { posts.push(JSON.parse(o.body).pads.map(c => c && c.n)); const no = refuse; refuse = false;
+  return Promise.resolve(no ? { ok: false, status: 409, json: async () => ({ stale: true, v: 1 }) } : { ok: true, status: 200, json: async () => ({ v: 2 }) }); };
+const theirs = () => [{ n: 'Theirs', s: 1 }, null];
+async function refresh(D) { Object.assign(D, { pads: theirs(), base: theirs(), saved: theirs(), mem: [], baseMem: [], savedMem: [], ready: true }); return true; }
+let asked = null; const ask = async o => { asked = o.yes; await o.go(); return true; };
+%s
+(async () => {
+  const A = { file: 'a.mp3', title: 'Song A' }, B = { file: 'b.mp3' };
+  const D = { song: A, ready: true, pads: [null, null], mem: [], undo: [], saving: 0, saved: [null, null], savedMem: [] };
+  change(D, () => { D.pads = [null, { n: 'Mine', s: 2 }]; });
+  await new Promise(r => setTimeout(r, 20));
+  const kept = D.stale && D.stale.sent.pads[1].n;
+  D.pads = [null, null];  // (the deck's pads read again)
+  const go = await leave(D, B);
+  await new Promise(r => setTimeout(r, 20));
+  console.log(JSON.stringify([kept, go, asked, posts, D.stale, await leave(D, B)]));
+})();
+""" % part
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), ["Mine", True, "Keep mine", [[None, "Mine"], ["Theirs", "Mine"]], None, True])
+        load = js[js.index("  async function load(D, s"):js.index("  async function refresh(D")]
+        self.assertIn("if (!sure && !await leave(D, s)) return;", load)
+        self.assertIn("addEventListener('beforeunload', e => { if (decks.some(D => D.stale || D.gridStale", js)
+
 
 class DragUndo(unittest.TestCase):
     def test_undo_after_a_drag_brings_the_cue_back_with_its_own_time(self):
@@ -291,7 +325,8 @@ class Fill(unittest.TestCase):
         """Fill empty pads, song left loaded: when the update that did it finishes, the deck shows them (Codex)."""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
         part = js[js.index("  async function refresh(D"):js.index("  const WHEEL")] + \
-            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
+            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")] + \
+            js[js.index("  function seen(D"):js.index("  function stale(D)")]  # (the versions refresh notes)
         code = """
 let S = { running: false, lastRun: 'run 1' }; const said = []; let pads = [{ n: 'A' }, null];
 function drawHead() {} function drawPads() {} function drawTools() {} function busy() {} function say(D, t) { said.push(t); }
@@ -318,7 +353,8 @@ global.fetch = async (u, o) => ({ ok: true, json: async () => (u.startsWith('/ap
         """The answer to the post-Fill re-read predates an edit made meanwhile: it is dropped and asked for again (Codex)."""
         js = open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8").read()
         part = js[js.index("  async function refresh(D"):js.index("  const WHEEL")] + \
-            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")]
+            js[js.index("  async function fill(D)"):js.index("  function askReplace(D)")] + \
+            js[js.index("  function seen(D"):js.index("  function stale(D)")]  # (the versions refresh notes)
         code = """
 let S = { running: false, lastRun: 'run 1' }; let pads = [{ n: 'A' }, { n: 'Drop (17.1)' }]; let hold = null;
 function drawHead() {} function drawPads() {} function drawTools() {} function busy() {} function say() {}
@@ -750,18 +786,21 @@ class KeepOpen(unittest.TestCase):
 
     def line(self, s):
         part = self.page[self.page.index("function keepOpen(s)"):self.page.index("let version = ''")]
-        code = """const k = { hidden: true, lastElementChild: { textContent: '' } }; const $ = id => id === 'keepOpen' ? k : null;
+        code = """const k = { hidden: true, firstElementChild: { hidden: false }, lastElementChild: { textContent: '' } };
+const $ = id => id === 'keepOpen' ? k : null;
 %s
-keepOpen(%s); console.log(JSON.stringify([k.hidden, k.lastElementChild.textContent]));""" % (part, json.dumps(s))
+keepOpen(%s); console.log(JSON.stringify([k.hidden, k.lastElementChild.textContent, k.firstElementChild.hidden]));""" % (part, json.dumps(s))
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         return json.loads(r.stdout)
 
     def test_each_state(self):
-        say = "Sending songs to your phone · 12 of 80 · keep your Mac on"
-        self.assertEqual(self.line({"keepOpen": say}), [False, say])
-        self.assertEqual(self.line({"keepOpen": ""}), [True, ""])
-        self.assertEqual(self.line({}), [True, ""])
+        say = "Sending songs to your phone · 12 of 80 · keep your Mac on, lid open"
+        self.assertEqual(self.line({"keepOpen": say}), [False, say, False])
+        self.assertEqual(self.line({"keepOpen": "✓ All done · you can close the lid"}),
+                         [False, "✓ All done · you can close the lid", True])  # (its done line: no live dot)
+        self.assertEqual(self.line({"keepOpen": ""})[:2], [True, ""])
+        self.assertEqual(self.line({})[:2], [True, ""])
 
     def test_one_quiet_line_drawn_every_refresh(self):
         self.assertIn('<div class="keep" id="keepOpen" role="status" hidden><i class="dot live"></i><span></span></div>', self.page)

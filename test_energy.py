@@ -396,10 +396,10 @@ class Page(unittest.TestCase):
     def test_the_keep_open_line_while_rating(self):
         import app
         with mock.patch.object(energy, "status", lambda d: [40, 1179, ""]):
-            self.assertEqual(app.keep_open("", None, {}, False), "Rating your songs' energy · 40 of 1,179 · keep your Mac on")
+            self.assertEqual(app.keep_open("", None, {}, False), "Rating your songs' energy · 40 of 1,179" + app.KEEP)
         with mock.patch.object(energy, "status", lambda d: [40, 1179, "rekordbox"]):
             self.assertEqual(app.keep_open("", None, {}, False),
-                             "Energy: paused while rekordbox is open · 40 of 1,179 · keep your Mac on")
+                             "Energy: paused while rekordbox is open · 40 of 1,179" + app.KEEP)
 
     def test_the_page_says_keep_your_mac_on_and_paused(self):  # (one term, as keep_open says it: the job runs on its own)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8") as f:
@@ -438,7 +438,8 @@ class Page(unittest.TestCase):
             page = f.read()
         self.assertIn('<div class="alert hot" id="nrgAlert" role="status" hidden></div>', page)
         self.assertIn("nrgAlert(S.energyOld || 0);", page)
-        body = page[page.index("function nrgAlert(n)"):page.index("function usbAlert(H)")]
+        at = page.index("function nrgAlert(n)")
+        body = page[at:page.index("\nfunction ", at)]  # (to the next function: main's deckAlert sits after it)
         self.assertIn("' an old energy in your decks'", body)
         self.assertIn("'Update all ' + num(n)", body)
         self.assertIn("post('/api/dj/energy-old', { n })", body)
