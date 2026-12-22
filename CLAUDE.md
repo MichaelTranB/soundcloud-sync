@@ -448,7 +448,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   320 CBR. Page shows "Getting the tools"; a failure is an MP3 PROBLEM. Tests never download (`test_mp3tools.py`).
  (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
   line in `get.sh` (README), sent as the cloud's `/get` page (Copy + 3 steps). get.sh is piped from main, so it stays
-  tiny and safe to paste as text too (no `!`, `'` or `exit`; one `{ }` block); it waits for Apple's tools by itself. The
+  tiny and safe to paste as text too (no `#`, `!`, `'` or `exit`; one `{ }` block); it waits for Apple's tools by itself. The
   first install opens the page in front of Terminal and adds the Dock icon once (`.in-dock`); Full Disk Access is the
   page's "One switch left" card, only while a SoundCloud sign-in needs it. Tests: `test_install.py`. `uninstall.sh`
   removes it, music stays.

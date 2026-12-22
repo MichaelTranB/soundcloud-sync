@@ -12,7 +12,7 @@ const PICS = [
     <circle cx="20" cy="30" r="4" fill="none" stroke="#a4a2b6" stroke-width="1.6"/><path d="M23 33l3 3" stroke="#a4a2b6" stroke-width="1.6"/>
     <text x="31" y="33.5" fill="#f0eef8" font-size="9" font-family="-apple-system,sans-serif">Terminal</text>`),
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/>
-    <circle cx="15" cy="14" r="2" fill="#ff5f57"/><circle cx="21" cy="14" r="2" fill="#febc2e"/><circle cx="27" cy="14" r="2" fill="#28c840"/>
+    <circle cx="15" cy="14" r="2" fill="#3a3a48"/><circle cx="21" cy="14" r="2" fill="#3a3a48"/><circle cx="27" cy="14" r="2" fill="#3a3a48"/>
     <text x="14" y="32" fill="#f0eef8" font-size="8" font-family="ui-monospace,Menlo,monospace">% curl … | zsh</text>
     <rect x="58" y="38" width="24" height="10" rx="3" fill="#c8102e"/><text x="70" y="45.5" fill="#fff" font-size="7" text-anchor="middle" font-family="-apple-system,sans-serif">⌘ V</text>`),
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/><path d="M8 18h80" stroke="#3a3a48"/>
@@ -40,8 +40,9 @@ ol.st span{color:var(--mut);font-size:.875rem}</style>
 <ol class="st">${STEPS.map(([b, s], i) => `<li>${PICS[i]}<div><b>${b}</b><span>${s}</span></div></li>`).join('')}</ol>
 <p class="small">Have an account? <a href="/signin">Sign in</a></p>
 <script>{const b=document.getElementById('copy'),c=document.getElementById('line'),t=c.textContent,u=navigator.userAgent;
-b.onclick=async()=>{try{await navigator.clipboard.writeText(t)}catch(e){const r=document.createRange();r.selectNodeContents(c);
-const s=getSelection();s.removeAllRanges();s.addRange(r);document.execCommand('copy')}
-b.textContent='Copied ✓';clearTimeout(b.t);b.t=setTimeout(()=>b.textContent='Copy',3000)};
+b.onclick=async()=>{let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch(e){}
+if(!ok){const r=document.createRange();r.selectNodeContents(c);const s=getSelection();s.removeAllRanges();s.addRange(r);
+try{ok=document.execCommand('copy')}catch(e){}}
+b.textContent=ok?'Copied ✓':'Press ⌘C';clearTimeout(b.t);if(ok)b.t=setTimeout(()=>b.textContent='Copy',3000)};
 if(!/Macintosh/.test(u)||navigator.maxTouchPoints>1)document.getElementById('notMac').hidden=false}</script>`);
 }

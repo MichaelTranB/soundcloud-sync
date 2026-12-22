@@ -293,6 +293,8 @@
   .oneswitch .go { display: flex; align-items: center; gap: .5rem; flex: none; }
   .oneswitch .go button:not(.q) { padding: .6rem 1.1rem; font-size: .875rem; }
   .oneswitch .help { flex-basis: 100%; margin: 0; }
+  #fdaCmd { display: block; margin-top: .4rem; font: .8125rem/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: .5rem; padding: .35rem .6rem; white-space: nowrap; overflow-x: auto; user-select: all; -webkit-user-select: all; }
+  #fdaCmd[hidden] { display: none; }
   .oneswitch.done .go, .oneswitch.done svg, .oneswitch.done .help { display: none; }
   .start { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px 26px 12px; margin-top: var(--stack); }
   .start h2 { align-items: center; margin-bottom: 10px; }
@@ -449,8 +451,8 @@
       <rect x="113" y="13" width="14" height="10" rx="5" fill="#0a84ff"/><circle cx="122" cy="18" r="3.6" fill="#fff"/>
       <rect x="80" y="32" width="9" height="9" rx="2" fill="#282834"/><rect x="93" y="35" width="16" height="3" rx="1.5" fill="#282834"/>
       <rect x="113" y="31" width="14" height="10" rx="5" fill="#282834"/><circle cx="118" cy="36" r="3.6" fill="#a4a2b6"/></svg>
-    <div class="t"><h2 id="fdaHead">One switch left</h2><p id="fdaLine"></p></div>
-    <div class="go"><button id="fdaGo">Open the setting</button>
+    <div class="t"><h2 id="fdaHead">One switch left</h2><p id="fdaLine"></p><code id="fdaCmd" hidden></code></div>
+    <div class="go"><button id="fdaCopy" hidden>Copy the install line</button><button id="fdaGo">Open the setting</button>
       <button class="q" id="fdaWhy" data-help="hFda" aria-expanded="false" aria-label="Why Full Disk Access?">?</button></div>
     <div class="help" id="hFda" hidden><p>So The Crate can read your browser’s SoundCloud sign-in. It only reads it.</p></div>
   </section>
@@ -766,9 +768,26 @@ function paintFda(s) {
   $('fdaLine').textContent = done ? 'Originals can download now.'
     : s.helper ? `Drag ${s.fdaName || 'Crate Helper'} into the list and switch it on.`
     : `${s.fdaName || 'Crate Helper'} is missing. Paste the install line in Terminal again.`;
-  $('fdaGo').hidden = !s.helper; $('fdaPic').textContent = s.fdaName || 'Crate Helper';
+  $('fdaGo').hidden = !s.helper; $('fdaCopy').hidden = !!s.helper; $('fdaPic').textContent = s.fdaName || 'Crate Helper';
+  if (s.helper) $('fdaCmd').hidden = true;
 }
 $('fdaGo').onclick = () => call('/api/open', { what: 'fda' }).then(() => toast('Opened System Settings')).catch(e => toast(e.message, true));
+// Crate Helper missing: its button copies the install line, the same one the cloud's /get page copies (get.js LINE).
+// "Copied ✓" only once a copy worked; else the line shows, selected, and the button says Press ⌘C.
+const INSTALL_LINE = 'curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh';
+$('fdaCopy').onclick = async () => {
+  const b = $('fdaCopy'), c = $('fdaCmd');
+  let ok = false;
+  try { await navigator.clipboard.writeText(INSTALL_LINE); ok = true; } catch (e) {}
+  if (!ok) {
+    c.textContent = INSTALL_LINE; c.hidden = false;
+    const r = document.createRange(); r.selectNodeContents(c); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    c.hidden = ok;
+  }
+  b.textContent = ok ? 'Copied ✓' : 'Press ⌘C'; clearTimeout(b.t);
+  if (ok) b.t = setTimeout(() => { b.textContent = 'Copy the install line'; }, 3000);
+};
 
 // The one line up top while a USB copy, songs going to the phone or a sync needs the Mac on (app.keep_open)
 function keepOpen(s) { const k = $('keepOpen'); k.hidden = !s.keepOpen; k.lastElementChild.textContent = s.keepOpen || ''; }

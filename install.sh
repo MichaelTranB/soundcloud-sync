@@ -1,6 +1,13 @@
 #!/bin/zsh
 # Sets up the three background jobs on this Mac: the page (always on), the nightly sync, and the
 # copy-to-USB that fires whenever a drive is plugged in. Safe to run again.
+# Friends start with get.sh, piped from main (the cloud's /get page copies this line; the same line again updates):
+#   curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh
+# get.sh has no comments, so its notes are here. Its text pasted into Terminal must work too, and a bracketed paste
+# reads every line before any setopt runs, so a # there is a command; nor !, apostrophes, exit or a password. It is one
+# function called on its last line, so a download cut off part way runs nothing. It waits for Apple's command line
+# tools by itself, a check every 10 s: up to 3 hours while Apple's install window is up (a slow download), 45 minutes
+# when none shows, and stops once that window closes without them (Not Now, Cancel). Then it runs this, CRATE_OPEN=1.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 DIR="${0:A:h}"
 AGENTS="$HOME/Library/LaunchAgents"

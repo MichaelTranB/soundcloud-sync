@@ -8,7 +8,7 @@ Never runs get.sh or install.sh for real: a fake HOME, and every Mac command the
 defaults, killall, osacompile...) stubbed by a script that only writes down how it was called.
     python3 -m unittest test_install
 """
-import json, os, re, shutil, stat, subprocess, tempfile, unittest
+import json, os, pty, re, select, shutil, signal, stat, subprocess, tempfile, time, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +36,7 @@ class Stubs:
     def add(self, name, body=""):
         p = os.path.join(self.bin, name)
         with open(p, "w") as f:
-            f.write('#!/bin/zsh\nprint -r -- "%s $*" >> "%s"\n%s\n' % (name, self.log, body))
+            f.write('#!/bin/zsh -f\nprint -r -- "%s $*" >> "%s"\n%s\n' % (name, self.log, body))
         os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
 
     def calls(self, name=None):
@@ -55,22 +55,64 @@ class GetSh(unittest.TestCase):
         self.s = Stubs(self)
         self.d = os.path.join(self.s.home, "TheCrate")
         # Apple's tools: in after XC_AFTER checks (none: there already); -p is the check
-        self.s.add("xcode-select", 'if [ "$1" = -p ]; then n=$(( $(cat "%s/xc" 2>/dev/null || echo 0) + 1 )); '
+        for f in ("xc", "pg"):  # (the checks so far: read with $(<...), no cat, so a 3-hour wait tests in seconds)
+            with open(os.path.join(self.s.dir, f), "w") as fh:
+                fh.write("0\n")
+        self.s.add("xcode-select", 'if [ "$1" = -p ]; then n=$(( $(<"%s/xc") + 1 )); '
                    'echo $n > "%s/xc"; [ $n -gt ${XC_AFTER:-0} ]; fi' % (self.s.dir, self.s.dir))
         # Apple's installer window (pgrep -f its name): up for PG_FOR checks, then closed (default: up the whole time)
-        self.s.add("pgrep", 'n=$(( $(cat "%s/pg" 2>/dev/null || echo 0) + 1 )); echo $n > "%s/pg"; [ $n -le ${PG_FOR:-100000} ]'
+        self.s.add("pgrep", 'n=$(( $(<"%s/pg") + 1 )); echo $n > "%s/pg"; [ $n -le ${PG_FOR:-100000} ]'
                    % (self.s.dir, self.s.dir))
         self.s.add("sleep")
         # git clone makes the folder with an install.sh that only says it ran, and how
         self.s.add("git", 'if [ "$1" = clone ]; then [ -n "$GIT_FAIL" ] && exit 1; mkdir -p "$4/.git"; '
                    'print -r -- \'print -r -- "install.sh CRATE_OPEN=$CRATE_OPEN" >> "%s"\' > "$4/install.sh"; fi' % self.s.log)
 
-    def run_get(self, how="pipe", **env):
-        src = text("get.sh")
-        args = {"pipe": [ZSH, "-f"], "pasted": [ZSH, "-f", "-i"]}[how]  # (pasted: Terminal reading it line by line)
-        r = subprocess.run(args, input=src, capture_output=True, text=True, timeout=60,
+    def run_get(self, fast=False, **env):
+        """fast: the same three stubs as shell functions ahead of get.sh's text, so hours of checks take no processes."""
+        pre = ('xcode-select() { print -r -- "xcode-select $*" >> "%s"; [ "$1" = -p ] || return 0; (( ++XC_N > ${XC_AFTER:-0} )); }\n'
+               'pgrep() { print -r -- "pgrep $*" >> "%s"; (( ++PG_N <= ${PG_FOR:-100000} )); }\n'
+               'sleep() { print -r -- "sleep $*" >> "%s"; }\n' % ((self.s.log,) * 3)) if fast else ""
+        r = subprocess.run([ZSH, "-f"], input=pre + text("get.sh"), capture_output=True, text=True, timeout=60,
                            env=self.s.env(CRATE_DIR=self.d, **env), cwd=self.s.home)
         return r, r.stdout + r.stderr
+
+    def paste_in_terminal(self, **env):
+        """get.sh's text pasted into Terminal, as Terminal sends it: a real pty, an interactive zsh, the whole text as
+        one bracketed paste (ESC[200~ ... ESC[201~), then Return. After it, a line that prints END42 only when run, so
+        it shows the shell is still there (no exit) and that the paste has finished. Returns (finished, all it printed)."""
+        e = self.s.env(CRATE_DIR=self.d, TERM="xterm-256color", PS1="%% ", **env)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.s.home)
+            os.execve(ZSH, [ZSH, "-f", "-i"], e)
+        out, todo = b"", None
+        try:
+            end = time.monotonic() + 60
+            while time.monotonic() < end and b"END42" not in out:
+                if todo is None and b"\x1b[?2004h" in out:  # (zsh's line editor is up, bracketed paste on)
+                    todo = b"\x1b[200~" + text("get.sh").encode() + b"\x1b[201~\r" + b"print -r -- END$((6 * 7))\r"
+                r, w, _ = select.select([fd], [fd] if todo else [], [], 0.5)
+                if r:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except OSError:
+                        break
+                    out += chunk
+                if w and todo:
+                    todo = todo[os.write(fd, todo[:256]):]
+        finally:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            os.close(fd)
+        return b"END42" in out, out.decode("utf-8", "replace")
+
+    def assert_pasted_cleanly(self, done, out):
+        ran = out[out.find("\x1b[?2004l"):]  # (what it printed once Return took the paste)
+        self.assertTrue(done, "the paste never finished:\n" + ran[-1500:])
+        for bad in ("command not found", "bad pattern", "number expected", "event not found", "unmatched",
+                    "parse error", "no such file"):
+            self.assertNotIn(bad, out.lower(), ran[-1500:])
 
     def test_tools_there_downloads_and_installs_opening_the_page(self):
         r, out = self.run_get()
@@ -99,11 +141,40 @@ class GetSh(unittest.TestCase):
     NOT_IN = "Apple’s tools didn’t install. Paste the line again and click Install, then Agree."
 
     def test_tools_never_come_it_stops_after_45_minutes_saying_what_to_do(self):
-        """Apple's window left open (the license never agreed to): 45 minutes at most, then what to do."""
-        r, out = self.run_get(XC_AFTER="100000")
+        """No Apple window found and no tools: 45 minutes at most, then what to do."""
+        r, out = self.run_get(True, XC_AFTER="100000", PG_FOR="0")
         self.assertEqual(len(self.s.calls("sleep")), 270)  # 270 x 10 s = 45 minutes
         self.assertEqual(self.s.calls("git"), [])
         self.assertEqual(self.s.calls("install.sh"), [])
+        self.assertEqual(out.strip().splitlines()[-1], self.NOT_IN)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_a_slow_download_past_45_minutes_keeps_waiting(self):
+        """Second review: Apple's window still up (downloading on a slow connection) at 45 minutes: no "didn't
+        install", just the same calm wait, and on by itself once the tools are in (here at about 83 minutes)."""
+        r, out = self.run_get(True, XC_AFTER="500")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(len(self.s.calls("sleep")), 499)
+        self.assertEqual(set(self.s.calls("sleep")), {"sleep 10"})
+        self.assertNotIn("didn’t install", out)
+        self.assertEqual(self.s.calls("install.sh"), ["install.sh CRATE_OPEN=1"])
+        self.assertEqual(len([l for l in out.splitlines() if l.strip()]), 3, out)
+
+    def test_apple_window_up_3_hours_it_stops_saying_paste_again_once_done(self):
+        """Apple's window up the whole time (or the license never agreed to): 3 hours at most, then not "didn't
+        install" (its window is still there) but paste the line again once it says it's done."""
+        r, out = self.run_get(True, XC_AFTER="100000")
+        self.assertEqual(len(self.s.calls("sleep")), 1080)  # 1080 x 10 s = 3 hours
+        self.assertEqual(self.s.calls("git"), [])
+        self.assertEqual(out.strip().splitlines()[-1],
+                         "Apple’s tools aren’t in yet. Once their window says it’s done, paste the line again.")
+        self.assertNotIn("didn’t install", out)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_apple_window_closed_after_45_minutes_it_stops_then(self):
+        """Up past 45 minutes, then closed with no tools (Cancel mid-download): "didn't install" then, not before."""
+        r, out = self.run_get(True, XC_AFTER="100000", PG_FOR="400")
+        self.assertEqual(len(self.s.calls("sleep")), 400)
         self.assertEqual(out.strip().splitlines()[-1], self.NOT_IN)
         self.assertNotEqual(r.returncode, 0)
 
@@ -140,12 +211,23 @@ class GetSh(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
     def test_its_text_pasted_into_terminal_works_too(self):
-        """Dec 21: a friend pasted get.sh's text, not the line: "zsh: event not found: /bin/zsh". Now the same paste,
-        line by line into an interactive zsh, installs with no error, and never closes their Terminal (no exit)."""
-        r, out = self.run_get("pasted", XC_AFTER="2")
-        for bad in ("event not found", "unmatched", "command not found", "parse error", "no such file"):
-            self.assertNotIn(bad, out.lower())
+        """Dec 21: a friend pasted get.sh's text, not the line: "zsh: event not found: /bin/zsh". Then the second
+        review: Terminal's bracketed paste reads the whole text before any setopt runs, so each # ran as a command
+        ("command not found: #", "bad pattern", "number expected"). Now that paste, on a real pty, installs with no
+        error and never closes their Terminal (no exit)."""
+        done, out = self.paste_in_terminal(XC_AFTER="3")
+        self.assert_pasted_cleanly(done, out)
+        self.assertEqual(len(self.s.calls("sleep")), 2)
         self.assertEqual(self.s.calls("install.sh"), ["install.sh CRATE_OPEN=1"])
+
+    def test_pasted_its_wait_still_counts(self):
+        """The same paste with Apple's tools never coming: the 45-minute cap counts (n went up by one per check; with a
+        # after it, n stayed 0 and the wait never ended), then what to do, and the shell is still there."""
+        done, out = self.paste_in_terminal(XC_AFTER="100000", PG_FOR="0")
+        self.assert_pasted_cleanly(done, out)
+        self.assertEqual(len(self.s.calls("sleep")), 270)
+        self.assertEqual(self.s.calls("git"), [])
+        self.assertEqual(self.s.calls("install.sh"), [])
 
     def test_it_stays_tiny_and_safe(self):
         """Piped from main into every friend's Mac: short, nothing that needs a password or removes anything, one
@@ -155,30 +237,37 @@ class GetSh(unittest.TestCase):
         self.assertLess(len(src.encode()), 2500)
         self.assertNotIn("!", src)
         self.assertNotIn("'", src)
-        code = "\n".join(l.split("  #")[0] for l in src.splitlines() if not l.startswith("#"))
-        for word in ("sudo", "rm ", "exit", "eval", "chmod", "curl", "osascript", "defaults"):
-            self.assertNotIn(word, code)
-        self.assertEqual(set(re.findall(r"https://[^\s\"]+", src)),
-                         {"https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh",
-                          "https://github.com/MichaelTranB/soundcloud-sync.git"})
+        for word in ("sudo", "rm ", "exit", "eval", "chmod", "curl", "osascript", "defaults", "setopt"):
+            self.assertNotIn(word, src)
+        self.assertEqual(set(re.findall(r"https://[^\s\"]+", src)), {"https://github.com/MichaelTranB/soundcloud-sync.git"})
         # one function, called on the last line: a half-downloaded copy runs nothing (test_cut_off_it_runs_nothing)
-        top = [l for l in src.splitlines() if l and not l.startswith(("#", "  "))]
-        self.assertEqual(top, ["setopt interactivecomments 2>/dev/null", "crate_get() {", "}", "crate_get"])
+        top = [l for l in src.splitlines() if l and not l.startswith("  ")]
+        self.assertEqual(top, ["crate_get() {", "}", "crate_get"])
+
+    def test_no_comments_at_all(self):
+        """Second review: a bracketed paste of its text reads every line before any setopt runs, so a # there is a
+        command ("command not found: #"). No shebang either (piped to zsh it needs none; pasted, #! is history).
+        Its notes live in install.sh's head."""
+        src = text("get.sh")
+        self.assertNotIn("#", src)
+        self.assertIn("get.sh has no comments", text("install.sh"))
 
     def test_cut_off_it_runs_nothing(self):
         """A download that stops part way (curl -f only stops a failed answer, not a dropped one) runs no command."""
-        src = text("get.sh")
-        end = src.rindex("crate_get")
-        for cut in sorted({*range(0, end, max(1, end // 25)), end - 1, end, end + 4}):
-            subprocess.run([ZSH, "-f"], input=src[:cut], capture_output=True, text=True, timeout=30,
+        src = text("get.sh").encode()
+        end = src.rindex(b"crate_get")
+        for cut in range(end + len(b"crate_ge") + 1):  # (every byte, up to the last line's crate_ge)
+            subprocess.run([ZSH, "-f"], input=src[:cut], capture_output=True, timeout=30,
                            env=self.s.env(CRATE_DIR=self.d), cwd=self.s.home)
             self.assertEqual(self.s.calls(), [], "cut at %d ran: %r" % (cut, src[max(0, cut - 40):cut]))
 
     def test_one_line_everywhere(self):
-        """The line the /get page copies is get.sh's own and the README's."""
+        """The line the /get page copies is the README's, the one in get.sh's notes, and the app's own Copy button's."""
         line = re.search(r"export const LINE = '([^']+)'", text("cloud/src/get.js")).group(1)
-        self.assertIn("#   " + line + "\n", text("get.sh"))
+        self.assertTrue(line.endswith("/main/get.sh | zsh"), line)
+        self.assertIn("#   " + line + "\n", text("install.sh"))
         self.assertIn("\n" + line + "\n", text("README.md"))
+        self.assertIn("const INSTALL_LINE = '%s';" % line, text("index.html"))
 
     def test_the_mac_app_never_carries_the_installers(self):
         """The Mac app installs itself: build-app.sh leaves get.sh and install.sh out (test_macapp checks the built app)."""
@@ -302,7 +391,7 @@ const els = {}; const $ = id => els[id] || (els[id] = { id, hidden: true, textCo
 const call = (u, b) => (opened.push([u, b]), Promise.resolve({})); const toast = () => {};
 global.setTimeout = () => 0;
 %s
-console.log(JSON.stringify(%s));
+Promise.resolve(%s).then(v => console.log(JSON.stringify(v)));
 """ % (part, expr)
     r = subprocess.run([NODE, "-e", code], capture_output=True, text=True, timeout=30)
     if r.returncode:
@@ -346,6 +435,34 @@ class OneSwitchLeft(unittest.TestCase):
         self.assertEqual(out[2], [False, "Switched on ✓", ["done"]])
         self.assertTrue(out[3])
 
+    def test_helper_missing_one_button_copies_the_install_line(self):
+        """Second review (design principle 5): "Crate Helper is missing. Paste the install line" had no button. Now
+        one, copying /get's own line; "Copied ✓" only when a copy worked, else the line shows, selected: Press ⌘C."""
+        out = card_js("""(async () => {
+          const s = %s; paintFda(s);
+          const a = [$('fda').hidden, $('fdaLine').textContent, $('fdaGo').hidden, $('fdaCopy').hidden];
+          let copied = null, copyOk = false, picked = null;
+          Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async t => { copied = t; } } } });
+          await $('fdaCopy').onclick(); const b = [copied, $('fdaCopy').textContent, $('fdaCmd').hidden];
+          navigator.clipboard.writeText = async () => { throw new Error('not allowed'); };
+          globalThis.getSelection = () => ({ removeAllRanges() {}, addRange(r) { picked = r.node; } });
+          globalThis.document = { createRange: () => ({ selectNodeContents(n) { this.node = n.id; } }), execCommand: () => copyOk };
+          await $('fdaCopy').onclick(); paintFda(s);
+          const c = [$('fdaCopy').textContent, $('fdaCmd').hidden, $('fdaCmd').textContent, picked];
+          copyOk = true; await $('fdaCopy').onclick(); const d = [$('fdaCopy').textContent, $('fdaCmd').hidden];
+          paintFda({ ...s, helper: true }); const e = [$('fdaCopy').hidden, $('fdaGo').hidden, $('fdaCmd').hidden];
+          return [a, b, c, d, e];
+        })()""" % json.dumps({**SC, "helper": False}))
+        line = re.search(r"export const LINE = '([^']+)'", text("cloud/src/get.js")).group(1)
+        self.assertEqual(out[0], [False, "Crate Helper is missing. Paste the install line in Terminal again.", True, False])
+        self.assertEqual(out[1], [line, "Copied ✓", True])
+        self.assertEqual(out[2], ["Press ⌘C", False, line, "fdaCmd"])  # (no copy: the line itself, selected)
+        self.assertEqual(out[3], ["Copied ✓", True])  # (the older way worked)
+        self.assertEqual(out[4], [True, False, True])  # (helper there: just Open the setting)
+        html = text("index.html")
+        self.assertIn('<button id="fdaCopy" hidden>Copy the install line</button>', html)
+        self.assertIn("#fdaCmd[hidden] { display: none; }", html)
+
     def test_another_browser_picked_meanwhile_is_not_switched_on(self):
         """Safari's sign-in blocked, then Chrome picked (its sign-in needs no switch): the card goes, no false tick."""
         out = card_js("""(() => {
@@ -368,14 +485,17 @@ class OneSwitchLeft(unittest.TestCase):
         self.assertEqual(why.count("<p>"), 1)  # (one short line, no explainer)
 
     def test_brand_colours_no_new_green(self):
-        """Red on dark, white text, never green; the switch in the picture is macOS's own blue."""
+        """Red on dark, white text, never green or amber; the switch in the picture is macOS's own blue, and
+        /get's Terminal window dots are grey (second review: they were macOS's red, amber and green)."""
         html = text("index.html")
         card = html[html.index('<section class="oneswitch'):html.index('<section class="start"')]
         css = html[html.index("  /* One switch left"):html.index("  .start {")]
-        for part in (card, css, text("cloud/src/get.js")):
-            self.assertNotIn("9be36b", part)
-            self.assertNotIn("--ok", part)
+        get_js = text("cloud/src/get.js")
+        for part in (card, css, get_js):
+            for c in ("9be36b", "--ok", "28c840", "febc2e", "ff5f57"):
+                self.assertNotIn(c, part)
         self.assertIn('rx="5" fill="#0a84ff"', card)
+        self.assertEqual(len(re.findall(r'<circle [^>]*r="2" fill="#3a3a48"/>', get_js)), 3)
 
     def test_the_mac_app_names_itself(self):
         out = card_js("(() => { paintFda(%s); return [$('fdaLine').textContent, $('fdaPic').textContent]; })()"
