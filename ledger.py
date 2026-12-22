@@ -204,6 +204,14 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
 
 
 MINE = "My playlists"  # the folder of the playlists you make in The Crate (myplaylists.py), beside "The Crate"
+KEEP = "keep:"  # a wanted id so marked (myplaylists.deck: a Smartlist that can't be worked out this run): its copy
+# on each deck is left exactly as it is, never emptied or deleted
+
+
+def makes(mine):
+    """Whether any of your playlists [(id, name, keys)] is to be written: one only kept as it is (KEEP) never makes
+    the folder they go in on a deck that has none."""
+    return any(not str(i).startswith(KEEP) for i, _, _ in mine or ())
 
 
 def mine_folder(rec, tops):
@@ -240,14 +248,18 @@ def mine(rec, current, wanted, hold=(), alt=None):
     again); a list you deleted goes from there. Only a list The Crate wrote is ever changed or deleted: one put in
     that folder by hand stays exactly as it is, and one of yours with its name is written beside it as "Name (2)"
     (`alt(name, n)`: that name for a deck that needs another shape). `hold`: songs to leave in a list although not
-    wanted (a row kept while its file is missing)."""
+    wanted (a row kept while its file is missing). An id marked KEEP: that list's copy here stays exactly as it is
+    (its songs, its name, its place), never deleted; none is made where there is none."""
     alt = alt or (lambda name, n: f"{name} ({n})")
     ids = rec.setdefault("ids", {})
     was = set(ids.values())
     now = {n: [str(k) for k in ks] for n, ks in current}
     hold = {str(k) for k in hold}
+    keep = {str(i)[len(KEEP):] for i, _, _ in wanted if str(i).startswith(KEEP)}
+    keep = {i: ids[i] for i in keep if ids.get(i) in now}  # {id: its name here}
+    wanted_all, wanted = wanted, [w for w in wanted if not str(w[0]).startswith(KEEP)]
     theirs = [n for n, _ in current if n not in was]  # never The Crate's: never touched
-    used = {n.casefold() for n in theirs}
+    used = {n.casefold() for n in theirs} | {n.casefold() for n in keep.values()}  # (a kept one's name stays its)
     target = {}
     for i, name, _ in wanted:
         t, k = name, 2
@@ -257,7 +269,7 @@ def mine(rec, current, wanted, hold=(), alt=None):
         used.add(t.casefold())
     delete, renames = [], []
     for i, n in list(ids.items()):
-        if i not in target:
+        if i not in target and i not in keep:
             ids.pop(i)
     for i, _, _ in wanted:
         old, new = ids.get(i), target[i]
@@ -266,11 +278,16 @@ def mine(rec, current, wanted, hold=(), alt=None):
             now[new] = now.pop(old)
         ids[i] = new
     final = []
-    for i, _, keys in wanted:
+    for i, _, keys in wanted_all:
+        if str(i).startswith(KEEP):  # (as it is, at its place)
+            if str(i)[len(KEEP):] in keep:
+                n = keep[str(i)[len(KEEP):]]
+                final.append((n, now[n]))
+            continue
         keys = list(dict.fromkeys(str(k) for k in keys))
         keys += [k for k in now.get(target[i], []) if k in hold and k not in keys]
         final.append((target[i], keys))
-    ours = set(target.values())
+    ours = set(target.values()) | set(keep.values())
     delete = [n for n, _ in current if n in was and n in now and n not in ours]  # The Crate's, no longer wanted
     final += [(n, now[n]) for n in theirs]
     return final, delete, renames

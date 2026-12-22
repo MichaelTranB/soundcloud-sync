@@ -500,7 +500,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         taken.add(f.casefold())
         own.append((i, f"{own_name}%%{f}.crate", [r for r in rels if r in there]))
     own_final = []
-    if own and own_top is None:
+    if ledger.makes(own) and own_top is None:
         ledger.mine_made(rec, own_name, own_name)
         proven = True
     if own or own_now:
@@ -516,7 +516,7 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
             gone += 1
         for f, keys in own_final:
             wrote += put(f, keys)
-        if own and own_name + ".crate" not in made:  # (the crate they sit in)
+        if ledger.makes(own) and own_name + ".crate" not in made:  # (the crate they sit in)
             wrote += put(own_name + ".crate", [])
     if (rec.get("folder") or {}).get("id") == own_name:  # (what only The Crate wrote: see sealed())
         rec["folder"]["seal"] = seal(folder, sorted(set((rec.get("ids") or {}).values())))  # (only what it wrote)

@@ -10,7 +10,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-import app, cueedit, gridedit, oneflight
+import app, cueedit, gridedit, oneflight, tags
 
 
 class Versions(unittest.TestCase):
@@ -144,6 +144,151 @@ class Routes(unittest.TestCase):
         self.assertEqual([p["name"] for p in app.myplaylists.view(self.tmp)], ["Peak"])
         # an old page that sends no version: as before
         self.assertEqual(self.post("/api/my-playlists", {"op": "rename", "id": id, "name": "Any"})["code"], 200)
+
+    def rules(self, id):
+        return app.myplaylists.find(app.myplaylists.load(self.tmp), id)["rules"]["rules"]
+
+    def test_rules_saved_on_older_lists_are_turned_away(self):
+        # two tabs with one Smartlist's editor open: the older one's Save never wipes the newer one's BPM rule
+        not_house = {"rules": [{"f": "genre", "is": ["House"], "not": True}]}
+        made = self.post("/api/my-playlists", {"op": "smart", "name": "Not house", "rules": not_house})
+        self.assertEqual(made["code"], 200)
+        v, id = made["reply"]["v"], made["reply"]["made"]
+        bpm = {"rules": not_house["rules"] + [{"f": "bpm", "min": 120, "max": 128}]}
+        self.assertEqual(self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": bpm, "v": v})["code"], 200)
+        old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": not_house, "v": v})
+        self.assertEqual((old["code"], old["reply"]["stale"]), (409, True))
+        self.assertEqual([r["f"] for r in self.rules(id)], ["genre", "bpm"])
+
+    def test_rules_from_before_a_genre_rename_or_a_tag_delete_are_turned_away(self):
+        # "is not House" open while House became Deep House: its Save would pick every song (and a tag deleted
+        # from the rules, put back)
+        not_house = {"rules": [{"f": "genre", "is": ["House"], "not": True}]}
+        made = self.post("/api/my-playlists", {"op": "smart", "name": "Not house", "rules": not_house})
+        v, id = made["reply"]["v"], made["reply"]["made"]
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "House", "to": "Deep House"}))
+        old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": not_house, "v": v})
+        self.assertEqual((old["code"], old["reply"]["stale"]), (409, True))
+        self.assertEqual(self.rules(id)[0]["is"], ["Deep House"])
+        dark, _ = tags.tag_add(self.tmp, "mood", "Dark")
+        deep, _ = tags.tag_add(self.tmp, "mood", "Deep")
+        both = {"rules": [{"f": "tag", "is": [dark, deep], "not": True}]}
+        v = oneflight.version(self.tmp, "lists")
+        saved = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": both, "v": v})
+        self.assertEqual(saved["code"], 200)
+        v = saved["reply"]["v"]
+        got, err = app.tags_do({"op": "tag-delete", "id": deep})
+        self.assertIsNone(err)
+        self.assertEqual(self.rules(id)[0]["is"], [dark])
+        old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": both, "v": v})
+        self.assertEqual((old["code"], old["reply"]["stale"]), (409, True))
+        self.assertEqual(self.rules(id)[0]["is"], [dark])
+        # a delete that was refused (the Smartlist goes by it) changes nothing, version included
+        v = oneflight.version(self.tmp, "lists")
+        self.assertIsNotNone(app.tags_do({"op": "tag-delete", "id": dark})[1])
+        self.assertEqual(oneflight.version(self.tmp, "lists"), v)
+
+    def test_a_genre_gone_since_the_editor_opened_is_never_saved(self):
+        # an editor opened on a BPM-only Smartlist before House became Deep House (or Techno was merged, or Trance
+        # taken off): its retried Save of "is not House" would pick every song, "is House" none
+        bpm = [{"f": "bpm", "min": 120, "max": 128}]
+        id = self.post("/api/my-playlists", {"op": "smart", "name": "Warm", "rules": {"rules": bpm}})["reply"]["made"]
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "House", "to": "Deep House"}))
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Techno", "to": "Deep House"}))  # (merged)
+        self.assertIsNone(app.dj_post("/api/dj/list", {"remove": "Trance"}))
+        for gone in ("House", "house", "Techno", "Trance"):
+            for neg in (True, False):
+                rules = {"rules": bpm + [{"f": "genre", "is": ["Deep House", gone], "not": neg}]}
+                v = oneflight.version(self.tmp, "lists")  # (as the retry after a 409 sends it)
+                old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": rules, "v": v})
+                self.assertEqual((old["code"], old["reply"]["error"]), (400, "That genre is gone."), gone)
+                self.assertEqual(app.my_lists_do({"op": "preview", "rules": rules, "id": id}), (None, "That genre is gone."))
+                self.assertEqual(app.my_lists_do({"op": "smart", "name": "New", "rules": rules}), (None, "That genre is gone."))
+        self.assertEqual([r["f"] for r in self.rules(id)], ["bpm"])
+        self.assertEqual([p["name"] for p in app.myplaylists.view(self.tmp)], ["Warm"])
+        # on your list, or a song's own pick: saved
+        g = app.genres.load(self.tmp)
+        g["songs"]["a.mp3"] = ["Jersey Club"]
+        app.genres.save(self.tmp, g)
+        for name in ("Deep House", "deep house", "Jersey Club"):
+            rules = {"rules": bpm + [{"f": "genre", "is": [name], "not": True}]}
+            self.assertEqual(app.my_lists_do({"op": "preview", "rules": rules, "id": id}), ({"n": 0}, None))
+            saved = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": rules, "v": oneflight.version(self.tmp, "lists")})
+            self.assertEqual(saved["code"], 200, name)
+        # one the Smartlist goes by already (a genres file edited by hand): its other rules can still be changed
+        g["songs"] = {}
+        app.genres.save(self.tmp, g)
+        more = {"rules": [{"f": "bpm", "min": 100, "max": 140}, {"f": "genre", "is": ["Jersey Club"], "not": True}]}
+        self.assertEqual(app.my_lists_do({"op": "preview", "rules": more, "id": id}), ({"n": 0}, None))
+        self.assertEqual(app.my_lists_do({"op": "preview", "rules": more}), (None, "That genre is gone."))
+        saved = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": more, "v": oneflight.version(self.tmp, "lists")})
+        self.assertEqual(saved["code"], 200)
+        self.assertEqual(self.rules(id)[0]["min"], 100)
+
+    def test_a_genre_renamed_in_its_spelling_alone_is_gone_too(self):
+        # Future Bass renamed Future-Bass: a rule matches a song's genre by its letters (the case aside), so the
+        # retried Save of a stale "is not Future Bass" would pick every Future-Bass song in its BPM range
+        bpm = [{"f": "bpm", "min": 120, "max": 128}]
+        y = self.post("/api/my-playlists", {"op": "smart", "name": "Y", "rules": {"rules": bpm}})["reply"]["made"]
+        x = self.post("/api/my-playlists", {"op": "smart", "name": "X", "rules": {"rules": bpm + [
+            {"f": "genre", "is": ["future bass"], "not": False}]}})["reply"]["made"]
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Future Bass", "to": "Future-Bass"}))
+        stale = {"rules": bpm + [{"f": "genre", "is": ["Future Bass"], "not": True}]}
+        got = self.post("/api/my-playlists", {"op": "rules", "id": y, "rules": stale, "v": oneflight.version(self.tmp, "lists")})
+        self.assertEqual((got["code"], got["reply"]["error"]), (400, "That genre is gone."))
+        self.assertEqual([r["f"] for r in self.rules(y)], ["bpm"])
+        # a saved one goes by the new name, and still picks its songs
+        self.assertEqual(self.rules(x)[1]["is"], ["Future-Bass"])
+        song = {"key": "k", "rel": "a.mp3", "genres": ["Future-Bass"], "bpm": 124}
+        ctx = app.myplaylists._smart_ctx(self.tmp, app.myplaylists.load(self.tmp), [song])
+        self.assertTrue(app.myplaylists._rule_ok(self.rules(x)[1], song, ctx))
+        self.assertIn("X", app.dj_post("/api/dj/list", {"remove": "future bass"}))  # (X goes by it)
+        # the case alone: the same genre to a rule, so the stale one is saved and matches as it did
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Future-Bass", "to": "future-bass"}))
+        self.assertEqual(self.rules(x)[1]["is"], ["future-bass"])
+        same = {"rules": bpm + [{"f": "genre", "is": ["Future-Bass"], "not": True}]}
+        got = self.post("/api/my-playlists", {"op": "rules", "id": y, "rules": same, "v": oneflight.version(self.tmp, "lists")})
+        self.assertEqual(got["code"], 200)
+        song["genres"] = ["future-bass"]
+        self.assertFalse(app.myplaylists._rule_ok(self.rules(y)[1], song, ctx))  # ("is not": not this song)
+
+    def test_a_rules_save_and_a_genre_list_change_go_one_at_a_time(self):
+        # (between a genre change's check that no Smartlist goes by it and its save, no Smartlist is saved going by it)
+        id = app.my_lists_do({"op": "smart", "name": "Warm", "rules": {"rules": [{"f": "bpm", "min": 120, "max": 128}]}})[0]["made"]
+        held, save, smart_set = [], app.genres.save, app.myplaylists.smart_set
+        with mock.patch.object(app.genres, "save", side_effect=lambda *a: (held.append(oneflight._depth[0]), save(*a))[1]), \
+                mock.patch.object(app.myplaylists, "smart_set", side_effect=lambda *a: (held.append(oneflight._depth[0]), smart_set(*a))[1]):
+            self.assertIsNone(app.dj_post("/api/dj/list", {"remove": "Trance"}))
+            self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "House", "to": "Deep House"}))
+            self.assertIsNone(app.my_lists_do({"op": "rules", "id": id, "rules": {"rules": [{"f": "bpm", "min": 100, "max": 128}]}})[1])
+        self.assertEqual(len(held), 3)
+        self.assertTrue(all(held), held)
+
+    def get(self, path):
+        h = app.Handler.__new__(app.Handler)
+        h.path = path
+        h.headers = {"Host": f"localhost:{app.PORT}"}
+        got = {}
+        h.send = lambda code, reply, kind="application/json": got.update(code=code, reply=reply)
+        h.do_GET()
+        return got
+
+    def test_the_version_is_read_before_the_lists(self):
+        # a genre rename's new rules and its new version landing while the lists are read: the page gets the version
+        # from before them (at worst a needless 409 and its retry), never the old rules with the new version
+        view = app.my_lists_view
+
+        def read_then_renamed():
+            out = view()
+            oneflight.bump(self.tmp, "lists")
+            return out
+        v = oneflight.version(self.tmp, "lists")
+        with mock.patch.object(app, "my_lists_view", side_effect=read_then_renamed):
+            got = self.get("/api/my-playlists")
+            self.assertEqual((got["code"], got["reply"]["v"]), (200, v))
+            made = self.post("/api/my-playlists", {"op": "create", "name": "Warm up"})
+            self.assertEqual((made["code"], made["reply"]["v"]), (200, v + 2))  # (its own new version, not the next)
+        self.assertEqual(oneflight.version(self.tmp, "lists"), v + 3)
 
     def test_a_cue_save_made_on_an_older_copy_is_turned_away(self):
         oneflight.bump(self.tmp, "cue:a.mp3")

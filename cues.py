@@ -617,7 +617,7 @@ def anlz_cues(data, kinds=None):
     old, new = {}, {}
     for name, i, end in parts(data):
         if name in (b"PCOB", b"PCO2"):
-            if kinds is not None:
+            if kinds is not None and i + 16 <= len(data):  # (a list cut off inside its header holds no cue)
                 kinds.add("hot" if struct.unpack(">I", data[i + 12:i + 16])[0] else "mem")
             j, four = i + struct.unpack(">I", data[i + 4:i + 8])[0], b"PCPT" if name == b"PCOB" else b"PCP2"
             entries = []
@@ -639,14 +639,47 @@ def anlz_cues(data, kinds=None):
     return old
 
 
+def dat_alone(files):
+    """Is the song's .DAT without an .EXT beside it (files: its analysis files' paths): anlz_apply's alone."""
+    return not any(f.upper().endswith(".EXT") for f in files)
+
+
+def anlz_cut(data):
+    """Has the .EXT analysis file lost its end (a copy or write cut off): shorter than its header says, and ending
+    in a part it can't read, or with no cue lists or nothing after them (rekordbox ends a whole .EXT with its
+    colour waveforms)? Its cue lists may then end early, so its cues are only some of the song's: they add to the .DAT's
+    (anlz_merged). A whole file whose header alone is wrong isn't: its cues count exactly (though, short as its header
+    says, it isn't mended either: anlz_short)."""
+    try:
+        if data[:4] != b"PMAI":
+            return True
+        if struct.unpack(">I", data[8:12])[0] <= len(data):
+            return False
+        names = [name for name, i, end in parts(data)]
+    except (struct.error, IndexError, ValueError):
+        return True
+    cue = (b"PCOB", b"PCO2", b"PCPT", b"PCP2")
+    last = max([k for k, n in enumerate(names) if n in cue], default=None)
+    return last is None or names[-1] == b"" or all(n in cue for n in names[last:])
+
+
+def anlz_short(data):
+    """Is the analysis file shorter than its header says: it may have lost its end (a copy or write cut off), and a
+    file cut where a part ends looks whole, so what it lost can't be told. It is never written from (anlz_mend,
+    anlz_read): rekordbox on this Mac gives the song whole files again, the USB's cues kept (rekordbox_usb.from_mac).
+    rekordbox's own files never are (a broken one of 7.3 says less than it holds, anlz_ok)."""
+    return len(data) < 12 or struct.unpack(">I", data[8:12])[0] > len(data)
+
+
 def anlz_merged(files):
     """One song's cues from its analysis files ({path: bytes}): the .EXT's, exactly, for each kind of list it has
-    (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks."""
+    (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks. A cut-off .EXT
+    (anlz_cut) only adds its cues to the .DAT's: its lists may end early, so a cue it lacks isn't gone."""
     out, ext = {}, {}
     for f in sorted(files, key=lambda f: f.upper().endswith(".EXT")):
         kinds = set()
         got = anlz_cues(files[f], kinds)
-        if f.upper().endswith(".EXT"):
+        if f.upper().endswith(".EXT") and not anlz_cut(files[f]):
             out = {k: v for k, v in out.items() if ("hot" if k.startswith("hot:") else "mem") not in kinds}
         out.update(got)
     return out
@@ -660,32 +693,60 @@ def anlz_rest(data):
                                          if name not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2")]
 
 
+def uncued(data):
+    """The analysis file without its cue lists, for pyrekordbox's reader (its grid, waveform, phrases): that reader
+    stops on the short cue entries rekordbox 7 itself writes (a hot cue with no name or colour), so a file
+    rekordbox reads well would look broken to it."""
+    head = struct.unpack(">I", data[4:8])[0]
+    out = data[:head] + b"".join(data[i:end] for name, i, end in parts(data)
+                                 if name not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2"))
+    return out[:8] + struct.pack(">I", len(out)) + out[12:]
+
+
+def compact(kind, v):
+    """A cue rekordbox 7 writes in its short form: a hot cue with no name and no colour (every other cue, and every
+    memory cue, has the long form). Dec 22: The Crate wrote every cue its own way and rekordbox showed songs with
+    memory cues with no waveform preview, no grid and no cues; this is rekordbox's own layout, checked byte for byte
+    against files rekordbox 7 wrote."""
+    return bool(kind) and not v.get("name") and not v.get("color")
+
+
 def pcob(kind, cues):
-    """One PCOB part (kind 1 hot cues, 0 memory) holding the given [(key, cue)] in order."""
+    """One PCOB part (kind 1 hot cues, 0 memory) holding the given [(key, cue)] in order, as rekordbox 7 writes it:
+    hot cues stand alone (no links), memory cues are linked in time order and the list's last index follows its
+    count; status 0 (1 for a short-form hot cue)."""
     body = b""
     for n, (key, v) in enumerate(cues):
         hot = letter(key) + 1 if kind else 0
-        loop = v.get("end")
-        body += b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, hot, 4, 0x10000, 0xFFFF if n == 0 else n - 1,
-                                      0xFFFF if n == len(cues) - 1 else n + 1, 2 if loop else 1, 0, 1000, v["ms"],
-                                      loop if loop else 0xFFFFFFFF) + bytes(16)
-    return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + len(body), kind, 0, len(cues), 0xFFFFFFFF) + body
+        loop, short = v.get("end"), compact(kind, v)
+        first = 0xFFFF if kind or n == 0 else n - 1
+        last = 0xFFFF if kind or n == len(cues) - 1 else n + 1
+        end = loop if loop else 0 if short else 0xFFFFFFFF
+        body += b"PCPT" + struct.pack(">IIIIIHHBBHII", 28, 56, hot, 1 if short else 0, 0 if short else 0x10000, first,
+                                      last, 2 if loop else 1, 0, 1000, v["ms"], end) + bytes(16)
+    tail = len(cues) - 1 if not kind and cues else 0xFFFFFFFF
+    return b"PCOB" + struct.pack(">IIIHHI", 24, 24 + len(body), kind, 0, len(cues), tail) + body
 
 
 def pco2(kind, cues):
-    """One PCO2 part (the newer list, with names and colours), laid out as the Lexar's own files have it."""
+    """One PCO2 part (the newer list, with names and colours), as rekordbox 7 writes it: a short 44-byte entry for a
+    hot cue with no name or colour, else the long one (88 bytes plus the name) with the colour first in its tail."""
     body = b""
     for key, v in cues:
         hot = letter(key) + 1 if kind else 0
         loop = v.get("end")
-        name = (v["name"].encode("utf-16-be") + b"\0\0") if v.get("name") else b""
-        if kind and v.get("color"):
-            color = bytes([nearest(v["color"], HOT), *rgb(v["color"])])
+        if compact(kind, v):
+            e = struct.pack(">IBBBBII", hot, 2 if loop else 1, 0, 3, 0xE8, v["ms"], loop if loop else 0)
+            e += b"\x00\x03" + bytes(6) + struct.pack(">HHI", 0, 0, 0)
         else:
-            color = bytes(4)
-        cid = MEMORY.index(v["color"]) + 1 if not kind and v.get("color") in MEMORY else 0
-        e = struct.pack(">IBBBBIIB", hot, 2 if loop else 1, 0, 3, 0xE8, v["ms"], loop if loop else 0xFFFFFFFF, cid)
-        e += b"\x01" + bytes(6) + struct.pack(">HHI", 0, 0, len(name)) + name + color
+            name = (v["name"].encode("utf-16-be") + b"\0\0") if v.get("name") else b""
+            if kind and v.get("color"):
+                color = bytes([nearest(v["color"], HOT), *rgb(v["color"])]) + bytes(40)
+            else:
+                color = bytes(44)
+            cid = MEMORY.index(v["color"]) + 1 if not kind and v.get("color") in MEMORY else 0
+            e = struct.pack(">IBBBBIIBB", hot, 2 if loop else 1, 0, 3, 0xE8, v["ms"], loop if loop else 0xFFFFFFFF,
+                            cid, 1) + bytes(6) + struct.pack(">HHI", 0, 0, len(name)) + name + color
         body += b"PCP2" + struct.pack(">II", 16, 12 + len(e)) + e
     return b"PCO2" + struct.pack(">IIIHH", 20, 20 + len(body), kind, len(cues), 0) + body
 
@@ -699,23 +760,25 @@ def anlz_fits(v):
         return False
 
 
-def anlz_apply(data, cues, ext):
+def anlz_apply(data, cues, ext, alone=False):
     """The analysis file with its cue lists made from cues ({key: cue}); every other part byte for byte as it was.
-    Lists the file lacks are added at its end; a cue left outside any list (anlz_ok) is dropped."""
+    The lists go where rekordbox 7 keeps them (hot list before memory list, each where the file's first list of that
+    part was): the .DAT holds hot cues A to C and every memory cue; the .EXT holds hot cues D to H in its old list,
+    every hot cue and every memory cue in its new one, and an empty old memory list. Lists the file lacks are added
+    at its end; a cue left outside any list (anlz_ok) is dropped. alone: a .DAT with no .EXT beside it keeps every
+    hot cue in its hot list (D to H would have no other place: lost)."""
     cues = {k: v for k, v in cues.items() if v and anlz_fits(v)}  # (a time it can't hold is left out, never packed)
     hot = sorted((k, v) for k, v in cues.items() if k.startswith("hot:"))
     mem = sorted(((k, v) for k, v in cues.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
-    made = {(b"PCOB", 1): pcob(1, hot), (b"PCOB", 0): pcob(0, mem)}
     if ext:
-        made.update({(b"PCO2", 1): pco2(1, hot), (b"PCO2", 0): pco2(0, mem)})
+        made = {b"PCOB": pcob(1, [kv for kv in hot if letter(kv[0]) >= 3]) + pcob(0, []),
+                b"PCO2": pco2(1, hot) + pco2(0, mem)}
+    else:
+        made = {b"PCOB": pcob(1, [kv for kv in hot if alone or letter(kv[0]) < 3]) + pcob(0, mem)}
     out, last = b"", 0
     for name, i, end in parts(data):
-        if name in (b"PCOB", b"PCO2"):
-            kind = struct.unpack(">I", data[i + 12:i + 16])[0]
-            out += data[last:i] + made.pop((name, kind), b"")
-            last = end
-        elif name in (b"PCPT", b"PCP2"):
-            out += data[last:i]
+        if name in (b"PCOB", b"PCO2", b"PCPT", b"PCP2"):
+            out += data[last:i] + made.pop(name, b"")
             last = end
     out += data[last:] + b"".join(made.values())
     return out[:8] + struct.pack(">I", len(out)) + out[12:]
@@ -736,14 +799,35 @@ def anlz_ok(data):
     """Is the analysis file whole: its length as its header says, each part starting where the one before ends, each
     cue list's count the cues in it, and no cue outside a list. rekordbox 7.3 leaves a .DAT file broken like that
     when a cue is deleted on a song on the USB (a hot cue left after its list, the counts and length not updated),
-    and then shows that song with no waveform and no cues."""
+    and then shows that song with no waveform and no cues. Memory cues laid out the old way (anlz_old) aren't whole
+    either: rekordbox 7 shows that song so too."""
     try:
         return _anlz_ok(data)
     except (struct.error, IndexError):  # (a part cut off at the file's end)
         return False
 
 
-def _anlz_ok(data):
+def anlz_whole(data):
+    """anlz_ok, but a file whose memory cues are only laid out the old way (anlz_old) counts as whole: its cues are
+    all there to read, in their lists."""
+    try:
+        return _anlz_ok(data, old=True)
+    except (struct.error, IndexError):
+        return False
+
+
+def anlz_old(data):
+    """Does the file hold memory cues laid out as The Crate wrote them before 2026-12-22: a memory list (PCOB kind 0)
+    with cues and no last index (0xffffffff). rekordbox 7 never writes one so (it gives the list's count less one)
+    and shows that song with no waveform and no cues; anlz_apply lays them out as rekordbox does."""
+    for name, i, size in tags(data):
+        if name == b"PCOB" and data[i + 12:i + 16] == bytes(4) and struct.unpack(">H", data[i + 18:i + 20])[0] \
+                and data[i + 20:i + 24] == b"\xff\xff\xff\xff":
+            return True
+    return False
+
+
+def _anlz_ok(data, old=False):
     if data[:4] != b"PMAI" or len(data) < 12 or struct.unpack(">I", data[8:12])[0] != len(data):
         return False
     end = struct.unpack(">I", data[4:8])[0]
@@ -757,7 +841,7 @@ def _anlz_ok(data):
             if anlz_entries(data, i, size, b"PCPT" if name == b"PCOB" else b"PCP2") != count:
                 return False
         end = i + size
-    return end == len(data)
+    return end == len(data) and (old or not anlz_old(data))
 
 
 def anlz_blank(data, part):
@@ -867,50 +951,67 @@ def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
 def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None):
     """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
     (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
-    anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
-    written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
-    be]). aged: a set given gets each mended song whose file was broken for over AGED seconds (not one rekordbox
-    has just written: it may have shown it broken, waiting.swapped)."""
+    anlz_read), every other part kept byte for byte. The files it writes are copied to
+    dj-backups/mend-anlz-<USB>-<time>/ first (a run that writes nothing copies nothing); each file written beside its
+    place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't be]). aged: a set
+    given gets each mended song whose file was broken for over AGED seconds (not one rekordbox has just written: it
+    may have shown it broken, waiting.swapped). A song with a file shorter than its header says
+    (anlz_short) or a cut-off .EXT (anlz_cut) isn't mended: its files are said as not mended, for from_mac."""
     bad = anlz_broken(usb, firsts, whole, settled, later)
-    if not bad:
-        return 0, []
-    try:
-        anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
-    except OSError:  # (no room for the copy: nothing is written without one)
-        return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
-    n, failed = 0, []
+    n, failed, todo = 0, [], {}
     for a, files in bad.items():
-        done = True
+        cut = sorted(f for f, d in files.items() if anlz_short(d) or f.upper().endswith(".EXT") and anlz_cut(d))
+        if cut:  # (what it may have lost past the cut can't be made again here: left for rekordbox on this Mac)
+            failed += cut
+            continue
         try:
             have = anlz_merged(files)
         except Exception:
             failed += [f for f, d in files.items() if not anlz_ok(d)]
             continue
+        alone, made, lost = dat_alone(files), {}, []
         for f, d in files.items():
             if anlz_ok(d):
                 continue
             try:
-                new = anlz_apply(d, have, f.endswith(".EXT"))
+                new = anlz_apply(d, have, f.upper().endswith(".EXT"), alone)
             except Exception:
                 new = b""
             try:  # (whole, and every part but the cues exactly as it was: a waveform is never lost)
                 same = anlz_ok(new) and anlz_rest(new) == anlz_rest(d)
             except Exception:
                 same = False
-            if not same:
-                failed.append(f)
-                done = False
-                continue
-            try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+            if same:
+                made[f] = new
+            else:
+                lost.append(f)
+        try:  # (every cue the song holds still there once written: a song with one file it can't mend keeps both)
+            kept = not lost and anlz_merged({**files, **made}) == have
+        except Exception:
+            kept = False
+        if not kept:
+            failed += lost or sorted(made)
+            continue
+        todo[a] = files, made
+    if not todo:  # (nothing to write: no backup, so one it can't mend never pushes the real ones out of the last 20)
+        return 0, failed
+    try:
+        anlz_backup(usb, [f for files, made in todo.values() for f in made], backups, "mend")
+    except OSError:  # (no room for the copy: nothing is written without one)
+        return 0, sorted(failed + [f for files, made in todo.values() for f in made])
+    for a, (files, made) in todo.items():
+        try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+            for f in made:
                 with open(f, "rb") as fh:
-                    if fh.read() != d:
+                    if fh.read() != files[f]:
                         raise OSError
-            except OSError:
-                done = False
-                if later is not None:
-                    later.append(a)
-                continue
-            was = mtime(f)
+        except OSError:
+            if later is not None:
+                later.append(a)
+            continue
+        done = True
+        for f in sorted(made, key=lambda f: not f.upper().endswith(".EXT")):  # (the .EXT first: it holds them all)
+            new, was = made[f], mtime(f)
             try:
                 with open(f + ".crate-tmp", "wb") as fh:
                     fh.write(new)
@@ -949,6 +1050,8 @@ def anlz_read(usb, have):
             for p in files:
                 with open(p, "rb") as f:
                     data[p] = f.read()
+            if any(anlz_short(d) for d in data.values()):  # (never written: its whole files come from the Mac)
+                continue
             cues = anlz_merged(data)
         except (OSError, ValueError, struct.error, IndexError):  # (cut off or unreadable: left for the mend)
             continue
@@ -983,7 +1086,7 @@ def anlz_write(usb, have, full, backups):
         for p in have[rel]["files"]:
             with open(p, "rb") as f:
                 data = f.read()
-            new = anlz_apply(data, cues, p.endswith(".EXT"))
+            new = anlz_apply(data, cues, p.endswith(".EXT"), dat_alone(have[rel]["files"]))
             if new != data:
                 tmp = p + ".crate-tmp"
                 with open(tmp, "wb") as f:

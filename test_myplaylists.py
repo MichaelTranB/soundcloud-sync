@@ -185,6 +185,24 @@ class Ledger(unittest.TestCase):
         final, gone, ren = ledger.mine(rec, final, [])
         self.assertEqual((final, gone), ([("Warm up", ["9"])], ["warm up (2)"]))
 
+    def test_a_list_kept_as_it_is(self):  # (the fourth review: a Smartlist that can't be worked out this run)
+        rec = {"ids": {"p1": "Warm up", "p2": "Closing"}}
+        cur = [("Warm up", ["2", "1"]), ("Closing", ["3"]), ("His", ["9"])]
+        wanted = [("p3", "warm up", [4]), (ledger.KEEP + "p1", "Renamed", []), ("p2", "Closing", [3])]
+        for _ in range(2):  # (its songs, its name, its place: never deleted, never emptied)
+            final, gone, ren = ledger.mine(rec, cur, wanted)
+            self.assertEqual((final, gone, ren), ([("warm up (2)", ["4"]), ("Warm up", ["2", "1"]), ("Closing", ["3"]),
+                                                  ("His", ["9"])], [], []))
+            self.assertEqual(rec["ids"]["p1"], "Warm up")
+            cur = final
+        final, gone, ren = ledger.mine(rec, cur, [("p1", "Warm up", [1])])  # (worked out again: it follows the page)
+        self.assertEqual((final, gone), ([("Warm up", ["1"]), ("His", ["9"])], ["warm up (2)", "Closing"]))
+        rec = {}  # (a deck without it: none is made there, and no folder for it)
+        self.assertEqual(ledger.mine(rec, [], [(ledger.KEEP + "p1", "Warm up", [])]), ([], [], []))
+        self.assertEqual(rec["ids"], {})
+        self.assertFalse(ledger.makes([(ledger.KEEP + "p1", "Warm up", [])]))
+        self.assertTrue(ledger.makes([(ledger.KEEP + "p1", "Warm up", []), ("p2", "Closing", [])]))
+
     def test_the_folder_is_only_the_one_the_crate_made(self):
         rec = {}
         self.assertEqual(ledger.mine_folder(rec, {7: "The Crate"}), (None, "My playlists"))
@@ -239,6 +257,29 @@ class EngineMine(th.Base):
         self.assertEqual(self.members("House"), ["a.mp3", "b.mp3"])
 
     his, add, tid = th.EngineHand.his, th.EngineHand.add, th.EngineHand.tid
+
+    def test_a_broken_smartlist_whose_note_is_lost_stays_on_the_deck(self):  # (the fourth review's probe)
+        rels = ["a.mp3", "b.mp3", "c.mp3"]
+        lib = [dict(self.s[r], key="file:" + r, mtime=time.time(), bpm=124, musical_key="Am", playlist="", lists=[])
+               for r in rels]
+        w, _ = mp.create(self.dir, "Warmup", ["c.mp3", "a.mp3"])
+        on, _ = mp.smart_create(self.dir, "Warmup only", {"rules": [{"f": "list", "is": ["m:" + w["id"]]}]})
+        self.write(rels, mp.deck(self.dir, lib))
+        had = self.members("Warmup only", self.own())
+        self.assertEqual(sorted(had), ["a.mp3", "c.mp3"])
+        note = os.path.join(self.dir, mp.ON_DECKS)
+        shutil.move(note, os.path.join(self.tmp, "lost.json"))  # (the note lost)
+        x, _ = mp.create(self.dir, "Closing", ["b.mp3"])
+        never, _ = mp.smart_create(self.dir, "Closing only", {"rules": [{"f": "list", "is": ["m:" + x["id"]]}]})
+        with mp._edit(self.dir) as v:  # (both lists taken out by hand: both Smartlists broken)
+            v["lists"] = [p for p in v["lists"] if p["id"] not in (w["id"], x["id"])]
+        for _ in range(2):
+            out = mp.deck(self.dir, lib)
+            self.assertNotIn(never["id"], {i[len(ledger.KEEP):] if i.startswith(ledger.KEEP) else i for i, _, _ in out})
+            self.write(rels, out)
+            self.assertEqual(self.members("Warmup only", self.own()), had)  # (never deleted, exactly as it was)
+            self.assertEqual(self.q("SELECT title FROM Playlist WHERE parentListId=?", self.own()), [("Warmup only",)])
+        self.assertEqual(mp.deck(self.dir, lib, remember=False), [])  # (the page's look)
 
     def test_a_folder_of_yours_with_that_name_is_never_touched(self):
         rels = ["a.mp3", "b.mp3", "c.mp3"]
@@ -625,7 +666,7 @@ class Fixes(Temp):
         got = dj.spelt_as([{"rel": nfd}, {"rel": "b.mp3"}], mine)
         self.assertEqual(got, [("p1", "Set", [nfd, "gone.mp3"])])
         self.assertEqual(got[0][2][0].encode(), nfd.encode())  # (byte for byte, as the decks look it up)
-        self.assertIn("spelt_as(songs + kept, myplaylists.deck(dir))", read("dj.py"))
+        self.assertIn("spelt_as(songs + kept, myplaylists.deck(dir, songs))", read("dj.py"))
 
     def test_the_page_says_so_when_the_file_cant_be_read(self):
         import app
@@ -723,6 +764,49 @@ globalThis.fetch = async (url, o) => {
         page = read("dj.html")
         self.assertEqual(page.count(".catch(mineHeld)"), 3)  # (the rename and both drags)
         self.assertIn("link('Reload', () => myLists.reload()", page)
+
+    def test_rules_go_by_the_lists_their_editor_opened_on(self):
+        # the editor opened, then House renamed on another screen (the page's poll brings the newer version in):
+        # Save is turned away, never held for Reload (that would put "not House" back); a change elsewhere that
+        # left these rules as the editor saw them goes on by itself
+        got = run("""
+const window = globalThis; const sent = []; let v = 1, name = 'Warm up';
+let rules = { match: 'all', rules: [{ f: 'genre', is: ['House'], not: true }] };
+globalThis.dispatchEvent = () => {}; globalThis.CustomEvent = function () {};
+const all = () => [{ id: 's1', name: 'Not house', smart: true, rules }, { id: 'p2', name }];
+globalThis.fetch = async (url, o) => {
+  if (!o) return { ok: true, status: 200, json: async () => ({ lists: all(), v }) };
+  const b = JSON.parse(o.body); sent.push(b);
+  if (b.v != null && b.v !== v) return { ok: false, status: 409, json: async () => ({ stale: true, v }) };
+  if (b.op === 'rules') rules = b.rules; v++;
+  return { ok: true, status: 200, json: async () => ({ lists: all(), v }) };
+};
+%s
+(async () => {
+  await myLists.get(true);
+  const on = myLists.seen();
+  rules = { match: 'all', rules: [{ f: 'genre', is: ['Deep House'], not: true }] }; v++;
+  await myLists.get(true);
+  let said = '';
+  try { await myLists.change({ op: 'rules', id: 's1', rules: { match: 'all', rules: [{ f: 'genre', is: ['House'], not: true }, { f: 'bpm', min: 120, max: 128 }] } }, false, on); }
+  catch (e) { said = [e.message, !!e.stale, !!e.held]; }
+  const kept = rules, held = myLists.held, on2 = myLists.seen();
+  name = 'Peak'; v++;
+  await myLists.change({ op: 'rules', id: 's1', rules: { match: 'any', rules: [{ f: 'bpm', min: 120, max: 128 }] } }, false, on2);
+  console.log(JSON.stringify([said, kept, held, sent.map(b => b.v), rules]));
+})();
+""" % read("mylists.js"))
+        self.assertEqual(got[0], ["Changed on another screen.", True, False])
+        self.assertEqual(got[1], {"match": "all", "rules": [{"f": "genre", "is": ["Deep House"], "not": True}]})
+        self.assertIsNone(got[2])
+        self.assertEqual(got[3], [1, 2, 3])  # (the editor's version; then, refused, the newer one)
+        self.assertEqual(got[4], {"match": "any", "rules": [{"f": "bpm", "min": 120, "max": 128}]})
+        sm, page = read("smartlists.js"), read("dj.html")
+        self.assertIn("myLists.change({ op: 'rules', id: list.id, rules: out() }, false, on)", sm)
+        self.assertIn("{ label: 'Reload', run: () => { close(); now && edit(box, now, ctx); } }", sm)
+        self.assertIn("{ op: 'preview', rules: out(), id: self }", sm)  # (its count goes by its own genres, as its Save)
+        self.assertIn("toast: (t, bad, fix) => toast(t, bad, fix)", page)
+        self.assertNotIn("op: 'rules'", read("m.html"))  # (the phone never saves rules)
 
     def test_the_menus_carry_it(self):
         sm, page, cue = read("songmenu.js"), read("dj.html"), read("cueplaylist.js")

@@ -132,6 +132,7 @@ class Fake:
                     if fake.resting:
                         return self.reply(503, {"error": "The Crate's cloud is resting until January 1."})
                     b = json.loads(raw)
+                    fake.lists_tags = b.get("tags")
                     if not b.get("mac"):  # (a Mac from before tags: its lists are the lists)
                         fake.mac_lists = {}
                     fake.mac_lists[b.get("mac") or ""] = b["lists"]
@@ -260,6 +261,27 @@ class Cloud(unittest.TestCase):
         decks = [{"name": "All songs", "files": ["two.aiff"]}]
         run()
         self.assertEqual(self.fake.lists, decks)
+
+    def test_tag_names_go_once_with_the_playlists_so_a_rename_rewrites_no_song(self):
+        """A song row carries only its tags' ids (ti); their names go with the playlists: a renamed tag is one write,
+        not every song it is on (the cloud's daily writes)."""
+        import tags
+        self.connect()
+        decks = [{"name": "All songs", "files": ["song.aiff", "two.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        plain = self.fake.lists_hash
+        self.assertIsNone(self.fake.lists_tags)  # (no tags: sent as before, the same hash)
+        self.assertEqual(plain, cloud._sha(json.dumps(decks, sort_keys=True).encode()))
+        dark, _ = tags.tag_add(self.dir, "mood", "Dark")
+        rows = len(self.fake.sent_items)
+        run()
+        self.assertEqual(self.fake.lists_tags, {dark: "Mood: Dark"})
+        self.assertIsNone(tags.tag_rename(self.dir, dark, "Darker"))
+        run()
+        self.assertEqual(self.fake.lists_tags, {dark: "Mood: Darker"})
+        self.assertEqual(len(self.fake.sent_items), rows)  # (no song went up again for it)
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 3)
 
     def test_a_mac_waiting_for_another_macs_turn_still_sends_its_playlists(self):
         # (each Mac's own are kept apart in the cloud: the phone has this one's at once, not once that Mac is done)

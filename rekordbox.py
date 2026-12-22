@@ -482,7 +482,7 @@ def sync(db, job, models, running, db_file):
     own_current = [(nfc(p.Name), members(p)) for p in own_kids]
     own_plan = ledger.mine(look.get("mine", {}), own_current, own_ids()) if own or mine else ([], [], [])
     lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (
-        top is not None and (bool(plan[1]) or plan[0] != current)) or (own is None and bool(mine)) or (
+        top is not None and (bool(plan[1]) or plan[0] != current)) or (own is None and ledger.makes(mine)) or (
         own is not None and (bool(own_plan[1]) or bool(own_plan[2]) or own_plan[0] != own_current))
     same_lists, stale = not lists_due, []
     # covers: tracks whose file carries one and whose row has none yet
@@ -673,7 +673,7 @@ def sync(db, job, models, running, db_file):
             lists_now = len(final)
         own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
         own, own_name = own_folder(own_rec)
-        if mine and own is None:
+        if ledger.makes(mine) and own is None:
             own = db.create_playlist_folder(own_name)
             db.flush()
             ledger.mine_made(own_rec, own.ID, own_name)

@@ -212,15 +212,15 @@ BLANK = {"db": 0, "id": 0, "link": 0, "bpm": 0, "key": "", "length": 0, "bitrate
 
 
 def cued(dat):
-    """Does this analysis hold cue points (hot cues, memory cues, loops)?"""
-    from pyrekordbox.anlz import AnlzFile
+    """Does this analysis hold cue points (hot cues, memory cues, loops)? (Read by The Crate's own reader, which
+    knows every cue form rekordbox 7 writes.)"""
+    import cues
     for part in ("DAT", "EXT"):
         try:
             with open(dat[:-3] + part, "rb") as f:
-                a = AnlzFile.parse(f.read())
-            if any(t.content.count for tag in ("PCOB", "PCO2") for t in a.getall_tags(tag)):
-                return True
-        except Exception:
+                if cues.anlz_cues(f.read()):
+                    return True
+        except (OSError, ValueError, struct.error, IndexError, KeyError):
             pass
     return False
 
@@ -425,10 +425,10 @@ def bare(data):
     return joined(head, [(n, p) for n, p in ps if n not in CUES and n != b"PPTH"])
 
 
-def usb_cues(data, p, old):
+def usb_cues(data, p, old, alone=False):
     """data (part p of rekordbox's analysis from the Mac) with the cues of the USB's copy (old: its first file, in
     full): that file's own lists, and a file the USB's copy lacks made from the cues its other files hold, so no
-    list from the Mac's side wins over them (cues.anlz_read)."""
+    list from the Mac's side wins over them (cues.anlz_read). alone: the song will have no .EXT (cues.anlz_apply)."""
     import cues
     if os.path.isfile(old[:-3] + p):
         with open(old[:-3] + p, "rb") as f:
@@ -442,7 +442,7 @@ def usb_cues(data, p, old):
         if os.path.isfile(old[:-3] + q):
             with open(old[:-3] + q, "rb") as f:
                 have.update(cues.anlz_cues(f.read()))
-    return cues.anlz_apply(data, have, p == "EXT")
+    return cues.anlz_apply(data, have, p == "EXT", alone)
 
 
 def with_cues(new, old):
@@ -593,7 +593,8 @@ def carry(usb, anlz, dat, path):
                 data = repath(f.read(), path)
             if not os.path.isfile(to):
                 added.append(to)
-            data = usb_cues(data, p, usb + anlz)
+            data = usb_cues(data, p, usb + anlz, not os.path.isfile(dat[:-3] + "EXT")
+                            and not os.path.isfile(usb + anlz[:-3] + "EXT"))
             new.append((to + ".new", to))
             with open(new[-1][0], "wb") as f:
                 f.write(data)
@@ -665,11 +666,16 @@ def mend(job, run, own, is_open=running):
     and rewrites whole when a cue changes; each mended file is written beside its place and swapped in, so it reads
     the old file or the new, and while it's open a file changed in the last minute is left for the next run (it may
     still be writing it). Songs outside The Crate's folder are only counted. Files found whole are remembered by
-    size and time (dj-anlz-ok.json; whole and not blank), so a run reads only what changed. What was said, "" when all were whole."""
+    size and time (dj-anlz-ok2.json; whole and not blank), so a run reads only what changed. What was said, "" when all were whole."""
     import cues
     usb = job["usb"].rstrip("/")
-    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok.json")  # (before: dj-anlz-whole.json, blank
-    # files cached too, so they were never looked at again)
+    keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok2.json")  # (before: dj-anlz-ok.json, files
+    # with memory cues laid out the old way remembered as whole, cues.anlz_old; dj-anlz-whole.json, blank files too)
+    for gone in ("dj-anlz-ok.json", "dj-anlz-whole.json"):  # (the old lists: never read again)
+        try:
+            os.remove(os.path.join(os.path.dirname(keep), gone))
+        except OSError:
+            pass
     try:
         with open(keep) as f:
             whole = json.load(f)
@@ -682,9 +688,6 @@ def mend(job, run, own, is_open=running):
     n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later, aged)
     if n:
         said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
-    if failed:
-        said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
-                    f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
     # songs outside The Crate's folder: only a file rekordbox left broken is touched, mended the same way (every part
     # but the cue lists kept byte for byte, the cues it holds kept); one that can't be is copied from rekordbox on
     # this Mac once it's closed (from_mac), the USB's cues put on it
@@ -707,13 +710,21 @@ def mend(job, run, own, is_open=running):
             pass
     # any song on the USB whose analysis is missing a part, or has one that is blank (no waveform drawn) or still
     # broken, where rekordbox on this Mac has a good analysis of the same file: the Mac's put in, the USB's cues on it
-    if not is_open():
+    shut = not is_open()
+    if shut:
         held = {f[len(usb):-3] + "DAT" for f in bad}  # (said above already)
         lack = {a: p for a, p in cues.anlz_lacking(usb, sorted(song), whole).items() if a not in held}
         k, _ = from_mac(usb, lack, song, job["backups"], whole, job.get("mac_db"))
         if k:
             said.append(f"{k} song{'s’' if k != 1 else '’s'} missing or blank analysis put in from rekordbox on this "
                         f"Mac (waveform and cues show)")
+        failed = [f for f in failed if broken_of(usb, {f[len(usb):-3] + "DAT": {f[-3:]}})]  # (put right just now:
+        # not said as broken)
+    if failed:  # (The Crate's own the mend couldn't make whole: from the Mac once rekordbox is closed, as below)
+        said.append(f"{len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken: put right from "
+                    f"rekordbox on this Mac once it's closed" if not shut else
+                    f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
+                    f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
     if bad:
         said.append(f"{len(bad)} analysis file{'s' * (len(bad) != 1)} outside The Crate's folder broken"
                     + (": put right from rekordbox on this Mac once it's closed" if is_open() else
@@ -724,6 +735,9 @@ def mend(job, run, own, is_open=running):
             json.dump(whole, f)
         os.replace(keep + ".tmp", keep)
     return "; ".join(said)
+
+
+HOT_EXT = {"hot:" + k for k in "DEFGH"}  # (rekordbox 7 keeps hot cues D to H in the .EXT alone)
 
 
 def from_mac(usb, want, song, backups, whole=None, mac_db=None):
@@ -774,14 +788,30 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                     here[x] = fh.read()
             except OSError:
                 pass
-        try:  # (the cues on the USB: from its whole files, else whatever its files hold)
-            have = cues.anlz_merged({x: d for x, d in here.items() if cues.anlz_ok(d)} or
-                                    {x: d for x, d in here.items() if d}) if here else None
-        except Exception:
-            have = None  # (no cue readable on the USB: the Mac's own cues stand)
+        # The USB's cues as the mend reads them: every file's, a broken .EXT's too (a whole .DAT holds only hot cues
+        # A to C); failing that, its whole files' alone; none readable: the Mac's own cues stand.
+        have = None
+        for keep in (bool, cues.anlz_whole):
+            got = {"." + x: d for x, d in here.items() if keep(d)}
+            try:
+                have = cues.anlz_merged(got) if got else None
+                break
+            except Exception:
+                pass
+        cut = "EXT" in here and cues.anlz_cut(here["EXT"])
         new = {}
         for src in mac:
             new = {}
+            use = have
+            if have is not None and cut:  # (the USB's .EXT cut off: hot cues D to H it held may be past the cut, so
+                try:                      # the Mac's for the slots the USB lost stay; A to C and memory are the USB's)
+                    theirs = {}
+                    for x in ("DAT", "EXT"):
+                        with open(src[:-3] + x, "rb") as fh:
+                            theirs["." + x] = fh.read()
+                    use = dict({k: c for k, c in cues.anlz_merged(theirs).items() if k in HOT_EXT}, **have)
+                except Exception:
+                    use = have
             for f, x in parts.items():
                 try:
                     with open(src[:-3] + x, "rb") as fh:
@@ -792,7 +822,8 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                     if x == "EXT" and "DAT" not in want[a] and part(d, b"PQT2"):
                         d = swap(d, b"PQT2")  # (the USB's .DAT and its grid stay: no second grid that disagrees)
                     if have is not None and x != "2EX":
-                        d = cues.anlz_apply(d, have, x == "EXT")
+                        d = cues.anlz_apply(d, use, x == "EXT", "EXT" not in parts.values()
+                                            and not os.path.isfile(usb + a[:-3] + "EXT"))
                 except Exception:
                     break
                 if not cues.anlz_ok(d) or cues.anlz_blank(d, x):
@@ -800,6 +831,15 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                 new[f] = d
             if len(new) == len(parts):
                 break
+        if len(new) == len(parts) and have is not None:  # (every cue the USB held still there, read back)
+            after = {"." + x: d for x, d in here.items()}
+            after.update({"." + parts[f]: d for f, d in new.items() if parts[f] != "2EX"})
+            try:
+                back = cues.anlz_merged(after)
+                if any(k not in back or back[k].get("ms") != c.get("ms") for k, c in have.items()):
+                    new = {}
+            except Exception:
+                new = {}
         if len(new) != len(parts):
             left += bad
             continue
@@ -1020,7 +1060,8 @@ def analysis(usb, dat, path, grid=None, to=None, made=None, cues=None):
                 if grid and p == "DAT":
                     data = regrid(data, grid)
                 if cues:
-                    data = usb_cues(data, p, usb + cues)
+                    data = usb_cues(data, p, usb + cues, not os.path.isfile(dat[:-3] + "EXT")
+                                    and not os.path.isfile(usb + rel[:-3] + "EXT"))
                 new.append((usb + rel[:-3] + p + ".new", usb + rel[:-3] + p, mark(data, p)))
                 with open(new[-1][0], "wb") as f:
                     f.write(data)
@@ -1320,7 +1361,7 @@ def one(job, master=None, is_open=running):
         look = copy.deepcopy(rec.get("mine") or {}) if not skip_mine else {}
         mt = own_top(look)[0]
         if mt is None:
-            lists_due = lists_due or bool(mine)
+            lists_due = lists_due or ledger.makes(mine)
         else:
             cur = [(nfc(n), [str(k) for k in members(pid)]) for pid, n in own_kids(mt)]
             fin, dl, rn = ledger.mine(look, cur, own_ids(), hold)
@@ -1545,7 +1586,7 @@ def one(job, master=None, is_open=running):
                 lists_now = len(final)
             own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
             mt, mt_name = own_top(own_rec)
-            if mt is None and mine:
+            if mt is None and ledger.makes(mine):
                 seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
                 mt = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
                          "VALUES (:s, :n, 0, 1, 0)", s=seq, n=mt_name).lastrowid

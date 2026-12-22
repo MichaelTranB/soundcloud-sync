@@ -53,9 +53,9 @@ export async function signOut(req, env) {
   return json({ok: true}, 200, s && s.kind === 'web' ? {'Set-Cookie': cookie('crate', '', 0)} : {});
 }
 
-/** Where to go after signing in: only the phone page or a Mac's /link, never another site. */
+/** Where to go after signing in: only the phone page, a Mac's /link or /get (Download for Mac), never another site. */
 export function safeNext(n) {
-  return typeof n === 'string' && (n === '/m/' || n === '/link' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
+  return typeof n === 'string' && (n === '/m/' || n === '/link' || n === '/get' || /^\/link\?code=[A-Z0-9-]{1,12}$/.test(n)) ? n : '/m/';
 }
 
 export const inviteOnly = env => env.INVITE_ONLY !== '0';
@@ -323,7 +323,7 @@ export async function joinPage(req, env) {
     <form method="post" action="/join">${hidden}
     <label>Your name<br><input name="name" maxlength="${NAME_MAX}" autocomplete="name" required></label><button>Join</button></form>
     <p class="small">Already have an account? <a href="/signin">Sign in</a>.</p>
-    <p class="small">No Crate on your Mac yet? <a href="/get">Get it</a></p>`);
+    <p class="small">No Crate on your Mac yet? <a href="/get">Download for Mac</a></p>`);
 }
 
 export async function joinUse(req, env) {
@@ -495,7 +495,7 @@ export async function linkPage(req, env, user, joins = null) {
       <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
-    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code. No Crate on it yet? <a href="/get">Get it</a></p>
+    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code. No Crate on it yet? <a href="/get">Download for Mac</a></p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
     <button>Connect this Mac</button></form>

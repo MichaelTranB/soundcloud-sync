@@ -243,7 +243,9 @@ def files(root, ends, skip=(), missed=None):
 
 
 def anlz_check(path):
-    """"" when rekordbox can read the analysis file (its own layout, and pyrekordbox parses it), else why not."""
+    """"" when rekordbox can read the analysis file (its own layout, and pyrekordbox parses every part but its cue
+    lists, which cues.anlz_ok checks: pyrekordbox stops on short cue entries rekordbox 7 itself writes), else why
+    not."""
     import cues
     try:
         with open(path, "rb") as f:
@@ -251,10 +253,15 @@ def anlz_check(path):
     except OSError as e:
         return f"couldn't be read ({e.strerror})"
     if not cues.anlz_ok(data):
+        try:
+            if cues.anlz_old(data):
+                return "memory cues laid out the old way (rekordbox shows no waveform or cues)"
+        except (struct.error, IndexError, ValueError):  # (not an analysis file at all: said broken, as before)
+            pass
         return "broken inside (a part outside its place, or cut off)"
     try:
         from pyrekordbox.anlz import AnlzFile
-        AnlzFile.parse(data)
+        AnlzFile.parse(cues.uncued(data))
     except ImportError:
         pass
     except Exception as e:
@@ -769,7 +776,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if os.path.basename(p).upper().startswith("ANLZ")]  # (not USBMNG.DAT: rekordbox's own list of the USB)
     broken_anlz = {}
     for p in anlz:
-        why_not = cache.get(p, "anlz", anlz_check)
+        why_not = cache.get(p, "anlz2", anlz_check)  # (anlz2: memory cues laid out the old way are looked at again)
         if why_not is None:
             continue
         rep.tick("Analysis files")

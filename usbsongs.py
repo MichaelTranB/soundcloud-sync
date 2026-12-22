@@ -623,7 +623,7 @@ def write_rekordbox_usb(s, writes, grid, backups):
                     if f not in was:
                         with open(f, "rb") as fh:
                             was[f] = fh.read()
-                    new = cues.anlz_apply(was[f], whole, f.endswith(".EXT"))
+                    new = cues.anlz_apply(was[f], whole, f.endswith(".EXT"), cues.dat_alone(a["files"]))
                     if new != was[f]:
                         with open(f + ".crate-tmp", "wb") as fh:
                             fh.write(new)

@@ -631,7 +631,7 @@ def write(usb, songs, lists, backups, mine=()):
         mine = [(i, nfc(n), [ids[r] for r in rels if r in ids]) for i, n, rels in mine or ()]
         # (only the folder The Crate made: one of yours called "My playlists" is never touched)
         own, own_name = ledger.mine_folder(rec, dict(con.execute("SELECT id, title FROM Playlist WHERE parentListId=0")))
-        if own is None and mine:
+        if own is None and ledger.makes(mine):
             own = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (own_name, now)).lastrowid
             ledger.mine_made(rec, own, own_name)

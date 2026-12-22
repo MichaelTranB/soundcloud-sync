@@ -1431,7 +1431,9 @@ class PageSide(unittest.TestCase):
 
     def test_the_page_knows_a_copy_is_going(self):
         with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
-            self.assertGreaterEqual(f.read().count('"usbCopy": usb_copy()'), 2)  # (both states the page reads)
+            src = f.read()
+        self.assertEqual(src.count('"usbCopy": usb_copy()') + src.count('"usbCopy": copy'), 2)  # (both states the page reads)
+        self.assertIn("copy = usb_copy()", src)
 
 
 class PlugIn(unittest.TestCase):

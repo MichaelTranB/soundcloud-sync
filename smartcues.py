@@ -783,7 +783,9 @@ def rb_grid(dat):
     import logging
     logging.disable(logging.WARNING)
     from pyrekordbox.anlz import AnlzFile
-    tag = AnlzFile.parse_file(dat).get_tag("PQTZ")
+    import cues
+    with open(dat, "rb") as f:
+        tag = AnlzFile.parse(cues.uncued(f.read())).get_tag("PQTZ")
     beats_, _, times = tag.get()
     return [(float(t), int(b)) for b, t in zip(beats_, times)]
 
@@ -793,7 +795,9 @@ def pssi_parts(ext, grid):
     import logging
     logging.disable(logging.WARNING)
     from pyrekordbox.anlz import AnlzFile
-    f = AnlzFile.parse_file(ext)
+    import cues
+    with open(ext, "rb") as x:
+        f = AnlzFile.parse(cues.uncued(x.read()))
     if "PSSI" not in f.tag_types:
         return [], 0
     tag = f.get_tag("PSSI").content

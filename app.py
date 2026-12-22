@@ -13,6 +13,7 @@ import slskshare
 import scimport
 import streamcues
 import myplaylists
+import tags
 import oneflight
 import searchname
 import download_status, file_convert
@@ -1335,10 +1336,11 @@ def my_lists_do(body):
     """One change to your own playlists, from the Library Manager, the Cue Editor or the phone: (answer, error).
     Every change goes on to the decks' libraries, noted as waiting for your main USB (dj_change). A playlists file
     that can't be read is never written over: the change is refused, saying where its copy was kept."""
-    try:
-        return _my_lists_do(body)
-    except myplaylists.Damaged as e:
-        return None, str(e)
+    try:  # (a Smartlist's rules never saved between a genre's check and its save: _genres_post)
+        with oneflight.edits(DIR, on=isinstance(body, dict) and body.get("op") in ("smart", "rules")):
+            return _my_lists_do(body)
+    except (myplaylists.Damaged, myplaylists.Refused) as e:  # (with the one button that does the fix, if any)
+        return ({"fix": e.fix} if getattr(e, "fix", "") else None), str(e)
 
 
 def _my_lists_do(body):
@@ -1360,29 +1362,121 @@ def _my_lists_do(body):
         if name is None:
             return None, "Type a name." if not myplaylists.clean_name(body.get("name")) else "That playlist is gone."
         out = {"name": name}
-    elif op == "delete":
-        if not myplaylists.delete(DIR, id):
-            return None, "That playlist is gone."
+    elif op == "delete":  # (the library only when a Smartlist could go by the playlist: one songs came from)
+        smart, untangle = any(p.get("rules") for p in myplaylists.load(DIR)["lists"]), body.get("untangle") is True
+        lib = library_kept() if smart else None
+        with oneflight.edits(DIR, on=untangle):  # (out of other Smartlists' rules too: with a new version at once)
+            if not myplaylists.delete(DIR, id, lib, untangle=untangle):
+                return None, "That playlist is gone."
+            untangle and oneflight.bump(DIR, "lists")
         out = {}
     elif op == "order":
         ids = body.get("ids") if isinstance(body.get("ids"), list) else []
         myplaylists.order(DIR, [i for i in ids if isinstance(i, str)])
         out = {}
     elif op in ("add", "remove", "move"):
+        if myplaylists.is_smart(DIR, id):
+            return None, "A smartlist fills itself from its rules."
         n = getattr(myplaylists, op)(DIR, id, keys)
         if n is None:
             return None, "That playlist is gone."
         out = {"n": n}
+    elif op == "smart":  # a Smartlist: a playlist that fills itself from its rules (myplaylists.clean_rules)
+        got, err = myplaylists.smart_create(DIR, str(body.get("name", "")), body.get("rules"))
+        if err:
+            return None, err
+        out = {"made": got["id"], "name": got["name"]}
+    elif op == "rules":
+        err = myplaylists.smart_set(DIR, id, body.get("rules"))
+        if err:
+            return None, err
+        out = {}
+    elif op == "preview":  # (nothing saved: how many songs the rules pick, as they are typed)
+        n, err = myplaylists.preview(DIR, body.get("rules"), library_kept(), me=id or None)
+        return (None, err) if err else ({"n": n}, None)
     elif op == "import":
         got, err = my_import(body.get("url"))
         if err:
             return None, err
-        return {"made": got["id"], "lists": myplaylists.view(DIR)}, None
+        return {"made": got["id"], "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None
     else:
         return None, "bad request"
     oneflight.bump(DIR, "lists")  # (a tab that still shows the lists from before can't reorder or rename over it)
     dj_change("list", 2)
-    return {**out, "lists": myplaylists.view(DIR)}, None
+    return {**out, "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None  # (the version first)
+
+
+_kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
+# The files in the Crate's folder that dj.library reads (test_tags checks this against what it opens): only these
+# say the library changed, never the lock files, logs and notes the app writes all the time.
+LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv", "dj-friends.json", "dj-moved.tsv",
+                 "dj-replaced.tsv", "dj-sc-rows.json", "dj-settings.json", "dj-tempo-taps.json", "dj-tempo.json",
+                 "free.tsv", "genres.json", "library.tsv", "liked-settings.json", "liked.json", "names.json",
+                 "recognised.json", "safety-ok.tsv", "sc-imports.json", "soulseek-moved.tsv", "soulseek.tsv",
+                 "swap-ask.json", "twins.json", "usb-copied.json")
+
+
+def library_kept(fresh=False):
+    """dj.library, read again only when something it reads changed: one of its files in the Crate's folder
+    (LIBRARY_READS) or a folder in the music folder; at most a minute old either way (a song deleted deep in
+    Finder), and read now when `fresh`. The Smartlists' counts on every poll and keystroke, and a tag put, use it."""
+    def mark():
+        out = [DIR, OUT, dj.library]
+        for n in LIBRARY_READS:
+            try:
+                st = os.stat(os.path.join(DIR, n))
+                out.append((n, st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append((n, None))
+        try:
+            with os.scandir(OUT) as it:
+                out += [(e.name, e.stat(follow_symlinks=False).st_mtime_ns) for e in it
+                        if e.is_dir(follow_symlinks=False)]
+            out.append(os.stat(OUT).st_mtime_ns)  # (a song added or gone at the top)
+        except OSError:
+            out.append(None)
+        return out
+    k = _kept_lib
+    with k["lock"]:
+        now = mark()
+        if fresh or k["lib"] is None or k["mark"] != now or time.time() - k["at"] > 60:
+            k["lib"] = dj.library(DIR, OUT)
+            k["mark"], k["at"] = mark(), time.time()  # (after: what the read itself wrote is no change)
+        return list(k["lib"])
+
+
+def my_lists_view():
+    """Your playlists for the pages (myplaylists.view): a Smartlist's songs worked out from the library, which is
+    only read when there is one."""
+    smart = any(p.get("rules") for p in myplaylists.load(DIR)["lists"])
+    return myplaylists.view(DIR, library_kept() if smart else None)
+
+
+def tags_do(body):
+    """One change to your tags (tags.py), from the Library Manager, the Cue Editor or the phone: (answer, error).
+    A song not in the library is never tagged; a tags file that can't be read is never written over. When a
+    Smartlist goes by tags, the change goes on to the decks too."""
+    if not isinstance(body, dict):
+        return None, "bad request"
+    op, nfc = str(body.get("op", "")), lambda x: unicodedata.normalize("NFC", x)
+    asked = {f: {nfc(x) for x in body[f] if isinstance(x, str)} for f in ("keys", "files") if isinstance(body.get(f), list)}
+    lib = library_kept() if asked else []
+    if asked.get("keys", set()) - {nfc(s["key"]) for s in lib} or asked.get("files", set()) - {nfc(s["rel"]) for s in lib}:
+        lib = library_kept(fresh=True)  # (a song just added: read once more before it is refused)
+    here = {nfc(s["key"]) for s in lib}
+    if isinstance(body.get("files"), list):  # (the pages tick songs by their file: tags go by the song's key)
+        by = {nfc(s["rel"]): s["key"] for s in lib}
+        body = {**body, "keys": [by[nfc(f)] for f in body["files"][:tags.MAX_KEYS] if isinstance(f, str) and nfc(f) in by]}
+    gone = op in ("tag-delete", "group-delete")  # (out of the Smartlists' rules too: myplaylists.drop_tags)
+    with oneflight.edits(DIR, on=gone):  # (with a new lists version: a rules editor opened before can't save them back)
+        got, err = tags.do(DIR, body, here)
+        if gone and not err:
+            oneflight.bump(DIR, "lists")
+    if err:
+        return None, err
+    if op != "count" and myplaylists.uses_tags(DIR):
+        dj_change("list", 15)
+    return {**got, "tags": tags.view(DIR)}, None
 
 
 def problem():
@@ -2454,6 +2548,7 @@ def dj_state():
         b["n"] += 1
     last = lambda *words: last_line(log, *words)
     out = {"songs": songs, "list": g["list"], "words": g.get("words", {}), "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
+           "tags": tags.view(DIR),  # your tags (tags.py): the tag bar, each song's chips
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
@@ -3083,9 +3178,12 @@ def phone_songs():
     sm = smartedit.view(DIR)
     smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     seen = phone.reviewed(DIR)
+    tv = tags.load(DIR)  # (a song's tags: "ti" their ids, only when it has some. Their names come once, with the
+    # playlists (/api/dj/playlists "tags"), so a renamed tag rewrites no song in the cloud)
+    tg = lambda s: {"ti": ids} if (ids := tv["songs"].get(unicodedata.normalize("NFC", s.get("key") or ""))) else {}
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
-                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0),
+                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), **tg(s),
                        # (its energy, and whether it's your pick: only once rated, so a song not rated yet sends the
                        # very row it did before, and the cloud isn't sent every song again for it)
                        **({"e": s["energy"]} if s.get("energy") else {}), **({"em": 1} if s.get("energy_yours") else {}),
@@ -4220,7 +4318,12 @@ def dj_post(path, body):
         tempo.tap(DIR, key, f)
         dj_run(0)
         return None
-    g = genres.load(DIR)
+    with oneflight.edits(DIR, on=path == "/api/dj/list"):  # (from its check to its save: a Smartlist's rules saved
+        return _genres_post(path, body)                     # meanwhile never names a genre gone: myplaylists._live)
+
+
+def _genres_post(path, body):
+    g, undo = genres.load(DIR), None
     if path == "/api/dj/genres" and isinstance(body.get("keys"), list):  # ticked songs: add a genre, or move to it
         how = "add" if body.get("add") else "move" if body.get("move") else ""
         name = genre_name(body.get("add") or body.get("move"))
@@ -4256,15 +4359,36 @@ def dj_post(path, body):
             return "Type a genre name."
         was = genres.find(g, old)
         merge = any(genres.norm(x) == genres.norm(new) and x != was for x in g["list"])
-        err = genres.rename(g, old, new)
-        if err:
+        err = myplaylists.goes_by_genre(DIR, [was, new] if merge else []) or genres.rename(g, old, new)
+        if err:  # (a merge a Smartlist goes by is refused: what it picks would change; a rename goes into its rules)
             return err
+        renamed = None if merge or not was else (was, genres.find(g, new))
         cfg = layout.load(DIR)  # not EDM before, not EDM now (a merge goes by the genre it joins)
         rest = [x for x in cfg["other"] if x.casefold() != was.casefold()]
+        other = None
         if len(rest) < len(cfg["other"]):
-            layout.save(DIR, other=rest if merge else [*rest, genres.find(g, new)])
+            other = rest if merge else [*rest, genres.find(g, new)]
         elif not merge and genres.norm(new) == genres.norm(OTHER_GENRE):  # deleted into "Other": not EDM
-            layout.save(DIR, other=[*cfg["other"], genres.find(g, new)])
+            other = [*cfg["other"], genres.find(g, new)]
+        if other is not None:
+            layout.save(DIR, other=other)
+        back = None
+        if renamed and renamed[1]:  # the Smartlists' rules before the genres: one that can't be saved, no rename
+            try:  # (a new lists version too: a rules editor opened before never saves "House" back)
+                with oneflight.edits(DIR):
+                    back = myplaylists.genre_renamed(DIR, *renamed)
+                    oneflight.bump(DIR, "lists")
+            except (myplaylists.Damaged, myplaylists.Refused) as e:
+                if other is not None:  # (nothing changed: EDM or not as before too)
+                    with contextlib.suppress(Exception):
+                        layout.save(DIR, other=cfg["other"])
+                return str(e)
+
+        def undo():  # (the genres couldn't be saved: the rules and EDM or not as they were)
+            with contextlib.suppress(Exception), oneflight.edits(DIR):
+                back and (back(), oneflight.bump(DIR, "lists"))
+            with contextlib.suppress(Exception):
+                other is not None and layout.save(DIR, other=cfg["other"])
     elif path == "/api/dj/list" and "words" in body and not body.get("add"):  # the words that mean a genre
         err = genres.set_words(g, str(body.get("genre") or ""), body.get("words"))
         if err:
@@ -4284,6 +4408,9 @@ def dj_post(path, body):
             if err:
                 return err
         else:
+            err = myplaylists.goes_by_genre(DIR, [name])  # (a Smartlist going by it would pick other songs)
+            if err:
+                return err
             genres.remove(g, name)
             cfg = layout.load(DIR)  # a later genre of the same name starts as EDM again
             rest = [x for x in cfg["other"] if x.casefold() != name.casefold()]
@@ -4294,7 +4421,12 @@ def dj_post(path, body):
     if path == "/api/dj/run":  # Send to decks
         sync_fix_usb()
         return None
-    genres.save(DIR, g)
+    try:
+        genres.save(DIR, g)
+    except Exception:  # (the Smartlists' rules back: "is not House" with House renamed would pick every song)
+        if undo:
+            undo()
+        raise
     dj_change("genre", 15)
     return None
 
@@ -4480,7 +4612,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, tour_state())
         if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
             return self.send(200, whatsnew.state(DIR, DIR, VERSION))
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/mixnext.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/tags.js", "/smartlists.js", "/mixnext.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -4537,12 +4669,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/dj/playlists":  # the Cue Editor's playlist box (and the phone's): the decks' playlists, in order
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
-            return self.send(200, {"lists": deck_lists()})
+            names = tags.name_map(tags.load(DIR))  # (your tags' names by id, as the cloud keeps them: only when some)
+            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {})})
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
-                                   "v": oneflight.version(DIR, "lists")})
+            v = oneflight.version(DIR, "lists")  # (before the lists: never older lists with a newer version)
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
+                                   "v": v})
+        if self.path == "/api/tags":  # your tags (tags.py): the Library Manager, the Cue Editor
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                return self.send(403, {"error": "wrong origin"})
+            return self.send(200, {"tags": tags.view(DIR)})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -4646,7 +4784,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+        if path == "/m/api/tags":  # your tags, at home
+            return self.send(200, {"tags": tags.view(DIR)})
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/pack":
@@ -4694,7 +4834,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/my-playlists":  # make, rename, delete, add to or take from your playlists, at home
             got, err = my_lists_do(body)
-            return self.send(400, {"error": err}) if err else self.send(200, got)
+            return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
+        if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
+            got, err = tags_do(body)
+            return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
@@ -4755,7 +4898,8 @@ class Handler(BaseHTTPRequestHandler):
             cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review",
                                  "/api/dj/redo", "/api/dj/redo-count") else \
                 200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues",
-                                         "/api/my-playlists", "/m/api/my-playlists") else \
+                                         "/api/my-playlists", "/m/api/my-playlists", "/api/tags", "/m/api/tags",
+                                         "/api/dj/genres") else \
                 2_000_000 if self.path == "/m/api/sync" else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
@@ -4775,12 +4919,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (my_lists_do)
             if urllib.parse.urlparse(origin).netloc not in HOSTS:
                 return self.send(403, {"error": "wrong origin"})
-            whole = isinstance(body, dict) and body.get("op") in ("order", "move", "rename")  # (made on what that tab saw)
+            whole = isinstance(body, dict) and body.get("op") in ("order", "move", "rename", "rules")  # (made on what that tab saw)
             with oneflight.edits(DIR, on=whole):
                 if whole and not oneflight.fresh(DIR, "lists", body.get("v")):
                     return self.send(409, oneflight.stale(DIR, "lists"))
                 got, err = my_lists_do(body)
-            return self.send(400, {"error": err}) if err else self.send(200, dict(got, v=oneflight.version(DIR, "lists")))
+            return self.send(400, {"error": err}) if err else self.send(200, {"v": oneflight.version(DIR, "lists"), **got})
+        if self.path == "/api/tags":  # your tags (tags_do)
+            if urllib.parse.urlparse(origin).netloc not in HOSTS:
+                return self.send(403, {"error": "wrong origin"})
+            got, err = tags_do(body)
+            return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
             if not isinstance(body, dict) or not isinstance(body.get("page"), str) or not body["page"]:
                 return self.send(400, {"error": "bad request"})
@@ -5545,7 +5694,7 @@ def deck_lists():
     out = [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
     try:  # then your own (myplaylists.py), as the decks have them: in their own folder, so a name never clashes
         out += [{"name": f"{myplaylists.MINE_PREFIX}{n}", "label": n, "mine": i, "files": rels}
-                for i, n, rels in myplaylists.deck(DIR)]
+                for i, n, rels in myplaylists.deck(DIR, lib, remember=False)]
     except Exception:
         pass
     return out
@@ -5765,7 +5914,7 @@ def cloud_post(body):
 
 def signin_first_post(body):
     """The sign-in screen (signin_first.py): {op: signin, email, password} | {op: create, name, email, password} |
-    {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Other ways: the code) | {op: open} |
+    {op: setpw, password} | {op: pwlater} | {op: back} | {op: start, email} (Sign in with your browser: the code; email optional) | {op: open} |
     {op: forgot} (the cloud's Forgot password? page, in the browser) | {op: later}. None, or what went wrong. A password is passed on to the cloud only, never kept or logged."""
     op = body.get("op")
     s = lambda k, n: str(body.get(k) or "")[:n]

@@ -219,7 +219,9 @@ phone-reviewed.json
 dj-anlz-whole.json
 dj-anlz-whole.json.tmp
 dj-anlz-ok.json
+dj-anlz-ok2.json
 dj-anlz-ok.json.tmp
+dj-anlz-ok2.json.tmp
 rekordbox-waiting.json
 rekordbox-waiting.json.tmp
 .library.lock
@@ -315,6 +317,11 @@ dj-energy-old.json.lock
 .energy-progress
 .energy.lock
 .energy-progress.tmp
+tags.json
+tags.json.damaged-*
+.tags.lock
 .eject-all.json
 .eject-all.lock
 .decks-due
+smartlists-on-decks.json
+smartlists-on-decks.json.*.tmp
