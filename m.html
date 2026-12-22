@@ -250,7 +250,7 @@
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
   <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button> <button id="acctMl">My playlists</button></p>
-  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Download for Mac</button></p><p><button id="acctOut">Sign out</button></p></dialog>
 <dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="scF"><input id="scIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud playlist link" aria-label="SoundCloud playlist link" required><button id="scGo">Add</button></form>
   <div class="dim" id="scSay" role="status" aria-live="polite"></div><div id="scRows"></div></dialog>
@@ -600,6 +600,7 @@ async function signOut() {
 }
 $('#acctOut').onclick = signOut;
 $('#acctPhone').onclick = () => { location.href = '/link'; };
+$('#acctMac').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: Download for Mac and its steps)
 // Signed out: email and password right here (a Home Screen app keeps its own sign-in apart from Safari's, so it signs
 // in by itself, no page to leave to). The password goes to the cloud only.
 function signedOut() {

@@ -2,7 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · The Crate</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><meta name="color-scheme" content="dark">
 <!-- The sign-in screen (signin_first.py): a Mac with no account on The Crate cloud opens here instead of the app;
-     email and password, Create account, or Use offline for now. A connected account with no password: Set a password. -->
+     email and password, Sign in with your browser (the one that downloaded The Crate is signed in: one Connect click
+     there), Create account, or Use offline for now. A connected account with no password: Set a password. -->
 <style>
   :root { --bg: #0c0c12; --panel: #15151d; --line: #282834; --text: #f0eef8; --dim: #a4a2b6; --hot: #c8102e; --link: #ff4d6a; }
   html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -29,9 +30,6 @@
   button.alt { display: block; width: 100%; margin: .75rem 0 0; padding: .65rem; border: 1px solid var(--line); border-radius: .625rem;
     background: none; color: var(--text); font: 500 .9375rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; cursor: pointer; }
   button.alt:hover { border-color: var(--dim); }
-  .more { margin: 1rem 0 0; }
-  .more summary { color: var(--dim); font-size: .875rem; cursor: pointer; text-align: center; list-style: none; }
-  .more summary::-webkit-details-marker { display: none; }
   .wait { display: flex; align-items: center; gap: .5rem; color: var(--dim); font-size: .875rem; margin: 0 0 .5rem; }
   .spin.dark { border-color: var(--line); border-top-color: var(--hot); flex: none; }
   .code { font: 600 1.5rem/1.2 ui-monospace, Menlo, monospace; letter-spacing: .1em; text-align: center; margin: .75rem 0 0;
@@ -54,13 +52,11 @@
     <input id="pw" type="password" autocomplete="current-password" maxlength="200" required>
     <button class="go" id="go">Sign in</button>
     <p class="err" id="err" role="alert" hidden></p>
+    <button type="button" class="alt" id="byCode">Sign in with your browser</button>
+    <p class="code" id="code"></p>
+    <button type="button" class="alt" id="again" hidden>Open sign-in page</button>
     <button type="button" class="alt" id="toCreate">Create account</button>
     <button type="button" class="later" id="forgot">Forgot password?</button>
-    <details class="more"><summary>Other ways</summary>
-      <p class="code" id="code"></p>
-      <button type="button" class="alt" id="byCode">Sign in in your browser</button>
-      <button type="button" class="alt" id="again" hidden>Open sign-in page</button>
-    </details>
   </form>
 
   <form id="create" hidden>
@@ -144,9 +140,10 @@ $('create').onsubmit = ev => {
 $('password').onsubmit = ev => { ev.preventDefault(); call({ op: 'setpw', password: $('npw').value }, $('pgo'), 'perr', 'Saving…'); };
 $('toCreate').onclick = () => { mode = 'create'; if (!$('cemail').value) $('cemail').value = $('email').value; view = ''; poll(); };
 $('toSignin').onclick = () => { mode = 'signin'; if (!$('email').value) $('email').value = $('cemail').value; view = ''; poll(); };
-$('byCode').onclick = () => {
-  if (!$('email').checkValidity() || !$('email').value) { err('err', 'Type your email address.'); $('email').focus(); return; }
-  call({ op: 'start', email: $('email').value.trim() }, $('byCode'), 'err', 'Opening your browser…');
+$('byCode').onclick = () => {  // (the email is optional here: a browser that downloaded The Crate is signed in already)
+  const e = $('email').value.trim();
+  if (e && !$('email').checkValidity()) { err('err', 'Type your email address.'); $('email').focus(); return; }
+  call({ op: 'start', email: e }, $('byCode'), 'err', 'Opening your browser…');
 };
 $('again').onclick = () => call({ op: 'open' }, $('again'), 'err');
 $('forgot').onclick = () => call({ op: 'forgot' }, $('forgot'), 'err');

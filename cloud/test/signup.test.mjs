@@ -165,7 +165,7 @@ test('Approve lets them in with their own password: no link anywhere, "You\'re i
   assert.doesNotMatch(JSON.stringify(r.data), /\/join\?c=|https?:/);
   assert.equal((await env.db.prepare('SELECT count(*) n FROM invites').first()).n, invites);  // (no invite made)
   const mail = await env.db.prepare('SELECT link FROM outbox WHERE email = ? ORDER BY id DESC').bind('riya@example.com').first();
-  assert.equal(mail.link, 'https://crate.test/signin');
+  assert.equal(mail.link, 'https://crate.test/signin?next=/get');  // (then Download for Mac)
   const done = await env.db.prepare('SELECT status, invite, pw FROM join_requests WHERE id = ?').bind(req.id).first();
   assert.deepEqual({...done}, {status: 'joined', invite: null, pw: null});
   const log = await env.db.prepare("SELECT action, detail FROM admin_log WHERE target = ?").bind(req.id).all();

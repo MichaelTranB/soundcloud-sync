@@ -447,7 +447,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   on Apple chips with macOS 15+ (Homebrew builds no other); elsewhere ffmpeg's built-in libmp3lame writes the same
   320 CBR. Page shows "Getting the tools"; a failure is an MP3 PROBLEM. Tests never download (`test_mp3tools.py`).
  (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
-  line in `get.sh` (README), sent as the cloud's `/get` page (Copy + 3 steps). get.sh is piped from main, so it stays
+  line in `get.sh` (README), under Other ways on the cloud's `/get` page; signed in there (let in), `/get` is one
+  Download for Mac button (`/get/mac`: the release's TheCrate.dmg, `MAC_DMG` overrides) + 4 steps worded as macOS
+  words its buttons (the approve email links `/signin?next=/get`). get.sh is piped from main, so it stays
   tiny and safe to paste as text too (no `#`, `!`, `'` or `exit`; one `{ }` block); it waits for Apple's tools by itself. The
   first install opens the page in front of Terminal and adds the Dock icon once (`.in-dock`); Full Disk Access is the
   page's "One switch left" card, only while a SoundCloud sign-in needs it. Tests: `test_install.py`. `uninstall.sh`
