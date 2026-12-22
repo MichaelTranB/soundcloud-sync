@@ -617,7 +617,7 @@ def anlz_cues(data, kinds=None):
     old, new = {}, {}
     for name, i, end in parts(data):
         if name in (b"PCOB", b"PCO2"):
-            if kinds is not None:
+            if kinds is not None and i + 16 <= len(data):  # (a list cut off inside its header holds no cue)
                 kinds.add("hot" if struct.unpack(">I", data[i + 12:i + 16])[0] else "mem")
             j, four = i + struct.unpack(">I", data[i + 4:i + 8])[0], b"PCPT" if name == b"PCOB" else b"PCP2"
             entries = []
@@ -648,8 +648,8 @@ def anlz_cut(data):
     """Has the .EXT analysis file lost its end (a copy or write cut off): shorter than its header says, and ending
     in a part it can't read, or with no cue lists or nothing after them (rekordbox ends a whole .EXT with its
     colour waveforms)? Its cue lists may then end early, so its cues are only some of the song's: they add to the .DAT's
-    (anlz_merged), and it isn't mended (anlz_mend), since what it lost past the cut is gone; rekordbox on this Mac
-    gives the song whole files again (rekordbox_usb.from_mac). A whole file whose header alone is wrong isn't."""
+    (anlz_merged). A whole file whose header alone is wrong isn't: its cues count exactly (though, short as its header
+    says, it isn't mended either: anlz_short)."""
     try:
         if data[:4] != b"PMAI":
             return True
@@ -661,6 +661,14 @@ def anlz_cut(data):
     cue = (b"PCOB", b"PCO2", b"PCPT", b"PCP2")
     last = max([k for k, n in enumerate(names) if n in cue], default=None)
     return last is None or names[-1] == b"" or all(n in cue for n in names[last:])
+
+
+def anlz_short(data):
+    """Is the analysis file shorter than its header says: it may have lost its end (a copy or write cut off), and a
+    file cut where a part ends looks whole, so what it lost can't be told. It is never written from (anlz_mend,
+    anlz_read): rekordbox on this Mac gives the song whole files again, the USB's cues kept (rekordbox_usb.from_mac).
+    rekordbox's own files never are (a broken one of 7.3 says less than it holds, anlz_ok)."""
+    return len(data) < 12 or struct.unpack(">I", data[8:12])[0] > len(data)
 
 
 def anlz_merged(files):
@@ -946,7 +954,8 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None
     anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
     written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
     be]). aged: a set given gets each mended song whose file was broken for over AGED seconds (not one rekordbox
-    has just written: it may have shown it broken, waiting.swapped)."""
+    has just written: it may have shown it broken, waiting.swapped). A song with a file shorter than its header says
+    (anlz_short) or a cut-off .EXT (anlz_cut) isn't mended: its files are said as not mended, for from_mac."""
     bad = anlz_broken(usb, firsts, whole, settled, later)
     if not bad:
         return 0, []
@@ -956,8 +965,8 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None
         return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
     n, failed = 0, []
     for a, files in bad.items():
-        cut = sorted(f for f, d in files.items() if f.upper().endswith(".EXT") and anlz_cut(d))
-        if cut:  # (what it lost past the cut is gone: left for rekordbox on this Mac to give whole files again)
+        cut = sorted(f for f, d in files.items() if anlz_short(d) or f.upper().endswith(".EXT") and anlz_cut(d))
+        if cut:  # (what it may have lost past the cut can't be made again here: left for rekordbox on this Mac)
             failed += cut
             continue
         try:
@@ -1038,6 +1047,8 @@ def anlz_read(usb, have):
             for p in files:
                 with open(p, "rb") as f:
                     data[p] = f.read()
+            if any(anlz_short(d) for d in data.values()):  # (never written: its whole files come from the Mac)
+                continue
             cues = anlz_merged(data)
         except (OSError, ValueError, struct.error, IndexError):  # (cut off or unreadable: left for the mend)
             continue

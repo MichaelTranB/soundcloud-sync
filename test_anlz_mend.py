@@ -37,13 +37,13 @@ def broken(dat):
 
 
 def cuts(data):
-    """Every place a cut could end the file inside its cue lists: each list's start and header's end, each cue
+    """Every place a cut could end the file inside its cue lists: every byte of each list's header, each cue
     entry's end, and the middle of each entry."""
     out = set()
     for name, i, end in cues.parts(data):
         if name in (b"PCOB", b"PCO2"):
             j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
-            out |= {i, i + 6, j}
+            out |= set(range(i, j + 1))
             while j < end:
                 step = struct.unpack(">I", data[j + 8:j + 12])[0]
                 out |= {j + step // 2, j + step}
@@ -295,6 +295,33 @@ class Mend(unittest.TestCase):
         self.assertTrue(cues.anlz_cut(self.ext[:-1]) and cues.anlz_cut(b"") and cues.anlz_cut(b"PMAI"))
         wrong = self.ext[:8] + struct.pack(">I", len(self.ext) + 56) + self.ext[12:]  # (whole, its header alone wrong)
         self.assertFalse(cues.anlz_cut(wrong))
+        self.assertFalse(cues.anlz_short(broken(self.dat)) or cues.anlz_short(self.dat) or cues.anlz_short(self.ext))
+        self.assertTrue(cues.anlz_short(wrong) and cues.anlz_short(self.ext[:-1]) and cues.anlz_short(b"PMAI"))
+
+    def test_an_ext_cut_off_inside_a_cue_lists_header_still_reads(self):
+        for name, i, end in cues.parts(self.ext):
+            if name in (b"PCOB", b"PCO2"):
+                for at in range(i, i + struct.unpack(">I", self.ext[i + 4:i + 8])[0] + 1):
+                    cut, kinds = self.ext[:at], set()
+                    cues.anlz_cues(cut, kinds)
+                    got = cues.anlz_merged({".DAT": self.dat, ".EXT": cut})  # (the .DAT's cues, the cut .EXT's added)
+                    self.assertEqual({k: c["ms"] for k, c in got.items()},
+                                     {k: c["ms"] for k, c in {**cues.anlz_cues(self.dat), **cues.anlz_cues(cut)}.items()})
+
+    def test_a_file_cut_off_where_a_part_ends_is_never_mended(self):
+        for part, data in (("DAT", self.dat), ("EXT", self.ext)):  # (it reads as whole but for its length: what came
+            for name, at, end in cues.parts(data):                 # after the cut, a waveform, would be lost for good)
+                cut = data[:at]
+                self.assertTrue(cues.anlz_short(cut))
+                self.put("DAT", self.dat)
+                self.put("EXT", self.ext)
+                self.put(part, cut)
+                n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
+                self.assertEqual((n, failed), (0, [self.usb + self.first[:-3] + part]), (part, at))
+                self.assertEqual(self.got(part), cut, (part, at))
+                self.assertEqual(self.got("EXT" if part == "DAT" else "DAT"), self.ext if part == "DAT" else self.dat)
+                have = {"x.mp3": {"anlz": self.first}}
+                self.assertEqual(cues.anlz_read(self.usb, have), {}, (part, at))  # (no cue written into it either)
 
     def test_a_dat_with_no_ext_keeps_every_hot_cue(self):
         full, dat, ext = self.eight()
@@ -364,12 +391,14 @@ class Mend(unittest.TestCase):
         self.put("EXT", ext)
         whole = {}
         self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups, whole), (0, []))
-        self.put("EXT", ext[:8] + struct.pack(">I", len(ext) + 56) + ext[12:])  # (its length in its header wrong)
-        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups, whole), (1, []))
-        got = cues.anlz_cues(self.got("EXT"))
+        wrong = ext[:8] + struct.pack(">I", len(ext) + 56) + ext[12:]  # (its length in its header wrong)
+        self.put("EXT", wrong)
+        ext_file = self.usb + self.first[:-3] + "EXT"
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups, whole), (0, [ext_file]))  # (from_mac)
+        self.assertEqual((self.got("DAT"), self.got("EXT")), (dat, wrong))
+        got = cues.anlz_merged({".DAT": dat, ".EXT": wrong})  # (its cues count exactly: its newer B wins)
         self.assertEqual({k: got[k]["name"] for k in named}, {"hot:A": "Intro", "hot:B": "Drop"})
         self.assertEqual(got["hot:B"]["ms"], 2500)
-        self.assertEqual(self.got("DAT"), dat)
 
     def test_a_dat_on_its_own_keeps_the_cue_left_past_its_list(self):
         os.remove(self.usb + self.first[:-3] + "EXT")  # (the Lexar's broken shape with no .EXT beside it)
@@ -837,6 +866,68 @@ class FromMac(unittest.TestCase):
             self.assertTrue(all(cues.anlz_ok(d) for d in got.values()), at)
             got = cues.anlz_merged(got)
             self.assertEqual({k: got[k]["ms"] for k in seen if k in got}, seen, at)  # (A to C and memory kept)
+
+    def test_an_ext_cut_off_inside_its_cue_lists_keeps_a_cue_moved_on_the_usb(self):
+        full, dat, ext = self.all_eight()
+        moved = dict(full, **{k: dict(full[k], ms=full[k]["ms"] + 777) for k in ("hot:B", "hot:E")})
+        ext = cues.anlz_apply(ext, moved, True)  # (B and E moved on the USB: its .EXT newer than its .DAT)
+        for at in cuts(ext):
+            seen = {k: c["ms"] for k, c in {**cues.anlz_cues(dat), **cues.anlz_cues(ext[:at])}.items()}
+            self.put("DAT", dat)
+            self.put("EXT", ext[:at])
+            self.mend()
+            got = {".DAT": self.got("DAT"), ".EXT": self.got("EXT")}
+            self.assertTrue(all(cues.anlz_ok(d) for d in got.values()), at)
+            got = cues.anlz_merged(got)
+            self.assertEqual({k: got[k]["ms"] for k in seen if k in got}, seen, at)
+            self.assertEqual(set(seen) - set(got), set(), at)
+
+    def test_a_file_cut_off_where_a_part_ends_gets_every_part_from_the_mac_and_keeps_the_usbs_cues(self):
+        full, dat, ext = self.all_eight()
+        moved = dict(full, **{k: dict(full[k], ms=full[k]["ms"] + 777) for k in ("hot:B", "hot:E")})
+        ext = cues.anlz_apply(ext, moved, True)  # (B and E moved on the USB: its .EXT newer than its .DAT)
+        want = {k: c["ms"] for k, c in moved.items()}
+        last = max(end for name, i, end in cues.parts(ext) if name in (b"PCOB", b"PCO2"))
+        mac = {"DAT": self.mac_dat, "EXT": self.mac_ext}
+        rest = lambda d: [n for n, i, e in cues.parts(d) if n not in (b"PCOB", b"PCO2", b"PCPT", b"PCP2")]
+        at = [("DAT", i) for name, i, end in cues.parts(dat)] + \
+             [("EXT", i) for name, i, end in cues.parts(ext) if i >= last]  # (its cue lists whole: past them)
+        self.assertEqual(len([x for x in at if x[0] == "EXT"]), 2)
+        for part, i in at:
+            self.put("DAT", dat)
+            self.put("EXT", ext)
+            self.put(part, (dat if part == "DAT" else ext)[:i])
+            self.mend()
+            got = {x: self.got(x) for x in ("DAT", "EXT")}
+            self.assertTrue(all(cues.anlz_ok(d) for d in got.values()), (part, i))
+            self.assertEqual({x: rest(d) for x, d in got.items()}, {x: rest(d) for x, d in mac.items()}, (part, i))
+            got = cues.anlz_merged({"." + x: d for x, d in got.items()})
+            self.assertEqual({k: c["ms"] for k, c in got.items()}, want, (part, i))
+
+    def test_a_whole_ext_whose_header_alone_is_wrong_gets_the_macs_with_its_own_newer_cues(self):
+        named = {"hot:A": {"ms": 1000, "name": "Intro", "color": 0}, "hot:B": {"ms": 2500, "name": "Drop", "color": 0}}
+        dat, ext = made(self.path)
+        dat, ext = cues.anlz_apply(dat, CUES, False), cues.anlz_apply(ext, named, True)  # (the DAT's cues older)
+        self.put("DAT", dat)
+        self.put("EXT", ext[:8] + struct.pack(">I", len(ext) + 56) + ext[12:])
+        self.mend()
+        got = {".DAT": self.got("DAT"), ".EXT": self.got("EXT")}
+        self.assertTrue(all(cues.anlz_ok(d) for d in got.values()))
+        got = cues.anlz_merged(got)
+        self.assertEqual({k: (got[k]["ms"], got[k].get("name")) for k in named},
+                         {"hot:A": (1000, "Intro"), "hot:B": (2500, "Drop")})
+
+    def test_a_file_cut_off_where_a_part_ends_not_on_the_mac_is_left_as_it_is(self):
+        full, dat, ext = self.all_eight()
+        last = max(end for name, i, end in cues.parts(ext) if name in (b"PCOB", b"PCO2"))
+        self.db.session.execute.return_value = []  # (rekordbox on this Mac doesn't have the song)
+        for part, cut in (("DAT", dat[:next(i for n, i, e in cues.parts(dat) if n == b"PWV2")]), ("EXT", ext[:last])):
+            self.put("DAT", dat)
+            self.put("EXT", ext)
+            self.put(part, cut)
+            self.mend()
+            self.assertEqual(self.got(part), cut, part)
+            self.assertEqual(self.got("EXT" if part == "DAT" else "DAT"), ext if part == "DAT" else dat, part)
 
     def test_hot_cues_past_where_the_usbs_ext_was_cut_off_stay_from_the_mac(self):
         full, dat, ext = self.all_eight()
