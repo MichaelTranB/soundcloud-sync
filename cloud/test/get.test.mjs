@@ -43,8 +43,8 @@ test('/get signed in: Download for Mac, four steps with a picture each, worded a
   assert.doesNotMatch(r.data, /9be36b|28c840|febc2e|ff5f57/);  // (brand red and white, never green or amber)
   assert.match(r.data, /<details class="more"><summary>Other ways<\/summary>\s*<code class="cmd" id="line">/);
   assert.match(r.data, /<button id="copy" class="q" type="button">Copy<\/button>/);
-  assert.equal(r.data.match(/<button/g).length, 1);  // (the one red action is the download)
-  assert.match(r.data, /id="notMac" hidden>Open this page on your Mac/);  // (a phone: says so, once)
+  assert.deepEqual(r.data.match(/<a class="btn go"[^>]*>/g), ['<a class="btn go" id="dl" href="/get/mac">']);  // (one red action)
+  assert.match(r.data, /<div id="notMac" hidden><p class="warn">Open this page on your Mac\.<\/p><button id="share" type="button">Share link<\/button><\/div>/);
   assert.doesNotMatch(r.data, /Full Disk Access|again/);
 });
 
@@ -88,7 +88,7 @@ test('the line is get.sh\'s, from main, and the README\'s', () => {
 test('Copy says Copied ✓ only when a copy worked; else the line is selected: Press ⌘C', async () => {
   const js = (await env.client()('/get')).data.match(/<script>(\{const b=document\.getElementById\('copy'\)[\s\S]*?)<\/script>/)[1];
   const press = async (clip, exec) => {
-    const els = {copy: {textContent: 'Copy'}, line: {textContent: LINE}, notMac: {hidden: true}};
+    const els = {copy: {textContent: 'Copy'}, line: {textContent: LINE}, notMac: {hidden: true}, share: {}};
     let copied = null, picked = null;
     vm.runInNewContext(js, {
       navigator: {userAgent: 'Macintosh', maxTouchPoints: 0,
@@ -105,6 +105,37 @@ test('Copy says Copied ✓ only when a copy worked; else the line is selected: P
   assert.deepEqual(await press(false, true), ['Copied ✓', null, true]);  // (the older way worked)
   assert.deepEqual(await press(false, false), ['Press ⌘C', null, true]);
   assert.deepEqual(await press(false, 'throws'), ['Press ⌘C', null, true]);
+});
+
+test('a phone (the account sheet links here): no download, Open this page on your Mac with Share link', async () => {
+  const js = (await (await signIn(env, 'jo@example.com'))('/get')).data
+    .match(/<script>(\{const b=document\.getElementById\('copy'\)[\s\S]*?)<\/script>/)[1];
+  const open = (nav, ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', touch = 5) => {
+    const els = {copy: {}, line: {textContent: LINE}, notMac: {hidden: true}, share: {textContent: 'Share link'},
+      dl: {gone: false, remove() { this.gone = true; }}};
+    vm.runInNewContext(js, {navigator: {userAgent: ua, maxTouchPoints: touch, ...nav}, location: {origin: 'https://crate.test'},
+      document: {getElementById: id => els[id]}, setTimeout: () => 0, clearTimeout: () => {}});
+    return els;
+  };
+  let shared = null;
+  const a = open({share: async o => { shared = o; }});
+  assert.equal(a.notMac.hidden, false);
+  assert.equal(a.dl.gone, true);
+  await a.share.onclick();
+  assert.equal(shared.url, 'https://crate.test/get');  // (the share sheet: AirDrop, Messages, Mail)
+  let copied = null;
+  const b = open({clipboard: {writeText: async t => { copied = t; }}});
+  await b.share.onclick();
+  assert.equal(copied, 'https://crate.test/get');
+  assert.equal(b.share.textContent, 'Copied ✓');
+  const c = open({clipboard: {writeText: async () => { throw new Error('no'); }}});
+  await c.share.onclick();
+  assert.equal(c.share.textContent, 'https://crate.test/get');  // (neither works: the link itself, to read off)
+  const ipad = open({}, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5);
+  assert.equal(ipad.notMac.hidden, false);
+  const mac = open({}, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0);
+  assert.equal(mac.notMac.hidden, true);
+  assert.equal(mac.dl.gone, false);
 });
 
 test('every way in links to it', async () => {

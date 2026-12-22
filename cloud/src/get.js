@@ -1,7 +1,8 @@
 // GET /get: the page to send a friend. Signed in (so Michael has let them in): one Download for Mac button (GET
 // /get/mac, the friends' disk image from the latest GitHub release) and four short steps with a picture each, worded
 // as macOS and The Crate word their buttons. Signed out: Sign in to download, which comes back here. The Terminal line
-// (get.sh, piped from main) stays under Other ways for anyone who'd rather paste it.
+// (get.sh, piped from main) stays under Other ways for anyone who'd rather paste it. On a phone (the account sheet
+// links here): Open this page on your Mac, with Share link (the share sheet, else copied), and no download.
 // The disk image isn't signed with an Apple Developer ID yet, so macOS stops its first open ("The Crate" Not Opened)
 // until Open Anyway in Privacy & Security; with Developer ID and notarization (mac/sign.sh) step 2 and 3 go away.
 import {page} from './auth.js';
@@ -58,7 +59,7 @@ ol.st{list-style:none;padding:0;margin:1.25rem 0 0;counter-reset:s}
 ol.st li{display:flex;gap:.9rem;align-items:center;padding:.75rem 0;border-top:1px solid var(--line);counter-increment:s}
 ol.st svg{width:7rem;height:auto;flex:none}ol.st b{display:block}ol.st b::before{content:counter(s) ". ";color:var(--acc)}
 ol.st span{color:var(--mut);font-size:.875rem}</style>
-<p class="warn" id="notMac" hidden>Open this page on your Mac.</p>
+<div id="notMac" hidden><p class="warn">Open this page on your Mac.</p><button id="share" type="button">Share link</button></div>
 ${signed ? `<a class="btn go" id="dl" href="/get/mac">Download for Mac</a>
 <ol class="st">${STEPS.map(([b, s], i) => `<li>${PICS[i]}<div><b>${b}</b><span>${s}</span></div></li>`).join('')}</ol>`
     : `<a class="btn go" href="/signin?next=/get">Sign in to download</a>
@@ -69,7 +70,10 @@ b.onclick=async()=>{let ok=false;try{await navigator.clipboard.writeText(t);ok=t
 if(!ok){const r=document.createRange();r.selectNodeContents(c);const s=getSelection();s.removeAllRanges();s.addRange(r);
 try{ok=document.execCommand('copy')}catch(e){}}
 b.textContent=ok?'Copied ✓':'Press ⌘C';clearTimeout(b.t);if(ok)b.t=setTimeout(()=>b.textContent='Copy',3000)};
-if(!/Macintosh/.test(u)||navigator.maxTouchPoints>1)document.getElementById('notMac').hidden=false}</script>`);
+if(!/Macintosh/.test(u)||navigator.maxTouchPoints>1){const n=document.getElementById('notMac'),s=document.getElementById('share'),
+d=document.getElementById('dl'),l=location.origin+'/get';n.hidden=false;if(d)d.remove();
+s.onclick=async()=>{if(navigator.share){try{await navigator.share({url:l})}catch(e){}return}
+let ok=false;try{await navigator.clipboard.writeText(l);ok=true}catch(e){}s.textContent=ok?'Copied ✓':l}}}</script>`);
 }
 
 /** GET /get/mac: signed in, on to the disk image (MAC_DMG overrides the release's); else Sign in, then back to /get. */
