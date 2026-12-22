@@ -3984,11 +3984,14 @@ def dj_post(path, body):
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:2] if isinstance(v, list) and len(v) >= 2 else None
-        if body.get("no"):
+        if body.get("no"):  # × Keep both
             if not pair(body["no"]):
                 return "Nothing to do."
-            twins.answer(DIR, *pair(body["no"]), False)
+            dupes.apart(DIR, *pair(body["no"]))
             return None
+        if body.get("unno"):  # its Undo
+            return dupes.unapart(DIR, *pair(body["unno"]), str(body.get("why") or "")) or None if pair(body["unno"]) \
+                else "Nothing to do."
         if dj.busy(DIR):
             return "The Crate is updating your songs: try again once it's done."
         lib = dj.library(DIR, OUT)

@@ -141,9 +141,9 @@ def groups(d, src, songs, sm=None, usb_items=()):
     lists, tv, f = _lists(d), tags.load(d).get("songs") or {}, twins.facts(d)
     smart = (sm or {}).get("songs") or {}
     out = []
-    for k, g, why in pairs:
-        grid = grid_of(d, k["rel"], g["rel"], f) if why in SAFE or why == twins.BANK else None
-        why = VARY if grid == VARY else why
+    for k, g, asked in pairs:
+        grid = grid_of(d, k["rel"], g["rel"], f) if asked in SAFE or asked == twins.BANK else None
+        why = VARY if grid == VARY else asked
         copies = []
         for s in (k, g):
             v = view_of(d, s["rel"], tracks)
@@ -154,7 +154,7 @@ def groups(d, src, songs, sm=None, usb_items=()):
                            "tags": len(tv.get(tags.nfc(s.get("key") or "")) or [])})
         safe = why in SAFE and not copies[0]["yours"] and not (grid and k["rel"] in _grid_edits(d))
         out.append({"id": twins.pair_of(k["rel"], g["rel"]), "where": "mac", "keep": k["rel"], "gone": g["rel"],
-                    "why": why, "chip": CHIP.get(why) or ("Lengths differ" if "seconds apart" in why else "Check"),
+                    "why": why, "asked": asked, "chip": CHIP.get(why) or ("Lengths differ" if "seconds apart" in why else "Check"),
                     "safe": bool(safe), "can": why != VARY, "copies": copies})
     for i in usb_items:
         if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed":
@@ -307,6 +307,24 @@ def merge(d, src, songs, keep_rel, gone_rel, say=print, measure=None):
         if m is not None:
             m["dupes"] = done
             twins.save(d, rec)
+    return ""
+
+
+def apart(d, keep, gone):
+    """× (Keep both): the pair is never listed or made one again."""
+    twins.answer(d, keep, gone, False)
+
+
+def unapart(d, keep, gone, asked=""):
+    """Keep both undone: the pair is listed again, its question as it was (asked: groups()' "asked"); a pair the
+    fingerprint found finds itself again."""
+    rec, p = twins.load(d), twins.pair_of(keep, gone)
+    if p not in [twins.pair_of(*x) for x in rec["no"] if len(x) == 2]:
+        return "Those two aren't kept apart."
+    rec["no"] = [x for x in rec["no"] if len(x) != 2 or twins.pair_of(*x) != p]
+    if asked and asked != FP and not any(twins.pair_of(q["a"], q["b"]) == p for q in rec["ask"]):
+        rec["ask"].append({"a": keep, "b": gone, "why": str(asked)[:200]})
+    twins.save(d, rec)
     return ""
 
 

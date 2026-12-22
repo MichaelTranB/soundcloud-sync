@@ -275,6 +275,20 @@
   .decks button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 14.5px; }
   .decks a { color: var(--text); }
   .empty { color: var(--dim); padding: 28px 0; border-bottom: 1px solid var(--line); }
+  .dupHd { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; color: var(--dim); font-size: 0.9rem; padding: 0.6rem 0; }
+  .dupHd button.ghost { padding: 0.35rem 0.85rem; font-size: 0.85rem; margin-left: auto; }
+  .dup .top { flex-wrap: nowrap; }
+  .dup .n { flex: 1 1 auto; min-width: 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dup .n small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dup .gs { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .dup .top > button.ghost { padding: 0.4rem 0.9rem; font-size: 0.875rem; flex: none; }
+  .dup button.x { background: none; border: 0; color: var(--dim); font-size: 1.15rem; line-height: 1; padding: 0 0.35rem; flex: none; cursor: pointer; }
+  .dup button.x:hover { color: var(--text); }
+  .dupI { font: 700 0.7rem var(--mono); color: var(--dim); border: 1px solid var(--line); border-radius: 0.3rem; padding: 0.15rem 0.35rem; flex: none; }
+  .dupC { margin: 0.4rem 0 0 3rem; color: var(--dim); font-size: 0.85rem; display: flex; gap: 0.2rem 0.75rem; flex-wrap: wrap; align-items: baseline; }
+  .dupC b { color: var(--text); font-weight: 600; } .dupC .dupF { color: var(--text); overflow-wrap: anywhere; }
+  .dupC button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 0.85rem; }
+  .dupAsk { max-height: 40vh; overflow: auto; }
   #more { margin-top: 18px; }
   /* Another USB with songs on it: one calm line until you open it. */
   .other { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); padding: 4px 24px; margin-bottom: 20px; }
@@ -2007,7 +2021,7 @@ function menu(song) {
     song.older && { note: 'Older beat grid kept (from ' + song.older.from + ')' },
     song.older && song.older.use && { label: 'Use it', hint: 'The song plays on that grid everywhere; Undo in the Cue Editor brings this one back',
       run: () => post('/api/dj/grid', { file: song.file, older: true }).then(ok => ok && say('The older beat grid goes on at the next update.')) },
-    song.merged && undo('Made one', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash', '/api/dj/twins', { undo: song.merged }),
+    song.merged && undo('Merged', 'The other copy (' + song.merged.split('/').pop() + ') comes back from the Trash, with its cues, tags and playlists', '/api/dj/twins', { undo: song.merged }),
     song.back && undo('Now AIFF', 'The original comes back from the Trash', '/api/dj/aiff', { undo: [song.file] }),
     song.mp3back && undo(/\.m4a$/i.test(song.file) ? 'Now M4A' : 'Now 320 MP3', 'The lossless original comes back from iCloud', '/api/dj/mp3', { undo: [song.file] }),
     song.name && song.name.from !== undefined && undo('Renamed', 'It was "' + song.name.from + '"', '/api/dj/naming', { undo: song.file }),
@@ -2059,6 +2073,86 @@ function mixBox(song) {
   return box;
 }
 
+// Duplicates (dupes.py, S.dupes): the same song twice, one row each. The copy that stays shows first; Merge moves
+// your cues, grid, tags and playlists onto it and the other goes to the Trash (Undo in its ⋯); × keeps both.
+const DUPES = ' dupes';
+const dupOpen = new Set();
+const dupKey = g => g.where === 'mac' ? g.keep + '\n' + g.gone : g.where + ':' + g.id;
+const fileOf = rel => rel.split('/').pop();
+const nameOf = c => c.title || fileOf(c.rel).replace(/\.[^.]+$/, '');
+const LOSSLESS = /^(FLAC|WAV|AIFF?|ALAC)$/;
+const dupFmt = c => c.kind + (c.kbps && !LOSSLESS.test(c.kind) ? ' ' + c.kbps : '');
+const many = (n, one) => num(n) + ' ' + one + (n === 1 ? '' : 's');
+const dupMoves = g => { const c = g.copies[1], m = [c.cues && many(c.cues, 'cue'), c.lists && many(c.lists, 'playlist'), c.tags && many(c.tags, 'tag')].filter(Boolean);
+  return m.length ? m.join(', ') : ''; };
+async function dupMerge(g) {
+  const [k, o] = g.copies, moves = dupMoves(g), list = el('ul', { className: 'ceAskList' },
+    el('li', {}, el('b', { textContent: '✓' }), 'Stays: ' + fileOf(k.rel), el('span', { textContent: ' · ' + dupFmt(k) })),
+    el('li', {}, el('b', { textContent: '→' }), 'To the Trash: ' + fileOf(o.rel), el('span', { textContent: ' · ' + dupFmt(o) })));
+  if (!await askFirst({ title: 'Merge the two copies of "' + nameOf(k) + '"?', text: (moves ? moves + ' move to the copy that stays.' : 'Nothing of yours is on the other copy.') + ' Cues already on the copy that stays don\'t change.',
+    list, note: 'Undo is in the song\'s ⋯ menu.', yes: 'Merge' })) return;
+  if (playing === o.rel) stop();
+  if (await post('/api/dj/dupes', { merge: [g.keep, g.gone] })) say('Merged: kept ' + fileOf(k.rel) + '.');
+}
+async function dupKeep(g) {
+  if (!await post('/api/dj/dupes', { no: [g.keep, g.gone] })) return;
+  say('Kept both copies of "' + nameOf(g.copies[0]) + '".');
+  $('note').append(' ', link('Undo', () => post('/api/dj/dupes', { unno: [g.keep, g.gone], why: g.asked }).then(ok => ok && say('Listed again.'))));
+}
+async function dupAll(safe) {
+  const list = el('ul', { className: 'ceAskList dupAsk' }, ...safe.map(g => { const m = dupMoves(g);
+    return el('li', {}, el('b', { textContent: '✓' }), nameOf(g.copies[0]), el('span', { textContent: ' · keeps ' + dupFmt(g.copies[0]) + ', ' + dupFmt(g.copies[1]) + ' to the Trash' + (m ? ' · ' + m + ' move' : '') })); }));
+  if (!await askFirst({ title: 'Merge ' + many(safe.length, 'song') + '?', text: 'Each keeps its better file. Cues, tags and playlists on the other copy move onto it, and the other copy goes to the Trash.',
+    list, note: 'Left out: songs with cues of yours on the copy that stays, and anything that needs a look. Each one\'s Undo is in its song\'s ⋯ menu.', yes: 'Merge ' + num(safe.length) })) return;
+  if (await post('/api/dj/dupes', { all: safe.map(g => [g.keep, g.gone]) }) && !$('note').textContent) say('Merged ' + many(safe.length, 'song') + '. Each one\'s Undo is in its song\'s ⋯ menu.');
+}
+function dupName(text, small, k, isOpen) {
+  const n = el('div', { className: 'n', role: 'button', tabIndex: 0, title: text }, text, el('small', { textContent: small }));
+  const toggle = () => { isOpen ? dupOpen.delete(k) : dupOpen.add(k); draw(); };
+  n.setAttribute('aria-expanded', isOpen); n.onclick = toggle; n.onkeydown = e => { if (e.key === 'Enter') toggle(); };
+  return n;
+}
+function dupRow(g) {
+  const k = dupKey(g), isOpen = dupOpen.has(k), li = el('li', { className: 'dup' }), chip = el('span', { className: 'g', textContent: g.chip });
+  if (g.where !== 'mac') {  // the USB's own (health.py): made one by the check, with your decks closed
+    const go = g.fix === 'fixable' ? el('button', { className: 'ghost go', textContent: 'Merge' }) : '';
+    if (go) go.onclick = async () => { if (await askFirst({ title: 'Merge the two copies on your USB?', text: 'Every deck library on the USB points at the copy that stays, and the other goes to the USB\'s Trash. Each library is backed up first.',
+      note: 'It runs with rekordbox and Engine DJ closed. This one has no Undo.', yes: 'Merge' })) { ranAt = Date.now() / 1000; post('/api/dj/run', {}).then(ok => ok && say('Merging on your USB: done when its check finishes.')); } };
+    li.append(el('div', { className: 'top' }, el('span', { className: 'dupI', textContent: 'USB' }), dupName(fileOf(g.id), 'Twice on your USB', k, isOpen), el('div', { className: 'gs' }, chip), go));
+    if (isOpen) li.append(el('div', { className: 'dupC' }, el('span', { textContent: (g.what || '').replace(/^\w/, c => c.toUpperCase()) + (g.do ? '. ' + g.do : '') })));
+    return li;
+  }
+  const [a, b] = g.copies, on = playing === a.rel;
+  const play = el('button', { className: 'play' + (on ? ' on' : ''), textContent: on ? '❚❚' : '▶', title: on ? 'Stop' : 'Listen' });
+  play.setAttribute('aria-label', (on ? 'Stop ' : 'Listen to ') + nameOf(a));
+  play.onclick = () => listen({ file: a.rel, title: nameOf(a), artist: a.artist });
+  const merge = g.can ? el('button', { className: 'ghost go', textContent: 'Merge' }) : '';
+  if (merge) merge.onclick = () => dupMerge(g);
+  const x = el('button', { className: 'x', textContent: '×', title: 'Keep both' });
+  x.setAttribute('aria-label', 'Keep both copies of ' + nameOf(a)); x.onclick = () => dupKeep(g);
+  li.append(el('div', { className: 'top' }, play, dupName(nameOf(a), (a.artist || 'Unknown artist') + ' · ' + dupFmt(a) + ' and ' + dupFmt(b), k, isOpen), el('div', { className: 'gs' }, chip), merge, x));
+  if (isOpen) {
+    const line = (label, c) => { const p = playing === c.rel;
+      return el('div', { className: 'dupC' }, el('b', { textContent: label }), el('span', { className: 'dupF', textContent: fileOf(c.rel) }),
+        el('span', { textContent: [dupFmt(c), c.length ? clock(c.length) : '', c.cues ? many(c.cues, 'cue') + ' of yours' : '', c.lists ? 'in ' + many(c.lists, 'playlist') : '', c.tags ? many(c.tags, 'tag') : ''].filter(Boolean).join(' · ') }),
+        link(p ? 'Stop' : 'Listen', () => listen({ file: c.rel, title: nameOf(c), artist: c.artist }))); };
+    li.append(line('Stays', a), line('To the Trash', b));
+    if (!/cues you set$/.test(g.why)) li.append(el('div', { className: 'dupC' }, el('span', { textContent: g.why.charAt(0).toUpperCase() + g.why.slice(1) + '.' })));
+  }
+  return li;
+}
+function drawDupes(ul, words) {
+  const all = S.dupes || [], hay = g => (g.where === 'mac' ? [g.keep, g.gone, ...g.copies.map(c => c.title + ' ' + c.artist)] : [g.id, g.what || '']).join(' ').toLowerCase();
+  const rows = all.filter(g => !words.length || words.every(w => hay(g).includes(w))), safe = all.filter(g => g.safe);
+  const hd = el('li', { className: 'dupHd' }, el('span', { textContent: all.length ? many(all.length, 'song') + ' twice' : 'No song is here twice.' }), ask('hDupes', 'How Duplicates work'));
+  if (safe.length) { const b = el('button', { className: 'ghost', textContent: 'Merge all safe ones (' + num(safe.length) + ')' }); b.onclick = () => dupAll(safe); hd.append(b); }
+  ul.append(hd, notes2('hDupes', ['Two files of one song, found by their names and tags or by their sound, at the same length. A radio edit and an extended mix are never listed.',
+    'Merge keeps the better file and moves your cues, beat grid, tags and playlists onto it. The other copy goes to the Trash, never deleted for good; Undo is in the song\'s ⋯ menu.',
+    'Merge all safe ones leaves out songs with cues of yours on the copy that stays. × keeps both for good.']));
+  rows.forEach(g => ul.append(dupRow(g)));
+  if (all.length && !rows.length) ul.append(el('div', { className: 'empty', textContent: 'No duplicates match.' }));
+}
+
 function row(song) {
   const isOpen = open.has(song.key);
   const name = el('div', { className: 'n' }, song.title, el('small', { textContent: song.artist || 'Unknown artist' }));
@@ -2101,10 +2195,10 @@ function row(song) {
   if (song.name) li.append(nameLine(song));
   if (song.twin) {  // the same song twice, not sure enough to make one by itself (twins.py)
     const t = song.twin, ans = one => () => post('/api/dj/twins', { a: song.file, b: t.other, one });
-    li.append(el('div', { className: 'fix', title: t.why + '. Yes, make one: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists; the other goes to the Trash (Undo in its ⋯ menu).' },
+    li.append(el('div', { className: 'fix', title: t.why + '. Merge: ' + (t.keep ? 'this copy' : 'the other copy') + ' stays, on both lists, with your cues; the other goes to the Trash (Undo in its ⋯ menu).' },
       'Same song as ' + t.other.split('/').pop().replace(/\.[^.]+$/, '') + '?',
       link(playing === t.other ? 'Stop the other' : 'Listen to the other', () => listen({ file: t.other, title: t.other.split('/').pop().replace(/\.[^.]+$/, ''), artist: '' })),
-      link('Yes, make one', ans(true)), link('No, keep both', ans(false))));
+      link('Merge', () => { const g = (S.dupes || []).find(g => g.where === 'mac' && [g.keep, g.gone].includes(song.file)); g && g.can ? dupMerge(g) : ans(true)(); }), link('Keep both', ans(false))));
   }
   if (song.ask) {
     const on = look.has(song.file);
@@ -2498,6 +2592,7 @@ function draw() {
   if (liked || view === LIKED) p.append(pill(S.likedName, liked, LIKED));
   if (none || view === 'none') p.append(pill(NONE, none, 'none', 'todo'));
   TODO.forEach(([key, label, is]) => { const n = songs.filter(is).length; if (n || view === key) p.append(pill(typeof label === 'function' ? label() : label, n, key, 'todo')); });
+  if ((S.dupes || []).length || view === DUPES) p.append(pill('Duplicates', (S.dupes || []).length, DUPES, 'todo'));
   const extra = [...new Set(songs.flatMap(s => s.genres))].filter(g => !S.list.includes(g));
   [...S.list, ...extra].forEach(g => {
     const n = songs.filter(s => s.genres.includes(g)).length;
@@ -2535,13 +2630,15 @@ function draw() {
   if (by === 'energy') rows = [...rows].sort((a, b) => (a.energy || 99) - (b.energy || 99) || (a.bpm || 999) - (b.bpm || 999));
   const ul = $('songs'); ul.textContent = '';
   if (view === 'none') rows.forEach(s => { if (!s.genres.length) open.add(s.key); });  // the to-do pile: pickers open
+  if (view === DUPES) { rows = []; drawDupes(ul, words); }
   rows.slice(0, shown).forEach(s => ul.append(row(s)));
   const todo = TODO.find(t => t[0] === view);
-  if (!rows.length) ul.append(el('div', { className: 'empty', textContent: view === 'none' && !q ? 'Every song has a genre. Nice.' : todo && !q ? todo[3] : 'No songs here.' }));
+  if (!rows.length && view !== DUPES) ul.append(el('div', { className: 'empty', textContent: view === 'none' && !q ? 'Every song has a genre. Nice.' : todo && !q ? todo[3] : 'No songs here.' }));
   const hl = $('hLiked'), apart = (S.options || {}).likedApart; hl.hidden = !liked; hl.textContent = '';
   if (liked) hl.append(el('b', { textContent: S.likedName }), apart ? ': your Liked Songs stay on this list only, until you press Add to genre on one.' : ': your Liked Songs, sorted into genres like every other song.');
   if (!typing($('optList'))) drawOpts();  // (a name half typed in Customize isn't lost to a background update)
   drawDoit(rows, songs);
+  document.querySelector('.doit').hidden = view === DUPES;
   drawAsk();
   drawFolders();
   document.querySelector('main').style.paddingBottom = playing ? '150px' : '';
