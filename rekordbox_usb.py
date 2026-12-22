@@ -425,10 +425,10 @@ def bare(data):
     return joined(head, [(n, p) for n, p in ps if n not in CUES and n != b"PPTH"])
 
 
-def usb_cues(data, p, old):
+def usb_cues(data, p, old, alone=False):
     """data (part p of rekordbox's analysis from the Mac) with the cues of the USB's copy (old: its first file, in
     full): that file's own lists, and a file the USB's copy lacks made from the cues its other files hold, so no
-    list from the Mac's side wins over them (cues.anlz_read)."""
+    list from the Mac's side wins over them (cues.anlz_read). alone: the song will have no .EXT (cues.anlz_apply)."""
     import cues
     if os.path.isfile(old[:-3] + p):
         with open(old[:-3] + p, "rb") as f:
@@ -442,7 +442,7 @@ def usb_cues(data, p, old):
         if os.path.isfile(old[:-3] + q):
             with open(old[:-3] + q, "rb") as f:
                 have.update(cues.anlz_cues(f.read()))
-    return cues.anlz_apply(data, have, p == "EXT")
+    return cues.anlz_apply(data, have, p == "EXT", alone)
 
 
 def with_cues(new, old):
@@ -593,7 +593,8 @@ def carry(usb, anlz, dat, path):
                 data = repath(f.read(), path)
             if not os.path.isfile(to):
                 added.append(to)
-            data = usb_cues(data, p, usb + anlz)
+            data = usb_cues(data, p, usb + anlz, not os.path.isfile(dat[:-3] + "EXT")
+                            and not os.path.isfile(usb + anlz[:-3] + "EXT"))
             new.append((to + ".new", to))
             with open(new[-1][0], "wb") as f:
                 f.write(data)
@@ -779,11 +780,16 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                     here[x] = fh.read()
             except OSError:
                 pass
-        try:  # (the cues on the USB: from its whole files, else whatever its files hold)
-            have = cues.anlz_merged({x: d for x, d in here.items() if cues.anlz_whole(d)} or
-                                    {x: d for x, d in here.items() if d}) if here else None
-        except Exception:
-            have = None  # (no cue readable on the USB: the Mac's own cues stand)
+        # The USB's cues as the mend reads them: every file's, a broken .EXT's too (a whole .DAT holds only hot cues
+        # A to C); failing that, its whole files' alone; none readable: the Mac's own cues stand.
+        have = None
+        for keep in (bool, cues.anlz_whole):
+            got = {"." + x: d for x, d in here.items() if keep(d)}
+            try:
+                have = cues.anlz_merged(got) if got else None
+                break
+            except Exception:
+                pass
         new = {}
         for src in mac:
             new = {}
@@ -1026,7 +1032,8 @@ def analysis(usb, dat, path, grid=None, to=None, made=None, cues=None):
                 if grid and p == "DAT":
                     data = regrid(data, grid)
                 if cues:
-                    data = usb_cues(data, p, usb + cues)
+                    data = usb_cues(data, p, usb + cues, not os.path.isfile(dat[:-3] + "EXT")
+                                    and not os.path.isfile(usb + rel[:-3] + "EXT"))
                 new.append((usb + rel[:-3] + p + ".new", usb + rel[:-3] + p, mark(data, p)))
                 with open(new[-1][0], "wb") as f:
                     f.write(data)

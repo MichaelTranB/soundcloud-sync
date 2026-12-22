@@ -761,6 +761,36 @@ class FromMac(unittest.TestCase):
         self.assertEqual(self.mend(), "")
         self.assertFalse(os.path.exists(self.usb + self.first))
 
+    def all_eight(self):
+        """The USB's song with all eight hot cues and a memory cue, laid out as rekordbox 7 does: hot A to C in the
+        .DAT, every hot cue in the .EXT."""
+        full = dict(CUES, **{f"hot:{k}": {"ms": 4000 + 500 * i, "name": "", "color": 0} for i, k in enumerate("DEFGH")})
+        dat, ext = made(self.path)
+        dat, ext = cues.anlz_apply(dat, full, False), cues.anlz_apply(ext, full, True)
+        assert set(cues.anlz_merged({".DAT": dat, ".EXT": ext})) == set(full)
+        return full, dat, ext
+
+    def test_a_broken_ext_put_right_from_the_mac_keeps_every_hot_cue(self):
+        full, dat, ext = self.all_eight()
+        cut = ext[:len(ext) - 500]  # (its waveform's end cut off: its cue lists, near its start, still read)
+        self.assertFalse(cues.anlz_whole(cut))
+        self.assertEqual(set(cues.anlz_cues(cut)), set(full))
+        self.put("DAT", dat)
+        self.put("EXT", cut)
+        self.mend()
+        got = {".DAT": self.got("DAT"), ".EXT": self.got("EXT")}
+        self.assertTrue(all(cues.anlz_ok(d) for d in got.values()))
+        self.assertEqual(cues.anlz_merged(got), cues.anlz_merged({".DAT": dat, ".EXT": ext}))  # (D to H kept)
+
+    def test_a_song_with_no_ext_copied_from_a_mac_with_none_keeps_every_hot_cue(self):
+        full = dict(CUES, **{f"hot:{k}": {"ms": 4000 + 500 * i, "name": "", "color": 0} for i, k in enumerate("DEFGH")})
+        dat = old_layout(cues.anlz_apply(made(self.path)[0], full, False, True), False)  # (the old writer's .DAT)
+        self.put("DAT", dat)
+        mac = rekordbox_usb.repath(self.mac_dat, self.path)
+        out = rekordbox_usb.usb_cues(mac, "DAT", self.usb + self.first, True)
+        self.assertTrue(cues.anlz_ok(out))
+        self.assertEqual(set(cues.anlz_cues(out)), set(full))  # (no .EXT to hold D to H: all stay in the .DAT)
+
 
 if __name__ == "__main__":
     unittest.main()
