@@ -87,20 +87,31 @@ class EngineEnergy(EngineHand):
         self.run_with(["a.mp3"], {"a.mp3": 6}, **{"a.mp3": {"comment": "from the file"}})
         self.assertEqual(self.comment("a.mp3"), "from the file")
 
-    def test_marks_lost_its_own_comment_is_never_yours_and_follows(self):
+    def test_marks_lost_its_own_comment_is_left_alone_never_yours(self):
         rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 5})
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 5})
         lose_marks(self.dir)
         rated_by_job(self.dir, {"a.mp3": 8, "b.mp3": 5})
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 5})
         self.assertEqual(energy.picks(self.dir), {})  # (not frozen as yours)
-        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (its or yours: can't tell, so left alone)
         with open(os.path.join(self.dir, energy.WROTE), "w") as f:
             f.write("{damaged")
         rated_by_job(self.dir, {"a.mp3": 9, "b.mp3": 5})
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
         self.assertEqual(energy.picks(self.dir), {})
-        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 9", "Energy 5"))
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 6", "Energy 5"))
+
+    def test_his_energy_typed_back_over_a_new_rating_is_his(self):
+        rated_by_job(self.dir, {"a.mp3": 7})
+        self.run_with(["a.mp3"], {"a.mp3": 7})
+        rated_by_job(self.dir, {"a.mp3": 6})  # (re-rated: a better copy)
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (he never typed: it follows)
+        self.his("UPDATE Track SET comment='Energy 7' WHERE filename='a.mp3'")
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 7")
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7})
 
     def test_marks_lost_his_own_words_still_count_as_his(self):
         rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 6, "c.mp3": 6})
@@ -125,6 +136,19 @@ class EngineEnergy(EngineHand):
         self.assertEqual(energy.picks(self.dir), {})
         self.assertEqual(self.comment("a.mp3"), "Energy 9")
         self.assertFalse([k for k in energy._read(self.dir, energy.WROTE) if k.startswith(energy.PENDING)])
+
+    def test_what_a_stopped_run_left_is_still_its_own_after_the_next_runs(self):
+        from unittest import mock
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        with mock.patch.object(energy, "mark"):  # (the deck holds "Energy 8"; its mark never kept)
+            self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.run_with(["a.mp3"], {"a.mp3": 8})  # (nothing to write: still pending)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 5})  # (another song written: a's kept beside it)
+        self.assertEqual(energy._read(self.dir, energy.WROTE)[next(k for k in energy._read(self.dir, energy.WROTE))],
+                         {"a.mp3": "Energy 8", "b.mp3": "Energy 5"})  # (settled, folded in)
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
+        self.assertEqual(energy.picks(self.dir), {})
+        self.assertEqual(self.comment("a.mp3"), "Energy 9")
 
 
 @unittest.skipUnless(RB, "needs the analyser's Python (pyrekordbox)")
@@ -174,13 +198,13 @@ class UsbEnergy(test_handmade.RekordboxUsbHand):
         (now,) = energy._read(self.dir, energy.WROTE)
         self.assertTrue(now.startswith("rbusb@id:stick-1@"), now)
 
-    def test_another_librarys_marks_count_as_its_own(self):  # (the stick's library made anew: another createdDate)
+    def test_another_librarys_marks_leave_the_row_alone(self):  # (the stick's library made anew: another createdDate)
         self.run_with(["a.mp3"], {"a.mp3": 6})
         wrote = energy._read(self.dir, energy.WROTE)
         energy._write(self.dir, energy.WROTE, {"rbusb@elsewhere@2020-01-01": next(iter(wrote.values()))})
         self.run_with(["a.mp3"], {"a.mp3": 8})
-        self.assertEqual(energy.picks(self.dir), {})
-        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+        self.assertEqual(energy.picks(self.dir), {})  # (never taken as yours)
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (its own or yours: can't tell, so left alone)
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})
@@ -193,10 +217,11 @@ class UsbEnergy(test_handmade.RekordboxUsbHand):
 
 @unittest.skipUnless(RB, "needs the analyser's Python (pyrekordbox)")
 class MacEnergy(test_handmade.RekordboxMacHand):
-    def run_with(self, rels, levels, running=lambda: 0):
+    def run_with(self, rels, levels, running=lambda: 0, comments=None):
         lists = [["All songs", rels]]
-        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"),
-               "songs": rated([song(r, self.g[r]) for r in rels], levels), "lists": lists}
+        songs = rated([dict(song(r, self.g[r]), **({"comment": comments[r]} if comments and r in comments else {}))
+                       for r in rels], levels)
+        job = {"src": self.src, "backups": os.path.join(self.dir, "dj-backups"), "songs": songs, "lists": lists}
         said = self.rb.sync(self.db, job, self.models, running, self.file)
         self.db.session.expire_all()
         return said
@@ -235,14 +260,54 @@ class MacEnergy(test_handmade.RekordboxMacHand):
         self.assertEqual(self.comment("a.mp3"), "Energy 10")
         self.assertEqual(energy.picks(self.dir), {"a.mp3": 10})
 
-    def test_marks_lost_its_own_comment_is_never_yours_and_follows(self):
+    def test_marks_lost_its_own_comment_is_left_alone_never_yours(self):
         rated_by_job(self.dir, {"a.mp3": 6})
         self.run_with(["a.mp3"], {"a.mp3": 6})
         lose_marks(self.dir)
         rated_by_job(self.dir, {"a.mp3": 8})
         self.run_with(["a.mp3"], {"a.mp3": 8})
         self.assertEqual(energy.picks(self.dir), {})
-        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+
+    def test_his_energy_typed_back_over_a_new_rating_is_his(self):  # (it once rated the song 7 itself)
+        rated_by_job(self.dir, {"a.mp3": 7})
+        self.run_with(["a.mp3"], {"a.mp3": 7})
+        rated_by_job(self.dir, {"a.mp3": 6})  # (re-rated: an AIFF, a better copy)
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (he never typed: it follows)
+        self.set("a.mp3", "Energy 7")
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 7")
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7})
+
+    def test_his_energy_where_another_library_still_holds_it_is_his(self):  # (the Engine USB not plugged in)
+        rated_by_job(self.dir, {"a.mp3": 6})
+        energy.mark(self.dir, "engine@stick", {"a.mp3": "Energy 7"})
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+        self.set("a.mp3", "Energy 7")
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        self.assertEqual(self.comment("a.mp3"), "Energy 7")
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7})
+
+    def test_his_words_emoji_and_cleared_stay_his(self):
+        rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 6, "c.mp3": 6})
+        self.run_with(["a.mp3", "b.mp3", "c.mp3"], {"a.mp3": 6, "b.mp3": 6, "c.mp3": 6})
+        self.set("a.mp3", "NA - Energy 7")
+        self.set("b.mp3", "\U0001f525\U0001f525")
+        self.set("c.mp3", "")
+        rated_by_job(self.dir, {"a.mp3": 8, "b.mp3": 8, "c.mp3": 8})
+        self.run_with(["a.mp3", "b.mp3", "c.mp3"], {"a.mp3": 8, "b.mp3": 8, "c.mp3": 8})
+        self.assertEqual([self.comment(r) for r in ("a.mp3", "b.mp3", "c.mp3")],
+                         ["NA - Energy 7", "\U0001f525\U0001f525", ""])
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7})
+
+    def test_a_song_comment_he_cleared_stays_clear(self):  # (as on Engine DJ and a USB: the song's own is the song's)
+        self.run_with(["a.mp3"], {"a.mp3": 6}, comments={"a.mp3": "from the file"})
+        self.set("a.mp3", "")
+        self.run_with(["a.mp3"], {"a.mp3": 6}, comments={"a.mp3": "from the file"})
+        self.assertEqual(self.comment("a.mp3"), "")
+        self.assertFalse(any(self.wrote().values()))  # (never one of its own there)
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})

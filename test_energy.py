@@ -109,13 +109,13 @@ class Notes(unittest.TestCase):
         energy.mark(self.d, "rekordbox@1", {"a.mp3": "Energy 5"})
         energy.mark(self.d, "rekordbox@1", {"b.mp3": "Energy 7"})
         energy.mark(self.d, "engine@x", {"a.mp3": "Energy 6"})
-        self.assertEqual(energy.marks(self.d, "rekordbox@1"), {"a.mp3": "Energy 5", "b.mp3": "Energy 7"})
-        self.assertEqual(energy.marks(self.d, "engine@x"), {"a.mp3": "Energy 6"})
+        self.assertEqual(energy.marks(self.d, "rekordbox@1"), {"a.mp3": {"Energy 5"}, "b.mp3": {"Energy 7"}})
+        self.assertEqual(energy.marks(self.d, "engine@x"), {"a.mp3": {"Energy 6"}})
         self.assertEqual(energy.marks(self.d, "rbusb@y"), {})
 
     def test_marks_follow_a_library_kept_under_another_name(self):
         energy.mark(self.d, "rbusb@born:1.5@2026", {"a.mp3": "Energy 5"})
-        self.assertEqual(energy.marks(self.d, "rbusb@id:x@2026", "rbusb@born:1.5@2026"), {"a.mp3": "Energy 5"})
+        self.assertEqual(energy.marks(self.d, "rbusb@id:x@2026", "rbusb@born:1.5@2026"), {"a.mp3": {"Energy 5"}})
         energy.pending(self.d, "rbusb@id:x@2026", {"b.mp3": "Energy 7"})
         energy.mark(self.d, "rbusb@id:x@2026", {"b.mp3": "Energy 7"}, "rbusb@born:1.5@2026")
         self.assertEqual(energy._read(self.d, energy.WROTE),
@@ -128,21 +128,49 @@ class Notes(unittest.TestCase):
         self.assertEqual(energy.own(self.d), {"a.mp3": {"Energy 8", "Energy 6", "Energy 5"}, "bad.mp3": set(),
                                               "c.mp3": {"Energy 3", "Energy 4"}})
 
+    def test_what_a_stopped_run_left_pending_is_kept_never_dropped(self):
+        energy.mark(self.d, "rekordbox@1", {"a.mp3": "Energy 6"})
+        energy.pending(self.d, "rekordbox@1", {"a.mp3": "Energy 8"})  # (it stopped after its commit, or just before)
+        self.assertEqual(energy.marks(self.d, "rekordbox@1"), {"a.mp3": {"Energy 6", "Energy 8"}})  # (the row holds either)
+        energy.pending(self.d, "rekordbox@1", {"b.mp3": "Energy 5"})  # the next run's, beside it
+        self.assertEqual(energy.marks(self.d, "rekordbox@1"), {"a.mp3": {"Energy 6", "Energy 8"}, "b.mp3": {"Energy 5"}})
+        energy.mark(self.d, "rekordbox@1", {"b.mp3": "Energy 5"})  # settled: folded in, not dropped
+        self.assertEqual(energy._read(self.d, energy.WROTE), {"rekordbox@1": {"a.mp3": "Energy 8", "b.mp3": "Energy 5"}})
+        energy.pending(self.d, "rekordbox@1", {"a.mp3": "Energy 9"})
+        energy.mark(self.d, "rekordbox@1", {})  # (a run that wrote nothing itself settles it too)
+        self.assertEqual(energy._read(self.d, energy.WROTE), {"rekordbox@1": {"a.mp3": "Energy 9", "b.mp3": "Energy 5"}})
+        energy.pending(self.d, "rekordbox@1", {"a.mp3": "Energy 4"})
+        energy.mark(self.d, "rekordbox@1", {"a.mp3": "Energy 3"})  # (this run's own over what was left)
+        self.assertEqual(energy.marks(self.d, "rekordbox@1"), {"a.mp3": {"Energy 3"}, "b.mp3": {"Energy 5"}})
+
     def test_a_deck_row(self):
-        ours = {"a.mp3": {"Energy 6", "Energy 8"}, "new.mp3": set()}
-        s = {"rel": "a.mp3", "energy_tag": "Energy 8", "energy_yours": False}
-        self.assertEqual(energy.row(s, "Energy 6", None, ours), ("Energy 8", 0))  # its own, mark lost: follows
-        self.assertEqual(energy.row(s, "Energy 6", "Energy 5", ours), ("Energy 8", 0))  # (a mark from before)
-        self.assertEqual(energy.row(s, "Energy 7", "Energy 6", ours), (None, 7))  # typed: his
-        self.assertEqual(energy.row(s, "NA - Energy 7", None, ours), (None, 7))  # his own words around it
-        self.assertEqual(energy.row(s, "\U0001f525\U0001f525", "Energy 6", ours), (None, 0))  # his emoji stay
-        self.assertEqual(energy.row(s, "", "Energy 6", ours), (None, 0))  # he cleared it: stays clear
-        self.assertEqual(energy.row(s, "", None, ours), ("Energy 8", 0))
-        self.assertEqual(energy.row(dict(s, rel="b.mp3", was="a.mp3"), "Energy 6", None, ours), ("Energy 8", 0))
-        self.assertEqual(energy.row({"rel": "z.mp3"}, "Energy 6", None, ours), (None, 0))  # not rated yet: waits
-        self.assertEqual(energy.row({"rel": "new.mp3"}, "Energy 6", None, ours), (None, 6))  # rated (couldn't be)
-        self.assertEqual(energy.row(dict(s, energy_tag="Energy 9", energy_yours=True), "Energy 6", None, ours),
-                         ("Energy 9", 0))  # your pick follows over The Crate's own
+        ours = {"a.mp3": {"Energy 6", "Energy 7", "Energy 8"}, "new.mp3": set()}  # (7: rated 7 once, or another
+        s = {"rel": "a.mp3", "energy_tag": "Energy 8", "energy_yours": False}  # library still holds its 7)
+        said, lost = {"a.mp3": {"Energy 6"}}, {}
+        # this library's mark kept: only that mark, or the rating now, is The Crate's there
+        self.assertEqual(energy.row(s, "Energy 6", said, ours), ("Energy 8", 0))  # its own: follows
+        self.assertEqual(energy.row(s, "Energy 8", said, ours), (None, 0))
+        self.assertEqual(energy.row(s, "Energy 7", said, ours), (None, 7))  # typed back: his, though once its own
+        self.assertEqual(energy.row(s, "NA - Energy 7", said, ours), (None, 7))  # his own words around it
+        self.assertEqual(energy.row(s, "\U0001f525\U0001f525", said, ours), (None, 0))  # his emoji stay
+        self.assertEqual(energy.row(s, "", said, ours), (None, 0))  # he cleared it: stays clear
+        self.assertEqual(energy.row(s, "Energy 7", {"a.mp3": {"Energy 6", "Energy 7"}}, ours), ("Energy 8", 0))  # (pending)
+        self.assertEqual(energy.row(dict(s, rel="b.mp3", was="a.mp3"), "Energy 6", said, ours), ("Energy 8", 0))  # (moved)
+        self.assertEqual(energy.row(dict(s, comment="from the file"), "", said, ours), (None, 0))  # (the song's own)
+        # its mark lost: one of The Crate's own anywhere may be its or his, so it is left alone and never taken as his
+        self.assertEqual(energy.row(s, "Energy 6", lost, ours), (None, 0))
+        self.assertEqual(energy.row(s, "Energy 7", lost, ours), (None, 0))
+        self.assertEqual(energy.row(s, "Energy 9", lost, ours), (None, 9))  # never its own: his
+        self.assertEqual(energy.row(s, "NA - Energy 7", lost, ours), (None, 7))
+        self.assertEqual(energy.row(s, "\U0001f525\U0001f525", lost, ours), (None, 0))
+        self.assertEqual(energy.row(s, "", lost, ours), ("Energy 8", 0))
+        self.assertEqual(energy.row(dict(s, comment="from the file"), "", lost, ours), (None, 0))
+        self.assertEqual(energy.row({"rel": "z.mp3"}, "Energy 6", lost, ours), (None, 0))  # not rated yet: waits
+        self.assertEqual(energy.row({"rel": "new.mp3"}, "Energy 6", lost, ours), (None, 6))  # rated (couldn't be)
+        mine = dict(s, energy_tag="Energy 9", energy_yours=True)
+        self.assertEqual(energy.row(mine, "Energy 6", said, ours), ("Energy 9", 0))  # your pick follows over its own
+        self.assertEqual(energy.row(mine, "Energy 6", lost, ours), (None, 0))  # (can't tell: left)
+        self.assertEqual(energy.row(mine, "Energy 7", said, ours), (None, 0))  # (yours: left, your pick stays)
 
     def test_status_while_it_runs_or_waits(self):
         p = os.path.join(self.d, energy.PROGRESS)
@@ -274,6 +302,22 @@ class Page(unittest.TestCase):
             self.assertFalse(dj.rate_energy(d, d))
         with open(os.path.join(d, "dj.log")) as f:
             self.assertIn("ENERGY PROBLEM", f.read())
+
+    def test_a_song_not_rated_yet_sends_the_very_row_it_did_before(self):  # (else every song goes to the cloud again)
+        import app
+        songs = [{"rel": "x.mp3", "title": "X", "artist": "A", "bpm": 124.0, "musical_key": "8A", "genres": ["House"],
+                  "playlist": "P", "lists": ["P"], "size": 0, "mtime": 5},
+                 {"rel": "y.mp3", "title": "Y", "artist": "B", "bpm": 122.0, "musical_key": "9A", "genres": [],
+                  "playlist": "P", "lists": ["P"], "size": 0, "mtime": 5, "energy": 7, "energy_yours": True}]
+        with mock.patch.object(app.dj, "library", lambda *a: songs), \
+                mock.patch.object(app.smartedit, "view", lambda *a: {"songs": {}}), \
+                mock.patch.object(app.phone, "reviewed", lambda *a: {}):
+            x, y = app.phone_songs()["songs"]
+        before = {"f": "x.mp3", "t": "X", "a": "A", "bpm": 124.0, "k": "8A", "g": ["House"], "pl": "P", "lists": ["P"],
+                  "liked": False, "smart": False, "ok": 0}  # (main's row, key for key and in its order; no file: no v)
+        self.assertEqual(json.dumps(x), json.dumps(before))  # (so its cloud hash, json.dumps of it sorted, is too)
+        self.assertEqual(json.dumps(x, sort_keys=True), json.dumps(before, sort_keys=True))
+        self.assertEqual((y["e"], y["em"]), (7, 1))
 
     def test_its_notes_never_go_in_git(self):  # (the app folder is the git checkout: an update must not trip on them)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gitignore"), encoding="utf-8") as f:

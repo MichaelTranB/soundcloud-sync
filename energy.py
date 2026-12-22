@@ -6,9 +6,10 @@ tilt), calibrated on a real library so most songs land around 5 to 7 and only th
 
 Your own rating always wins: one you picked on the page (dj-energy-mine.json), or an "Energy N" already in the
 song's own comment (Mixed In Key's, or yours). The decks get it as "Energy N" in their Comment field, as Lexicon
-writes it, only where that field is empty or still holds exactly what The Crate wrote there last (WROTE): a comment
-you typed in a deck, or one you cleared, is never written over; one that is exactly The Crate's own rating, now or
-before, or what it wrote in any library (own()), is The Crate's even with its notes lost, so it follows the rating.
+writes it, only where that field is empty or still holds exactly what The Crate wrote there last, in that very
+library (WROTE): a comment you typed in a deck, or one you cleared, is never written over, and an "Energy N" you
+typed becomes your rating. With that library's note lost, a comment that is one of The Crate's own anywhere (own())
+may be its or yours, so it is left alone (row()).
 The job waits while a DJ app is open (never a beat lost mid-set), and runs in the background otherwise (taskpolicy -b,
 two songs at a time at most). Standard library only, but measure() needs the private Python (numpy)."""
 import fcntl, json, os, re, sys, time
@@ -178,15 +179,24 @@ def comment(cur, want, last):
 
 
 def marks(dir, lib, *old):
-    """What The Crate last wrote on each row of one deck library: {rel: comment}. `old`: the names that library was
-    kept under before (a USB's, before The Crate's note was in its folder), read when it has none under `lib` yet
-    (as ledger.find)."""
-    all_ = _read(dir, WROTE)
+    """What The Crate last wrote on each row of one deck library: {rel: {comment, ...}}, the one kept after its commit
+    and one about to be written by a run that stopped just before or after it (PENDING: the row holds either).
+    `old`: the names that library was kept under before (a USB's, before The Crate's note was in its folder), read
+    when it has none under `lib` yet (as ledger.find)."""
+    all_, out = _read(dir, WROTE), {}
+
+    def add(v):
+        for rel, c in (v.items() if isinstance(v, dict) else ()):
+            if c and isinstance(c, str):
+                out.setdefault(rel, set()).add(c)
     for k in (lib,) + old:
-        v = all_.get(k) if k else None
-        if isinstance(v, dict):
-            return v
-    return {}
+        if k and isinstance(all_.get(k), dict):
+            add(all_[k])
+            break
+    for k in (lib,) + old:
+        if k:
+            add(all_.get(PENDING + k))
+    return out
 
 
 PENDING = "~"  # (WROTE["~" + library]: written just before that library's commit, settled by mark() just after)
@@ -194,8 +204,9 @@ PENDING = "~"  # (WROTE["~" + library]: written just before that library's commi
 
 def mark(dir, lib, wrote, *old):
     """Kept once the deck library holds it (after its commit, never before; pending(), just before it, keeps the
-    same under PENDING + lib, so a run that stops in between still knows those comments as The Crate's). `old`: as
-    marks(): what was kept under one of those moves over to `lib`."""
+    same under PENDING + lib, so a run that stops in between still knows those comments as The Crate's). What a run
+    that stopped left pending is kept too (the row may hold it: still The Crate's), this run's own written over it.
+    `old`: as marks(): what was kept under one of those moves over to `lib`."""
     p = os.path.join(dir, WROTE)
     with open(p + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
@@ -206,31 +217,38 @@ def mark(dir, lib, wrote, *old):
                 v = all_.pop(k)
                 if not isinstance(all_.get(lib), dict):
                     all_[lib] = v
-        all_.pop(PENDING + lib, None)
-        if wrote:
+        left = {}
+        for k in (lib,) + old:
+            v = all_.pop(PENDING + k, None) if k else None
+            if isinstance(v, dict):
+                left.update({r: c for r, c in v.items() if c and isinstance(c, str)})
+        left.update(wrote or {})
+        if left:
             if not isinstance(all_.get(lib), dict):
                 all_[lib] = {}
-            all_[lib].update(wrote)
+            all_[lib].update(left)
         if json.dumps(all_, sort_keys=True) != was:
             _write(dir, WROTE, all_)
 
 
 def pending(dir, lib, wrote):
-    """What is about to be written in a deck library, kept just before its commit (mark() settles it after)."""
+    """What is about to be written in a deck library, kept just before its commit (mark() settles it after), beside
+    what a run that stopped left pending there (never dropped before it is settled)."""
     if not wrote:
         return
     p = os.path.join(dir, WROTE)
     with open(p + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         all_ = _read(dir, WROTE)
-        all_[PENDING + lib] = dict(wrote)
+        was = all_.get(PENDING + lib)
+        all_[PENDING + lib] = {**(was if isinstance(was, dict) else {}), **wrote}
         _write(dir, WROTE, all_)
 
 
 def own(dir):
     """Every comment that is The Crate's own on each song: {rel: {"Energy N", ...}}, its rating now and the ones it
     had before (NOTE), and what it wrote in any library (WROTE, one about to be written among them). A song rated
-    (or tried) has its entry, even an empty one."""
+    (or tried) has its entry, even an empty one. (Read only where a library's own note is lost: row().)"""
     out = {}
     for rel, n in load(dir).items():
         if isinstance(n, dict):
@@ -242,23 +260,31 @@ def own(dir):
     return out
 
 
-def row(s, cur, last, ours):
+def row(s, cur, said, ours):
     """One deck row's energy: (its new comment, or None to leave it; the rating you typed there, 1..10, or 0).
-    s: the song (its "rel", "was", "energy_tag", "energy_yours"); cur: the row's comment now; last: what The Crate
-    last wrote there (marks(), None if never); ours: own(). The row's comment counts as The Crate's when it is exactly
-    one of its own for this song (even with its mark lost, or the library kept under another name): it follows the
-    rating, and is never taken as yours. Any other "Energy N" in it ("NA - Energy 7", or "Energy 7" where The Crate
-    never rated it 7) is yours, once The Crate has rated the song (before that it can't tell: it waits)."""
+    s: the song (its "rel", "was", "comment", "energy_tag", "energy_yours"); cur: the row's comment now; said: what
+    The Crate last wrote in this library (marks()); ours: own().
+    While this library keeps its mark for the row, only that mark (or the song's rating now) is The Crate's there: it
+    follows the rating. Any other comment is yours, an "Energy N" in it your rating ("Energy 7" typed back over The
+    Crate's 6, even where it once rated the song 7 or another library still holds its 7), and an empty one you cleared.
+    With the mark lost (a new Mac, a damaged note), a comment that is one of The Crate's own anywhere (ours) may be its
+    or yours: it is left alone, and never taken as yours. A song whose own file has a comment keeps it in the decks,
+    and one The Crate hasn't rated yet waits (it can't tell)."""
     cur, want, yours = cur or "", s.get("energy_tag") or "", bool(s.get("energy_yours"))
     rels = [r for r in (s.get("rel"), s.get("was")) if r]
-    mine = set().union(*(ours.get(r, ()) for r in rels))
-    if want and not yours:
-        mine.add(want)
-    known = bool(mine) or any(r in ours for r in rels)
-    if cur and cur in mine:
-        last = cur  # (its own: brought up to date)
-    typed = tagged(cur) if cur and cur not in mine and known and not yours else 0
-    return comment(cur, want, last), typed
+    last = set().union(*(said.get(r, ()) for r in rels))
+    now = {want} if want and not yours else set()
+    pool = set().union(*(ours.get(r, ()) for r in rels)) | now
+    known = bool(last or pool) or any(r in ours for r in rels)
+    if last:
+        to = comment(cur, want, cur) if cur in last | now else None  # (its own brought up to date; yours kept)
+        typed = tagged(cur) if cur not in last | now and not yours else 0
+    else:
+        to = comment(cur, want, None)  # (an empty one gets it; any other stays)
+        typed = tagged(cur) if cur not in pool and known and not yours else 0  # (one of its own: can't tell)
+    if s.get("comment"):
+        to = None  # (the song's own comment is the song's)
+    return to, typed
 
 
 def stale(note, rel, st):

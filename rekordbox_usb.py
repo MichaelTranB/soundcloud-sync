@@ -1248,12 +1248,10 @@ def one(job, master=None, is_open=running):
             if o is None:
                 continue
             cur = o.get("comment") or ""
-            want, n = energy.row(s, cur, ours_said.get(s["rel"]), crate_tags)
+            want, n = energy.row(s, cur, ours_said, crate_tags)
             if n:
                 typed[s["rel"]] = n
-            if s.get("comment"):
-                want = None  # (the song's own comment is the song's)
-            if want is not None:
+            if want is not None:  # (never where the song's own file has a comment: energy.row)
                 recomment.append((s, cur, want))
         energy.adopt(app, typed)
         new_missing = sorted(set(missing) - set(rec.get("missing", [])))

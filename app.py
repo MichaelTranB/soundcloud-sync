@@ -2984,8 +2984,10 @@ def phone_songs():
     seen = phone.reviewed(DIR)
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
-                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), "e": s.get("energy") or 0,
-                       **({"em": 1} if s.get("energy_yours") else {}),  # (its energy, and whether it's your pick)
+                       "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0),
+                       # (its energy, and whether it's your pick: only once rated, so a song not rated yet sends the
+                       # very row it did before, and the cloud isn't sent every song again for it)
+                       **({"e": s["energy"]} if s.get("energy") else {}), **({"em": 1} if s.get("energy_yours") else {}),
                        # (the sound's version: a song replaced at the same path lets the phone's saved sound go; a
                        # tag edit doesn't. v stays its first part, the form every page reads; v2 the whole, read only
                        # by a page that knows it)

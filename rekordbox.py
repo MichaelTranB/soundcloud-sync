@@ -450,14 +450,15 @@ def sync(db, job, models, running, db_file):
     rec = ledger.one(app, key)
     look = copy.deepcopy(rec)
     # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where the Comment is empty or still
-    # holds exactly what The Crate wrote there last; one you typed (an "Energy N" of yours becomes your rating) stays
+    # holds exactly what The Crate wrote there last, and the song's own file has no comment (one you cleared in
+    # rekordbox stays clear); one you typed (an "Energy N" of yours becomes your rating) stays
     said_last, crate_tags, recomment, typed = energy.marks(app, key), energy.own(app), [], {}
     for s in songs:
         c = have.get(nfc(path[s["rel"]]))
         if c is None:
             continue
         cur = c.Commnt or ""
-        want, n = energy.row(s, cur, said_last.get(s["rel"]), crate_tags)
+        want, n = energy.row(s, cur, said_last, crate_tags)
         if n:
             typed[s["rel"]] = n
         if want is not None:

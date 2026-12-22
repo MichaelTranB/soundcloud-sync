@@ -543,7 +543,7 @@ def write(usb, songs, lists, backups, mine=()):
                 # there last, and the song's own file has no comment (that one is the song's); yours stays
                 if not s.get("comment"):
                     now_said = con.execute("SELECT comment FROM Track WHERE id=?", (tid,)).fetchone()[0] or ""
-                    to, n = energy.row(s, now_said, ours_said.get(s["rel"]), crate_tags)
+                    to, n = energy.row(s, now_said, ours_said, crate_tags)
                     if n:
                         typed[s["rel"]] = n  # (an "Energy N" you typed in Engine DJ: your rating)
                     if to is not None:
