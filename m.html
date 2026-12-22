@@ -1829,6 +1829,8 @@ $('#gridBpm').onchange = () => { if (!cur) return; const v = parseFloat($('#grid
 $('#gridBpm').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#gridBpm').blur(); } };
 const leave = () => { leaving = true; gridFlush(); };  // (the grid waiting goes now, and its send outlives the page)
 addEventListener('pagehide', leave);
+// (closing the page or reloading mid-save: the browser asks first where it allows; a phone's Home Screen app may close anyway)
+addEventListener('beforeunload', e => { if (keepSay) { e.preventDefault(); e.returnValue = ''; } });
 addEventListener('pageshow', () => { leaving = false; });
 document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else leaving = false; });
 // ---- start ---------------------------------------------------------------------------------------------------------

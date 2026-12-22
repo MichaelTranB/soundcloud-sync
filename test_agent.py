@@ -186,16 +186,26 @@ class Agent(unittest.TestCase):
         self.assertFalse(h["live"])
 
     def test_two_starts_at_once_launch_one_run(self):
-        import threading
-        got = []
+        import subprocess, threading
+        got, real, runs = [], subprocess.Popen, []
+        def popen(*a, **k):
+            p = real(*a, **k)
+            argv = a[0] if a else k.get("args")
+            if "-p" in (argv if isinstance(argv, list) else []):  # (a run, not a sign-in check)
+                runs.append(p.pid)
+            return p
         ts = [threading.Thread(target=lambda: got.append(self.post("/api/agent", {"who": "claude", "job": "free"})["code"]))
               for _ in range(2)]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
+        with mock.patch.object(app.subprocess, "Popen", popen):
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.pids.extend(runs)
         self.pids.append(self.run_file()["pid"])
-        self.assertEqual(sorted(got), [200, 409])
+        # (the second press joins the first and gets its answer, oneflight.py; one arriving after it is told one runs)
+        self.assertIn(sorted(got), ([200, 200], [200, 409]))
+        self.assertEqual(len(runs), 1)
 
     def test_a_long_run_keeps_its_stop(self):
         self.post("/api/agent", {"who": "claude", "job": "free"})

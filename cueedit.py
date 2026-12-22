@@ -10,10 +10,12 @@ also move to another letter, the ones between moving over one (Michael, Dec 14: 
 else gets bumped ... If I delete one, everything gets auto ... set to the correct letter").
 
 The edits wait in DIR/cue-edits.json, one per song: {rel: {"base": what the page started from, "cues": what you
-want, "t": when}}. A newer edit of the same song keeps the first base, so cues.py sees every slot you changed."""
+want, "t": when}}. A newer edit of the same song keeps the first base, so cues.py sees every slot you changed, and
+goes onto the waiting one: only the slots it changes are its own, the rest keep what the waiting edit does to them."""
 import fcntl, json, os, time
 
 import cues
+import oneflight
 
 LETTERS = cues.LETTERS
 EDITS = "cue-edits.json"
@@ -176,7 +178,7 @@ def queue(dir, rel, base, want, when=None):
     """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it.
     when: when the edit was really made (a phone's, made offline a while ago): the slots it changes keep that time,
     so a deck's change made after it still wins (else now)."""
-    with _lock(dir):
+    with oneflight.edits(dir), _lock(dir):  # (its version goes up with it: an older tab's save is turned away)
         data = _read(dir)
         old = data.get(rel) or {}
         first = dict(old.get("base") or {})
@@ -185,19 +187,29 @@ def queue(dir, rel, base, want, when=None):
         added = set(old.get("cues") or {}) - set(first) if isinstance(old.get("base"), dict) else set()
         for k, v in base.items():
             first.setdefault(k, None if k in added and k.startswith("mem:") else v)
+        # the slots this save leaves as it found them keep what the waiting edit already does to them: a screen that
+        # saved on a copy without another screen's cue (a merged save, the phone) never takes it out by not having it
+        mine = {k for k in set(want) | set(base) if cues.clean(want.get(k)) != cues.clean(base.get(k))}
+        if old:
+            was, want = old.get("cues") or {}, dict(want)
+            for k in set(changed(old)) - mine:
+                if k in was or not k.startswith("mem:"):
+                    want[k] = was.get(k)
+                else:
+                    want.pop(k, None)
         # a waiting edit a run already carried part of the way: its slots go again even when you put them back
         # (Undo), so a library that took it gets yours back
         touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
         now, times = time.time(), dict(old.get("times") or {})
-        for k in set(want) | set(base):
-            if cues.clean(want.get(k)) != cues.clean(base.get(k)):
-                if when:
-                    times[k] = min(float(when), now)
-                else:
-                    times.pop(k, None)
+        for k in mine:
+            if when:
+                times[k] = min(float(when), now)
+            else:
+                times.pop(k, None)
         data[rel] = {"base": first, "cues": want, "t": now, **({"touch": sorted(touch)} if touch else {}),
                      **({"times": times} if times else {})}
         _write(dir, data)
+        oneflight.bump(dir, "cue:" + rel)
 
 
 def follow(dir, pairs):

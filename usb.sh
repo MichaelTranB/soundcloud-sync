@@ -144,7 +144,11 @@ python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
 # One copy at a time (a sync, a plugged-in drive and the Copy Now button can all start one). While it runs,
 # .usb-copy says how far it is ("pid stage new-tracks", then "keep NAME" for a kept stick's) and .usb-progress lists each file copied: the page shows both.
 STATE="$DIR/.usb-copy"
-if kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null; then
+# (a lock held for the whole copy, so two started in the same moment never both copy: the Copy Now press and a
+# plugged-in drive, two pages. It goes when this run ends, however it ends.)
+BUSY=; : >>"$DIR/.usb-copy.lock" 2>/dev/null
+[ -f "$DIR/.usb-copy.lock" ] && zmodload zsh/system 2>/dev/null && { zsystem flock -t 0 -f COPYLOCK "$DIR/.usb-copy.lock" 2>/dev/null || BUSY=1; }
+if [ -n "$BUSY" ] || kill -0 "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" 2>/dev/null; then
   # (the sync's last copy, asked while another copy or its full check still runs: kept for later, never lost. That
   # run doesn't eject while it waits, and app.usb_follow runs it as soon as that run is done: .usb-again)
   # (it names the very stick and mount it waits for: another plugged in meanwhile never takes its eject)

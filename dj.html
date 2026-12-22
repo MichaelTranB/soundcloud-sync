@@ -74,6 +74,13 @@
   .songs li small { color: var(--dim); }
   .songs button { padding: 3px 10px; font-size: 13px; }
   .alert .warnLine { flex-basis: 100%; font-size: 13px; color: var(--dim); }
+  /* cues from your decks' streamed songs: the line and its button, then one row per question */
+  .alert.deck { flex-direction: column; align-items: stretch; gap: .5rem; }
+  .alert.deck .r { display: flex; align-items: center; gap: .5rem .75rem; flex-wrap: wrap; }
+  .alert.deck .r > span { flex: 1 1 14rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .alert.deck .r + .r { border-top: 1px solid var(--line); padding-top: .5rem; }
+  .alert.hot button.ghost { background: none; border: 1px solid var(--line); color: var(--text); }
+  .alert.deck small { color: var(--dim); font-size: .8125rem; }
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
   .setup[hidden] { display: none; }
@@ -227,6 +234,7 @@
   .mineList .none { color: var(--dim); font-size: 0.85rem; padding: 0.3rem 0; }
   #mineSay { color: var(--dim); font-size: 0.88rem; margin-top: 0.4rem; }
   #mineSay[hidden] { display: none; }
+  #mineSay.bad { color: var(--bad); }
   .doit .bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .doit .bulk[hidden] { display: none; }
   .doit .bulk select { padding: 8px 10px; font-size: 14.5px; max-width: 190px; }
@@ -793,6 +801,7 @@
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
   <div class="alert hot" id="gridAlert" role="status" hidden></div>
+  <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1068,6 +1077,40 @@ function gridAlert(G) {
       el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]
     : [el('span', { textContent: s(n) + ' need' + (n === 1 ? 's' : '') + ' analysing in rekordbox' }),
       el('button', { textContent: 'Open in rekordbox', onclick: () => post('/api/dj/grid-analyse', {}).then(ok => ok && say('rekordbox is opening them. Select them, then right-click > Analyze Track.')) })]));
+}
+// cues and grids set on your decks while streaming SoundCloud (streamcues.py): one line and one button that brings
+// them all in, how far it is (keep The Crate open), the done line with its X; then one row per question: "Same
+// song?" when the length isn't quite the same, and Replace / Keep mine where the deck's cue sits on a pad of yours
+function deckAlert(D) {
+  const a = $('deckAlert'), s = n => num(n) + (n === 1 ? ' song' : ' songs'), key = JSON.stringify(D || null);
+  a.hidden = !D;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  const send = (body, said) => post('/api/dj/deckcues', body).then(ok => ok && said && say(said));
+  const btn = (t, body, said, c) => el('button', { className: c || '', textContent: t, onclick: () => send(body, said) });
+  const row = (...kids) => el('div', { className: 'r' }, ...kids);
+  const rows = [];
+  if (D.run) rows.push(row(el('span', {}, el('span', { className: 'spin' }), 'Bringing in cues from your decks · ' + num(D.run.i) + ' of ' + num(D.run.n)),
+    el('small', { textContent: 'Keep The Crate open' })));
+  else if (D.n && D.stopped) rows.push(row(el('span', { textContent: 'Bringing in cues from your decks stopped partway' }),
+    btn('Try again', { bring: true })));
+  else if (D.n) rows.push(row(el('span', { textContent: 'You set cues on ' + s(D.n) + ' you streamed on your decks' }),
+    btn('Bring in cues for ' + s(D.n), { bring: true })));
+  else if (D.last) { const x = btn('×', { hide: true }, '', 'x'); x.title = 'Hide'; x.setAttribute('aria-label', 'Hide');
+    rows.push(row(el('span', { textContent: 'Cues brought in from your decks for ' + s(D.last.n) }), x)); }
+  if (D.unsure && !D.run) rows.push(row(el('span', { textContent: s(D.unsure) + ' couldn\'t be lined up exactly' }),
+    btn('Bring in anyway', { bring: 'anyway' }, '', 'ghost')));
+  (D.same || []).forEach(q => { const r = row(el('span', { textContent: 'Same song? ' + q.file }),
+    btn('Same song', { id: q.id, same: true }, 'Its cues come in with the others.', 'ghost'), btn('Not the same', { id: q.id, same: false }, '', 'ghost'));
+    r.title = 'On your decks: ' + q.title + '\nIn your library: ' + q.file; rows.push(r); });
+  (D.held || []).forEach(q => { const what = (q.pads.length ? 'your cue' + (q.pads.length === 1 ? ' on pad ' : 's on pads ') + q.pads.join(', ') : '')
+      + (q.pads.length && q.grid ? ' and ' : '') + (q.grid ? 'your beat grid' : '');
+    const r = row(el('span', { textContent: 'Replace ' + what + ' with the deck\'s? ' + q.title }),
+      btn('Replace', { id: q.id, replace: true }, q.grid ? 'Replaced. Undo is on the Cues line, and in the Cue Editor for the grid.'
+        : 'Replaced. Undo on the Cues line puts yours back.'), btn('Keep mine', { id: q.id, replace: false }, '', 'ghost'));
+    r.title = q.title; rows.push(r); });
+  if ((D.held || []).length) rows.push(el('small', { textContent: 'Your other cues stay. Undo puts yours back.' }));
+  a.replaceChildren(...rows);
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
@@ -1970,6 +2013,7 @@ function draw() {
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   usbAlert(S.health);
   gridAlert(S.grids || {});
+  deckAlert(S.deckCues);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
@@ -2567,7 +2611,7 @@ function drawOpts() {
   }
   const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + (K.cap == null ? '' : ' of ' + usd(K.cap)) + ' this month.';
   line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
-    (C.on && C.busy && P && P.sending && P.n < P.N ? 'Sending to your phone: ' + P.n.toLocaleString('en-US') + ' of ' + P.N.toLocaleString('en-US') :
+    (C.on && C.sender ? C.sender + ' is sending your songs to the cloud.' : C.on && C.busy && P && P.sending && P.n < P.N ? 'Sending to your phone: ' + P.n.toLocaleString('en-US') + ' of ' + P.N.toLocaleString('en-US') :
     C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? (C.name || C.email ? 'Connected as ' + (C.name || C.email) + '. ' : '') + gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
   if (C.connected) sw('Help improve auto cues: share my cue style (no songs or names)', '', !!C.share,
@@ -2957,7 +3001,7 @@ function mineDraw(all) {
     name.onclick = () => { isOpen ? mine.open.delete(p.id) : mine.open.add(p.id); mineDraw(myLists.now); };
     const dots = songMenu('mine:' + p.id, p.name, () => [
       { label: 'Rename', yes: 'Rename', form: [{ name: 'name', label: 'Name', value: p.name }],
-        run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }) },
+        run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }).catch(mineHeld) },
       { label: 'Delete playlist', yes: 'Delete', ask: 'Delete "' + p.name + '"? Its songs stay in your library and on your USB.',
         run: () => myLists.change({ op: 'delete', id: p.id }).then(() => toast('Deleted ' + p.name + '.')) },
     ]);
@@ -2966,7 +3010,7 @@ function mineDraw(all) {
     const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: chip }), dots);
     const li = el('li', {}, row);
     li.dataset.id = p.id; li.draggable = true;
-    mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }));
+    mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }).catch(mineHeld));
     if (isOpen) {
       const ol = el('ol');
       p.items.forEach(it => {
@@ -2979,7 +3023,7 @@ function mineDraw(all) {
         const sl = el('li', { className: it.rel ? '' : 'way', title: it.rel ? '' : 'On the way' },
           el('span', {}, text || '?', who ? el('small', { textContent: ' · ' + who }) : ''), x);
         sl.dataset.key = it.key; sl.draggable = true;
-        mineDragging(sl, 'song:' + p.id, it.key, keys => myLists.change({ op: 'move', id: p.id, keys }));
+        mineDragging(sl, 'song:' + p.id, it.key, keys => myLists.change({ op: 'move', id: p.id, keys }).catch(mineHeld));
         ol.append(sl);
       });
       if (!p.items.length) ol.append(el('li', { className: 'none', textContent: 'No songs yet. Add them from a song\'s ⋯.' }));
@@ -3004,11 +3048,16 @@ function mineDragging(node, kind, id, save) {
     save(out).catch(err => toast(err.message, true));
   };
 }
+// a rename or drag another screen's change turned away: kept, and said once on the line below with its Reload
+const mineHeld = e => { if (!e || !e.held) throw e; mineSay(); };
 function mineSay() {  // while one is being read: a quiet line (the app does it; keep it open)
   const all = myLists.now || [], reading = all.filter(p => p.state === 'reading');
   const s = $('mineSay');
-  s.hidden = !reading.length;
+  s.hidden = !reading.length && !myLists.held;
+  s.classList.toggle('bad', !!myLists.held);
   s.textContent = reading.length ? 'Making ' + reading.map(p => p.name).join(', ') + '… Keep The Crate open.' : '';
+  if (myLists.held) s.replaceChildren((reading.length ? s.textContent + ' ' : '') + 'Changed on another screen. ',
+    link('Reload', () => myLists.reload().then(() => { mineSay(); toast('Reloaded, with your change on top.'); }, e => { mineSay(); toast(e.message, true); })));
   clearTimeout(mine.timer);  // asked again soon while one is read, now and then while songs are on the way
   const wait = reading.length || myLists.busy.length ? 3000 : all.some(p => p.coming) ? 20000 : 0;
   if (wait) mine.timer = setTimeout(() => myLists.get(true).catch(() => {}), wait);

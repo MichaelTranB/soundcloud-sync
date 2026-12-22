@@ -301,6 +301,21 @@ def settle(d, src, songs=None):
     """Which file each playlist track is, kept on the record: the link it was got for, the song the decks know as
     that link, its own original by its exact name, or the file it was last time while that is still a song. Never
     a guess by part of a name. Returns the record's imports."""
+    find = matcher(d, src, songs)
+    with _edit(d) as v:
+        meta = v["meta"]
+        for i in v["imports"]:
+            for t in i.get("tracks") or []:
+                t["rel"] = find(t["url"], t.get("id") or "", meta.get(t["url"]), t.get("rel") or "")
+        return v["imports"]
+
+
+def matcher(d, src, songs=None):
+    """The strict ways a SoundCloud track is known to be one of your songs (settle's, and the deck cues' brought in
+    from a streamed song: streamcues.py): find(url, id, meta, kept) gives the song's path in the music folder, or ""
+    when it isn't surely one. By the link it was got for, the song the decks know as that link, the file it was last
+    time (kept) while that is still a song, or its own original by its exact "uploader - title" name; never a guess
+    by part of a name."""
     import dj
     rels = set(dj.tracks(d, src))
     base = os.path.realpath(src)
@@ -320,20 +335,18 @@ def settle(d, src, songs=None):
         names = scnames.load(d)
     except Exception:
         names = {}
-    with _edit(d) as v:
-        meta = v["meta"]
-        for i in v["imports"]:
-            for t in i.get("tracks") or []:
-                rel = by_link.get(t["url"]) or by_url.get(t["url"])
-                if not rel and t.get("rel") in rels:
-                    rel = t["rel"]
-                if not rel and t.get("id") and t["id"] in archive:
-                    m = meta.get(t["url"]) or names.get(t["url"]) or {}
-                    if m.get("title") and m.get("uploader"):
-                        hit = named.get(dj.flat(m["uploader"] + " - " + m["title"])) or []
-                        rel = hit[0] if len(hit) == 1 else ""
-                t["rel"] = rel or ""
-        return v["imports"]
+
+    def find(url, id="", meta=None, kept=""):
+        rel = by_link.get(url) or by_url.get(url)
+        if not rel and kept and kept in rels:
+            rel = kept
+        if not rel and id and str(id) in archive:
+            m = meta or names.get(url) or {}
+            if m.get("title") and m.get("uploader"):
+                hit = named.get(dj.flat(m["uploader"] + " - " + m["title"])) or []
+                rel = hit[0] if len(hit) == 1 else ""
+        return rel or ""
+    return find
 
 
 def lists(d):
