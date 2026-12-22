@@ -234,6 +234,7 @@
   .mineList .none { color: var(--dim); font-size: 0.85rem; padding: 0.3rem 0; }
   #mineSay { color: var(--dim); font-size: 0.88rem; margin-top: 0.4rem; }
   #mineSay[hidden] { display: none; }
+  #mineSay.bad { color: var(--bad); }
   .doit .bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .doit .bulk[hidden] { display: none; }
   .doit .bulk select { padding: 8px 10px; font-size: 14.5px; max-width: 190px; }
@@ -2610,7 +2611,7 @@ function drawOpts() {
   }
   const month = !K ? '' : K.limited ? K.text : K.warn ? 'You\'ve used ' + usd(K.usd) + ' of your ' + usd(K.cap) + ' this month.' : ' ' + usd(K.usd) + (K.cap == null ? '' : ' of ' + usd(K.cap)) + ' this month.';
   line('Cloud', K && (K.limited || K.warn) ? month : C.error || (C.code ? 'Code ' + C.code + ': type it on the cloud\'s page.' : C.connected ?
-    (C.on && C.busy && P && P.sending && P.n < P.N ? 'Sending to your phone: ' + P.n.toLocaleString('en-US') + ' of ' + P.N.toLocaleString('en-US') :
+    (C.on && C.sender ? C.sender + ' is sending your songs to the cloud.' : C.on && C.busy && P && P.sending && P.n < P.N ? 'Sending to your phone: ' + P.n.toLocaleString('en-US') + ' of ' + P.N.toLocaleString('en-US') :
     C.on && C.note ? C.note : C.on && !C.quota ? 'Connected. Your songs start going up in a moment.' : C.on ? (C.name || C.email ? 'Connected as ' + (C.name || C.email) + '. ' : '') + gbs(C.bytes || 0) + ' of ' + gbs(C.quota || 0) + ' used.' + month + ' Your phone works with this Mac off.' : 'Off. Nothing is sent.') :
     'Your songs on your phone, online and offline, with this Mac off. Sign in once: they go up by themselves while The Crate is open.'), cl);
   if (C.connected) sw('Help improve auto cues: share my cue style (no songs or names)', '', !!C.share,
@@ -3000,7 +3001,7 @@ function mineDraw(all) {
     name.onclick = () => { isOpen ? mine.open.delete(p.id) : mine.open.add(p.id); mineDraw(myLists.now); };
     const dots = songMenu('mine:' + p.id, p.name, () => [
       { label: 'Rename', yes: 'Rename', form: [{ name: 'name', label: 'Name', value: p.name }],
-        run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }) },
+        run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }).catch(mineHeld) },
       { label: 'Delete playlist', yes: 'Delete', ask: 'Delete "' + p.name + '"? Its songs stay in your library and on your USB.',
         run: () => myLists.change({ op: 'delete', id: p.id }).then(() => toast('Deleted ' + p.name + '.')) },
     ]);
@@ -3009,7 +3010,7 @@ function mineDraw(all) {
     const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: chip }), dots);
     const li = el('li', {}, row);
     li.dataset.id = p.id; li.draggable = true;
-    mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }));
+    mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }).catch(mineHeld));
     if (isOpen) {
       const ol = el('ol');
       p.items.forEach(it => {
@@ -3022,7 +3023,7 @@ function mineDraw(all) {
         const sl = el('li', { className: it.rel ? '' : 'way', title: it.rel ? '' : 'On the way' },
           el('span', {}, text || '?', who ? el('small', { textContent: ' · ' + who }) : ''), x);
         sl.dataset.key = it.key; sl.draggable = true;
-        mineDragging(sl, 'song:' + p.id, it.key, keys => myLists.change({ op: 'move', id: p.id, keys }));
+        mineDragging(sl, 'song:' + p.id, it.key, keys => myLists.change({ op: 'move', id: p.id, keys }).catch(mineHeld));
         ol.append(sl);
       });
       if (!p.items.length) ol.append(el('li', { className: 'none', textContent: 'No songs yet. Add them from a song\'s ⋯.' }));
@@ -3047,11 +3048,16 @@ function mineDragging(node, kind, id, save) {
     save(out).catch(err => toast(err.message, true));
   };
 }
+// a rename or drag another screen's change turned away: kept, and said once on the line below with its Reload
+const mineHeld = e => { if (!e || !e.held) throw e; mineSay(); };
 function mineSay() {  // while one is being read: a quiet line (the app does it; keep it open)
   const all = myLists.now || [], reading = all.filter(p => p.state === 'reading');
   const s = $('mineSay');
-  s.hidden = !reading.length;
+  s.hidden = !reading.length && !myLists.held;
+  s.classList.toggle('bad', !!myLists.held);
   s.textContent = reading.length ? 'Making ' + reading.map(p => p.name).join(', ') + '… Keep The Crate open.' : '';
+  if (myLists.held) s.replaceChildren((reading.length ? s.textContent + ' ' : '') + 'Changed on another screen. ',
+    link('Reload', () => myLists.reload().then(() => { mineSay(); toast('Reloaded, with your change on top.'); }, e => { mineSay(); toast(e.message, true); })));
   clearTimeout(mine.timer);  // asked again soon while one is read, now and then while songs are on the way
   const wait = reading.length || myLists.busy.length ? 3000 : all.some(p => p.coming) ? 20000 : 0;
   if (wait) mine.timer = setTimeout(() => myLists.get(true).catch(() => {}), wait);

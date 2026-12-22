@@ -10,6 +10,7 @@ import * as style from './style.js';
 import * as profile from './profile.js';
 import * as signup from './signup.js';
 import * as password from './password.js';
+import * as sender from './sender.js';
 import {getPage} from './get.js';
 import {json, fail, cookie, esc} from './util.js';
 
@@ -126,6 +127,7 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
   if (m === 'POST' && path === '/api/mac/lists') return lib.putLists(req, env, user);
   if (m === 'POST' && path === '/api/mac/progress') return lib.macProgress(req, env, user);
+  if (m === 'POST' && path === '/api/mac/sender') return sender.turn(req, env, user);  // (one Mac sends at a time)
   if (m === 'GET' && path === '/api/mac/sc') return scimport.macAsks(env, user);
   if (m === 'POST' && path === '/api/mac/sc') return scimport.macReport(req, env, user);
   if (m === 'POST' && path === '/api/mac/ask') return ask(env, user);

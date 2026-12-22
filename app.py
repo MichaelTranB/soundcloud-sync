@@ -13,6 +13,7 @@ import slskshare
 import scimport
 import streamcues
 import myplaylists
+import oneflight
 import searchname
 import download_status, file_convert
 import ejectall
@@ -1379,6 +1380,7 @@ def _my_lists_do(body):
         return {"made": got["id"], "lists": myplaylists.view(DIR)}, None
     else:
         return None, "bad request"
+    oneflight.bump(DIR, "lists")  # (a tab that still shows the lists from before can't reorder or rename over it)
     dj_change("list", 2)
     return {**out, "lists": myplaylists.view(DIR)}, None
 
@@ -1727,7 +1729,7 @@ def _state():
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
         "ejectAll": (eject := ejectall.status(DIR)),  # Eject all USBs: how it's going, and how it went for a while
-        "keepOpen": keep_open(phase, copy, cloud.load(DIR), bool(cloud.token(DIR)), imports, eject),  # (the line up top)
+        "keepOpen": keep_now(phase, copy, imports, eject),  # (the line up top)
         "version": VERSION, "update": _upd["behind"], "updating": updating(),
         "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
@@ -3009,6 +3011,29 @@ def pad_current(rel):
     return pad_keyed(rel, got["pads"], got["mem"])
 
 
+def pad_onto_newer(body):
+    """A cue save made on an older version (another screen saved since): the slots you changed go onto the newer
+    copy, the rest stay the other screen's (a 3-way merge). None, so it's turned away, only where both changed the
+    same slot differently."""
+    rel = str(body.get("file", ""))
+    cur = pad_cues(rel) if song_path(rel) else None
+    now = cur and pad_keyed(rel, cur["pads"], cur["mem"])
+    base, want = pad_keyed(rel, body.get("base"), body.get("baseMem")), pad_keyed(rel, body.get("pads"), body.get("mem"))
+    if not now or base is None or want is None:
+        return None
+    clean = cueedit.cues.clean
+    mine = {k for k in set(base) | set(want) if clean(want.get(k)) != clean(base.get(k))}
+    if any(clean(now.get(k)) not in (clean(base.get(k)), clean(want.get(k))) for k in mine):
+        return None
+    shift = pad_shift(rel)
+    key = lambda c: "mem:%d" % max(0, c["ms"] if isinstance(c.get("ms"), int) else
+                                     int(round((float(c.get("s", 0)) + shift) * 1000)))
+    sent = [c for c in body.get("mem") or [] if isinstance(c, dict)]
+    return {**body, "base": cur["pads"], "baseMem": cur["mem"],
+            "pads": [p if "hot:" + x in mine else c for x, p, c in zip(cueedit.LETTERS, body["pads"], cur["pads"])],
+            "mem": [c for c in cur["mem"] if key(c) not in mine] + [c for c in sent if key(c) in mine]}
+
+
 def pad_keyed_rel(rel, pads, mem):
     return pad_keyed(rel, pads, mem) if song_path(rel) else None
 
@@ -3757,6 +3782,20 @@ def paste_goes_to(url, text):
 OTHER_GENRE = "Other"  # where a deleted genre's songs can go (dj.html): a genre of that name, filed as not EDM
 
 
+def edit_key(path, body):
+    """The edit a Cue Editor save carries a version for (oneflight.py): a song's cues, or its beat grid as you set it
+    (an Undo or Reset is a step on what's there now, never stale). None for the rest, a song only on the USB, and a
+    page from before versions (it sends no "v")."""
+    f = body.get("file")
+    if "v" not in body or not isinstance(f, str) or not f or usbedit.mine(f):
+        return None
+    if path == "/api/dj/padcues":
+        return "cue:" + f
+    if path == "/api/dj/grid" and not any(body.get(k) for k in ("undo", "reset", "older")):
+        return "grid:" + f
+    return None
+
+
 def dj_post(path, body):
     """The DJ library page's buttons. Returns an error line, or None when done."""
     if path == "/api/dj/recognise":  # the AcoustID key for recognising songs by their sound; "" switches it off
@@ -4368,6 +4407,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read(), "image/svg+xml" if svg else "image/png")
         if self.path == "/api/state":
             return self.send(200, state())
+        if self.path == "/api/busy":  # the menu-bar app's Quit: the work that keeps going after it ("": none)
+            say = keep_now()
+            return self.send(200, {"busy": "" if say == KEEP_DONE else say.split(" · ")[0]})
         if self.path == "/api/search-name":  # how each "Search with a different name" goes (searchname.status)
             return self.send(200, searchname.status(DIR))
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
@@ -4435,7 +4477,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
-            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+            return self.send(200, {"lists": myplaylists.view(DIR), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
+                                   "v": oneflight.version(DIR, "lists")})
         if self.path == "/api/dj/usbsongs":  # the Cue Editor's picker: the USB's songs The Crate didn't download
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -4446,7 +4489,8 @@ class Handler(BaseHTTPRequestHandler):
             if usbedit.mine(rel):  # a song on the USB The Crate didn't download (usbedit.py)
                 got = usbedit.cues(DIR, rel)
                 return self.send(200, got) if got else self.send(404, {"error": "not found"})
-            return self.send(200, pad_cues(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
+            return self.send(200, dict(pad_cues(rel), v=oneflight.version(DIR, "cue:" + rel), gv=oneflight.version(DIR, "grid:" + rel))) \
+                if song_path(rel) else self.send(404, {"error": "not found"})
         if self.path.split("?")[0] == "/api/dj/grid":  # the Cue Editor's GRID: a song's beat grid as it stands now
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
@@ -4456,7 +4500,8 @@ class Handler(BaseHTTPRequestHandler):
             if not song_path(rel):
                 return self.send(404, {"error": "not found"})
             gr, edited = song_grid(rel, pad_shift(rel))
-            return self.send(200, {"grid": gr, "gridEdited": edited, "gridUndo": gridedit.can_undo(DIR, rel)})
+            return self.send(200, {"grid": gr, "gridEdited": edited, "gridUndo": gridedit.can_undo(DIR, rel),
+                                   "gv": oneflight.version(DIR, "grid:" + rel)})
         if self.path.split("?")[0] == "/api/dj/smartfor":  # the Cue Editor's Replace: the song's smart cues, A-H
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
@@ -4614,7 +4659,10 @@ class Handler(BaseHTTPRequestHandler):
                              start_new_session=True)
         return self.send(200, {**state(), "likedPasted": n})
 
-    def do_POST(self):
+    def do_POST(self):  # every press, one at a time for its kind; the same one twice joins (oneflight.py)
+        return oneflight.post(self, self._post)
+
+    def _post(self):
         origin = self.headers.get("Origin", "")
         if not self.host_ok() or (urllib.parse.urlparse(origin).netloc not in HOSTS and not phone.origin_ok(DIR, origin)):
             return self.send(403, {"error": "wrong origin"})
@@ -4627,7 +4675,9 @@ class Handler(BaseHTTPRequestHandler):
                 format_key = self.headers.get("X-Crate-Format", "")
                 batch = self.headers.get("X-Crate-Folder", "")
                 self.connection.settimeout(60)
-                return self.send(200, file_convert.convert(self.rfile, length, filename, format_key, batch))
+                with working("convert"):
+                    got = file_convert.convert(self.rfile, length, filename, format_key, batch)
+                return self.send(200, got)
             except ValueError as e:
                 message = str(e) if isinstance(e, file_convert.Problem) else "Invalid file upload."
                 return self.send(400, {"error": message})
@@ -4661,8 +4711,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (my_lists_do)
             if urllib.parse.urlparse(origin).netloc not in HOSTS:
                 return self.send(403, {"error": "wrong origin"})
-            got, err = my_lists_do(body)
-            return self.send(400, {"error": err}) if err else self.send(200, got)
+            whole = isinstance(body, dict) and body.get("op") in ("order", "move", "rename")  # (made on what that tab saw)
+            with oneflight.edits(DIR, on=whole):
+                if whole and not oneflight.fresh(DIR, "lists", body.get("v")):
+                    return self.send(409, oneflight.stale(DIR, "lists"))
+                got, err = my_lists_do(body)
+            return self.send(400, {"error": err}) if err else self.send(200, dict(got, v=oneflight.version(DIR, "lists")))
         if self.path == "/api/alive":  # a page is open (alive.js: on opening, every minute, and as it closes)
             if not isinstance(body, dict) or not isinstance(body.get("page"), str) or not body["page"]:
                 return self.send(400, {"error": "bad request"})
@@ -4696,8 +4750,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})
-            bad = dj_post(self.path, body)
-            return self.send(404 if bad == "not found" else 400, {"error": bad}) if bad else self.send(200, dj_state())
+            key, merged = edit_key(self.path, body), None
+            with oneflight.edits(DIR, on=bool(key)):  # (an older tab's save never writes over a newer one)
+                if key and not oneflight.fresh(DIR, key, body.get("v")):  # (cues: yours onto the newer, unless both
+                    if not (key.startswith("cue:") and (body := pad_onto_newer(body))):  # changed one slot)
+                        return self.send(409, oneflight.stale(DIR, key))
+                    merged = {"pads": body["pads"], "mem": body["mem"]}  # (the page takes the other screen's slots in)
+                bad = dj_post(self.path, body)
+                v = oneflight.version(DIR, key) if key and not bad else None
+            if bad:
+                return self.send(404 if bad == "not found" else 400, {"error": bad})
+            return self.send(200, dict(dj_state(), v=v, **({"merged": merged} if merged else {})) if key else dj_state())
         if self.path == "/api/playlist":
             url = str(body.get("url", "")).strip()
             if not is_playlist(url):
@@ -5453,21 +5516,28 @@ def cloud_awake(c, connected):
     they're up (a sleeping Mac left the phone with songs it couldn't play); never when the cloud is off, signed out
     (401), out of space or stopped by any other problem (read-only, resting at the limit)."""
     p = c.get("progress") or {}
-    if not (c.get("on") and connected) or c.get("full") or c.get("error"):
-        return False
+    if not (c.get("on") and connected) or c.get("full") or c.get("error") or c.get("sender"):
+        return False  # (sender: another Mac of the account sends them)
     return int(p.get("n") or 0) < int(p.get("N") or 0)
 
 
-def keep_open(phase, copy, c, connected, imports=(), eject=None):
-    """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, songs' sound
-    still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs, Eject all USBs
-    waiting for one of them (ejectall.status). app.py runs on its own (launchd), so closing the page or the menu-bar
-    app stops none of it; the Mac sleeping or turning off does."""
+KEEP = " · keep your Mac on, lid open"  # (caffeinate -i keeps it awake, but closing the lid still puts it to sleep)
+KEEP_DONE = "✓ All done · you can close the lid"
+
+
+def keep_open(phase, copy, c, connected, imports=(), eject=None, usb="", work=()):
+    """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, a job writing
+    to the USB (usb: keep_work), Eject all USBs waiting for one of them (ejectall.status), songs' sound still going up
+    for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs, then the other long jobs (work:
+    keep_work). app.py runs on its own (launchd), so closing the page or the menu-bar app stops none of it; the Mac
+    sleeping (the lid closed) or turning off does."""
     p = c.get("progress") or {}
     ejecting = bool(eject) and eject.get("phase") not in (None, "done")
     if copy:
         say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "") + \
             (", then ejecting your USBs" if ejecting else "")
+    elif usb:
+        say = usb + (", then ejecting your USBs" if ejecting else "")  # (Eject all USBs waits for it)
     elif ejecting:
         say = "Ejecting your USBs" if eject["phase"] == "ejecting" else "Waiting to eject your USBs"
     elif cloud_awake(c, connected):
@@ -5479,10 +5549,68 @@ def keep_open(phase, copy, c, connected, imports=(), eject=None):
         say = (f"Reading {name}" if i["state"] == "reading"
                else f"Getting songs for {name} · {int(i.get('n') or 0):,} of {int(i.get('N') or 0):,}")
     elif phase:
-        say = "Getting new songs"
+        say = "Getting songs from Soulseek" if phase == "soulseek" else "Getting new songs"
+    elif work:
+        say = work[0]
     else:
         return ""
-    return say + " · keep your Mac on"
+    return say + KEEP
+
+
+_working = {"convert": 0}  # request-long jobs going now (files being converted), for the keep-open line
+_work_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def working(what):
+    with _work_lock:
+        _working[what] += 1
+    try:
+        yield
+    finally:
+        with _work_lock:
+            _working[what] -= 1
+
+
+def keep_work():
+    """The long jobs other than a copy, the cloud and a sync that need this Mac on, as the keep-open line words them,
+    with how far each has got: (usb, work). usb: one writing to the USB or the decks; work: the rest, most first."""
+    def far(name, words):
+        got = progress(name)
+        return words + (f" · {got[0]:,} of {got[1]:,}" if got and got[1] else "") if got else ""
+    run = (autodecks.load(DIR).get("running") or {})
+    decks = dj.busy(DIR) or bool(run) and time.time() - float(run.get("at") or 0) < 3600
+    bk = backup.progress(DIR) or {}
+    usb = "Rebuilding your USB" if rebuilding() else "Sending to your decks" if decks else (
+        ("Putting your backup back" if bk["what"] == "restore" else "Backing up your USB")
+        + (f" · {bk['done']:,} of {bk['of']:,}" if bk["of"] else "")) if bk else far(
+        ".usb-mp3-progress", "Making MP3s for your USB")
+    learn, work = learn_state(), []
+    if learn["busy"]:
+        g = learn.get("progress") or {}
+        work.append("Learning your cues" + (f" · {g['done']:,} of {g['total']:,}" if g.get("total") else ""))
+    work += [w for w in (far(".aiff-progress", "Making AIFFs"), far(".details-progress", "Filling in song details"),
+                         far(".mp3-progress", "Making MP3s"), far(".naming-progress", "Fixing song names")) if w]
+    if _working["convert"]:
+        work.append("Converting your files")
+    return usb, work
+
+
+def keep_now(phase=None, copy=None, imports=None, eject=None):
+    """The keep-open line now (keep_open with every job), then KEEP_DONE for a minute once the work it showed is over."""
+    phase = sync_phase() if phase is None else phase
+    usb, work = keep_work()
+    say = keep_open(phase, usb_copy() if copy is None else copy, cloud.load(DIR), bool(cloud.token(DIR)),
+                    scimport.status(DIR) if imports is None else imports,
+                    ejectall.status(DIR) if eject is None else eject, usb=usb, work=work)
+    now = time.time()
+    if say:
+        _kept.update(was=say, at=now)
+        return say
+    return KEEP_DONE if _kept["was"] and now - _kept["at"] < 60 else ""
+
+
+_kept = {"was": "", "at": 0.0}  # the last keep-open line shown, and when (its done state after)
 
 
 _awake = None  # (the one caffeinate this app started: `-w` ends it with the app too)

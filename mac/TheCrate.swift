@@ -27,7 +27,9 @@ let trial = trialEnv ?? (bundleID == realID ? nil : home + "/Library/Application
 let support = trial ?? home + "/Library/Application Support/The Crate"
 let payload = Bundle.main.resourcePath! + "/crate"
 let labels = ["app": "com.thecrate.app", "sync": "com.thecrate.sync", "usb": "com.thecrate.usb"]
-let agents = home + "/Library/LaunchAgents"
+let agents = ProcessInfo.processInfo.environment["CRATE_AGENTS"] ?? home + "/Library/LaunchAgents"  // (another: the tests)
+let appsDirs = ProcessInfo.processInfo.environment["CRATE_APPS"].map { [$0] } ?? ["/Applications", home + "/Applications"]
+let port = ProcessInfo.processInfo.environment["CRATE_PORT"] ?? "4780"
 
 func log(_ s: String) {
     FileHandle.standardError.write(("The Crate: " + s + "\n").data(using: .utf8)!)
@@ -98,6 +100,112 @@ func install() -> Bool {
         }
     }
     return true
+}
+
+// One Crate at a time. Two copies of the app (one in Downloads, one in Applications) or the app opened twice never
+// both run: the background jobs belong to one copy (the app job's plist), and the copy with the menu bar holds
+// support/.menu.lock (its pid and path). The newer version wins, then the one in Applications; a tie stays with the
+// copy already in use. The other one says so in one line and closes before it touches anything, so two copies never
+// rewrite the jobs or put an older version's code back.
+struct Copy {
+    let path: String, build: Int, shown: String
+    var inApps: Bool { appsDirs.contains { path.hasPrefix(real($0) + "/") } }
+    var folder: String { ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent }
+    func beats(_ o: Copy) -> Bool { build != o.build ? build > o.build : inApps && !o.inApps }
+}
+
+func real(_ p: String) -> String {
+    guard let r = realpath(p, nil) else { return p }
+    defer { free(r) }
+    return String(cString: r)
+}
+
+/// The copy of the app at a path, nil when it's gone (or in the Trash).
+func copyAt(_ bundle: String) -> Copy? {
+    guard !bundle.contains("/.Trash/"), let data = fm.contents(atPath: bundle + "/Contents/Info.plist"),
+          let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    else { return nil }
+    return Copy(path: real(bundle), build: Int(info["CFBundleVersion"] as? String ?? "") ?? 0,
+                shown: info["CFBundleShortVersionString"] as? String ?? "")
+}
+let me = copyAt(Bundle.main.bundlePath) ?? Copy(path: real(Bundle.main.bundlePath), build: 0, shown: "")
+
+/// The other copy the background jobs run from, when it's still there.
+func jobsCopy() -> Copy? {
+    guard let data = fm.contents(atPath: "\(agents)/\(labels["app"]!).plist"),
+          let p = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any], ours(p),
+          let exe = (p["ProgramArguments"] as? [String])?.first else { return nil }
+    var b = exe
+    for _ in 0..<3 { b = (b as NSString).deletingLastPathComponent }  // …/The Crate.app/Contents/MacOS/The Crate
+    guard let c = copyAt(b), c.path != me.path else { return nil }
+    return c
+}
+
+var menuLock: Int32 = -1  // (held while this copy runs: closed with it)
+/// Who has the menu bar now: nil when no one, and then this copy takes it (unless only looking, take false).
+/// path: the app it says it runs from (nil: one it can't tell); copy: that app, nil when it's gone or in the Trash.
+func menuHolder(take: Bool) -> (pid: pid_t, path: String?, copy: Copy?)? {
+    try? fm.createDirectory(atPath: support, withIntermediateDirectories: true)
+    let path = support + "/.menu.lock"
+    let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+    if fd < 0 { return nil }
+    if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+        if !take { close(fd); return nil }
+        ftruncate(fd, 0)
+        let mine = "\(getpid())\n\(me.path)\n"
+        _ = mine.withCString { write(fd, $0, strlen($0)) }
+        menuLock = fd
+        return nil
+    }
+    close(fd)
+    let lines = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    let app = lines.count > 1 && !lines[1].isEmpty ? lines[1] : nil
+    return (pid_t(lines.first ?? "") ?? 0, app, app.flatMap(copyAt))
+}
+
+/// Whether this copy wins over the one at a path: a newer version, or the one in Applications. A copy whose app was
+/// deleted or put in the Trash always loses (it can't be opened again), so this one takes over and the jobs
+/// (registerJobs) move to it. nil: one it can't tell.
+func beats(_ path: String?) -> Bool? {
+    guard let path = path else { return nil }
+    return copyAt(path).map { me.beats($0) } ?? true
+}
+
+/// The app a running copy runs from now: the one it was opened from can be moved while it runs (a reinstall puts
+/// it in the Trash and a new copy where it was). nil: one it can't tell, or a process that isn't The Crate.
+func liveApp(_ pid: pid_t) -> String? {
+    var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard pid > 0, proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
+    var b = String(cString: buf)
+    for _ in 0..<3 { b = (b as NSString).deletingLastPathComponent }  // …/The Crate.app/Contents/MacOS/The Crate
+    guard b.hasSuffix(".app"), let data = fm.contents(atPath: b + "/Contents/Info.plist"),
+          let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          info["CFBundleIdentifier"] as? String == bundleID else { return nil }
+    return real(b)
+}
+
+/// Run from the download or the disk image, macOS hands the app a throwaway path: the jobs would lose it.
+func mustMove(_ path: String) -> Bool { path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") }
+
+/// nil: this copy goes on (and, taking, has the menu bar); else the copy in use it gives way to (nil inside:
+/// one it can't tell). jobs: check the jobs' copy too (never for a trial).
+func giveWayTo(take: Bool, jobs: Bool) -> Copy?? {
+    if jobs, let j = jobsCopy(), !me.beats(j) { return .some(j) }
+    guard var h = menuHolder(take: take) else { return nil }
+    // the copy holding it is the app it runs from now, not where it was opened: one in the Trash always loses
+    if let live = liveApp(h.pid), live != h.path { h = (h.pid, live, copyAt(live)) }
+    guard beats(h.path) == true else { return .some(h.copy) }
+    if !take { return nil }
+    let old = NSRunningApplication(processIdentifier: h.pid).flatMap {  // (the app's own, never a pid reused since)
+        $0.bundleIdentifier == bundleID || $0.bundleURL.map { real($0.path) } == h.path ? $0 : nil }
+    old?.terminate()  // an older copy, or one whose app is gone: it closes for this one
+    for i in 0..<70 {
+        if menuHolder(take: true) == nil { return nil }
+        if i == 50 { old?.forceTerminate() }
+        usleep(100_000)
+    }
+    log("the older copy at \(h.path ?? "") didn't close")
+    return nil
 }
 
 /// The background job: its program as this process's child, so macOS counts it as The Crate's own (its
@@ -202,10 +310,14 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        // Run from the download or the disk image, macOS hands the app a throwaway path: the jobs would lose it.
-        let path = Bundle.main.bundlePath
-        if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
-            stop("Move The Crate into your Applications folder, then open it from there.")
+        // (before anything closes for this copy: one that has to be moved first never takes over)
+        if mustMove(Bundle.main.bundlePath) { stop("Move The Crate into your Applications folder, then open it from there.") }
+        if case .some(let c) = giveWayTo(take: true, jobs: trial == nil) { giveWay(c) }
+        // older copies still open from before this check: they close for this one
+        for a in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            where trial == nil && a.processIdentifier != getpid() {
+            let at = liveApp(a.processIdentifier) ?? a.bundleURL.map { real($0.path) }  // (where it runs from now)
+            if let at = at, beats(at) == true { a.terminate() }  // (or its app is gone, or in the Trash)
         }
         let before = (try? String(contentsOfFile: support + "/.build-id", encoding: .utf8)) ?? ""
         let first = before.isEmpty
@@ -228,10 +340,43 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let up = NSMenuItem(title: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "")
         m.addItem(up)
         m.addItem(.separator())
-        m.addItem(NSMenuItem(title: "Quit The Crate (the page keeps running)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        for i in m.items { i.target = i.action == #selector(NSApplication.terminate(_:)) ? NSApp : self }
+        m.addItem(NSMenuItem(title: "Quit The Crate (the page keeps running)", action: #selector(quit), keyEquivalent: "q"))
+        for i in m.items { i.target = self }
         item.menu = m
         if copied && trial == nil { openPage() }  // first open, or a new version: the page (never for a trial copy)
+    }
+
+    /// Another copy is in use: one line, then its page (and its menu bar, when it isn't open), and this copy closes.
+    func giveWay(_ c: Copy?) -> Never {
+        if let c = c, c.path != me.path {
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert()
+            a.messageText = "The Crate in \(c.folder) (version \(c.shown)) is already in use, so this copy is closing."
+            a.runModal()
+            let open = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .contains { $0.processIdentifier != getpid() && $0.bundleURL.map { real($0.path) } == c.path }
+            if !open { NSWorkspace.shared.open(URL(fileURLWithPath: c.path)) }
+        }
+        openPage()
+        exit(0)
+    }
+
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        openPage()  // opened again while open: its page
+        return false
+    }
+
+    /// Quit: the menu bar only. Work going on keeps going (app.py runs on its own): one line says so first.
+    @objc func quit() {
+        if let w = busyNow(), !w.isEmpty {
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert()
+            a.messageText = "\(w) keeps going after you quit."
+            a.addButton(withTitle: "Quit")
+            a.addButton(withTitle: "Cancel")
+            if a.runModal() != .alertFirstButtonReturn { return }
+        }
+        NSApp.terminate(nil)
     }
 
     func stop(_ why: String) -> Never {
@@ -243,7 +388,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func openPage() {
-        let port = ProcessInfo.processInfo.environment["CRATE_PORT"] ?? "4780"
         NSWorkspace.shared.open(URL(string: "http://localhost:\(port)/")!)
     }
 
@@ -295,7 +439,29 @@ final class Updates: NSObject, SPUUpdaterDelegate {
 final class Updates: NSObject {}
 #endif
 
+/// The work going on now that keeps going after Quit (the page's /api/busy), nil when the page doesn't answer.
+func busyNow() -> String? {
+    final class Got: @unchecked Sendable { var say: String? }
+    let got = Got(), done = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: URLRequest(url: URL(string: "http://localhost:\(port)/api/busy")!, timeoutInterval: 1)) { d, _, _ in
+        got.say = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["busy"] as? String
+        done.signal()
+    }.resume()
+    _ = done.wait(timeout: .now() + 2)
+    return got.say
+}
+
 let argv = CommandLine.arguments
+// `The Crate which`: what this copy would do if opened now, "go", "yield<TAB>the copy in use" or "move" (it has to be
+// moved into Applications first) (the tests; reads only)
+if argv.count >= 2 && argv[1] == "which" {
+    if mustMove(Bundle.main.bundlePath) { print("move"); exit(0) }
+    switch giveWayTo(take: false, jobs: true) {
+    case .none: print("go")
+    case .some(let c): print("yield\t" + (c?.path ?? ""))
+    }
+    exit(0)
+}
 if argv.count >= 2 && !argv[1].hasPrefix("-") {
     exit(runJob(argv[1]))
 }
