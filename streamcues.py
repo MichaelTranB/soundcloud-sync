@@ -38,7 +38,7 @@ LOOK_AGAIN = 86400  # a SoundCloud id that couldn't be looked up is tried again 
 FINDER_SECS = 120  # how long the matcher is kept between looks (the files it reads are checked too)
 
 _lock = threading.RLock()
-_seen = {}  # {m.db path: ((mtime, size, its -wal's), {id: row})}: a library is read again only when it changes
+_seen = {}  # {m.db path: ((mtime, size, its -wal's or -journal's), {id: row})}: a library is read again only when it changes
 _finder = {}  # {"key", "t", "find", "urls"}
 _lengths = {}  # {(path, mtime, size): seconds}
 _run = {}  # the bring running now: {"i", "n"}
@@ -128,12 +128,14 @@ def read(path):
         st = os.stat(path)
     except OSError:
         return {}
-    try:
-        w = os.stat(path + "-wal")
-        wal = (w.st_mtime_ns, w.st_size) if w.st_size else None
-    except OSError:
-        wal = None
-    key = (st.st_mtime_ns, st.st_size, wal)
+    def beside(end):  # (a -wal with changes still in it, or a -journal left by a write cut off: Engine keeps 0-byte ones)
+        try:
+            w = os.stat(path + end)
+            return (end, w.st_mtime_ns, w.st_size) if w.st_size else None
+        except OSError:
+            return None
+    extra = beside("-wal") or beside("-journal")
+    key = (st.st_mtime_ns, st.st_size, extra)
     with _lock:
         hit = _seen.get(path)
         if hit and hit[0] == key:
@@ -148,11 +150,11 @@ def read(path):
         finally:
             con.close()
     try:
-        if wal:  # (changes still in its -wal: read from a copy, since SQLite reading it in place writes a -shm there)
+        if extra:  # (read from a copy with it, which SQLite finishes or rolls back there: in place it'd write beside it)
             with tempfile.TemporaryDirectory(prefix="crate-deck-") as tmp:
                 at = os.path.join(tmp, "m.db")
                 shutil.copyfile(path, at)
-                shutil.copyfile(path + "-wal", at + "-wal")
+                shutil.copyfile(path + extra[0], at + extra[0])
                 rows = query(at, "")
         else:  # (all in the file: read as unchanging, so nothing is made beside it, not even in WAL mode)
             rows = query(path, "?mode=ro&immutable=1")
@@ -303,8 +305,9 @@ def plan(dir, src, rows=None, data=None, look=True):
         p = {"id": sid, "rel": rel, "row": row, "url": meta["url"]}
         held, done = (data.get("held") or {}).get(sid), (data.get("done") or {}).get(sid)
         lined, same = (data.get("lined") or {}).get(sid), (data.get("same") or {}).get(sid)
-        seen = lambda r: r and r.get("rel") == rel and (r.get("fp") == row["fp"] or row["t"] < float(r.get("at") or 0))
-        if seen(held):  # (this deck edit, or an older copy of it: another library with the song, say)
+        seen = lambda r: r and r.get("rel") == rel and (r.get("fp") == row["fp"] or (
+            0 < row["t"] < float(r.get("at") or 0) and row.get("drive") != r.get("from")))
+        if seen(held):  # (this deck edit, or an older copy of it in another library; the same library's: always news)
             p["state"] = "held"
         elif seen(done):
             p["state"] = "done"
@@ -455,14 +458,15 @@ def take(dir, sid, rel, row, d, follow=None):
         cueedit.queue(dir, rel, base, want)
 
     at = max(row["t"], float(before.get("at") or 0))  # (the deck's edit time: an older copy of it isn't brought in)
+    src = row.get("drive") if row["t"] >= float(before.get("at") or 0) else before.get("from")
 
     def keep(data):
         if held or gheld:
-            data.setdefault("held", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "pads": held, "grid": gheld,
+            data.setdefault("held", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "from": src, "pads": held, "grid": gheld,
                                                 "cues": {k: deck[k] for k in held}, "g": list(g) if gheld else None}
         else:
             (data.get("held") or {}).pop(sid, None)
-        data.setdefault("done", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "t": time.time(), "grid": grid,
+        data.setdefault("done", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "from": src, "t": time.time(), "grid": grid,
                                            "cues": dict(last, **{k: c for k, c in deck.items() if want.get(k) == c})}
         (data.get("lined") or {}).pop(sid, None)
     _edit(dir, keep)
@@ -489,7 +493,8 @@ def _replace(dir, sid, rel, h, follow=None):
 
     def keep(data):
         (data.get("held") or {}).pop(sid, None)
-        done = data.setdefault("done", {}).setdefault(sid, {"fp": h.get("fp"), "rel": rel, "at": h.get("at", 0)})
+        done = data.setdefault("done", {}).setdefault(sid, {"fp": h.get("fp"), "rel": rel, "at": h.get("at", 0),
+                                                                         "from": h.get("from")})
         done.setdefault("cues", {}).update(put)
         if g:
             done["grid"] = list(g)

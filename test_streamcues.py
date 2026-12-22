@@ -53,6 +53,21 @@ def loops(spans=(), rate=RATE):
     return cues.loops_build(rows)
 
 
+def _journal_of(old):
+    """A hot rollback journal that puts back the whole of an older copy of a database (SQLite's file format, 2.4)."""
+    page = struct.unpack(">H", old[16:18])[0] or 65536
+    pages = len(old) // page
+    head = (bytes.fromhex("d9d505f920a163d7") + struct.pack(">IIIII", pages, 7, pages, 512, page)).ljust(512, b"\0")
+    out = bytearray(head)
+    for n in range(pages):
+        data = old[n * page:(n + 1) * page]
+        check = 7
+        for i in range(page - 200, 0, -200):
+            check += data[i]
+        out += struct.pack(">I", n + 1) + data + struct.pack(">I", check & 0xFFFFFFFF)
+    return bytes(out)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="crate-stream-")
@@ -202,6 +217,17 @@ class Reading(Base):
                 self.assertEqual(f.read(), before)
         finally:
             writer.close()
+
+    def test_a_write_cut_off_is_read_as_before_it(self):
+        db = self.library(os.path.join(self.vols, "LEXAR"))
+        self.streamed(db, "9", pads={"A": (5.0, "", "#ff0000")})
+        with open(db, "rb") as f:
+            before = f.read()
+        self.streamed(db, "10", pads={"B": (6.0, "", "#00ff00")})
+        with open(db + "-journal", "wb") as f:  # (the drive pulled mid-write: the old pages still in its journal)
+            f.write(_journal_of(before))
+        self.assertEqual(sorted(streamcues.scan()), ["9"])
+        self.assertTrue(os.path.getsize(db + "-journal") > 0)  # (left as it was, for Engine DJ to roll back)
 
     def test_a_library_it_cant_read_is_skipped(self):
         bad = os.path.join(self.vols, "BROKEN", "Engine Library", "Database2", "m.db")
@@ -465,6 +491,19 @@ class Bringing(Base):
         got = streamcues.offer(self.dir, self.src)
         self.assertEqual((got["n"], got["held"]), (0, []))
         self.assertEqual(self.bring(), 0)
+        self.assertEqual(self.waiting()["cues"]["hot:A"]["ms"], 12250)
+
+    def test_a_new_edit_on_a_deck_whose_clock_is_behind_still_comes_in(self):
+        tid = self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")}, edited=2000)
+        self.bring()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE PerformanceData SET quickCues=? WHERE trackId=?", (quick({"A": (12.0, "", "#ff0000")}), tid))
+        con.execute("UPDATE Track SET lastEditTime=1000 WHERE id=?", (tid,))
+        con.commit()
+        con.close()
+        self.mine(self.waiting()["cues"])
+        self.assertEqual(streamcues.offer(self.dir, self.src)["n"], 1)
+        self.bring()
         self.assertEqual(self.waiting()["cues"]["hot:A"]["ms"], 12250)
 
     def test_replace_puts_in_only_what_it_asked_about(self):
