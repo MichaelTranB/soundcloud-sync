@@ -765,6 +765,48 @@ globalThis.fetch = async (url, o) => {
         self.assertEqual(page.count(".catch(mineHeld)"), 3)  # (the rename and both drags)
         self.assertIn("link('Reload', () => myLists.reload()", page)
 
+    def test_rules_go_by_the_lists_their_editor_opened_on(self):
+        # the editor opened, then House renamed on another screen (the page's poll brings the newer version in):
+        # Save is turned away, never held for Reload (that would put "not House" back); a change elsewhere that
+        # left these rules as the editor saw them goes on by itself
+        got = run("""
+const window = globalThis; const sent = []; let v = 1, name = 'Warm up';
+let rules = { match: 'all', rules: [{ f: 'genre', is: ['House'], not: true }] };
+globalThis.dispatchEvent = () => {}; globalThis.CustomEvent = function () {};
+const all = () => [{ id: 's1', name: 'Not house', smart: true, rules }, { id: 'p2', name }];
+globalThis.fetch = async (url, o) => {
+  if (!o) return { ok: true, status: 200, json: async () => ({ lists: all(), v }) };
+  const b = JSON.parse(o.body); sent.push(b);
+  if (b.v != null && b.v !== v) return { ok: false, status: 409, json: async () => ({ stale: true, v }) };
+  if (b.op === 'rules') rules = b.rules; v++;
+  return { ok: true, status: 200, json: async () => ({ lists: all(), v }) };
+};
+%s
+(async () => {
+  await myLists.get(true);
+  const on = myLists.seen();
+  rules = { match: 'all', rules: [{ f: 'genre', is: ['Deep House'], not: true }] }; v++;
+  await myLists.get(true);
+  let said = '';
+  try { await myLists.change({ op: 'rules', id: 's1', rules: { match: 'all', rules: [{ f: 'genre', is: ['House'], not: true }, { f: 'bpm', min: 120, max: 128 }] } }, false, on); }
+  catch (e) { said = [e.message, !!e.stale, !!e.held]; }
+  const kept = rules, held = myLists.held, on2 = myLists.seen();
+  name = 'Peak'; v++;
+  await myLists.change({ op: 'rules', id: 's1', rules: { match: 'any', rules: [{ f: 'bpm', min: 120, max: 128 }] } }, false, on2);
+  console.log(JSON.stringify([said, kept, held, sent.map(b => b.v), rules]));
+})();
+""" % read("mylists.js"))
+        self.assertEqual(got[0], ["Changed on another screen.", True, False])
+        self.assertEqual(got[1], {"match": "all", "rules": [{"f": "genre", "is": ["Deep House"], "not": True}]})
+        self.assertIsNone(got[2])
+        self.assertEqual(got[3], [1, 2, 3])  # (the editor's version; then, refused, the newer one)
+        self.assertEqual(got[4], {"match": "any", "rules": [{"f": "bpm", "min": 120, "max": 128}]})
+        sm, page = read("smartlists.js"), read("dj.html")
+        self.assertIn("myLists.change({ op: 'rules', id: list.id, rules: out() }, false, on)", sm)
+        self.assertIn("{ label: 'Reload', run: () => { close(); now && edit(box, now, ctx); } }", sm)
+        self.assertIn("toast: (t, bad, fix) => toast(t, bad, fix)", page)
+        self.assertNotIn("op: 'rules'", read("m.html"))  # (the phone never saves rules)
+
     def test_the_menus_carry_it(self):
         sm, page, cue = read("songmenu.js"), read("dj.html"), read("cueplaylist.js")
         self.assertIn("it.sub ? sub(", sm)  # (a line that opens a list of its own, with a ‹ back)

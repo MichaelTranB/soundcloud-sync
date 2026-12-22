@@ -1362,9 +1362,12 @@ def _my_lists_do(body):
             return None, "Type a name." if not myplaylists.clean_name(body.get("name")) else "That playlist is gone."
         out = {"name": name}
     elif op == "delete":  # (the library only when a Smartlist could go by the playlist: one songs came from)
-        smart = any(p.get("rules") for p in myplaylists.load(DIR)["lists"])
-        if not myplaylists.delete(DIR, id, library_kept() if smart else None, untangle=body.get("untangle") is True):
-            return None, "That playlist is gone."
+        smart, untangle = any(p.get("rules") for p in myplaylists.load(DIR)["lists"]), body.get("untangle") is True
+        lib = library_kept() if smart else None
+        with oneflight.edits(DIR, on=untangle):  # (out of other Smartlists' rules too: with a new version at once)
+            if not myplaylists.delete(DIR, id, lib, untangle=untangle):
+                return None, "That playlist is gone."
+            untangle and oneflight.bump(DIR, "lists")
         out = {}
     elif op == "order":
         ids = body.get("ids") if isinstance(body.get("ids"), list) else []
@@ -1463,7 +1466,11 @@ def tags_do(body):
     if isinstance(body.get("files"), list):  # (the pages tick songs by their file: tags go by the song's key)
         by = {nfc(s["rel"]): s["key"] for s in lib}
         body = {**body, "keys": [by[nfc(f)] for f in body["files"][:tags.MAX_KEYS] if isinstance(f, str) and nfc(f) in by]}
-    got, err = tags.do(DIR, body, here)
+    gone = op in ("tag-delete", "group-delete")  # (out of the Smartlists' rules too: myplaylists.drop_tags)
+    with oneflight.edits(DIR, on=gone):  # (with a new lists version: a rules editor opened before can't save them back)
+        got, err = tags.do(DIR, body, here)
+        if gone and not err:
+            oneflight.bump(DIR, "lists")
     if err:
         return None, err
     if op != "count" and myplaylists.uses_tags(DIR):
@@ -4297,8 +4304,10 @@ def dj_post(path, body):
             layout.save(DIR, other=other)
         back = None
         if renamed and renamed[1]:  # the Smartlists' rules before the genres: one that can't be saved, no rename
-            try:
-                back = myplaylists.genre_renamed(DIR, *renamed)
+            try:  # (a new lists version too: a rules editor opened before never saves "House" back)
+                with oneflight.edits(DIR):
+                    back = myplaylists.genre_renamed(DIR, *renamed)
+                    oneflight.bump(DIR, "lists")
             except (myplaylists.Damaged, myplaylists.Refused) as e:
                 if other is not None:  # (nothing changed: EDM or not as before too)
                     with contextlib.suppress(Exception):
@@ -4306,8 +4315,8 @@ def dj_post(path, body):
                 return str(e)
 
         def undo():  # (the genres couldn't be saved: the rules and EDM or not as they were)
-            with contextlib.suppress(Exception):
-                back and back()
+            with contextlib.suppress(Exception), oneflight.edits(DIR):
+                back and (back(), oneflight.bump(DIR, "lists"))
             with contextlib.suppress(Exception):
                 other is not None and layout.save(DIR, other=cfg["other"])
     elif path == "/api/dj/list" and "words" in body and not body.get("add"):  # the words that mean a genre
@@ -4839,7 +4848,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (my_lists_do)
             if urllib.parse.urlparse(origin).netloc not in HOSTS:
                 return self.send(403, {"error": "wrong origin"})
-            whole = isinstance(body, dict) and body.get("op") in ("order", "move", "rename")  # (made on what that tab saw)
+            whole = isinstance(body, dict) and body.get("op") in ("order", "move", "rename", "rules")  # (made on what that tab saw)
             with oneflight.edits(DIR, on=whole):
                 if whole and not oneflight.fresh(DIR, "lists", body.get("v")):
                     return self.send(409, oneflight.stale(DIR, "lists"))

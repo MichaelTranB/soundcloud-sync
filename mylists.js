@@ -13,19 +13,23 @@
       .finally(() => { asking = null; });
     return asking;
   }
-  // A reorder, a move or a rename says the version of the lists it was made on (oneflight.py). Changed on another
-  // screen since: the newer lists come in, and yours goes on again by itself when the part it changes is as you saw
-  // it; else it's kept (myLists.held, an error with held) until reload() puts it on the newer lists.
+  // A reorder, a move, a rename or a Smartlist's rules says the version of the lists it was made on (oneflight.py).
+  // Changed on another screen since: the newer lists come in, and yours goes on again by itself when the part it
+  // changes is as you saw it; else it's kept (myLists.held, an error with held) until reload() puts it on the newer
+  // lists. Rules are made on the lists their editor opened on (`on`: myLists.seen() then) and never go on newer
+  // rules unseen: turned away (an error with stale), its editor opens the newer ones (smartlists.js).
   const part = (all, b) => { const p = (all || []).find(p => p.id === b.id) || {};
-    return JSON.stringify(b.op === 'order' ? (all || []).map(p => p.id) : b.op === 'rename' ? p.name : (p.items || []).map(i => i.key)); };
-  async function change(body, again) {
-    const mine = ['order', 'move', 'rename'].includes(body.op), saw = mine && part(lists, body);
+    return JSON.stringify(b.op === 'order' ? (all || []).map(p => p.id) : b.op === 'rename' ? p.name
+      : b.op === 'rules' ? p.rules || null : (p.items || []).map(i => i.key)); };
+  async function change(body, again, on) {
+    const at = on || { v, lists }, mine = ['order', 'move', 'rename', 'rules'].includes(body.op), saw = mine && part(at.lists, body);
     const r = await fetch('/api/my-playlists', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(mine && v != null ? { ...body, v } : body) });
+      body: JSON.stringify(mine && at.v != null ? { ...body, v: at.v } : body) });
     const j = await r.json().catch(() => ({}));
     if (r.status === 409 && j.stale && !again) {
       const now = await get(true).catch(() => null);
       if (now && part(now, body) === saw) return change(body, true);
+      if (body.op === 'rules') throw Object.assign(new Error('Changed on another screen.'), { stale: true });
       myLists.held = body; tell();
       throw Object.assign(new Error('Changed on another screen.'), { held: true });
     }
@@ -52,6 +56,6 @@
     ]);
   }
   const menu = (files, done) => ({ label: 'Add to playlist ▸', sub: () => pick(files, done) });
-  window.myLists = { get, change, reload, pick, menu, busy: [], held: null, get now() { return lists; } };
+  window.myLists = { get, change, reload, pick, menu, busy: [], held: null, get now() { return lists; }, seen: () => ({ v, lists }) };
   if (window.addEventListener) addEventListener('beforeunload', e => { if (myLists.held) { e.preventDefault(); e.returnValue = ''; } });
 })();

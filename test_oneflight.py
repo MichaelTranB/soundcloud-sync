@@ -10,7 +10,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-import app, cueedit, gridedit, oneflight
+import app, cueedit, gridedit, oneflight, tags
 
 
 class Versions(unittest.TestCase):
@@ -144,6 +144,49 @@ class Routes(unittest.TestCase):
         self.assertEqual([p["name"] for p in app.myplaylists.view(self.tmp)], ["Peak"])
         # an old page that sends no version: as before
         self.assertEqual(self.post("/api/my-playlists", {"op": "rename", "id": id, "name": "Any"})["code"], 200)
+
+    def rules(self, id):
+        return app.myplaylists.find(app.myplaylists.load(self.tmp), id)["rules"]["rules"]
+
+    def test_rules_saved_on_older_lists_are_turned_away(self):
+        # two tabs with one Smartlist's editor open: the older one's Save never wipes the newer one's BPM rule
+        not_house = {"rules": [{"f": "genre", "is": ["House"], "not": True}]}
+        made = self.post("/api/my-playlists", {"op": "smart", "name": "Not house", "rules": not_house})
+        self.assertEqual(made["code"], 200)
+        v, id = made["reply"]["v"], made["reply"]["made"]
+        bpm = {"rules": not_house["rules"] + [{"f": "bpm", "min": 120, "max": 128}]}
+        self.assertEqual(self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": bpm, "v": v})["code"], 200)
+        old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": not_house, "v": v})
+        self.assertEqual((old["code"], old["reply"]["stale"]), (409, True))
+        self.assertEqual([r["f"] for r in self.rules(id)], ["genre", "bpm"])
+
+    def test_rules_from_before_a_genre_rename_or_a_tag_delete_are_turned_away(self):
+        # "is not House" open while House became Deep House: its Save would pick every song (and a tag deleted
+        # from the rules, put back)
+        not_house = {"rules": [{"f": "genre", "is": ["House"], "not": True}]}
+        made = self.post("/api/my-playlists", {"op": "smart", "name": "Not house", "rules": not_house})
+        v, id = made["reply"]["v"], made["reply"]["made"]
+        self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "House", "to": "Deep House"}))
+        old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": not_house, "v": v})
+        self.assertEqual((old["code"], old["reply"]["stale"]), (409, True))
+        self.assertEqual(self.rules(id)[0]["is"], ["Deep House"])
+        dark, _ = tags.tag_add(self.tmp, "mood", "Dark")
+        deep, _ = tags.tag_add(self.tmp, "mood", "Deep")
+        both = {"rules": [{"f": "tag", "is": [dark, deep], "not": True}]}
+        v = oneflight.version(self.tmp, "lists")
+        saved = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": both, "v": v})
+        self.assertEqual(saved["code"], 200)
+        v = saved["reply"]["v"]
+        got, err = app.tags_do({"op": "tag-delete", "id": deep})
+        self.assertIsNone(err)
+        self.assertEqual(self.rules(id)[0]["is"], [dark])
+        old = self.post("/api/my-playlists", {"op": "rules", "id": id, "rules": both, "v": v})
+        self.assertEqual((old["code"], old["reply"]["stale"]), (409, True))
+        self.assertEqual(self.rules(id)[0]["is"], [dark])
+        # a delete that was refused (the Smartlist goes by it) changes nothing, version included
+        v = oneflight.version(self.tmp, "lists")
+        self.assertIsNotNone(app.tags_do({"op": "tag-delete", "id": dark})[1])
+        self.assertEqual(oneflight.version(self.tmp, "lists"), v)
 
     def test_a_cue_save_made_on_an_older_copy_is_turned_away(self):
         oneflight.bump(self.tmp, "cue:a.mp3")

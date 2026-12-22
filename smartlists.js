@@ -1,6 +1,6 @@
 // Smartlists (myplaylists.py clean_rules): a playlist in My playlists that fills itself from rules, made and changed
 // here. crateSmart.edit(box, list, ctx) opens the rules of `list` (null: a new one) in `box`:
-//   ctx = { songs: () => the library's songs, toast(text, bad), saved(answer) }
+//   ctx = { songs: () => the library's songs, toast(text, bad, fix), saved(answer) }
 // Each rule: Genre, Tag, BPM, Key, Added or Playlist; Match all or any. The count beside Save is asked for as you go
 // (op "preview": nothing is saved until Save).
 (function () {
@@ -48,6 +48,8 @@
   }
 
   function edit(box, list, ctx) {
+    const on = window.myLists && window.myLists.seen ? window.myLists.seen() : null;  // (the lists these rules are made on)
+    list = (list && ((on && on.lists) || []).find(q => q.id === list.id)) || list;
     const self = list && list.id;
     const st = { name: list ? list.name : '', match: (list && list.rules && list.rules.match) || 'all',
       rules: list && list.rules ? list.rules.rules.map(r => ({ ...r, is: r.is ? [...r.is] : r.is, min: r.min == null ? '' : r.min, max: r.max == null ? '' : r.max })) : [fresh('genre')] };
@@ -129,12 +131,16 @@
       save.onclick = async () => {
         save.disabled = true;
         try {
-          const j = list ? await window.myLists.change({ op: 'rules', id: list.id, rules: out() })
+          const j = list ? await window.myLists.change({ op: 'rules', id: list.id, rules: out() }, false, on)
             : await window.myLists.change({ op: 'smart', name: st.name.trim(), rules: out() });
           close();
           ctx.toast && ctx.toast(list ? 'Saved. ' + list.name + ' fills itself from these rules.' : 'Made ' + j.name + '.');
           ctx.saved && ctx.saved(j, list);
-        } catch (e) { ctx.toast && ctx.toast(e.message, true); save.disabled = false; }
+        } catch (e) {  // (changed on another screen: Reload opens its newer rules here)
+          const now = e.stale && ((window.myLists.now || []).find(q => q.id === self));
+          ctx.toast && ctx.toast(e.message, true, e.stale ? { label: 'Reload', run: () => { close(); now && edit(box, now, ctx); } } : undefined);
+          save.disabled = false;
+        }
       };
       box.replaceChildren(
         mk('div', { className: 'sRow' }, list ? mk('b', { textContent: list.name }) : name, match),

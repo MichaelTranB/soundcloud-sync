@@ -3091,7 +3091,7 @@ function mineSay() {  // while one is being read: a quiet line (the app does it;
 }
 addEventListener('mylists', e => { mineDraw(e.detail); mineSay(); });
 // a Smartlist's rules (smartlists.js): New smartlist, or Edit rules in its ⋯
-const mineCtx = { songs: () => (S && S.songs) || [], toast: (t, bad) => toast(t, bad), saved: j => { if (j.made) { mine.open.add(j.made); mineDraw(myLists.now); } } };
+const mineCtx = { songs: () => (S && S.songs) || [], toast: (t, bad, fix) => toast(t, bad, fix), saved: j => { if (j.made) { mine.open.add(j.made); mineDraw(myLists.now); } } };
 function mineSmart(p) { $('mineNameRow').hidden = true; crateSmart.edit($('smartEd'), p || null, mineCtx); }
 // A refusal naming a Smartlist ("Warmup goes by Dark. Change its rules first."): an Edit rules button on it (songmenu.js)
 function smartFix(e) {
