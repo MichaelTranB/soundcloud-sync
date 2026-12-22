@@ -323,6 +323,27 @@ class Mend(unittest.TestCase):
                 have = {"x.mp3": {"anlz": self.first}}
                 self.assertEqual(cues.anlz_read(self.usb, have), {}, (part, at))  # (no cue written into it either)
 
+    def test_one_it_cannot_mend_never_pushes_out_the_real_backups(self):
+        """Only a file about to be written is copied first: a song it can't mend, run after run each minute, makes no
+        backup, so the last 20 kept stay the real ones."""
+        other = "/PIONEER/USBANLZ/P001/00000002/ANLZ0000.DAT"
+        os.makedirs(os.path.dirname(self.usb + other))
+        cut = self.dat[:next(i for n, i, e in cues.parts(self.dat) if n == b"PWV2")]
+        for part, data in (("DAT", cut), ("EXT", self.ext)):
+            with open(self.usb + other[:-3] + part, "wb") as f:
+                f.write(data)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first, other], self.backups), (1, [self.usb + other]))
+        first = os.listdir(self.backups)
+        self.assertEqual(len(first), 1)
+        saved = [os.path.relpath(os.path.join(d, f), os.path.join(self.backups, first[0]))
+                 for d, _, files in os.walk(os.path.join(self.backups, first[0])) for f in files]
+        self.assertEqual(saved, [self.first[1:]])  # (the one file written: not the song it couldn't mend)
+        for minute in range(25):
+            self.assertEqual(cues.anlz_mend(self.usb, [self.first, other], self.backups), (0, [self.usb + other]))
+        self.assertEqual(os.listdir(self.backups), first)
+        with open(os.path.join(self.backups, first[0]) + self.first, "rb") as f:
+            self.assertEqual(f.read(), broken(self.dat))
+
     def test_a_dat_with_no_ext_keeps_every_hot_cue(self):
         full, dat, ext = self.eight()
         os.remove(self.usb + self.first[:-3] + "EXT")
@@ -910,12 +931,42 @@ class FromMac(unittest.TestCase):
         dat, ext = cues.anlz_apply(dat, CUES, False), cues.anlz_apply(ext, named, True)  # (the DAT's cues older)
         self.put("DAT", dat)
         self.put("EXT", ext[:8] + struct.pack(">I", len(ext) + 56) + ext[12:])
+        want = {"hot:A": {"ms": 1000, "name": "Intro"}, "hot:B": {"ms": 2500, "name": "Drop"}}  # (the EXT's, whole)
+        self.assertEqual(cues.anlz_merged({".DAT": self.got("DAT"), ".EXT": self.got("EXT")}), want)
         self.mend()
         got = {".DAT": self.got("DAT"), ".EXT": self.got("EXT")}
         self.assertTrue(all(cues.anlz_ok(d) for d in got.values()))
-        got = cues.anlz_merged(got)
-        self.assertEqual({k: (got[k]["ms"], got[k].get("name")) for k in named},
-                         {"hot:A": (1000, "Intro"), "hot:B": (2500, "Drop")})
+        self.assertEqual(cues.anlz_merged(got), want)
+
+    def test_one_of_the_crates_own_songs_cut_off_is_said_as_it_stands(self):
+        """One of The Crate's own songs with a file cut off where a part ends: while rekordbox is open it waits for
+        the Mac's (never a PROBLEM, every minute); once it's closed the Mac's is put in, said once; with the song
+        not on the Mac, a PROBLEM."""
+        full, dat, ext = self.all_eight()
+        cut = dat[:next(i for n, i, e in cues.parts(dat) if n == b"PWV2")]
+        run = lambda sql, **p: [(self.path, self.first)]
+        own = {self.path: {"anlz": self.first}}
+        rows = self.db.session.execute.return_value
+
+        def mend(is_open):
+            with mock.patch.object(cues, "mac_open", lambda mac_db: self.db):
+                return rekordbox_usb.mend(dict(self.job), run, own, is_open)
+        wait = "1 analysis file on the USB broken: put right from rekordbox on this Mac once it's closed"
+        put = "1 song’s missing or blank analysis put in from rekordbox on this Mac (waveform and cues show)"
+        gone = (f"PROBLEM: 1 analysis file on the USB broken and not mended ({self.first[1:]}): the deck analyses "
+                f"that song itself")
+        for on_mac, is_open, said, then in ((True, True, wait, wait), (True, False, put, ""),
+                                            (False, False, gone, gone)):
+            self.put("DAT", cut)
+            self.put("EXT", ext)
+            for part in ("DAT", "EXT"):  # (settled: rekordbox isn't writing it)
+                old = os.stat(self.usb + self.first[:-3] + part).st_mtime - 120
+                os.utime(self.usb + self.first[:-3] + part, (old, old))
+            self.db.session.execute.return_value = rows if on_mac else []
+            self.assertEqual(mend(lambda: is_open), said, (on_mac, is_open))
+            self.assertEqual(self.got("DAT") == cut, said != put, (on_mac, is_open))
+            self.assertEqual(mend(lambda: is_open), then, (on_mac, is_open))  # (the next minute's run)
+        self.assertTrue(cues.anlz_ok(self.got("EXT")))
 
     def test_a_file_cut_off_where_a_part_ends_not_on_the_mac_is_left_as_it_is(self):
         full, dat, ext = self.all_eight()

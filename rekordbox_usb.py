@@ -688,9 +688,6 @@ def mend(job, run, own, is_open=running):
     n, failed = cues.anlz_mend(usb, mine, job["backups"], whole, SETTLE if is_open() else 0, later, aged)
     if n:
         said.append(f"{n} song{'s’' if n != 1 else '’s'} analysis mended (waveform and cues show again)")
-    if failed:
-        said.append(f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
-                    f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
     # songs outside The Crate's folder: only a file rekordbox left broken is touched, mended the same way (every part
     # but the cue lists kept byte for byte, the cues it holds kept); one that can't be is copied from rekordbox on
     # this Mac once it's closed (from_mac), the USB's cues put on it
@@ -713,13 +710,21 @@ def mend(job, run, own, is_open=running):
             pass
     # any song on the USB whose analysis is missing a part, or has one that is blank (no waveform drawn) or still
     # broken, where rekordbox on this Mac has a good analysis of the same file: the Mac's put in, the USB's cues on it
-    if not is_open():
+    shut = not is_open()
+    if shut:
         held = {f[len(usb):-3] + "DAT" for f in bad}  # (said above already)
         lack = {a: p for a, p in cues.anlz_lacking(usb, sorted(song), whole).items() if a not in held}
         k, _ = from_mac(usb, lack, song, job["backups"], whole, job.get("mac_db"))
         if k:
             said.append(f"{k} song{'s’' if k != 1 else '’s'} missing or blank analysis put in from rekordbox on this "
                         f"Mac (waveform and cues show)")
+        failed = [f for f in failed if broken_of(usb, {f[len(usb):-3] + "DAT": {f[-3:]}})]  # (put right just now:
+        # not said as broken)
+    if failed:  # (The Crate's own the mend couldn't make whole: from the Mac once rekordbox is closed, as below)
+        said.append(f"{len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken: put right from "
+                    f"rekordbox on this Mac once it's closed" if not shut else
+                    f"PROBLEM: {len(failed)} analysis file{'s' * (len(failed) != 1)} on the USB broken and not "
+                    f"mended ({os.path.relpath(failed[0], usb)}): the deck analyses that song itself")
     if bad:
         said.append(f"{len(bad)} analysis file{'s' * (len(bad) != 1)} outside The Crate's folder broken"
                     + (": put right from rekordbox on this Mac once it's closed" if is_open() else

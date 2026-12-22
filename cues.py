@@ -951,19 +951,14 @@ def anlz_broken(usb, firsts, whole=None, settled=0, later=None):
 def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None):
     """Each song's analysis files on the USB (firsts: their first file, as the library names it) that aren't whole
     (anlz_ok) made whole again: the cue lists made afresh from the cues the files hold (the .EXT's win, as in
-    anlz_read), every other part kept byte for byte. Copied to dj-backups/mend-anlz-<USB>-<time>/ first; each file
-    written beside its place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't
-    be]). aged: a set given gets each mended song whose file was broken for over AGED seconds (not one rekordbox
-    has just written: it may have shown it broken, waiting.swapped). A song with a file shorter than its header says
+    anlz_read), every other part kept byte for byte. The files it writes are copied to
+    dj-backups/mend-anlz-<USB>-<time>/ first (a run that writes nothing copies nothing); each file written beside its
+    place, then put in place. whole: as anlz_broken. Returns (songs mended, [files that couldn't be]). aged: a set
+    given gets each mended song whose file was broken for over AGED seconds (not one rekordbox has just written: it
+    may have shown it broken, waiting.swapped). A song with a file shorter than its header says
     (anlz_short) or a cut-off .EXT (anlz_cut) isn't mended: its files are said as not mended, for from_mac."""
     bad = anlz_broken(usb, firsts, whole, settled, later)
-    if not bad:
-        return 0, []
-    try:
-        anlz_backup(usb, [f for files in bad.values() for f in files], backups, "mend")
-    except OSError:  # (no room for the copy: nothing is written without one)
-        return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
-    n, failed = 0, []
+    n, failed, todo = 0, [], {}
     for a, files in bad.items():
         cut = sorted(f for f, d in files.items() if anlz_short(d) or f.upper().endswith(".EXT") and anlz_cut(d))
         if cut:  # (what it may have lost past the cut can't be made again here: left for rekordbox on this Mac)
@@ -997,6 +992,14 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None
         if not kept:
             failed += lost or sorted(made)
             continue
+        todo[a] = files, made
+    if not todo:  # (nothing to write: no backup, so one it can't mend never pushes the real ones out of the last 20)
+        return 0, failed
+    try:
+        anlz_backup(usb, [f for files, made in todo.values() for f in made], backups, "mend")
+    except OSError:  # (no room for the copy: nothing is written without one)
+        return 0, sorted(failed + [f for files, made in todo.values() for f in made])
+    for a, (files, made) in todo.items():
         try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
             for f in made:
                 with open(f, "rb") as fh:
