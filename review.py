@@ -306,6 +306,7 @@ def lists(d, src, lib=None):
     them = peers(d, src)
     sus = {os.path.relpath(os.path.realpath(p), os.path.realpath(src)): why for p, why in soulseek.suspects(d).items()}
     wrong, tidy, done = [], [], []
+    mine = {r for r, f in naming.load(d)["fixed"].items() if isinstance(f, dict) and f.get("yours")}
     for rel, s in lib.items():
         link, how = where.get(rel) or (s.get("url") or "", "own")
         if link not in tr:
@@ -329,8 +330,8 @@ def lists(d, src, lib=None):
         if why and rec["keep"].get(link) != s.get("size"):
             wrong.append({**item, "why": why})
             continue
-        if backwards:
-            continue
+        if backwards or rel in mine:
+            continue  # (mine: a name he picked for this song himself, never tidied over, Dec 22)
         named = how != "soulseek" or os.path.basename(rel) == wanted(artist, title, ext)
         if cur == (artist, title) and named:
             continue

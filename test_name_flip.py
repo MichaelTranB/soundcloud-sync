@@ -85,13 +85,30 @@ class NoFlip(unittest.TestCase):
         self.assertEqual(review.tidy(self.d, self.src), 1)  # (Tidy for every song)
         self.assertNotIn("yours", self.fixed())
 
-    def test_tidy_on_that_one_song_is_yours_until_a_job_writes_its_name(self):
+    def test_tidy_on_that_one_song_is_yours_and_no_job_writes_over_it(self):
         naming._set(self.path, {"artist": "GRiZ", "title": "Weekend - Mac Miller (GRiZ flip)"})
         self.assertEqual(review.tidy(self.d, self.src, [REL]), 1)
         self.assertTrue(self.fixed().get("yours"))
-        song = {"rel": REL, "artist": BACKWARDS[0], "title": BACKWARDS[1]}  # (a job of The Crate's writes it since)
-        self.assertTrue(naming.apply(self.d, self.src, song, dict(zip(("artist", "title"), RIGHT)), " (fixed)"))
-        self.assertNotIn("yours", self.fixed())
+        was = self.tags()
+        song = {"rel": REL, "artist": was[0], "title": was[1]}  # (a job of The Crate's tries to write it since)
+        self.assertFalse(naming.apply(self.d, self.src, song, dict(zip(("artist", "title"), RIGHT)), " (fixed)"))
+        self.assertEqual(self.tags(), was)
+        self.assertTrue(self.fixed().get("yours"))
+
+    def test_a_name_you_picked_isnt_tidied_back_by_the_next_sync(self):
+        # Dec 22 review: he picks "Mac Miller & GRiZ · Weekend"; the next sync's review.auto wrote the playlist's
+        # backwards name over it and left it not his. A name he picked is never written over by anything automatic.
+        song = {"rel": REL, "artist": RIGHT[0], "title": RIGHT[1]}
+        mine = ("Mac Miller & GRiZ", "Weekend")
+        self.assertTrue(naming.apply(self.d, self.src, song, dict(zip(("artist", "title"), mine)), " (your pick)",
+                                     yours=True))
+        for _ in range(2):
+            self.assertEqual(self.sync(), (0, 0))
+            self.assertEqual(self.tags(), mine)
+            self.assertTrue(self.fixed().get("yours"))
+        self.assertEqual(review.lists(self.d, self.src)["tidy"], [])  # (not offered on Names to tidy either)
+        self.assertEqual(review.tidy(self.d, self.src), 0)  # (nor taken by a Tidy of every song)
+        self.assertEqual(self.tags(), mine)
 
     def test_the_rule_on_the_four_songs(self):
         for old, new in ((RIGHT, BACKWARDS),

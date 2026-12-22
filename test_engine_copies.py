@@ -222,6 +222,145 @@ class Copies(Base):
         self.assertEqual(self.at(DECK), [(again,)])
         self.assertEqual(self.bass(), ["Else.mp3", "CyberStep.mp3"])  # (never twice in one list)
 
+    def add_to(self, title, tid):
+        """His own list made on the deck since (top level), holding one row."""
+        con = sqlite3.connect(self.db, isolation_level=None)
+        lid = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                          "isExplicitlyExported) VALUES (?, 0, 1, 0, 0, 1)", (title,)).lastrowid
+        con.execute("INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, membershipReference) "
+                    "VALUES (?, ?, 'u-1', 0, 0)", (lid, tid))
+        con.close()
+        return lid
+
+    def prepared(self):
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("CREATE TABLE IF NOT EXISTS PreparelistEntity (id INTEGER PRIMARY KEY AUTOINCREMENT, trackId "
+                    "INTEGER REFERENCES Track (id) ON DELETE CASCADE, trackNumber INTEGER)")
+        con.close()
+
+    def throw_back(self):
+        os.remove(os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep.mp3"))  # (The Crate threw it back)
+        with mock.patch("usbcopy.took", lambda d, dest, at: at == "Emrys - CyberStep.mp3"):
+            self.assertIn("1 taken out", self.write([self.other]))
+
+    def test_a_song_thrown_back_after_it_was_made_one_keeps_what_he_gave_it_since(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        friday = self.add_to("Friday", crate)  # (since the merge: a list of his, his cues, a new rating)
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("INSERT INTO PerformanceData (trackId, quickCues) VALUES (?, ?) ON CONFLICT(trackId) DO UPDATE "
+                    "SET quickCues=excluded.quickCues", (crate, b"HIS CUES"))
+        con.execute("UPDATE Track SET rating=5 WHERE id=?", (crate,))
+        con.close()
+        self.throw_back()
+        back = self.at(DECK)[0][0]
+        self.assertEqual(self.q("SELECT trackId FROM PlaylistEntity WHERE listId=?", friday), [(back,)])
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
+        self.assertEqual(self.q("SELECT quickCues FROM PerformanceData WHERE trackId=?", back), [(b"HIS CUES",)])
+        self.assertEqual(self.q("SELECT rating FROM Track WHERE id=?", back), [(5,)])
+        self.assertNotIn(back, self.crate_list())  # (The Crate's own list: the song left it)
+
+    def test_a_song_thrown_back_leaves_the_deck_copys_own_cues_as_they_are(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        again = self.deck_row(DECK, beat=b"his grid")  # (the deck read it in again, and he set a grid on it)
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("INSERT INTO PerformanceData (trackId, quickCues) VALUES (?, ?) ON CONFLICT(trackId) DO UPDATE "
+                    "SET quickCues=excluded.quickCues", (crate, b"OTHER CUES"))
+        con.close()
+        self.throw_back()
+        self.assertEqual(self.q("SELECT beatData, quickCues FROM PerformanceData WHERE trackId=?", again),
+                         [(b"his grid", EMPTY)])
+
+    def test_an_undo_that_puts_nothing_back_keeps_its_record_and_a_throw_back_still_keeps_his_list(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        con = sqlite3.connect(self.db, isolation_level=None)  # (the deck read its file in again, in no list)
+        again = con.execute("INSERT INTO Track (path, filename, title, artist, length, isAnalyzed, rating) VALUES "
+                            "(?, 'CyberStep.mp3', 'CyberStep', 'Emrys', 204, 0, 0)", (DECK,)).lastrowid
+        con.close()
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"]), {"back": 0, "why": ""})
+        self.assertIn(got["undo"], engine._merged(self.dir))  # (kept: nothing came back)
+        self.assertEqual(self.bass(), ["Emrys - CyberStep.mp3", "Else.mp3"])
+        self.throw_back()
+        self.assertEqual(self.at(DECK), [(again,)])
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])  # (his list keeps the song, same spot)
+
+    def test_an_undo_keeps_the_part_not_put_back(self):
+        deck, deck2 = self.two()
+        got = engine.merge_copies(self.usb, self.backups)
+        self.assertEqual(len(got["merged"]), 2)
+        con = sqlite3.connect(self.db, isolation_level=None)  # (one of the two read in again by the deck)
+        con.execute("INSERT INTO Track (path, filename, title, artist, length, isAnalyzed, rating) VALUES "
+                    "(?, 'CyberStep.mp3', 'CyberStep', 'Emrys', 204, 0, 0)", (DECK,))
+        con.close()
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 1)
+        rows = engine._merged(self.dir)[got["undo"]]["rows"]
+        self.assertEqual([r["track"]["path"] for r in rows], [DECK])  # (only the one not back yet)
+
+    def test_a_song_prepared_again_after_it_was_made_one_is_prepared_once(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        self.prepared()
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("INSERT INTO PreparelistEntity (trackId, trackNumber) VALUES (?, 1)", (deck,))
+        con.close()
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        again = self.deck_row(DECK)  # (the deck read its file in again since, and he prepared it)
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("INSERT INTO PreparelistEntity (trackId, trackNumber) VALUES (?, 2)", (again,))
+        con.close()
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 0)
+        self.throw_back()
+        self.assertEqual(self.q("SELECT trackId FROM PreparelistEntity"), [(again,)])
+
+    def test_the_prepare_list_never_holds_a_song_twice_after_an_undo(self):
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        self.prepared()
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("INSERT INTO PreparelistEntity (trackId, trackNumber) VALUES (?, 1)", (deck,))
+        con.close()
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        row = engine._merged(self.dir)[got["undo"]]["rows"][0]
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("PRAGMA foreign_keys=ON")
+        tid = con.execute("INSERT INTO Track (path, title) VALUES ('../Contents/x.mp3', 'x')").lastrowid
+        con.execute("INSERT INTO PreparelistEntity (trackId, trackNumber) VALUES (?, 3)", (tid,))
+        engine._put_prep(con, tid, crate, row["prep"][0])  # (a row prepared already gets no second spot)
+        self.assertEqual(con.execute("SELECT count(*) FROM PreparelistEntity WHERE trackId=?", (tid,)).fetchone(), (1,))
+        self.assertEqual(con.execute("SELECT count(*) FROM PreparelistEntity").fetchone(), (1,))
+        con.close()
+
+    def test_a_remembered_deck_row_pointed_at_another_song_is_not_used(self):
+        deck = self.deck_row(DECK)
+        self.write()
+        self.assertEqual(self.crate_list(), [deck])
+        con = sqlite3.connect(self.db, isolation_level=None)  # (the deck's row is another song now)
+        con.execute("UPDATE Track SET title='Something Else', artist='Nobody', length=300 WHERE id=?", (deck,))
+        con.close()
+        self.analysed(deck)  # (no longer bare either: only the one remembered could be used)
+        self.write()
+        mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
+        self.assertEqual((len(mine), self.crate_list()), (1, [mine[0][0]]))
+        self.assertEqual(self.q("SELECT title, artist, length FROM Track WHERE id=?", deck),
+                         [("Something Else", "Nobody", 300)])  # (left as it is)
+        lib = engine.ledger.one(self.dir, "engine@u-1")
+        self.assertNotIn("Emrys - CyberStep.mp3", lib.get("deck_rows") or {})
+
+    def test_a_remembered_deck_row_he_retitled_on_the_deck_is_still_used(self):
+        deck = self.deck_row(DECK)
+        self.write()
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET title='CyberStep (my edit)' WHERE id=?", (deck,))
+        con.close()
+        self.analysed(deck)
+        self.write()
+        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+
     def test_undo_puts_every_list_place_back(self):
         deck, _ = self.two()
         crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
