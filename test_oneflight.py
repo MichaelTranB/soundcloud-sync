@@ -175,6 +175,109 @@ class Routes(unittest.TestCase):
             self.assertEqual(app.pad_cues("a.aiff")["pads"][0]["name"], "One")
             self.assertEqual(oneflight.version(self.tmp, "cue:a.aiff"), 2)
 
+    def test_a_save_after_a_merged_one_keeps_the_other_screens_cue(self):
+        # Tab 2 sets pad A. Tab 1, still on the old version, sets pad B: merged. Tab 1 then sets pad C on the version
+        # the merge answered. Its cue edit still waits (rekordbox open), so its save must not take tab 2's A out:
+        # neither from a page that kept its own copy (no A) nor from one that took the merged copy in.
+        open(os.path.join(self.tmp, "a.aiff"), "wb").close()
+        cue = lambda ms, name: {"ms": ms, "s": ms / 1000, "name": name, "code": 1}
+        E = [None] * 8
+        save = lambda base, pads, v, mem=(), base_mem=(): self.post("/api/dj/padcues", {
+            "file": "a.aiff", "base": base, "baseMem": list(base_mem), "pads": pads, "mem": list(mem), "v": v})
+        names = lambda: [c and c["name"] for c in app.pad_cues("a.aiff")["pads"]][:3]
+        with mock.patch.object(app, "rb_running", return_value=True), mock.patch.object(app, "dj_state", return_value={}):
+            a, m = cue(1000, "TabTwoA"), cue(9000, "TabTwoMem")
+            first = save(E, [a] + [None] * 7, 0, [m])
+            self.assertEqual(first["code"], 200)
+            self.assertNotIn("merged", first["reply"])  # (a save on the newest copy: nothing to take in)
+            mine = [None, cue(2000, "TabOneB")] + [None] * 6
+            r = save(E, mine, 0)
+            self.assertEqual((r["code"], r["reply"]["v"]), (200, 2))
+            merged = r["reply"]["merged"]  # (the page takes the other screen's slots in from this)
+            self.assertEqual([c and c["name"] for c in merged["pads"]][:3], ["TabTwoA", "TabOneB", None])
+            self.assertEqual([c["name"] for c in merged["mem"]], ["TabTwoMem"])
+            # a page still on its own copy: base without A or the memory cue
+            nxt = [None, cue(2000, "TabOneB"), cue(3000, "TabOneC")] + [None] * 5
+            self.assertEqual(save(mine, nxt, 2)["code"], 200)
+            self.assertEqual(names(), ["TabTwoA", "TabOneB", "TabOneC"])
+            self.assertEqual([c["name"] for c in app.pad_cues("a.aiff")["mem"]], ["TabTwoMem"])
+            # the page on the merged copy: its next change is built on it, and taking A out by hand still works
+            v = oneflight.version(self.tmp, "cue:a.aiff")
+            got = app.pad_cues("a.aiff")
+            out = [None] + got["pads"][1:]
+            self.assertEqual(save(got["pads"], out, v, got["mem"], got["mem"])["code"], 200)
+            self.assertEqual(names(), [None, "TabOneB", "TabOneC"])
+            self.assertEqual([c["name"] for c in app.pad_cues("a.aiff")["mem"]], ["TabTwoMem"])
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class MergedSavePage(unittest.TestCase):
+    """cueeditor.js: a save the app merged brings the other screen's slots onto the page, its Undo steps and a save
+    of the song still waiting, wherever you haven't changed them since; the next save is built on the merged copy."""
+    def run_js(self, scenario):
+        with open(os.path.join(HERE, "cueeditor.js"), encoding="utf-8") as f:
+            js = f.read()
+        i = js.index("  const cueKey = c =>")
+        key = js[i:js.index("\n", i)]
+        i = js.index("  function theirs(D, s, sent, m) {")
+        part = js[i:js.index("  // ---- the waveforms", i)]
+        code = """
+const decks = []; let quant = false, S; const isUsb = () => false, tick = () => false, say = () => {}, stale = () => {},
+  away = () => {}, drawPads = () => {}, drawTools = () => {};
+function seen(D, kind, file, v) { D.v = v; } function withV(D, kind, file, body) { return { ...body, v: D.v }; }
+const snapshot = D => ({ pads: D.pads.map(x => x && { ...x }), mem: D.mem.map(x => ({ ...x })), sel: D.sel });
+let answer, sentBody; globalThis.fetch = async (u, o) => { sentBody = JSON.parse(o.body); return answer(); };
+%s
+%s
+(async () => { %s })().catch(e => { console.error(e.stack); process.exit(1); });
+""" % (key, part, scenario)
+        r = subprocess.run([shutil.which("node"), "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        return json.loads(r.stdout)
+
+    def test_the_other_screens_slots_come_in_and_the_next_save_keeps_them(self):
+        got = self.run_js("""
+const c = (ms, name) => ({ ms, s: ms / 1000, name, code: 1 }), E = Array(8).fill(null), s = { file: 'a.aiff' };
+const A = c(1000, 'TabTwoA'), B = c(2000, 'TabOneB'), C = c(3000, 'TabOneC'), M = c(9000, 'TabTwoMem'), X = c(4000, 'Mine');
+const sent = { pads: [null, B, ...E.slice(2)], mem: [] };
+const D = { song: s, sel: -1, saving: 0, v: 1, pads: [null, B, C, X, ...E.slice(4)], mem: [], saved: E, savedMem: [],
+  undo: [{ pads: E, mem: [], sel: -1 }, { pads: sent.pads, mem: [], sel: -1 }],
+  q: [{ s, sent: { pads: [null, B, C, ...E.slice(3)], mem: [] }, base: E, baseMem: [] }] };
+const merged = { pads: [A, B, ...E.slice(2)], mem: [M] };
+answer = () => ({ status: 200, ok: true, json: async () => ({ v: 2, merged }) });
+await send(D, { s, sent, base: E, baseMem: [], loaded: 0 });
+const n = p => p.map(x => x && x.name), out = { page: n(D.pads), mem: D.mem.map(x => x.name), saved: n(D.saved),
+  undo: D.undo.map(u => n(u.pads)), undoMem: D.undo.map(u => u.mem.map(x => x.name)), queued: n(D.q[0].sent.pads),
+  queuedMem: D.q[0].sent.mem.map(x => x.name) };
+answer = () => ({ status: 200, ok: true, json: async () => ({ v: 3 }) });
+await send(D, D.q.shift());
+out.nextBase = n(sentBody.base); out.nextPads = n(sentBody.pads); out.nextBaseMem = sentBody.baseMem.map(x => x.name);
+out.nextMem = sentBody.mem.map(x => x.name);
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(got["page"][:4], ["TabTwoA", "TabOneB", "TabOneC", "Mine"])
+        self.assertEqual(got["mem"], ["TabTwoMem"])
+        self.assertEqual(got["saved"][:3], ["TabTwoA", "TabOneB", None])
+        self.assertEqual([u[:2] for u in got["undo"]], [["TabTwoA", None], ["TabTwoA", "TabOneB"]])  # (Undo never takes A out)
+        self.assertEqual(got["undoMem"], [["TabTwoMem"], ["TabTwoMem"]])
+        self.assertEqual(got["queued"][:3], ["TabTwoA", "TabOneB", "TabOneC"])
+        self.assertEqual(got["queuedMem"], ["TabTwoMem"])
+        # the next save: on the merged copy, A and the memory cue left as they are (only C is this page's change)
+        self.assertEqual((got["nextBase"][:3], got["nextPads"][:3]), (["TabTwoA", "TabOneB", None], ["TabTwoA", "TabOneB", "TabOneC"]))
+        self.assertEqual((got["nextBaseMem"], got["nextMem"]), (["TabTwoMem"], ["TabTwoMem"]))
+
+    def test_a_slot_you_changed_here_since_stays_yours(self):
+        got = self.run_js("""
+const c = (ms, name) => ({ ms, s: ms / 1000, name, code: 1 }), E = Array(8).fill(null), s = { file: 'a.aiff' };
+const A = c(1000, 'TabTwoA'), B = c(2000, 'TabOneB'), Y = c(1500, 'MineA');
+const sent = { pads: [null, B, ...E.slice(2)], mem: [] };
+const D = { song: s, sel: -1, saving: 0, v: 1, pads: [Y, B, ...E.slice(2)], mem: [], saved: E, savedMem: [], undo: [], q: [] };
+answer = () => ({ status: 200, ok: true, json: async () => ({ v: 2, merged: { pads: [A, B, ...E.slice(2)], mem: [] } }) });
+await send(D, { s, sent, base: E, baseMem: [], loaded: 0 });
+console.log(JSON.stringify(D.pads.map(x => x && x.name).slice(0, 2)));
+""")
+        self.assertEqual(got, ["MineA", "TabOneB"])
+
 
 class CopyLock(unittest.TestCase):
     def test_a_second_copy_started_meanwhile_stops(self):

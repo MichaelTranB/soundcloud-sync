@@ -4695,16 +4695,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})
-            key = edit_key(self.path, body)
+            key, merged = edit_key(self.path, body), None
             with oneflight.edits(DIR, on=bool(key)):  # (an older tab's save never writes over a newer one)
                 if key and not oneflight.fresh(DIR, key, body.get("v")):  # (cues: yours onto the newer, unless both
                     if not (key.startswith("cue:") and (body := pad_onto_newer(body))):  # changed one slot)
                         return self.send(409, oneflight.stale(DIR, key))
+                    merged = {"pads": body["pads"], "mem": body["mem"]}  # (the page takes the other screen's slots in)
                 bad = dj_post(self.path, body)
                 v = oneflight.version(DIR, key) if key and not bad else None
             if bad:
                 return self.send(404 if bad == "not found" else 400, {"error": bad})
-            return self.send(200, dict(dj_state(), v=v) if key else dj_state())
+            return self.send(200, dict(dj_state(), v=v, **({"merged": merged} if merged else {})) if key else dj_state())
         if self.path == "/api/playlist":
             url = str(body.get("url", "")).strip()
             if not is_playlist(url):

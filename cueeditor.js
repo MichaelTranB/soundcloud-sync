@@ -1205,6 +1205,24 @@
     return ask({ title: 'Keep your changes to ' + (D.song.title || 'this song') + '?', text: 'It changed on another screen.', yes: 'Keep mine',
       working: 'Saving…', go: async () => { if (!await reload(D)) throw new Error('Not saved: the app didn\'t answer.'); } });
   }
+  // A save made on an older copy that the app merged (the other screen changed other slots): their slots come onto
+  // this page, its Undo steps and a save of the song still waiting its turn, wherever you haven't changed them here
+  // since, so nothing you do next (a save, an Undo) takes the other screen's cues out
+  function theirs(D, s, sent, m) {
+    const at = m.pads.map((c, i) => cueKey(c) !== cueKey(sent.pads[i]) ? i : -1).filter(i => i >= 0);
+    const had = new Set(sent.mem.map(cueKey)), now = new Set(m.mem.map(cueKey));
+    const add = m.mem.filter(c => !had.has(cueKey(c))), gone = new Set(sent.mem.map(cueKey).filter(k => !now.has(k)));
+    if (!at.length && !add.length && !gone.size) return;
+    const fold = t => {
+      const have = new Set(t.mem.map(cueKey));
+      return { pads: t.pads.map((c, i) => at.includes(i) && cueKey(c) === cueKey(sent.pads[i]) ? m.pads[i] && { ...m.pads[i] } : c),
+        mem: [...t.mem.filter(c => !gone.has(cueKey(c))), ...add.filter(c => !have.has(cueKey(c))).map(c => ({ ...c }))].sort((a, b) => a.s - b.s) };
+    };
+    for (const q of D.q || []) if (q.s === s) q.sent = { ...q.sent, ...fold(q.sent) };
+    if (D.song !== s) return;
+    D.undo = D.undo.map(u => ({ ...u, ...fold(u) }));
+    Object.assign(D, fold(D)); D.dirty = true; drawPads(D); drawTools(D);
+  }
   async function send(D, job) {
     const s = job.s, sent = job.sent, ok = D.lastOk && D.lastOk.s === s ? D.lastOk : null;
     // base: what the last save of this song left (the queue keeps the first base while an edit waits; once the
@@ -1222,8 +1240,11 @@
       if (!r.ok) throw new Error(j.error || 'Not saved.');
       seen(D, 'cue', s.file, j.v);
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
-      D.saving--; D.lastOk = { s, pads: sent.pads, mem: sent.mem };
-      if (D.song === s) { D.saved = sent.pads; D.savedMem = sent.mem; }
+      D.saving--;
+      const m = j.merged && Array.isArray(j.merged.pads) && j.merged.pads.length === 8 && Array.isArray(j.merged.mem) ? j.merged : null;
+      if (m) theirs(D, s, sent, m);  // (saved on an older copy and merged: the next save is built on the merged one)
+      D.lastOk = { s, pads: m ? m.pads : sent.pads, mem: m ? m.mem : sent.mem };
+      if (D.song === s) { D.saved = D.lastOk.pads; D.savedMem = D.lastOk.mem; }
       if (!decks.some(x => x.saving)) { const d = D.did && D.did.rev === D.rev && D.song === s;  // a menu's ✓ (and Undo) stays
         const when = isUsb(s.file) ? 'Saved on the USB.' : 'Your decks get it at the next update.';
         if (!(d && tick(D, when))) say(D, D.song === s ? '✓ ' + (isUsb(s.file) ? when : 'Saved. ' + when) : ''); }  // (no spinner left on)
