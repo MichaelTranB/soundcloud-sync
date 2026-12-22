@@ -25,7 +25,7 @@ the library file is copied to the Mac (dj-backups/, the last 20 kept). Works onl
 (3.x); anything else is left alone with a line in the log. Standard library only."""
 import base64, hashlib, json, math, os, shutil, sqlite3, struct, subprocess, tempfile, time, unicodedata, zlib
 
-import beats, layout, ledger, naming, place, usbcopy
+import beats, energy, layout, ledger, naming, place, usbcopy
 
 FOLDER = "The Crate"
 # Engine's numbers for the 24 keys.
@@ -448,15 +448,22 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, p
     return len(final)
 
 
+OPEN = "open on this Mac, so this USB's library was left alone; it catches up when you close it"
+
+
 def write(usb, songs, lists, backups, mine=()):
     """Brings the USB's Engine library in step. Returns a short line for the log, or "" when nothing changed or
-    the USB has no Engine library (a deck makes one the first time the USB is plugged into it)."""
+    the USB has no Engine library (a deck makes one the first time the USB is plugged into it). While Engine DJ is
+    open on this Mac nothing is written (as rekordbox's: the app's next run when it closes, app.rekordbox_closes)."""
     db = db_path(usb)
     if not os.path.isfile(db):
         return ""
     import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
     if not usbroles.guard(os.path.dirname(os.path.abspath(backups)), usb, "Engine DJ"):
         return ""
+    import usbsongs  # (the same check as a song's own edits: the Mac app may hold this library open and write it)
+    if usbsongs.running("engine"):
+        return OPEN
     music = place.web(usb)  # The Crate's folder on this USB (place.py: yours to pick)
     on_usb = [(s, os.path.join(place.folder(usb), s.get("at") or s["rel"])) for s in songs]
     on_usb = [(s, p) for s, p in on_usb if os.path.isfile(p)]
@@ -490,6 +497,7 @@ def write(usb, songs, lists, backups, mine=()):
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
+        looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
         def art_id(h):
@@ -579,7 +587,17 @@ def write(usb, songs, lists, backups, mine=()):
                         and c not in (s.get("hand") or ())}  # a name you typed in Engine DJ stays (rownames.py)
                 if diff:
                     con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in diff)} WHERE id=?", (*diff.values(), tid))
+                # energy, as Lexicon writes it: only where the Comment is empty or still exactly what The Crate wrote
+                # there last, and the song's own file has no comment (that one is the song's); yours stays
+                if not s.get("comment"):
+                    now_said = con.execute("SELECT comment FROM Track WHERE id=?", (tid,)).fetchone()[0] or ""
+                    to = looked.row(s, now_said)  # (an "Energy N" you typed in Engine DJ: your rating, at looked.keep())
+                    if to is not None:
+                        con.execute("UPDATE Track SET comment=? WHERE id=?", (to, tid))
+                        wrote[s["rel"]] = to
                 continue
+            if not r["comment"] and s.get("energy_tag"):
+                r["comment"] = wrote[s["rel"]] = s["energy_tag"]
             r.update({"albumArtId": art_id(pic) if pic else no_cover(), "rating": 0, "isPlayed": 0, "isAnalyzed": 0, "isAvailable": 1,
                       "dateCreated": s.get("mtime") or now, "dateAdded": now, "isMetadataOfPackedTrackChanged": 0,
                       "isPerfomanceDataOfPackedTrackChanged": 0, "isMetadataImported": 1, "pdbImportKey": 0,
@@ -682,6 +700,7 @@ def write(usb, songs, lists, backups, mine=()):
             lists_in(con, own, uuid, (), lib, fresh, hold, forget, now,
                      plan=lambda current: ledger.mine(rec, current, mine, hold))
         changed = con.total_changes - before
+        looked.keep()
         if seen_covers != was_covers:
             keep_covers(backups, seen_covers)
         if kept != was_kept:
@@ -695,13 +714,20 @@ def write(usb, songs, lists, backups, mine=()):
         if bad:
             con.execute("ROLLBACK")
             raise RuntimeError(f"the change didn't add up ({len(bad)} loose links); the library was left as it was")
-        con.execute("COMMIT")
+        pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
+        try:
+            con.execute("COMMIT")
+        except Exception:
+            energy.unpend(app, key, wrote, pend)  # (not written: taken back)
+            raise
         ok = con.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":
             con.close()
             shutil.copy2(saved, db)
+            energy.unpend(app, key, wrote, pend)  # (put back as it was: none of them is there)
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
+        energy.mark(app, key, wrote)
         try:  # macOS leaves a "._m.db" note beside a file it wrote on a USB; the deck has no use for it
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))
         except OSError:
@@ -710,8 +736,7 @@ def write(usb, songs, lists, backups, mine=()):
         return (f"{total} tracks in the library ({added} new, {ready} analysed by The Crate, {by_deck} by the deck), "
                 f"{lists_now} playlists in \"{FOLDER}\"" + (f"; {gone} taken out (no longer on the USB)" if gone else "")
                 + (f"; {followed} followed to where you moved or renamed them" if followed else "")
-                + (f"; {len(folded)} listed twice made one (the deck's own copy's playlists now on this one)"
-                   if folded else "") + said(new_missing))
+                + (f"; {len(wrote)} energy rating{'s' if len(wrote) != 1 else ''} written" if wrote else "") + said(new_missing))
     except Exception:
         try:  # (a library that failed its check was closed and put back above: nothing is left to roll back, and
             if con.in_transaction:  # asking a closed one would hide the real reason behind "closed database")
