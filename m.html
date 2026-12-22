@@ -50,6 +50,13 @@
   .tag { border-radius: 6px; padding: 1px 6px; background: var(--panel); color: var(--dim); }
   .tag.ok { color: var(--ok); }
   .tag.auto { color: var(--warn); }
+  .tag.nrg { color: var(--text); }
+  .tag.nrg.mine { box-shadow: inset 0 0 0 1px var(--hot); }  /* energy you set yourself */
+  #mixes { padding: 0 12px 10px; font-size: 0.8125rem; }
+  #mixes[hidden] { display: none; }
+  #mixes summary { color: var(--dim); font-weight: 700; padding: 0.4rem 0; cursor: pointer; }
+  #mixes .mr { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0; border-top: 1px solid var(--line); }
+  #mixes .mr button { flex: none; min-height: 2.2rem; min-width: 2.2rem; padding: 0 0.6rem; }
   .tag.tg { max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   footer { border-top: 1px solid var(--line); }
   /* one song */
@@ -191,7 +198,7 @@
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:40%"></select>
-    <select id="sort" aria-label="Sort by" style="max-width:20%;padding:10px 4px 10px 8px"><option value="">Sort</option><option value="bpm">BPM</option><option value="key">Key</option><option value="artist">Artist</option><option value="title">Title</option></select>
+    <select id="sort" aria-label="Sort by" style="max-width:20%;padding:10px 4px 10px 8px"><option value="">Sort</option><option value="bpm">BPM</option><option value="key">Key</option><option value="artist">Artist</option><option value="title">Title</option><option value="energy">Energy</option></select>
   </div>
   <div id="asks"></div>
   <div id="joins"></div>
@@ -239,6 +246,7 @@
   <div id="pads"></div>
   <div id="mems"></div>
   <div id="notes"></div>
+  <details id="mixes" hidden><summary>What mixes next</summary><div id="mixRows"></div></details>
   <audio id="audio" preload="auto" playsinline></audio>
 </section>
 
@@ -280,6 +288,76 @@
   <div class="adds" id="menuAdds" role="group" aria-label="Add a cue"><button data-a="before" class="wide">Add before</button><button data-a="after" class="wide">Add after</button><button data-a="bars" data-n="-16" aria-label="Add a cue 16 bars before">−16</button><button data-a="bars" data-n="-8" aria-label="Add a cue 8 bars before">−8</button><button data-a="bars" data-n="8" aria-label="Add a cue 8 bars after">+8</button><button data-a="bars" data-n="16" aria-label="Add a cue 16 bars after">+16</button></div>
   <button data-a="del" class="danger">Delete</button><button data-a="">Cancel</button></dialog>
 
+<script id="mixnext">
+/* What mixes next (Lexicon's Ghost Curator): for one song, the songs in the library that mix well after it.
+   A song fits when its key sits beside it on the mixing wheel (Camelot: the same key, one step round, or its
+   relative major or minor) and its tempo is within 6% (half and double time count); among those, energy the same
+   or one step up comes first. One copy for every page: dj.html and cueeditor.js load this file, m.html carries the
+   same text inline (the phone page is one file; test_mixnext checks the two stay the same).
+   crateMix.next(seed, songs, get) -> up to 10 songs, best first. get(song) -> {id, k, bpm, e} (has a default).
+   crateMix.energyWord(w) -> for a search word e7, e7+ or e5-7, a test of a song's energy; else null. */
+(function (root) {
+  const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', Gb: '2B', 'C#': '3B', Db: '3B',
+    Ab: '4B', 'G#': '4B', Eb: '5B', 'D#': '5B', Bb: '6B', 'A#': '6B', F: '7B',
+    Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', Gbm: '11A', 'C#m': '12A', Dbm: '12A', Abm: '1A', 'G#m': '1A',
+    Ebm: '2A', 'D#m': '2A', Bbm: '3A', 'A#m': '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
+  const TEMPO = 0.06, MOST = 10, LEAST = 8;
+
+  function wheel(k) {  // [number, letter] on the wheel, or null
+    const w = WHEEL[k] || (/^(1[0-2]|[1-9])[AB]$/i.test(String(k || '').trim()) ? String(k).trim().toUpperCase() : '');
+    return w ? [parseInt(w, 10), w.slice(-1)] : null;
+  }
+  function keyFit(a, b) {  // 3 the same key, 2 a step round or its relative, 0 a clash, -1 a key not known
+    const x = wheel(a), y = wheel(b);
+    if (!x || !y) return -1;
+    if (x[0] === y[0]) return x[1] === y[1] ? 3 : 2;
+    const d = Math.abs(x[0] - y[0]);
+    return x[1] === y[1] && (d === 1 || d === 11) ? 2 : 0;
+  }
+  function tempoFit(a, b) {  // how far apart (0 = the same, half or double time too); -1 too far; null not known
+    if (!(a > 0) || !(b > 0)) return null;
+    const off = Math.min(...[1, 2, 0.5].map(m => Math.abs(b - a * m) / (a * m)));
+    return off <= TEMPO + 1e-9 ? off : -1;
+  }
+  function energyFit(a, b) {  // 2 the same or one up, 1 one down or two up, 0 further; 1 when either isn't rated
+    if (!(a > 0) || !(b > 0)) return 1;
+    const d = b - a;
+    return d === 0 || d === 1 ? 2 : d === -1 || d === 2 ? 1 : 0;
+  }
+  const plain = s => ({ id: s.file !== undefined ? s.file : s.f, k: s.tone !== undefined ? s.tone : s.k, bpm: +s.bpm || 0,
+    e: Array.isArray(s.e) ? s.e[0] : +(s.energy !== undefined ? s.energy : s.e) || 0 });
+
+  function next(seed, songs, get) {
+    get = get || plain;
+    const me = get(seed), out = [], spare = [];
+    if (!wheel(me.k) && !(me.bpm > 0)) return [];
+    for (const s of songs || []) {
+      const o = get(s);
+      if (o.id === me.id) continue;
+      const k = keyFit(me.k, o.k), t = tempoFit(me.bpm, o.bpm), e = energyFit(me.e, o.e);
+      if (t === -1 || (t === null && me.bpm > 0)) continue;  // (tempo is a must when the song has one)
+      const score = (k > 0 ? k * 3 : 0) + e * 2 - (t || 0) * 10;
+      if (k > 0) out.push({ song: s, score });
+      else if (k === -1) spare.push({ song: s, score });  // (a key not known: only to fill a short list; a clash never)
+    }
+    const best = (a, b) => b.score - a.score;
+    out.sort(best);
+    if (out.length < LEAST) out.push(...spare.sort(best).slice(0, LEAST - out.length));
+    return out.slice(0, MOST).map(r => r.song);
+  }
+
+  function energyWord(w) {  // e7 just 7, e7+ 7 and up, e5-7 5 to 7
+    const m = /^e(10|[1-9])(\+|-(10|[1-9]))?$/i.exec(String(w || '').trim());
+    if (!m) return null;
+    const lo = +m[1], hi = m[2] === '+' ? 10 : m[3] ? +m[3] : lo;
+    return n => +n >= Math.min(lo, hi) && +n <= Math.max(lo, hi);
+  }
+
+  const api = { next, wheel, keyFit, tempoFit, energyFit, energyWord, WHEEL, TEMPO };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  root.crateMix = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+</script>
 <script>
 'use strict';
 const $ = s => document.querySelector(s), enc = encodeURIComponent, A = $('#audio');
@@ -791,10 +869,12 @@ const hay = s => [s.t, s.a, s.k, wheelOf(s.k), s.bpm && Math.round(s.bpm), s.bpm
 const tagChips = s => { const t = tagsOf(s); return t.slice(0, 2).map(x => `<span class="tag tg" title="${esc(t.join(', '))}">${esc(x.split(': ').pop())}</span>`).join('') + (t.length > 2 ? `<span class="tag">+${t.length - 2}</span>` : ''); };
 const byText = k => (a, b) => String(a[k] || '').localeCompare(String(b[k] || ''), undefined, {sensitivity: 'base'});
 const SORTS = { bpm: (a, b) => (a.bpm || 999) - (b.bpm || 999), key: (a, b) => wheelNo(a.k) - wheelNo(b.k) || (a.bpm || 999) - (b.bpm || 999),
-  artist: (a, b) => byText('a')(a, b) || byText('t')(a, b), title: byText('t') };
+  artist: (a, b) => byText('a')(a, b) || byText('t')(a, b), title: byText('t'),
+  energy: (a, b) => (a.e || 99) - (b.e || 99) || (a.bpm || 999) - (b.bpm || 999) };
 function found(list, q, by) {
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const out = list.filter(s => { const h = hay(s); return words.every(w => h.includes(w)); });
+  const nrg = w => globalThis.crateMix && crateMix.energyWord(w);  // e7, e7+, e5-7: by energy
+  const out = list.filter(s => { const h = hay(s); return words.every(w => nrg(w) ? nrg(w)(s.e) : h.includes(w)); });
   return SORTS[by] ? out.sort(SORTS[by]) : out;
 }
 function render() {
@@ -802,7 +882,7 @@ function render() {
   view = found(inOrder(f), q, $('#sort').value);
   $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
-      <div class="tags">${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
+      <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
     : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
@@ -838,6 +918,23 @@ $('#q').oninput = render;
 try { $('#sort').value = localStorage.getItem('crate-sort') || ''; } catch {}
 $('#sort').onchange = () => { try { localStorage.setItem('crate-sort', $('#sort').value); } catch {} render(); };
 $('#rows').onclick = e => { const r = e.target.closest('.row'); if (r) openSong(+r.dataset.i); };
+// What mixes next (crateMix, the inline copy of mixnext.js): songs that fit this one's key, tempo and energy.
+// A tap opens one; + puts it in a playlist.
+function drawMixes(s) {
+  const fits = globalThis.crateMix ? crateMix.next(s, songs) : [];
+  $('#mixes').hidden = !fits.length;
+  $('#mixRows').innerHTML = fits.map(o => `<div class="mr" data-f="${esc(o.f)}"><div class="grow"><div class="one">${esc(o.t)}</div>
+    <div class="dim one">${[esc(o.a), o.bpm && Math.round(o.bpm), esc(wheelOf(o.k) || o.k)].filter(Boolean).join(' · ')}</div></div>
+    ${o.e ? `<span class="tag nrg${o.em ? ' mine' : ''}">E${o.e}</span>` : ''}<button data-add aria-label="Add ${esc(o.t)} to a playlist">+</button></div>`).join('');
+}
+$('#mixRows').onclick = e => {
+  const r = e.target.closest('.mr'); if (!r) return;
+  const f = r.dataset.f;
+  if (e.target.closest('[data-add]')) return window.crateAddTo && crateAddTo(f);
+  let i = view.findIndex(x => x.f === f);
+  if (i < 0) { const o = songs.find(x => x.f === f); if (!o) return; view = [...view, o]; i = view.length - 1; }
+  openSong(i);
+};
 
 // ---- songs on this phone, saved by themselves ------------------------------------------------------------------------
 // While this page is open and online, the phone saves the library for offline by itself: each song's small sound
@@ -1121,7 +1218,8 @@ async function openSong(i) {
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
   $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still coming from your Mac') : isOn ? '' : 'No sound on this phone';
-  $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k].filter(Boolean).join(' · ');
+  $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
+  drawMixes(s);
   $('#ok').classList.toggle('go', !!s.ok);
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
@@ -1961,6 +2059,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
     if (!$('#mlSheet').open) $('#mlSheet').showModal(); paint(); load(); };
   $('#mlOpen').onclick = () => open(); $('#acctMl').onclick = () => open();
   $('#addTo').onclick = () => { if (cur && cur.s) open(cur.s.f); };
+  window.crateAddTo = open;  // (What mixes next: + on a song that fits)
   $('#mlSheet').addEventListener('close', () => { clearTimeout(timer); adding = ''; });
   $('#mlNew').onclick = () => { $('#mlNameF').hidden = false; $('#mlName').focus(); };
   $('#mlNameF').onsubmit = async e => { e.preventDefault();

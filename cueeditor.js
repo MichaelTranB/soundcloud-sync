@@ -330,7 +330,8 @@
     D.meta = mk('div', { className: 'ceMeta' });
     D.note = mk('div', { className: 'ceNote' });
     D.learnRow = mk('div', { className: 'ceLearnRow' });
-    const head = mk('div', { className: 'ceHead' }, mk('div', { className: 'ceLoad' }, D.find, D.list, D.hits), D.title, D.meta, D.learnRow, D.note);
+    D.mix = mk('div', { className: 'ceMix', hidden: true });  // What mixes next (drawMix), opened from the song's ⋯
+    const head = mk('div', { className: 'ceHead' }, mk('div', { className: 'ceLoad' }, D.find, D.list, D.hits), D.title, D.meta, D.learnRow, D.note, D.mix);
     // the transport: play / pause, stop, the time, beat jump, a bar to go to
     D.play = mk('button', { className: 'ceBig', textContent: '▶' }); D.play.setAttribute('aria-label', 'Play');
     press(D.play, () => toggle(D));
@@ -456,12 +457,15 @@
     Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
   function drawHead(D) {
     const s = D.song;
-    D.title.textContent = ''; D.meta.textContent = '';
+    D.title.textContent = ''; D.meta.textContent = ''; drawMix(D);
     if (!s) { D.title.append(mk('span', { className: 'ceDim', textContent: 'Deck ' + (D.n + 1) + ' is empty' })); D.note.textContent = ''; drawLearn(D); return; }
     D.title.append(mk('div', { className: 'ceSong' }, mk('b', { textContent: s.title, title: s.title }), songBtn(D)), mk('span', { textContent: s.artist || '' }));
     const bpm = D.grid ? D.grid.bpm : s.bpm;
     D.meta.append(mk('span', {}, mk('b', { textContent: bpm ? (Math.round(bpm * 100) / 100).toFixed(bpm % 1 ? 2 : 1) : '—' }), ' BPM'),
       mk('span', {}, mk('b', { textContent: s.tone ? (WHEEL[s.tone] || '') + ' ' + s.tone : '—' })));
+    const lib = onMac(s.file) || s;  // its energy (energy.py), a red edge when it's yours
+    if (lib.energy) D.meta.append(mk('span', { className: lib.energyMine ? 'ceMine' : '', title: 'Energy ' + lib.energy + ' of 10' + (lib.energyMine ? ' (yours)' : '') },
+      mk('b', { textContent: lib.energy }), ' Energy'));
     D.note.textContent = D.notes.join(' ');
     drawLearn(D);
   }
@@ -472,8 +476,35 @@
   function songBtn(D) {
     if (typeof songMenu !== 'function' || typeof deckItems !== 'function' || isUsb(D.song.file)) return null;
     const s = D.song, b = songMenu('deck' + D.n + ':' + s.file, s.title,
-      () => deckItems(onMac(s.file) || s).map(it => it && it.run ? { ...it, run: async () => { const n = $('note'); if (n) n.textContent = ''; const r = await it.run(); said(); return r; } } : it));
+      () => [mixItem(D), ...deckItems(onMac(s.file) || s)].map(it => it && it.run ? { ...it, run: async () => { const n = $('note'); if (n) n.textContent = ''; const r = await it.run(); said(); return r; } } : it));
     b.classList.add('ceDots'); return b;
+  }
+  // ---- What mixes next (mixnext.js): the songs that fit this deck's song; each one Load on the other deck or + Playlist
+  const mixItem = D => globalThis.crateMix && { label: 'What mixes next', hint: 'Songs that fit its key, tempo and energy', run: () => { D.mixOn = true; drawMix(D); } };
+  function drawMix(D) {
+    const s = D.song && !isUsb(D.song.file) && (onMac(D.song.file) || D.song);
+    D.mix.hidden = !D.mixOn || !s || !globalThis.crateMix;
+    if (D.mix.hidden) { D.mix.textContent = ''; return; }
+    const to = decks[1 - D.n], x = mk('button', { className: 'ceX', textContent: '×', title: 'Close' });
+    x.setAttribute('aria-label', 'Close What mixes next');
+    x.onclick = () => { D.mixOn = false; drawMix(D); };
+    const fits = crateMix.next(s, songs().filter(o => o.only !== 'usb'));
+    D.mix.replaceChildren(mk('div', { className: 'ceMixHead' }, mk('span', { textContent: 'What mixes next' }), x));
+    if (!fits.length) D.mix.append(mk('div', { className: 'ceDim', textContent: s.tone || s.bpm ? 'Nothing fits it yet.' : 'No key or tempo yet.' }));
+    for (const f of fits) {
+      const go = mk('button', { textContent: 'Load on deck ' + (to.n + 1) });
+      go.onclick = () => { active = to.n; to.gone = null; load(to, f); };
+      const add = mk('button', { className: 'ceAdd', textContent: '+ Playlist', title: 'Add to playlist' });
+      add.onclick = async () => {
+        try { const items = await myLists.pick([f.file], t => { const n = $('note'); if (n) { n.textContent = t; n.className = 'note'; } said(); });
+          songMenuOpen('mix' + D.n + ':' + f.file, f.title, () => items, add); }
+        catch (e) { say(D, (e && e.message) || "Your playlists didn't load. Try again.", true); }
+      };
+      D.mix.append(mk('div', { className: 'ceMixRow' },
+        mk('b', { title: f.title + (f.artist ? ' · ' + f.artist : ''), textContent: f.title }),
+        mk('span', { textContent: (f.bpm ? Math.round(f.bpm) : '—') + ' · ' + (WHEEL[f.tone] || f.tone || '—') + (f.energy ? ' · E' + f.energy : '') }),
+        go, globalThis.myLists && typeof songMenuOpen === 'function' ? add : ''));
+    }
   }
   // what the Library said about it (done, and its Undo) is said here, where you are looking
   function said() { const n = $('note'), e = $('ceSaid'); if (!n || !e || !n.textContent) return;

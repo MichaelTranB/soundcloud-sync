@@ -8,7 +8,7 @@ import contextlib, fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, s
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour, whatsnew
 import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
+import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import scimport
 import streamcues
@@ -1409,7 +1409,8 @@ def _my_lists_do(body):
 _kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
 # The files in the Crate's folder that dj.library reads (test_tags checks this against what it opens): only these
 # say the library changed, never the lock files, logs and notes the app writes all the time.
-LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv", "dj-friends.json", "dj-moved.tsv",
+LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv", "dj-energy-mine.json", "dj-energy.json",
+                 "dj-friends.json", "dj-moved.tsv",
                  "dj-replaced.tsv", "dj-sc-rows.json", "dj-settings.json", "dj-tempo-taps.json", "dj-tempo.json",
                  "free.tsv", "genres.json", "library.tsv", "liked-settings.json", "liked.json", "names.json",
                  "recognised.json", "safety-ok.tsv", "sc-imports.json", "soulseek-moved.tsv", "soulseek.tsv",
@@ -1724,7 +1725,7 @@ def _state():
     update_check()
     apply_sync_time()  # a time picked while a sync ran goes in once it's done
     acct = account()
-    have = []
+    have, ev = [], energy.view(DIR)  # (each song's energy, energy.py: its chip on the row)
     free = {l.split("\t")[2] for l in read("free.tsv").splitlines() if l.count("\t") == 2}
     folders = song_folders()
     wrong = _suspects(folders)  # Soulseek files that don't look like their playlist song, and why
@@ -1756,7 +1757,7 @@ def _state():
                                  "file": os.path.join(old, f), "wrong": wrong.get(p, ""), "ok": os.path.join(old, f) in oks,
                                  "song": title or by_link.get(link, (None,))[0] or "", "link": link or "",
                                  "secs": secs, "want": want, "came": re.split(r"[\\/]", peer)[-1] if peer else "",
-                                 "liked": bool(old) and old != soulseek.OLD})
+                                 "liked": bool(old) and old != soulseek.OLD, "e": ev.get(os.path.join(old, f))})
     have.sort(key=lambda t: t["name"].lower())
     _qsave()
     got = soulseek.got_links(DIR, SLSK)  # on the Mac from Soulseek, even mid-run: not still to get
@@ -1999,12 +2000,14 @@ def rekordbox_closes():
     """rekordbox's library can only be written while rekordbox is closed (rekordbox.py), and a genre you change
     in rekordbox is read back at the next run. So when rekordbox closes, the decks' libraries are brought in step
     right then, with no button; the same when Engine DJ or Serato closes (an edit made there reaches the others).
-    Also at start, when the last run had to leave rekordbox alone and it's closed now. While rekordbox is open with
-    the USB in, its analysis files are kept whole every minute (usb_mend)."""
+    Also at start, when the last run had to leave rekordbox alone and it's closed now, or a press waits for Engine DJ
+    to close (autodecks.hold: that run writes it). While rekordbox is open with the USB in, its analysis files are
+    kept whole every minute (usb_mend)."""
     log = dj.read(DIR, "dj.log").splitlines()[-40:]
     waits = lambda *words: "rekordbox is open" in ([l for l in log if any(w in l for w in words)] or [""])[-1]
     was = apps_open() | ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM")
-                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set())
+                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set()) | \
+        ({"Engine DJ"} if autodecks.held(DIR) else set())
     seen = {}
     while True:
         now = apps_open()
@@ -2456,6 +2459,27 @@ def grid_check(at, plugged):
             "analyse": len(c.get("analyse") or []) if here else 0}
 
 
+_energy = {"at": 0.0}
+
+
+def energy_soon(lib):
+    """Songs not rated yet get their energy (energy.py, on its own), when no run has started it in the last ten
+    minutes and no DJ app is open: the first look after an update too. Only for the app's own folder, never a
+    test's scratch one."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if time.time() - _energy["at"] < 600 or os.path.realpath(DIR) != os.path.realpath(here) or \
+            os.environ.get("CRATE_NO_HEALTH"):
+        return
+    _energy["at"] = time.time()
+    try:
+        if energy.dj_open():  # (never while you DJ: looked at again in a minute, so it starts soon after you close it)
+            _energy["at"] -= 540
+            return
+        energy.start(DIR, OUT, [s["rel"] for s in lib], dj.PY, os.path.join(DIR, "dj.log"))
+    except Exception as e:
+        dj.log(DIR, f"ENERGY PROBLEM: {e!r}"[:300])
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -2473,7 +2497,9 @@ def dj_state():
               "sounds": s["sounds_like"], "file": s["rel"], "kbps": kbps_of(s), "low": low_song(s) and s["rel"] not in oks, "ok": s["rel"] in oks,
               "smart": s["rel"] in smart, "lists": s["lists"], "friend": s["friend"], "better": s["rel"] in looked,
               "kind": os.path.splitext(s["rel"])[1][1:].upper(),
-              "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or []} for s in lib]
+              "liked": "liked" in s, "apart": bool(s.get("apart")), "guess": s.get("guess") or [],
+              "energy": s.get("energy") or 0, "energyMine": bool(s.get("energy_yours"))} for s in lib]
+    energy_soon(lib)
     log = read("dj.log").splitlines()
     roles = usb_roles()  # (your main USB by its id: usb.txt follows the name it's plugged in under)
     usb = read("usb.txt")
@@ -2534,6 +2560,7 @@ def dj_state():
                                       auto=next((x.get("auto", True) for x in roles["sticks"] if x["role"] == "main"), True)),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
+                    "energy": energy.status(DIR),
                     "mp3": mp3.load(DIR)["on"], "to": lossless_to(rec), "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
                     "mp3Tools": mp3tools.busy(),  # the first time: ffmpeg and LAME being fetched
                     "lastMp3": next((l for l in reversed(log[-40:]) if ("MP3: " in l or "MP3 PROBLEM" in l) and "USB MP3" not in l), ""),
@@ -2547,7 +2574,7 @@ def dj_state():
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
             "rbWait": waiting.view(DIR, rb_open),
             "options": dj.options(DIR), "learn": learn_state(), "cloud": cloud.status(DIR),
-            "grids": grid_check(at, plugged),
+            "grids": grid_check(at, plugged), "energyOld": energy.asked(DIR),
             "removed": sorted(gone.values(), key=lambda b: b["id"], reverse=True)[:30],
             "ignored": [{"id": ignore.ident(r), "name": r.get("name") or r.get("link"), "link": r.get("link", ""),
                          "when": r.get("when", "")} for r in reversed(ignore.load(DIR))], "likedName": liked.folder(DIR) or liked.DEFAULTS["folder"],
@@ -3160,6 +3187,9 @@ def phone_songs():
     return {"songs": [{"f": s["rel"], "t": s["title"], "a": s["artist"], "bpm": s["bpm"], "k": s["musical_key"],
                        "g": s["genres"], "pl": s["playlist"], "lists": s["lists"], "liked": "liked" in s,
                        "smart": s["rel"] in smart, "ok": seen.get(s["rel"], 0), **tg(s),
+                       # (its energy, and whether it's your pick: only once rated, so a song not rated yet sends the
+                       # very row it did before, and the cloud isn't sent every song again for it)
+                       **({"e": s["energy"]} if s.get("energy") else {}), **({"em": 1} if s.get("energy_yours") else {}),
                        # (the sound's version: a song replaced at the same path lets the phone's saved sound go; a
                        # tag edit doesn't. v stays its first part, the form every page reads; v2 the whole, read only
                        # by a page that knows it)
@@ -4143,6 +4173,43 @@ def dj_post(path, body):
             return "rekordbox isn't on this Mac."
         rekordbox_open(rb, str(body.get("file", "")), p)  # (a run can take minutes: the song waits for it)
         return None
+    if path == "/api/dj/energy":  # your energy rating for one song (1 to 10), or 0 for The Crate's again: the
+        f, n = str(body.get("file", "")), body.get("n")  # decks get it as "Energy N" at the next run (energy.py)
+        if not song_path(f):
+            return "That file isn't on your Mac any more."
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 10:
+            return "Pick 1 to 10."
+        energy.pick(DIR, f, n)
+        dj_change("energy", 15)
+        return None
+    if path == "/api/dj/energy-old":
+        # an "Energy N" in the decks The Crate didn't write (energy.py): keep / use [[file, that comment], ...] is
+        # Keep mine / Use The Crate's (all: the whole list, only as the page showed it); undo puts back what Use The
+        # Crate's replaced (true: every one, or those pairs); unkeep [[file, comment], ...] is Keep mine's Undo (the
+        # very list the last Keep mine kept); hide is the X on that line
+        def pairs(v):
+            return isinstance(v, list) and bool(v) and all(
+                isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in v)
+        if "unkeep" in body:
+            if not pairs(body["unkeep"]) or not energy.undo_keep(DIR, body["unkeep"]):
+                return "Nothing to put back."
+            dj_change("energy", 0)  # (The Crate's back in the other decks at their next run)
+            return None
+        if "undo" in body:
+            u = body["undo"]
+            if not (u is True or pairs(u)) or not energy.undo_old(DIR, None if u is True else u):
+                return "Nothing to put back."
+            dj_change("energy", 0)
+            return None
+        if body.get("hide") is True:
+            energy.hide_old(DIR)
+            return None
+        keep, every = "keep" in body, body.get("all") is True
+        got = body.get("keep" if keep else "use")
+        if not pairs(got) or not (energy.keep_old if keep else energy.use_old)(DIR, got, every):
+            return "That list changed: look again."
+        dj_change("energy", 15 if keep else 0)  # (at each library's next run, as any rating)
+        return None
     if path == "/api/dj/song":  # the ⋯ menu on the Library Manager page: Mark OK, its Undo, Delete, Don't get
         return song_do(body)
     if path == "/api/dj/remove":  # the ⋯ menu's and the ticked songs' Remove from USB / Remove from Mac / Delete everywhere
@@ -4548,7 +4615,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, tour_state())
         if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
             return self.send(200, whatsnew.state(DIR, DIR, VERSION))
-        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/tags.js", "/smartlists.js"):  # Check new downloads; the ⋯ menu beside
+        if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/tags.js", "/smartlists.js", "/mixnext.js"):  # Check new downloads; the ⋯ menu beside
             # each song (both pages); the Library Manager's Cue Editor tab
             with open(os.path.join(DIR, self.path[1:]), "rb") as fh:
                 return self.send(200, fh.read(), "text/javascript; charset=utf-8")
@@ -5678,8 +5745,8 @@ def keep_open(phase, copy, c, connected, imports=(), eject=None, usb="", work=()
     """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, a job writing
     to the USB (usb: keep_work), Eject all USBs waiting for one of them (ejectall.status), songs' sound still going up
     for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs, then the other long jobs (work:
-    keep_work). app.py runs on its own (launchd), so closing the page or the menu-bar app stops none of it; the Mac
-    sleeping (the lid closed) or turning off does."""
+    keep_work), then songs' energy being rated (energy.status). app.py runs on its own (launchd), so closing the page
+    or the menu-bar app stops none of it; the Mac sleeping (the lid closed) or turning off does."""
     p = c.get("progress") or {}
     ejecting = bool(eject) and eject.get("phase") not in (None, "done")
     if copy:
@@ -5701,6 +5768,9 @@ def keep_open(phase, copy, c, connected, imports=(), eject=None, usb="", work=()
         say = "Getting songs from Soulseek" if phase == "soulseek" else "Getting new songs"
     elif work:
         say = work[0]
+    elif e := energy.status(DIR):  # songs' energy being rated (energy.py): the first time, a few minutes
+        say = (f"Energy: paused while {e[2]} is open · {e[0]:,} of {e[1]:,}" if e[2]
+               else f"Rating your songs' energy · {e[0]:,} of {e[1]:,}")
     else:
         return ""
     return say + KEEP

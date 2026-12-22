@@ -26,7 +26,7 @@ Deletes a track only then, or when you threw the song out on the page. Only when
 change waits for the next run. Before any change the library file is copied to dj-backups/ (the last 20 kept)."""
 import copy, json, os, re, shutil, subprocess, sys, time, unicodedata
 
-import gridedit, ledger, naming, tempo, twins
+import energy, gridedit, ledger, naming, tempo, twins
 
 FOLDER = "The Crate"
 KINDS = (".mp3", ".m4a", ".mp4", ".flac", ".wav", ".aiff")  # what rekordbox plays and pyrekordbox can add
@@ -449,6 +449,19 @@ def sync(db, job, models, running, db_file):
     key = "rekordbox@" + str(prop.DBID) if prop is not None and prop.DBID else "rekordbox"  # another, and starts fresh)
     rec = ledger.one(app, key)
     look = copy.deepcopy(rec)
+    # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where the Comment is empty or still
+    # holds exactly what The Crate wrote there last, and the song's own file has no comment (one you cleared in
+    # rekordbox stays clear); one you typed (an "Energy N" of yours becomes your rating) stays
+    looked, recomment = energy.Look(app, key), []
+    for s in songs:
+        c = have.get(nfc(path[s["rel"]]))
+        if c is None:
+            continue
+        cur = c.Commnt or ""
+        want = looked.row(s, cur)
+        if want is not None:
+            recomment.append((s["rel"], cur, want))
+    looked.keep()
     current = [(nfc(p.Name), members(p)) for p in kids]
     plan = ledger.plan(look, current, ids(wanted), (), (), {str(c.ID) for c in gone} | {str(d.ID) for d, _ in merges},
                        {str(d.ID): str(l.ID) for d, l in merges}) if top else ([], [])
@@ -476,7 +489,7 @@ def sync(db, job, models, running, db_file):
     arts = {s["rel"]: a for s in songs if not getattr(have.get(nfc(path[s["rel"]])), "ImagePath", "")
             for a in [art(path[s["rel"]])] if a}
     if not new and not regenre and same_lists and not stale and not arts and not moved and not rename and not retempo \
-            and not gone and not merges:
+            and not gone and not merges and not recomment:
         if top is not None or own is not None:
             ledger.keep(app, key, look)  # (the first look's record)
         note()
@@ -493,7 +506,7 @@ def sync(db, job, models, running, db_file):
         if where:
             covers[rel] = where
     if not new and not regenre and same_lists and not stale and not covers and not moved and not rename and not retempo \
-            and not gone and not merges:
+            and not gone and not merges and not recomment:
         if top is not None or own is not None:
             ledger.keep(app, key, look)
         note()
@@ -521,6 +534,8 @@ def sync(db, job, models, running, db_file):
     keeps = []  # (what an old row held that the song's row has its own of: grid-history.json, written before the
     # commit (pending) so a row is never gone without them; a write that fails stops the join; settled once it's in)
     token = f"{os.getpid()}-{time.time():.6f}"
+    wrote, mine_pend = {}, None  # (energy: the comments written, kept once the library holds them; mine_pend:
+    # energy.unpend. Not "pend": that is the clock note's, above)
     try:
         if gone:
             for c in gone:
@@ -561,10 +576,12 @@ def sync(db, job, models, running, db_file):
                 KeyID=key_id(s.get("musical_key")), BPM=int(round(float(s.get("bpm") or 0) * 100)),
                 Length=int(round(s.get("length") or 0)), BitRate=int(s.get("bitrate") or 0),
                 SampleRate=int(s.get("rate") or 0), ReleaseYear=int(year) if year.isdigit() else 0,
-                Commnt=s.get("comment") or "", Analysed=0, Rating=0, ColorID="0", DJPlayCount=0, FileNameS="",
+                Commnt=s.get("comment") or s.get("energy_tag") or "", Analysed=0, Rating=0, ColorID="0", DJPlayCount=0, FileNameS="",
                 ModifiedByRBM="", DeliveryControl="on", TrackNo=0, DiscNo=0, OrgFolderPath="", ImagePath="",
                 ServiceID=0, VideoAssociate="0", LyricStatus=0)
             have[nfc(path[s["rel"]])] = c
+            if not s.get("comment") and s.get("energy_tag"):
+                wrote[s["rel"]] = s["energy_tag"]
         for s in regenre:
             have[nfc(path[s["rel"]])].GenreID = named(db.get_genre, db.add_genre, s["genres"][0])
         for c, b in retempo:
@@ -605,6 +622,13 @@ def sync(db, job, models, running, db_file):
                 covers[rel] = where
         for rel, where in covers.items():
             have[nfc(path[rel])].ImagePath = where
+        from sqlalchemy import inspect as _state
+        for rel, seen, want in recomment:  # (after the joins: a row that took an old row's comment, or went, is left)
+            c = have.get(nfc(path[rel]))
+            if c is None or _state(c).deleted or _state(c).detached or (c.Commnt or "") != seen:
+                continue
+            c.Commnt = want
+            wrote[rel] = want
         def lay(parent, final, kid):  # each list in its place, only the differences written
             for i, (n, keys) in enumerate(final, 1):
                 p = kid.get(n)
@@ -672,9 +696,17 @@ def sync(db, job, models, running, db_file):
         if keeps:
             gridedit.keep_older(job["dir"], keeps)  # (raises when it can't be written: nothing is joined)
         stage_offs()  # (raises when it can't be written: nothing is moved)
+        mine_pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
         db.commit()
     except Exception:
         db.rollback()
+        if mine_pend is not None:  # (pyrekordbox commits, then writes its playlist file: a row may hold its comment all the same)
+            try:
+                said_now = {nfc(c.FolderPath): c.Commnt or "" for c in db.get_content().all() if c.FolderPath}
+                holds = {r for r, t in wrote.items() if r in path and said_now.get(nfc(path[r])) == t}
+            except Exception:
+                holds = set(wrote)  # (can't tell: all left pending, as The Crate's)
+            energy.unpend(app, key, wrote, mine_pend, holds)
         if staged:  # (pyrekordbox commits, then writes its playlist file: a row moved all the same keeps its clock)
             try:
                 keep_offs({str(c.ID): c.FolderPath for c in db.get_content().all()})
@@ -698,6 +730,7 @@ def sync(db, job, models, running, db_file):
     if ok != "ok":
         raise RuntimeError(f"the library didn't pass its check after the change; the copy from before is {saved}")
     ledger.keep(app, key, rec)  # what The Crate put where, once it is in the library (never before)
+    energy.mark(app, key, wrote)
     if job.get("dead") and gone:
         keep_json(job["dead"], listed(lost))
     note()
@@ -714,6 +747,8 @@ def sync(db, job, models, running, db_file):
         said += f"; {len(older)} older beat grid{'s' if len(older) != 1 else ''} kept (the song's ⋯ menu: Use it)"
     if merges:
         said += f"; {len(merges)} old row{'s' if len(merges) != 1 else ''} joined to {'their songs' if len(merges) != 1 else 'its song'}"
+    if wrote:
+        said += f"; {len(wrote)} energy rating{'s' if len(wrote) != 1 else ''} written"
     said += unsettled
     if apart:
         said += (f"; {len(apart)} old row{'s' if len(apart) != 1 else ''} left beside {'their songs' if len(apart) != 1 else 'its song'}"
