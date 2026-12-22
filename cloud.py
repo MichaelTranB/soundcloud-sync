@@ -382,7 +382,7 @@ def disconnect(dir):
             share(dir, False)
         except CloudError as e:  # (still due, under the same install id: the next connected run takes them out)
             _log(dir, f"CLOUD PROBLEM: the shared cue style was not taken out ({e})")
-    for path, body in (("/api/mac/sender", {"release": True}), ("/api/mac/signout", {})):  # (the turn first: another Mac
+    for path, body in (("/api/mac/sender", {"release": True, "mac": _mac_tag(dir)}), ("/api/mac/signout", {})):  # (the turn first: another Mac
         try:                                                                                  # of the account sends at once)
             api(dir, "POST", path, body, timeout=20)
         except CloudError:
@@ -390,7 +390,7 @@ def disconnect(dir):
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
         for k in ("on", "pending", "email", "name", "sent", "media", "skip", "wait", "probe", "full", "asks", "asks_seen", "unread", "admin",
-                  "style_sent", "shared", "sender"):
+                  "style_sent", "shared", "sender", "lists_sent", "lists_got"):
             c.pop(k, None)
 
 
@@ -750,13 +750,15 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         _lock.release()
 
 
-def _gone(dir, server, here):
-    """The cloud's songs no longer in this Mac's list, to take out of the cloud; none when that's too many at once.
+def _gone(dir, server, here, mine):
+    """The cloud's songs this Mac sent (mine: its own record, cloud.json's sent and wait) and no longer has, to take
+    out of the cloud; none when that's too many at once. A song another Mac of the account sent is never this one's to
+    take out, so two Macs never remove each other's songs (nor their cues, phone edits or the phone's offline copies).
     A list that comes back empty or mostly gone (the music drive unmounted, a library half read) would otherwise take
     every song out of the cloud, and every phone would then let its offline copies go. So none go, and it's logged,
     when the list is empty, or more than GONE_MAX songs or GONE_SHARE of the cloud's (beyond two) would go in one run;
     they go once the list has them back, or by hand."""
-    gone = [rel for rel in server if rel not in here]
+    gone = [rel for rel in server if rel not in here and rel in mine]
     if gone and (not here or len(gone) > GONE_MAX or (len(gone) > 2 and len(gone) > GONE_SHARE * len(server))):
         _log(dir, f"CLOUD PROBLEM: {len(gone)} of the cloud's {len(server)} songs are missing from this Mac's list "
                   f"({len(here)} songs); none taken out of the cloud (is the music drive there?)")
@@ -857,11 +859,22 @@ def progress(dir, sent, here, sending, media=None):
             _log(dir, f"cloud: how far this Mac is wasn't told to the cloud ({e})")
 
 
+def _mac_tag(dir):
+    """Which Mac this is to the cloud (its turn, its playlists): from this install's own id, so it stays the same when
+    it signs in again, and says nothing about the install id itself."""
+    return _sha(_install(dir).encode())[:16]
+
+
+def _label():
+    return re.sub(r"\.local$", "", os.uname().nodename)[:60]
+
+
 def sender(dir, release=False):
     """One Mac sends an account's songs at a time (the account on two Macs: cloud/src/sender.js). "" when this one may
     (its turn now, or a cloud from before turns), else the name of the Mac that is sending."""
     try:
-        got = api(dir, "POST", "/api/mac/sender", {"release": True} if release else {}, timeout=20)
+        got = api(dir, "POST", "/api/mac/sender", {"release": True, "mac": _mac_tag(dir)} if release
+                  else {"mac": _mac_tag(dir), "label": _label()}, timeout=20)
     except CloudError as e:
         if e.status == 404:
             return ""
@@ -1007,16 +1020,18 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         if len(edits) < 500:
             break
 
-    # Another Mac of this account sending its songs: this one only takes the phone's edits (above) and says which Mac
-    # it is, so two libraries never take turns overwriting (or taking out) each other's songs.
-    other = sender(dir)
+    # Another Mac of this account sending its songs (its turn, in the state above: nothing asked or written): this one
+    # only takes the phone's edits (above) and says which Mac it is, so two libraries never take turns overwriting
+    # each other's songs. The turn is taken (and kept) only once there's a song to send (step 2).
+    t = st.get("turn") if isinstance(st.get("turn"), dict) else {}
+    other = str(t.get("label") or "Another Mac")[:60] if t.get("by") and t.get("by") != _mac_tag(dir) else ""
     with change(dir) as c:
         if not token(dir):
             return changed
         c["sender"] = other
     if other:
         return changed
-    turned = time.time()
+    turned = 0.0
 
     # The account at its limit, or the cloud resting or full for everyone: nothing is sent until that's over (no
     # uploads, no details: each would only be refused again, every 10 minutes, and counted). What only frees room
@@ -1025,11 +1040,13 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     if st.get("hold"):
         listing = listing or songs()
         try:
-            gone = _gone(dir, st.get("songs") or {}, {r["f"] for r in (listing.get("songs") or [])})
+            had = load(dir)
+            gone = _gone(dir, st.get("songs") or {}, {r["f"] for r in (listing.get("songs") or [])},
+                         set(had.get("sent") or {}) | set(had.get("wait") or {}))
             if gone:
                 api(dir, "POST", "/api/mac/remove", {"files": gone})
                 with change(dir) as c:
-                    for k in ("sent", "media"):
+                    for k in ("sent", "media", "wait"):
                         c[k] = {rel: v for rel, v in (c.get(k) or {}).items() if rel not in gone}
             _tidy(dir, bool(gone))
         except CloudError as e:
@@ -1076,13 +1093,14 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     # tries, to find out if there's room now
     wait, was_full, probes = dict(c.get("wait") or {}), bool(c.get("full")), []
     here = {r["f"] for r in rows}
-    gone = _gone(dir, server, here)
+    gone = _gone(dir, server, here, set(sent) | set(wait))
     freed = bool(gone)  # (files the cloud can let go this run: songs removed, or a song's file replaced or taken out)
     if gone:  # (first: their places count toward the account's songs)
         api(dir, "POST", "/api/mac/remove", {"files": gone})
         for rel in gone:
             sent.pop(rel, None)
             media.pop(rel, None)
+            wait.pop(rel, None)
             server.pop(rel, None)
     room = int(st["maxSongs"]) - len(server) if st.get("maxSongs") else None
     audio = st.get("audio") is not False  # (songs off: the sound and covers stay on the Mac, never sent)
@@ -1263,20 +1281,30 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         progress(dir, sent, goes(), True, media)
         return True
 
+    def turn():
+        """This Mac's turn to send: taken before its first batch, kept every TURN_EVERY while it sends (a run with
+        nothing to send asks nothing, so the Mac that is sending keeps it). False once another Mac has it."""
+        nonlocal turned
+        if time.time() - turned <= TURN_EVERY:
+            return True
+        other, turned = sender(dir), time.time()
+        if other:
+            with change(dir) as c2:
+                c2["sender"] = other
+        return not other
+
     items, ok = [], False
     try:
         for item in todo():
             if not items and not ok:
+                if not turn():
+                    return changed
                 progress(dir, sent, goes(), True, media)  # (sending: only once there's a song to send)
             ok = True
             items.append(item)
             if len(items) >= BATCH:
-                if time.time() - turned > TURN_EVERY:  # (a long send keeps its turn; lost meanwhile: it stops)
-                    other, turned = sender(dir), time.time()
-                    if other:
-                        with change(dir) as c:
-                            c["sender"] = other
-                        return changed
+                if not turn():  # (a long send keeps its turn; lost meanwhile: it stops)
+                    return changed
                 if not send(items):
                     return changed
                 items = []
@@ -1288,14 +1316,18 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         except Exception as e:
             _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
-    # 3. the decks' playlists (the phone's filter), when they changed
+    # 3. the decks' playlists (the phone's filter), when they changed here or in the cloud (another Mac's). The cloud
+    # keeps each Mac's own (cloud/src/library.js putLists): this one's replace only its own, never another Mac's.
     if decks is not None and not rest:
         try:
-            h = _sha(json.dumps(decks, sort_keys=True).encode())
-            if h != st.get("lists"):
-                api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h})
+            h, was = _sha(json.dumps(decks, sort_keys=True).encode()), load(dir)
+            if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got"):
+                got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir)})
+                with change(dir) as c2:
+                    if token(dir):
+                        c2["lists_sent"], c2["lists_got"] = h, str(got.get("hash") or h)
         except CloudError as e:
-            if e.status not in (413, 429, 503):
+            if e.status not in (409, 413, 429, 503):
                 raise
             _log(dir, f"cloud: the playlists wait ({e})")
         except Exception as e:
@@ -1317,7 +1349,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         c["missing_said"] = missing_said
         if sure:  # (the choice this run went by: a later run taking many sounds out needs a new one; an unsure run says nothing)
             c["choice_was"] = choice
-        c.update(sent=sent, media=media, wait={k: v for k, v in wait.items() if k in here}, full=full and not rest,
+        c.update(sent=sent, media=media, wait={k: v for k, v in wait.items() if k in here or k in server}, full=full and not rest,
                  bytes=st.get("bytes", 0), quota=st.get("quota", 0), audio=audio, cost=st.get("cost"), asks=st.get("asks") or [],
                  error=rest or ("Your cloud space is full: songs without room go up without their sound." if full else ""))
     return changed

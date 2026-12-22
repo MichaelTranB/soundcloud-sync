@@ -143,7 +143,8 @@ func jobsCopy() -> Copy? {
 
 var menuLock: Int32 = -1  // (held while this copy runs: closed with it)
 /// Who has the menu bar now: nil when no one, and then this copy takes it (unless only looking, take false).
-func menuHolder(take: Bool) -> (pid: pid_t, copy: Copy?)? {
+/// path: the app it says it runs from (nil: one it can't tell); copy: that app, nil when it's gone or in the Trash.
+func menuHolder(take: Bool) -> (pid: pid_t, path: String?, copy: Copy?)? {
     try? fm.createDirectory(atPath: support, withIntermediateDirectories: true)
     let path = support + "/.menu.lock"
     let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
@@ -158,7 +159,16 @@ func menuHolder(take: Bool) -> (pid: pid_t, copy: Copy?)? {
     }
     close(fd)
     let lines = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
-    return (pid_t(lines.first ?? "") ?? 0, lines.count > 1 ? copyAt(lines[1]) : nil)
+    let app = lines.count > 1 && !lines[1].isEmpty ? lines[1] : nil
+    return (pid_t(lines.first ?? "") ?? 0, app, app.flatMap(copyAt))
+}
+
+/// Whether this copy wins over the one at a path: a newer version, or the one in Applications. A copy whose app was
+/// deleted or put in the Trash always loses (it can't be opened again), so this one takes over and the jobs
+/// (registerJobs) move to it. nil: one it can't tell.
+func beats(_ path: String?) -> Bool? {
+    guard let path = path else { return nil }
+    return copyAt(path).map { me.beats($0) } ?? true
 }
 
 /// nil: this copy goes on (and, taking, has the menu bar); else the copy in use it gives way to (nil inside:
@@ -166,16 +176,17 @@ func menuHolder(take: Bool) -> (pid: pid_t, copy: Copy?)? {
 func giveWayTo(take: Bool, jobs: Bool) -> Copy?? {
     if jobs, let j = jobsCopy(), !me.beats(j) { return .some(j) }
     guard let h = menuHolder(take: take) else { return nil }
-    guard let c = h.copy, me.beats(c) else { return .some(h.copy) }
+    guard beats(h.path) == true else { return .some(h.copy) }
     if !take { return nil }
-    let old = NSRunningApplication(processIdentifier: h.pid).flatMap { $0.bundleIdentifier == bundleID ? $0 : nil }
-    old?.terminate()  // an older copy: it closes for this one
+    let old = NSRunningApplication(processIdentifier: h.pid).flatMap {  // (the app's own, never a pid reused since)
+        $0.bundleIdentifier == bundleID || $0.bundleURL.map { real($0.path) } == h.path ? $0 : nil }
+    old?.terminate()  // an older copy, or one whose app is gone: it closes for this one
     for i in 0..<70 {
         if menuHolder(take: true) == nil { return nil }
         if i == 50 { old?.forceTerminate() }
         usleep(100_000)
     }
-    log("the older copy at \(c.path) didn't close")
+    log("the older copy at \(h.path ?? "") didn't close")
     return nil
 }
 
@@ -285,7 +296,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // older copies still open from before this check: they close for this one
         for a in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             where trial == nil && a.processIdentifier != getpid() {
-            if let c = a.bundleURL.flatMap({ copyAt($0.path) }), me.beats(c) { a.terminate() }
+            if let u = a.bundleURL, beats(real(u.path)) == true { a.terminate() }  // (or its app is gone)
         }
         // Run from the download or the disk image, macOS hands the app a throwaway path: the jobs would lose it.
         let path = Bundle.main.bundlePath

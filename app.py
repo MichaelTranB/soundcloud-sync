@@ -2935,6 +2935,29 @@ def pad_current(rel):
     return pad_keyed(rel, got["pads"], got["mem"])
 
 
+def pad_onto_newer(body):
+    """A cue save made on an older version (another screen saved since): the slots you changed go onto the newer
+    copy, the rest stay the other screen's (a 3-way merge). None, so it's turned away, only where both changed the
+    same slot differently."""
+    rel = str(body.get("file", ""))
+    cur = pad_cues(rel) if song_path(rel) else None
+    now = cur and pad_keyed(rel, cur["pads"], cur["mem"])
+    base, want = pad_keyed(rel, body.get("base"), body.get("baseMem")), pad_keyed(rel, body.get("pads"), body.get("mem"))
+    if not now or base is None or want is None:
+        return None
+    clean = cueedit.cues.clean
+    mine = {k for k in set(base) | set(want) if clean(want.get(k)) != clean(base.get(k))}
+    if any(clean(now.get(k)) not in (clean(base.get(k)), clean(want.get(k))) for k in mine):
+        return None
+    shift = pad_shift(rel)
+    key = lambda c: "mem:%d" % max(0, c["ms"] if isinstance(c.get("ms"), int) else
+                                     int(round((float(c.get("s", 0)) + shift) * 1000)))
+    sent = [c for c in body.get("mem") or [] if isinstance(c, dict)]
+    return {**body, "base": cur["pads"], "baseMem": cur["mem"],
+            "pads": [p if "hot:" + x in mine else c for x, p, c in zip(cueedit.LETTERS, body["pads"], cur["pads"])],
+            "mem": [c for c in cur["mem"] if key(c) not in mine] + [c for c in sent if key(c) in mine]}
+
+
 def pad_keyed_rel(rel, pads, mem):
     return pad_keyed(rel, pads, mem) if song_path(rel) else None
 
@@ -4651,8 +4674,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
             key = edit_key(self.path, body)
             with oneflight.edits(DIR, on=bool(key)):  # (an older tab's save never writes over a newer one)
-                if key and not oneflight.fresh(DIR, key, body.get("v")):
-                    return self.send(409, oneflight.stale(DIR, key))
+                if key and not oneflight.fresh(DIR, key, body.get("v")):  # (cues: yours onto the newer, unless both
+                    if not (key.startswith("cue:") and (body := pad_onto_newer(body))):  # changed one slot)
+                        return self.send(409, oneflight.stale(DIR, key))
                 bad = dj_post(self.path, body)
                 v = oneflight.version(DIR, key) if key and not bad else None
             if bad:

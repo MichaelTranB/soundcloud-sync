@@ -8,6 +8,7 @@ import {signedUrl} from './media.js';
 import {hold, isAdmin, limited, meter, notePeak, openAsks, r2, refusal, Refused, withinLimit} from './spend.js';
 import {unread} from './inbox.js';
 import {ownName} from './profile.js';
+import {turnOf} from './sender.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -253,8 +254,10 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw FROM users WHERE id = ?').bind(user.id).first();
+  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw, mac_progress FROM users WHERE id = ?').bind(user.id).first();
+  const turn = turnOf(parse(u?.mac_progress, null));
   return json({email: user.email, name: ownName(u), bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
+    ...(turn ? {turn} : {}),  // (a Mac of the account sending now: {by, label}; another Mac waits, asking nothing: sender.js)
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
     hold: await hold(env, user.id),  // (an upload would be refused now: its words, and the Mac sends no file until it's gone)
@@ -466,37 +469,98 @@ export async function removeSongs(req, env, user) {
   return json({ok: true, removed: n});
 }
 
-/** The decks' playlists from the Mac (the phone's filter, in their order), kept as one file: u/<id>/lists.json. */
+/** Each Mac's playlists in the one file, when two Macs of the account send theirs: stored (the file's lists) with this
+ * Mac's (mine) in place of its own from before, and every other Mac's left as they were. A list only one Mac has is
+ * that Mac's (by); one both have (All songs, a genre) shows the songs of both (files), each Mac's part kept (parts) so
+ * each changes or drops only its own. The order stays put (a new list goes last), so the same lists sent again make
+ * the same file. A list from before tags (no by) goes with the first tagged copy, as a copy from before replaced it. */
+export function mergeLists(stored, mine, tag) {
+  const out = [], at = new Map(), took = new Set();
+  for (const l of Array.isArray(stored) ? stored : []) {
+    if (!l || typeof l.name !== 'string' || !Array.isArray(l.files)) continue;
+    const parts = {};
+    if (l.parts && typeof l.parts === 'object') {
+      for (const [k, v] of Object.entries(l.parts)) if (k !== tag && Array.isArray(v)) parts[k] = v;
+    } else if (typeof l.by === 'string' && l.by && l.by !== tag) parts[l.by] = l.files;
+    if (!at.has(l.name)) at.set(l.name, out.length);
+    out.push({name: l.name, parts});
+  }
+  for (const l of mine) {
+    if (!at.has(l.name)) {
+      at.set(l.name, out.length);
+      out.push({name: l.name, parts: {}});
+    }
+    const p = out[at.get(l.name)].parts;
+    p[tag] = took.has(l.name) ? [...new Set([...p[tag], ...l.files])] : l.files;  // (two of its own by one name: as one)
+    took.add(l.name);
+  }
+  return out.filter(l => Object.keys(l.parts).length).map(({name, parts}) => {
+    const by = Object.keys(parts).sort();
+    return by.length === 1 ? {name, files: parts[by[0]], by: by[0]}
+      : {name, files: [...new Set(by.flatMap(k => parts[k]))], parts: Object.fromEntries(by.map(k => [k, parts[k]]))};
+  });
+}
+
+/** The decks' playlists from the Mac (the phone's filter, in their order), kept as one file: u/<id>/lists.json. A Mac
+ * that says which it is (mac) replaces only its own lists: another Mac's stay (mergeLists; who has lists there:
+ * mac_progress.lby, so one Mac alone never reads the old file). {ok, hash}: the cloud's lists now (the Mac sends its
+ * own again once another Mac's changed them, so both land whatever the order). */
 export async function putLists(req, env, user) {
   const b = await body(req, 8_000_000);
-  const h = b && b.hash, lists = b && b.lists;
-  if (typeof h !== 'string' || !/^[0-9a-f]{64}$/.test(h) || !Array.isArray(lists) || lists.length > 2000) return fail(400, 'bad request');
+  const h = b && b.hash, lists = b && b.lists, tag = b && b.mac;
+  if (typeof h !== 'string' || !/^[0-9a-f]{64}$/.test(h) || !Array.isArray(lists) || lists.length > 2000
+      || (tag !== undefined && (typeof tag !== 'string' || !/^[0-9a-f]{16}$/.test(tag)))) return fail(400, 'bad request');
   const clean = [];
   for (const l of lists) {
     if (!l || typeof l.name !== 'string' || l.name.length > 300 || !Array.isArray(l.files) || l.files.length > 100000)
       return fail(400, 'bad request');
     clean.push({name: l.name, files: l.files.filter(okPath)});
   }
-  const text = JSON.stringify({lists: clean}), n = new TextEncoder().encode(text).byteLength, L = limits(env);
+  const L = limits(env);
+  let text, n, hash, owners, seen;
+  const make = async (u) => {  // (the file this put makes, from the lists there now: made again if they changed meanwhile)
+    const lby = parse(u.lby, []), others = Array.isArray(lby) && lby.some(k => k !== tag);
+    let out = clean, merged = false;
+    if (!tag) owners = [];  // (a Mac from before tags: its lists are the lists, as before)
+    else if (!others) {  // (this Mac alone: no old file read)
+      out = clean.map(l => ({...l, by: tag}));
+      owners = clean.length ? [tag] : [];
+    } else {
+      const o = await r2(env, user.id).get(`u/${user.id}/lists.json`);
+      out = mergeLists(o ? parse(await o.text(), {})?.lists : [], clean, tag);
+      owners = [...new Set(out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)))].sort();
+      merged = true;
+    }
+    text = JSON.stringify({lists: out});
+    const bytes = new TextEncoder().encode(text);
+    n = bytes.byteLength;
+    hash = merged ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('') : h;
+    seen = u.lists_hash || '';
+  };
   // (its size in bytes_used, as the files': a smaller copy always fits, a larger one only within both ceilings; the
-  // larger of the old and new counted until the put is done. One copy on its way at a time (lists_busy), so the size
-  // counted is always the copy R2 keeps)
+  // larger of the old and new counted until the put is done. One copy on its way at a time (lists_busy), and only over
+  // the lists it was made from (lists_hash unchanged), so the size counted is always the copy R2 keeps and no Mac's
+  // lists are put over another's landing meanwhile)
   const at = new Date(), t = now();
   let room, old;
   for (let i = 0; i < 3 && !room?.meta.changes; i++) {  // (old: the size counted before, put back if the put is refused)
-    const u = await env.DB.prepare('SELECT lists_bytes, lists_busy > ? AS busy FROM users WHERE id = ?').bind(t, user.id).first();
+    const u = await env.DB.prepare(`SELECT lists_bytes, lists_busy > ? AS busy, lists_hash,
+        CASE WHEN json_valid(mac_progress) THEN json_extract(mac_progress, '$.lby') END AS lby FROM users WHERE id = ?`).bind(t, user.id).first();
     if (!u || u.busy) return fail(u ? 409 : 401, u ? 'Your playlists are already on their way.' : 'Sign in again.');
     old = u.lists_bytes;
+    if (text === undefined || seen !== (u.lists_hash || '')) await make(u);
     room = await env.DB.prepare(`UPDATE users SET bytes_used = bytes_used - lists_bytes + max(lists_bytes, ?1),
         lists_bytes = max(lists_bytes, ?1), lists_busy = ?5 + 120 WHERE id = ?2 AND lists_busy <= ?5 AND lists_bytes = ?6
+        AND coalesce(lists_hash, '') = ?7
         AND (?1 <= lists_bytes OR (bytes_used - lists_bytes + ?1 <= ?3
           AND ${withinLimit(env, at, '?2', 'bytes_used - lists_bytes + ?1', 1, 0, user)}
           AND ((SELECT coalesce(sum(bytes_used), 0) FROM users) + (SELECT coalesce(sum(size), 0) FROM orphans)) - lists_bytes + ?1 <= ?4))`)
-      .bind(n, user.id, L.bytes, L.total, t, old).run();
-    if (!room.meta.changes && await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_bytes = ?').bind(user.id, old).first()) break;
+      .bind(n, user.id, L.bytes, L.total, t, old, seen).run();
+    if (!room.meta.changes && await env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND lists_bytes = ? AND coalesce(lists_hash, '') = ?")
+      .bind(user.id, old, seen).first()) break;
   }
   if (room.meta.changes !== 1) {
-    if (await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND lists_busy > ?').bind(user.id, t).first())
+    if (await env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND (lists_busy > ? OR coalesce(lists_hash, '') != ?)").bind(user.id, t, seen).first())
       return fail(409, 'Your playlists are already on their way.');
     return full(env, user, at, n);
   }
@@ -515,8 +579,9 @@ export async function putLists(req, env, user) {
     throw err;
   }
   await env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_hash = ?2,
-      lists_busy = 0 WHERE id = ?3`).bind(n, h, user.id).run();
-  return json({ok: true});
+      lists_busy = 0, mac_progress = json_set(CASE WHEN json_valid(mac_progress) THEN mac_progress ELSE '{}' END, '$.lby', json(?4))
+      WHERE id = ?3`).bind(n, hash, user.id, JSON.stringify(owners)).run();
+  return json({ok: true, hash});
 }
 
 /** /api/dj/playlists for the phone, as the Mac answers it. */

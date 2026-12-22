@@ -88,6 +88,21 @@ class OneCopy(unittest.TestCase):
             self.assertEqual(self.which(self.copy("Downloads-new", 110)), "yield\t")
         self.assertEqual(self.which(self.copy("Downloads", 90)), "go")  # (closed: the lock is free)
 
+    def test_the_menu_bar_held_by_a_copy_whose_app_is_gone_or_binned_goes_to_this_one(self):
+        # (it can't be opened again: this copy closes it, takes the menu bar, and the jobs are written for this one)
+        os.makedirs(self.support, exist_ok=True)
+        binned = self.copy(os.path.join(".Trash", "old"), 200)
+        with open(os.path.join(self.support, ".menu.lock"), "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            for gone in (binned, os.path.join(self.tmp, "Deleted", "The Crate.app")):
+                f.seek(0), f.truncate(), f.write(f"{os.getpid()}\n{gone}\n"), f.flush()
+                self.assertEqual(self.which(self.copy("Downloads", 90)), "go")
+        with open(os.path.join(HERE, "mac", "TheCrate.swift")) as f:
+            src = f.read()
+        self.assertIn("guard beats(h.path) == true else { return .some(h.copy) }", src)
+        start = src[src.index("func applicationDidFinishLaunching"):]
+        self.assertLess(start.index("giveWayTo(take: true"), start.index("registerJobs(restartPage:"))
+
     def test_the_menu_bar_quit_and_the_page_agree_on_what_keeps_going(self):
         with open(os.path.join(HERE, "mac", "TheCrate.swift")) as f:
             src = f.read()

@@ -409,7 +409,8 @@
     if (!got.length) D.hits.append(mk('li', { className: 'none', textContent: 'No song matches.' }));
     D.hits.hidden = false;
   }
-  async function load(D, s) {
+  async function load(D, s, sure) {  // sure: not asked (a file that changed under it)
+    if (!sure && !await leave(D, s)) return;
     if (!undoing && (!D.song || D.song.file !== s.file)) lastLoad = { n: D.n, s: D.song, t: Date.now() };  // (⌘Z: Undo track load)
     D.gone = null;
     if (D.audio) D.audio.close();
@@ -429,7 +430,10 @@
     const f = encodeURIComponent(s.file);
     fetch('/wave?fine=1&f=' + f).then(r => r.ok ? r.json() : null).then(w => { if (D.song === s && w) { D.wave = bandWave(w); D.dirty = true; } }).catch(() => {});
     await refresh(D);
-    if (D.song === s) { follow(); drawSync(D); }
+    if (D.song !== s) return;
+    for (const k of ['stale', 'gridStale']) if (D[k] && D[k].s !== s && D[k].s.file === s.file) D[k].s = s;  // (yours, kept: Reload)
+    if (D.stale && D.stale.s === s || D.gridStale && D.gridStale.s === s) stale(D);
+    follow(); drawSync(D);
   }
   async function refresh(D, still) {  // still(): checked when the answer comes; false leaves the deck as it is
     const s = D.song; if (!s) return false;
@@ -479,7 +483,7 @@
     if (typeof S === 'undefined' || !S || !S.songs || !S.songs.length) return;
     if (D.song && String(D.song.file).startsWith('usb:')) return;  // (a USB song: not one of The Crate's)
     if (D.song && !onMac(D.song.file)) { const s = D.song, m = moved(s);
-      if (m) { load(D, m); say(D, 'Its file changed (' + m.file.split('.').pop().toUpperCase() + '): loaded again on deck ' + (D.n + 1) + '.'); } else { unload(D); D.gone = s; } }
+      if (m) { load(D, m, true); say(D, 'Its file changed (' + m.file.split('.').pop().toUpperCase() + '): loaded again on deck ' + (D.n + 1) + '.'); } else { unload(D); D.gone = s; } }
     else if (!D.song && D.gone) { const s = onMac(D.gone.file); if (s) { D.gone = null; load(D, s); say(D, 'Back on deck ' + (D.n + 1) + '.'); } }
   }
   // a new song (or none) on the deck that leads the sync: the other deck leads now, as rekordbox does
@@ -923,6 +927,8 @@
     if (D.grid) setGrid(D, retempo(D.grid, bpm)); else setGrid(D, { bpm: BPM2(bpm), t0: at(D), b0: 1 });
   }
   addEventListener('pagehide', () => decks.forEach(D => { if (D.gridT) sendGrid(D); }));  // (a change made just before leaving)
+  // closing the page with changes another screen turned away, or a save still waiting: asked first (leave())
+  addEventListener('beforeunload', e => { if (decks.some(D => D.stale || D.gridStale || (D.q && D.q.length))) { e.preventDefault(); e.returnValue = ''; } });
   function drawGridRow(D) { const r = D.tools && D.tools.querySelector('.ceGridRow'); if (r) r.replaceWith(gridRow(D)); }
   function gridRow(D) {
     const g = mk('div', { className: 'ceGridRow' }); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Beat grid');
@@ -1141,7 +1147,7 @@
   // meanwhile doesn't lose it); a newer save of the same song waiting its turn takes the place of an older one.
   function save(D) {
     if (!D.song) return;
-    if (D.stale && D.stale.s === D.song) return stale(D);  // (kept here, on the page, until Reload puts it back on)
+    if (D.stale && D.stale.s === D.song) { D.stale.sent = snapshot(D); return stale(D); }  // (kept until Reload puts it on)
     const job = { s: D.song, sent: snapshot(D), base: D.saved, baseMem: D.savedMem, loaded: D.loaded || 0 };
     D.q = D.q || [];
     const last = D.q[D.q.length - 1];
@@ -1166,15 +1172,20 @@
     say(D, 'Changed on another screen.', true);
     const e = $('ceSaid'); if (e) e.append(' ', mk('button', { type: 'button', className: 'ceMini', textContent: 'Reload', onclick: () => reload(D) }));
   }
+  function away(D, s) {  // turned away after you moved on to another song: one button brings it back with yours on
+    say(D, 'Your changes to ' + (s.title || 'a song') + ' weren\'t saved.', true);
+    const e = $('ceSaid'); if (e) e.append(' ', mk('button', { type: 'button', className: 'ceMini', textContent: 'Put them back',
+      onclick: async () => { await load(D, s); if (D.song === s) reload(D); } }));
+  }
   const cueKey = c => c ? JSON.stringify(Object.keys(c).sort().map(k => [k, c[k]])) : '';
   async function reload(D) {
     const st = D.stale && D.stale.s === D.song ? D.stale : null, gs = D.gridStale && D.gridStale.s === D.song ? D.gridStale : null;
     if (!st && !gs) return;
-    const mine = snapshot(D), s = D.song;
-    D.stale = D.gridStale = null; D.lastOk = null; D.q = (D.q || []).filter(j => j.s !== s);
+    const mine = (st && st.sent) || snapshot(D), s = D.song;
+    if (st) D.stale = null; if (gs) D.gridStale = null; D.lastOk = null; D.q = (D.q || []).filter(j => j.s !== s);
     say(D, 'Reloading…', false, true);
     if (gs) { await gridLoad(D); if (D.song !== s) return; }
-    if (st && !await refresh(D)) { D.stale = st; return stale(D); }
+    if (st && !await refresh(D)) { D.stale = st; stale(D); return false; }
     if (st) {  // your slots that you changed, onto the newer copy; the rest is the other screen's
       const pads = D.pads.map((c, i) => cueKey(mine.pads[i]) !== cueKey(st.base[i]) ? mine.pads[i] : c);
       const had = new Set((st.baseMem || []).map(cueKey)), keep = new Set(mine.mem.map(cueKey)), mem = [], got = new Set();
@@ -1185,6 +1196,14 @@
     }
     if (gs) setGrid(D, { bpm: gs.g.bpm, t0: gs.g.t0, b0: gs.g.b0 });  // (yours again, on top: Undo brings back theirs)
     say(D, '✓ Reloaded, with your changes on top.');
+    return true;
+  }
+  // Another song on a deck whose changes were turned away (or the page closed): asked first, and Keep mine puts them
+  // on the newer copy before it goes, so nothing you did is lost on the way
+  async function leave(D, s) {
+    if (!(D.stale && D.stale.s === D.song || D.gridStale && D.gridStale.s === D.song) || (D.song && s && D.song.file === s.file)) return true;
+    return ask({ title: 'Keep your changes to ' + (D.song.title || 'this song') + '?', text: 'It changed on another screen.', yes: 'Keep mine',
+      working: 'Saving…', go: async () => { if (!await reload(D)) throw new Error('Not saved: the app didn\'t answer.'); } });
   }
   async function send(D, job) {
     const s = job.s, sent = job.sent, ok = D.lastOk && D.lastOk.s === s ? D.lastOk : null;
@@ -1195,7 +1214,11 @@
     try {
       const r = await fetch('/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(withV(D, 'cue', s.file, body)) });
       const j = await r.json();
-      if (r.status === 409 && j.stale) { D.saving--; D.stale = { s, base: body.base, baseMem: body.baseMem }; if (D.song === s) stale(D); return; }
+      if (r.status === 409 && j.stale) {  // (what you did is kept with it: the newest of yours, here or still waiting)
+        const later = (D.q || []).filter(x => x.s === s).pop(); D.q = (D.q || []).filter(x => x.s !== s);
+        D.saving--; D.stale = { s, base: body.base, baseMem: body.baseMem, sent: D.song === s ? snapshot(D) : later ? later.sent : sent };
+        if (D.song === s) stale(D); else away(D, s); return;
+      }
       if (!r.ok) throw new Error(j.error || 'Not saved.');
       seen(D, 'cue', s.file, j.v);
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }

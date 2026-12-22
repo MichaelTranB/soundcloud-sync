@@ -156,6 +156,25 @@ class Routes(unittest.TestCase):
             self.assertTrue(saved.called)
             self.assertEqual(self.post("/api/dj/grid", {"file": "a.mp3", "bpm": 128, "t0": 0, "b0": 0, "v": 3})["code"], 409)
 
+    def test_two_screens_changing_different_cues_both_keep_theirs(self):
+        # Both screens loaded the song at version 0. One sets pad A; the other, still on version 0, sets pad B and a
+        # memory cue: both are kept. Then that one changes pad A too, which the first changed: turned away.
+        open(os.path.join(self.tmp, "a.aiff"), "wb").close()
+        cue = lambda ms, name: {"ms": ms, "s": ms / 1000, "name": name, "code": 1}
+        save = lambda pads, mem=(): self.post("/api/dj/padcues", {"file": "a.aiff", "base": [None] * 8, "baseMem": [],
+                                                                  "pads": pads + [None] * (8 - len(pads)), "mem": list(mem), "v": 0})
+        with mock.patch.object(app, "rb_running", return_value=False), mock.patch.object(app, "dj_state", return_value={}):
+            self.assertEqual(save([cue(1000, "One")])["code"], 200)
+            two = save([None, cue(2000, "Two")], [cue(5000, "Mem")])
+            self.assertEqual((two["code"], two["reply"]["v"]), (200, 2))
+            got = app.pad_cues("a.aiff")
+            self.assertEqual([c and c["name"] for c in got["pads"]][:3], ["One", "Two", None])
+            self.assertEqual([c["name"] for c in got["mem"]], ["Mem"])
+            clash = save([cue(3000, "Mine")])
+            self.assertEqual((clash["code"], clash["reply"]["stale"]), (409, True))
+            self.assertEqual(app.pad_cues("a.aiff")["pads"][0]["name"], "One")
+            self.assertEqual(oneflight.version(self.tmp, "cue:a.aiff"), 2)
+
 
 class CopyLock(unittest.TestCase):
     def test_a_second_copy_started_meanwhile_stops(self):
