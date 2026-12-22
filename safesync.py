@@ -446,7 +446,20 @@ def _tables(con, schema="main"):
 
 
 def _copy_db(src, to):
-    for e in ("", "-wal"):  # (its -shm is only an index of the -wal: sqlite makes its own)
+    """A library copied to read: a plain one the sqlite way (with what still sits in its -wal, engine.backup's
+    way); a locked one as its files (its -shm is only an index of the -wal: sqlite makes its own)."""
+    with open(src, "rb") as f:
+        plain = f.read(16) == PLAIN
+    if plain:
+        import engine
+        s, d = engine._whole(src, ro=True), engine._whole(to)
+        try:
+            s.backup(d)
+        finally:
+            d.close()
+            s.close()
+        return
+    for e in ("", "-wal"):
         if os.path.isfile(src + e):
             shutil.copy2(src + e, to + e)
 
@@ -861,7 +874,7 @@ def _end(dir, mark, volumes):
                 whole = True
         if whole and os.path.isfile(db):
             files = []
-            for e in ("", "-wal"):
+            for e in ("", "-wal") if kind != "engine" else ("",):  # (Engine's copies are one file: engine.backup)
                 b, a = (p + e) if os.path.isfile(p + e) else None, _sha(db + e)
                 if (b and _sha(b)) != a:
                     ref = None
@@ -1011,15 +1024,17 @@ def _need(rows, where):
 
 
 def _keep_copy(dir, kind, db, name):
-    """Before an Undo writes a library: a copy, as its writer names its own (dj-backups)."""
+    """Before an Undo writes a library: its writer's own backup of it (dj-backups, the last 20 kept)."""
     folder = os.path.join(dir, "dj-backups")
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    pre = {"mac": "rekordbox-master-", "usb": f"rekordbox-usb-{_safe(name)}-", "engine": f"{name}-m-"}[kind]
-    out, n = os.path.join(folder, f"{pre}{stamp}.db"), 1
-    while os.path.exists(out):
-        n += 1
-        out = os.path.join(folder, f"{pre}{stamp}-{n}.db")
-    _copy_db(db, out)
+    if kind == "mac":
+        import rekordbox
+        rekordbox.backup(db, folder)
+    elif kind == "usb":
+        import rekordbox_usb
+        rekordbox_usb.backup(db, folder, name)
+    else:
+        import engine
+        engine.backup(db, folder, name)
 
 
 def _revert(dir, at, x, where, out, seq):
@@ -1057,7 +1072,10 @@ def _revert(dir, at, x, where, out, seq):
                 ref = f"files/{seq}/{len(done)}-{os.path.basename(target)}"
                 os.makedirs(os.path.dirname(os.path.join(out, ref)), exist_ok=True)
                 shutil.copy2(target, os.path.join(out, ref))
-            if e["b"]:
+            if e["b"] and kind == "file" and x.get("lib") == "engine":
+                import engine  # (the sqlite way, with what its -wal holds: never a bare file copy)
+                engine.restore(os.path.join(at, e["b"]), target)
+            elif e["b"]:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.copy2(os.path.join(at, e["b"]), target + ".crate-back")
                 os.replace(target + ".crate-back", target)
