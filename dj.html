@@ -2526,7 +2526,7 @@ function drawDoit(rows, songs) {
   $('doFill').onclick = () => { say('Looking up ' + num(toFill.length) + (toFill.length === 1 ? ' song' : ' songs') + ': a few seconds each.'); post('/api/dj/details', { files: toFill.map(s => s.file) }); picks.clear(); };
   const d = $('doing'); d.textContent = ''; d.hidden = !f.aiff && !f.mp3Busy && !f.usbMp3 && !f.details && !f.naming && !f.energy;
   if (f.energy) d.append(el('span', { className: f.energy[2] ? 'spin paused' : 'spin' }), f.energy[2] ? 'Energy: paused while ' + f.energy[2] + ' is open (' + num(f.energy[0]) + ' of ' + num(f.energy[1]) + '). Keep your Mac on. '
-    : 'Rating energy: ' + num(f.energy[0]) + ' of ' + num(f.energy[1]) + '. Keep your Mac on. ');
+    : 'Rating energy: ' + num(f.energy[0]) + ' of ' + num(f.energy[1]) + '. Keep your Mac on, lid open. ');
   if (f.naming) d.append(el('span', { className: 'spin' }), 'Checking names: ' + num(f.naming[0]) + ' of ' + num(f.naming[1]) + '. ');
   if (f.aiff) d.append(el('span', { className: 'spin' }), 'Converting to AIFF: ' + num(f.aiff[0]) + ' of ' + num(f.aiff[1]) + '. ');
   if (f.mp3Busy) d.append(el('span', { className: 'spin' }), f.mp3Tools ? 'Getting the tools that make MP3s (a one-time download)... ' : (f.to === 'm4a' ? 'Making M4As: ' : 'Making 320 MP3s: ') + num(f.mp3Busy[0]) + ' of ' + num(f.mp3Busy[1]) + '. ');
