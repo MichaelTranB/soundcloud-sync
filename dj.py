@@ -1030,11 +1030,21 @@ def _once(dir, src, volumes, usb, keep, stick):
         subprocess.Popen([PY, os.path.join(here, "health.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
-        energy.start(dir, src, tracks(dir, src), PY, os.path.join(dir, "dj.log"))  # (energy.py: new songs rated)
+        rate_energy(dir, src)  # (energy.py: new songs rated)
     if recognise.key(dir) and os.path.exists(PY):  # on its own: it asks the internet, and comes back here when it learns something
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
+
+
+def rate_energy(dir, src):
+    """New songs get their energy rating (energy.py, on its own); a problem starting it is logged, and never stops
+    the rest of the run."""
+    try:
+        return energy.start(dir, src, tracks(dir, src), PY, os.path.join(dir, "dj.log"))
+    except Exception as e:
+        log(dir, f"ENERGY PROBLEM: {e!r}"[:300])
+        return False
 
 
 def fresh(day, days=30):

@@ -451,15 +451,15 @@ def sync(db, job, models, running, db_file):
     look = copy.deepcopy(rec)
     # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where the Comment is empty or still
     # holds exactly what The Crate wrote there last; one you typed (an "Energy N" of yours becomes your rating) stays
-    ours, recomment, typed = energy.marks(app, key), [], {}
+    said_last, crate_tags, recomment, typed = energy.marks(app, key), energy.own(app), [], {}
     for s in songs:
         c = have.get(nfc(path[s["rel"]]))
         if c is None:
             continue
-        cur, last = c.Commnt or "", ours.get(s["rel"])
-        if energy.tagged(cur) and cur != last and not s.get("energy_yours"):
-            typed[s["rel"]] = energy.tagged(cur)
-        want = energy.comment(cur, s.get("energy_tag") or "", last)
+        cur = c.Commnt or ""
+        want, n = energy.row(s, cur, said_last.get(s["rel"]), crate_tags)
+        if n:
+            typed[s["rel"]] = n
         if want is not None:
             recomment.append((s["rel"], cur, want))
     energy.adopt(app, typed)
@@ -696,6 +696,7 @@ def sync(db, job, models, running, db_file):
         if keeps:
             gridedit.keep_older(job["dir"], keeps)  # (raises when it can't be written: nothing is joined)
         stage_offs()  # (raises when it can't be written: nothing is moved)
+        energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
         db.commit()
     except Exception:
         db.rollback()

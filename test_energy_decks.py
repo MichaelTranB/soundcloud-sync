@@ -34,6 +34,21 @@ def rated(songs, levels):
     return songs
 
 
+def rated_by_job(d, levels):
+    """The Crate's own ratings as its job keeps them (energy.run: the note, with the ratings each song had before)."""
+    note = energy.load(d)
+    for rel, n in levels.items():
+        energy._keep(note, rel, {"e": n})
+    energy._write(d, energy.NOTE, note)
+
+
+def lose_marks(d):
+    """Its note of what it wrote lost (a new Mac, a damaged file): moved out beside the scratch app folder."""
+    p = os.path.join(d, energy.WROTE)
+    if os.path.exists(p):
+        os.replace(p, os.path.join(os.path.dirname(d), "lost-" + energy.WROTE))
+
+
 class EngineEnergy(EngineHand):
     def run_with(self, rels, levels, **extra):
         for r in rels:
@@ -72,6 +87,45 @@ class EngineEnergy(EngineHand):
         self.run_with(["a.mp3"], {"a.mp3": 6}, **{"a.mp3": {"comment": "from the file"}})
         self.assertEqual(self.comment("a.mp3"), "from the file")
 
+    def test_marks_lost_its_own_comment_is_never_yours_and_follows(self):
+        rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 5})
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 5})
+        lose_marks(self.dir)
+        rated_by_job(self.dir, {"a.mp3": 8, "b.mp3": 5})
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 5})
+        self.assertEqual(energy.picks(self.dir), {})  # (not frozen as yours)
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+        with open(os.path.join(self.dir, energy.WROTE), "w") as f:
+            f.write("{damaged")
+        rated_by_job(self.dir, {"a.mp3": 9, "b.mp3": 5})
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 5})
+        self.assertEqual(energy.picks(self.dir), {})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 9", "Energy 5"))
+
+    def test_marks_lost_his_own_words_still_count_as_his(self):
+        rated_by_job(self.dir, {"a.mp3": 6, "b.mp3": 6, "c.mp3": 6})
+        self.run_with(["a.mp3", "b.mp3", "c.mp3"], {"a.mp3": 6, "b.mp3": 6, "c.mp3": 6})
+        self.his("UPDATE Track SET comment='NA - Energy 7' WHERE filename='a.mp3'")
+        self.his("UPDATE Track SET comment='\U0001f525 closer' WHERE filename='b.mp3'")
+        self.his("UPDATE Track SET comment='Energy 9' WHERE filename='c.mp3'")
+        lose_marks(self.dir)
+        rated_by_job(self.dir, {"a.mp3": 4, "b.mp3": 4, "c.mp3": 4})
+        self.run_with(["a.mp3", "b.mp3", "c.mp3"], {"a.mp3": 4, "b.mp3": 4, "c.mp3": 4})
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7, "c.mp3": 9})
+        self.assertEqual([self.comment(r) for r in ("a.mp3", "b.mp3", "c.mp3")],
+                         ["NA - Energy 7", "\U0001f525 closer", "Energy 9"])
+
+    def test_a_run_stopped_after_its_commit_still_knows_its_own(self):
+        from unittest import mock
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        with mock.patch.object(energy, "mark"):  # (the deck holds "Energy 8"; its mark never kept)
+            self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+        self.run_with(["a.mp3"], {"a.mp3": 9})
+        self.assertEqual(energy.picks(self.dir), {})
+        self.assertEqual(self.comment("a.mp3"), "Energy 9")
+        self.assertFalse([k for k in energy._read(self.dir, energy.WROTE) if k.startswith(energy.PENDING)])
+
 
 @unittest.skipUnless(RB, "needs the analyser's Python (pyrekordbox)")
 class UsbEnergy(test_handmade.RekordboxUsbHand):
@@ -106,6 +160,27 @@ class UsbEnergy(test_handmade.RekordboxUsbHand):
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual(self.comment("a.mp3"), "energy 2")
         self.assertEqual(energy.picks(self.dir), {"a.mp3": 2})
+
+    def test_a_new_name_for_the_stick_keeps_its_marks(self):
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 5})
+        (was,) = energy._read(self.dir, energy.WROTE)
+        self.assertTrue(was.startswith("rbusb@born:"), was)
+        with open(os.path.join(self.crate, ".thecrate"), "w") as f:  # (The Crate's note in its folder: id:)
+            f.write("stick-1\n")
+        self.sql("UPDATE content SET djComment = '' WHERE fileName = 'b.mp3'")  # he cleared it
+        self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 8, "b.mp3": 7})
+        self.assertEqual(energy.picks(self.dir), {})
+        self.assertEqual((self.comment("a.mp3"), self.comment("b.mp3")), ("Energy 8", ""))  # (cleared stays clear)
+        (now,) = energy._read(self.dir, energy.WROTE)
+        self.assertTrue(now.startswith("rbusb@id:stick-1@"), now)
+
+    def test_another_librarys_marks_count_as_its_own(self):  # (the stick's library made anew: another createdDate)
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        wrote = energy._read(self.dir, energy.WROTE)
+        energy._write(self.dir, energy.WROTE, {"rbusb@elsewhere@2020-01-01": next(iter(wrote.values()))})
+        self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual(energy.picks(self.dir), {})
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})
@@ -159,6 +234,15 @@ class MacEnergy(test_handmade.RekordboxMacHand):
         self.run_with(["a.mp3"], {"a.mp3": 6})
         self.assertEqual(self.comment("a.mp3"), "Energy 10")
         self.assertEqual(energy.picks(self.dir), {"a.mp3": 10})
+
+    def test_marks_lost_its_own_comment_is_never_yours_and_follows(self):
+        rated_by_job(self.dir, {"a.mp3": 6})
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        lose_marks(self.dir)
+        rated_by_job(self.dir, {"a.mp3": 8})
+        self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual(energy.picks(self.dir), {})
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")
 
     def test_nothing_written_while_rekordbox_is_open(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})

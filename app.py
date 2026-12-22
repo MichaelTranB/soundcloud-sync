@@ -2341,15 +2341,19 @@ _energy = {"at": 0.0}
 
 def energy_soon(lib):
     """Songs not rated yet get their energy (energy.py, on its own), when no run has started it in the last ten
-    minutes: the first look after an update too. Only for the app's own folder, never a test's scratch one."""
+    minutes and no DJ app is open: the first look after an update too. Only for the app's own folder, never a
+    test's scratch one."""
     here = os.path.dirname(os.path.abspath(__file__))
     if time.time() - _energy["at"] < 600 or os.path.realpath(DIR) != os.path.realpath(here) or \
             os.environ.get("CRATE_NO_HEALTH"):
         return
     _energy["at"] = time.time()
     try:
+        if energy.dj_open():  # (never while you DJ: looked at again in a minute, so it starts soon after you close it)
+            _energy["at"] -= 540
+            return
         energy.start(DIR, OUT, [s["rel"] for s in lib], dj.PY, os.path.join(DIR, "dj.log"))
-    except OSError as e:
+    except Exception as e:
         dj.log(DIR, f"ENERGY PROBLEM: {e!r}"[:300])
 
 
@@ -2432,7 +2436,7 @@ def dj_state():
                                       auto=next((x.get("auto", True) for x in roles["sticks"] if x["role"] == "main"), True)),
             "fix": {"auto": rec["auto"], "autoDetails": details.load(DIR)["auto"],
                     "aiff": progress(".aiff-progress"), "details": progress(".details-progress"),
-                    "energy": progress(energy.PROGRESS),
+                    "energy": energy.status(DIR),
                     "mp3": mp3.load(DIR)["on"], "to": lossless_to(rec), "mp3Busy": progress(".mp3-progress") or (mp3tools.busy() and [0, 0]) or None,
                     "mp3Tools": mp3tools.busy(),  # the first time: ffmpeg and LAME being fetched
                     "lastMp3": next((l for l in reversed(log[-40:]) if ("MP3: " in l or "MP3 PROBLEM" in l) and "USB MP3" not in l), ""),
@@ -5409,8 +5413,9 @@ def keep_open(phase, copy, c, connected, imports=()):
                else f"Getting songs for {name} · {int(i.get('n') or 0):,} of {int(i.get('N') or 0):,}")
     elif phase:
         say = "Getting new songs"
-    elif e := progress(energy.PROGRESS):  # songs' energy being rated (energy.py): the first time, a few minutes
-        say = f"Rating your songs' energy · {e[0]:,} of {e[1]:,}"
+    elif e := energy.status(DIR):  # songs' energy being rated (energy.py): the first time, a few minutes
+        say = (f"Energy: paused while {e[2]} is open · {e[0]:,} of {e[1]:,}" if e[2]
+               else f"Rating your songs' energy · {e[0]:,} of {e[1]:,}")
     else:
         return ""
     return say + " · keep your Mac on"

@@ -7,18 +7,23 @@ tilt), calibrated on a real library so most songs land around 5 to 7 and only th
 Your own rating always wins: one you picked on the page (dj-energy-mine.json), or an "Energy N" already in the
 song's own comment (Mixed In Key's, or yours). The decks get it as "Energy N" in their Comment field, as Lexicon
 writes it, only where that field is empty or still holds exactly what The Crate wrote there last (WROTE): a comment
-you typed in a deck, or one you cleared, is never written over. Standard library only, but measure() needs the
-private Python (numpy)."""
+you typed in a deck, or one you cleared, is never written over; one that is exactly The Crate's own rating, now or
+before, or what it wrote in any library (own()), is The Crate's even with its notes lost, so it follows the rating.
+The job waits while a DJ app is open (never a beat lost mid-set), and runs in the background otherwise (taskpolicy -b,
+two songs at a time at most). Standard library only, but measure() needs the private Python (numpy)."""
 import fcntl, json, os, re, sys, time
 
 NOTE = "dj-energy.json"  # {rel: {"size", "mtime", "v", "f": the measures, "e": 1..10 (0: couldn't be read)}}
 MINE = "dj-energy-mine.json"  # {rel: 1..10}: your own picks
 WROTE = "dj-energy-wrote.json"  # {library: {rel: the comment The Crate last wrote on that song's row there}}
-PROGRESS = ".energy-progress"  # "done<TAB>of<TAB>pid" while the job runs (app.progress)
+PROGRESS = ".energy-progress"  # "done<TAB>of<TAB>pid<TAB>the DJ app it waits for" while the job runs (status())
 LOCK = ".energy.lock"
 V = 1  # the measure's version: a new one re-rates every song
 CAP = 900  # seconds of a song read at most (a two-hour mix rates on its first quarter hour)
 SAVE_EVERY = 25
+DJ_APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (the job waits while one is open)
+WAIT = 20  # seconds between looks while one is open
+TASKPOLICY = "/usr/sbin/taskpolicy"  # macOS: -b runs the job, ffmpeg and its workers in the background
 
 # Calibrated on 240 songs of a real library (seeded random pick): the mean and spread of each measure, and how much
 # each counts. raw = sum(w * z), z clipped to +-3; energy = 6 + raw / STEP, rounded, 1 to 10.
@@ -172,22 +177,88 @@ def comment(cur, want, last):
     return want if cur == last else None
 
 
-def marks(dir, lib):
-    """What The Crate last wrote on each row of one deck library: {rel: comment}."""
-    v = _read(dir, WROTE).get(lib)
-    return v if isinstance(v, dict) else {}
+def marks(dir, lib, *old):
+    """What The Crate last wrote on each row of one deck library: {rel: comment}. `old`: the names that library was
+    kept under before (a USB's, before The Crate's note was in its folder), read when it has none under `lib` yet
+    (as ledger.find)."""
+    all_ = _read(dir, WROTE)
+    for k in (lib,) + old:
+        v = all_.get(k) if k else None
+        if isinstance(v, dict):
+            return v
+    return {}
 
 
-def mark(dir, lib, wrote):
-    """Kept once the deck library holds it (after its commit, never before)."""
+PENDING = "~"  # (WROTE["~" + library]: written just before that library's commit, settled by mark() just after)
+
+
+def mark(dir, lib, wrote, *old):
+    """Kept once the deck library holds it (after its commit, never before; pending(), just before it, keeps the
+    same under PENDING + lib, so a run that stops in between still knows those comments as The Crate's). `old`: as
+    marks(): what was kept under one of those moves over to `lib`."""
+    p = os.path.join(dir, WROTE)
+    with open(p + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        all_ = _read(dir, WROTE)
+        was = json.dumps(all_, sort_keys=True)
+        for k in old:
+            if k and k != lib and isinstance(all_.get(k), dict):
+                v = all_.pop(k)
+                if not isinstance(all_.get(lib), dict):
+                    all_[lib] = v
+        all_.pop(PENDING + lib, None)
+        if wrote:
+            if not isinstance(all_.get(lib), dict):
+                all_[lib] = {}
+            all_[lib].update(wrote)
+        if json.dumps(all_, sort_keys=True) != was:
+            _write(dir, WROTE, all_)
+
+
+def pending(dir, lib, wrote):
+    """What is about to be written in a deck library, kept just before its commit (mark() settles it after)."""
     if not wrote:
         return
     p = os.path.join(dir, WROTE)
     with open(p + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         all_ = _read(dir, WROTE)
-        all_.setdefault(lib, {}).update(wrote)
+        all_[PENDING + lib] = dict(wrote)
         _write(dir, WROTE, all_)
+
+
+def own(dir):
+    """Every comment that is The Crate's own on each song: {rel: {"Energy N", ...}}, its rating now and the ones it
+    had before (NOTE), and what it wrote in any library (WROTE, one about to be written among them). A song rated
+    (or tried) has its entry, even an empty one."""
+    out = {}
+    for rel, n in load(dir).items():
+        if isinstance(n, dict):
+            out[rel] = {tag(e) for e in [n.get("e")] + list(n.get("past") or ()) if isinstance(e, int) and 1 <= e <= 10}
+    for lib in _read(dir, WROTE).values():
+        for rel, c in (lib.items() if isinstance(lib, dict) else ()):
+            if c and isinstance(c, str):
+                out.setdefault(rel, set()).add(c)
+    return out
+
+
+def row(s, cur, last, ours):
+    """One deck row's energy: (its new comment, or None to leave it; the rating you typed there, 1..10, or 0).
+    s: the song (its "rel", "was", "energy_tag", "energy_yours"); cur: the row's comment now; last: what The Crate
+    last wrote there (marks(), None if never); ours: own(). The row's comment counts as The Crate's when it is exactly
+    one of its own for this song (even with its mark lost, or the library kept under another name): it follows the
+    rating, and is never taken as yours. Any other "Energy N" in it ("NA - Energy 7", or "Energy 7" where The Crate
+    never rated it 7) is yours, once The Crate has rated the song (before that it can't tell: it waits)."""
+    cur, want, yours = cur or "", s.get("energy_tag") or "", bool(s.get("energy_yours"))
+    rels = [r for r in (s.get("rel"), s.get("was")) if r]
+    mine = set().union(*(ours.get(r, ()) for r in rels))
+    if want and not yours:
+        mine.add(want)
+    known = bool(mine) or any(r in ours for r in rels)
+    if cur and cur in mine:
+        last = cur  # (its own: brought up to date)
+    typed = tagged(cur) if cur and cur not in mine and known and not yours else 0
+    return comment(cur, want, last), typed
 
 
 def stale(note, rel, st):
@@ -224,15 +295,57 @@ def _one(args):
             return rel, None
 
 
-def _progress(dir, done, of):
+def _keep(note, rel, rec):
+    """A song's new rating in the note, the ones it had before kept beside it ("past": a deck comment holding one of
+    them is still The Crate's, own())."""
+    old = note.get(rel) or {}
+    past = {e for e in [old.get("e")] + list(old.get("past") or ()) if isinstance(e, int) and 1 <= e <= 10}
+    past.discard(rec.get("e"))
+    if past:
+        rec["past"] = sorted(past)
+    note[rel] = rec
+
+
+def _progress(dir, done, of, held=""):
     p = os.path.join(dir, PROGRESS)
     with open(p + ".tmp", "w") as f:
-        f.write(f"{done}\t{of}\t{os.getpid()}")
+        f.write(f"{done}\t{of}\t{os.getpid()}\t{held}")
     os.replace(p + ".tmp", p)
 
 
+def status(dir):
+    """While the job runs: [done, of, the DJ app it waits for ("" while it rates)], else None."""
+    try:
+        with open(os.path.join(dir, PROGRESS)) as f:
+            done, of, pid, *held = f.read().split("\t")
+        os.kill(int(pid), 0)
+        return [int(done), int(of), (held or [""])[0].strip()]
+    except (ValueError, OSError):
+        return None
+
+
+def dj_open():
+    """The DJ app open now ("rekordbox", "Engine DJ", ...), "" with none. One that can't be looked for counts as
+    open: the job waits rather than take the Mac from a set."""
+    import subprocess
+    try:
+        r = subprocess.run(["/usr/bin/pgrep", "-lx", "|".join(DJ_APPS)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "a DJ app"
+    if r.returncode == 1:
+        return ""
+    got = (r.stdout.split("\n")[0].split(" ", 1) + [""])[1].strip() if r.returncode == 0 else ""
+    return got if got in DJ_APPS else "a DJ app"
+
+
+def workers():
+    return max(1, min(2, (os.cpu_count() or 2) // 2))
+
+
 def run(job):
-    """Rates every song that needs it, a few at a time and gently (the Mac stays quick), saving as it goes."""
+    """Rates every song that needs it, two at a time at most and gently (the Mac stays quick), saving as it goes.
+    While a DJ app is open it waits between songs (its progress saved, the page saying so) and goes on where it
+    left off once it closes."""
     dir, src, rels = job["dir"], job["src"], list(job.get("rels") or ())
     lock = open(os.path.join(dir, LOCK), "w")
     try:
@@ -247,18 +360,31 @@ def run(job):
         want = todo(dir, src, rels)
         if not want:
             return 0
-        note, done, moved = load(dir), 0, 0
-        _progress(dir, 0, len(want))
+        note, done, moved, of, k = load(dir), 0, 0, len(want), workers()
+        _progress(dir, 0, of)
         from multiprocessing import Pool
-        with Pool(max(1, min(3, (os.cpu_count() or 2) // 2))) as pool:
-            for rel, rec in pool.imap_unordered(_one, [(src, r) for r in want]):
-                done += 1
-                if rec:
-                    moved += (note.get(rel) or {}).get("e") != rec["e"]
-                    note[rel] = rec
-                if done % SAVE_EVERY == 0:
-                    _write(dir, NOTE, note)
-                    _progress(dir, done, len(want))
+        with Pool(k) as pool:
+            left, going = list(want), []
+            while left or going:
+                held = dj_open() if left else ""
+                while left and not held and len(going) < k:
+                    going.append(pool.apply_async(_one, ((src, left.pop(0)),)))
+                if going:
+                    rel, rec = going.pop(0).get()
+                    done += 1
+                    if rec:
+                        moved += (note.get(rel) or {}).get("e") != rec["e"]
+                        _keep(note, rel, rec)
+                    if done % SAVE_EVERY == 0:
+                        _write(dir, NOTE, note)
+                        _progress(dir, done, of)
+                    continue
+                _write(dir, NOTE, note)  # a DJ app is open: what is rated so far kept, and it waits for it to close
+                while held:
+                    _progress(dir, done, of, held)
+                    time.sleep(WAIT)
+                    held = dj_open()
+                _progress(dir, done, of)
         if os.path.isdir(src):  # songs gone from the music folder leave the note too
             note = {r: v for r, v in note.items() if os.path.exists(os.path.join(src, r))}
         _write(dir, NOTE, note)
@@ -288,13 +414,15 @@ def busy(dir):
 
 
 def start(dir, src, rels, py, log=None):
-    """The job, on its own (detached), when some song needs rating and it isn't already running. True if started."""
+    """The job, on its own (detached, in the background), when some song needs rating, it isn't already running and
+    no DJ app is open (the next look after it closes starts it). True if started."""
     import subprocess
-    if not rels or not os.path.exists(py) or busy(dir) or not todo(dir, src, rels):
+    if not rels or not os.path.exists(py) or busy(dir) or dj_open() or not todo(dir, src, rels):
         return False
     err = open(log, "a") if log else subprocess.DEVNULL
+    lead = [TASKPOLICY, "-b"] if os.path.exists(TASKPOLICY) else []
     try:
-        p = subprocess.Popen([py, os.path.abspath(__file__)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        p = subprocess.Popen(lead + [py, os.path.abspath(__file__)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                              stderr=err, start_new_session=True, cwd=os.path.dirname(os.path.abspath(__file__)))
         p.stdin.write(json.dumps({"dir": dir, "src": src, "rels": list(rels)}).encode())
         p.stdin.close()

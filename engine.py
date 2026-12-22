@@ -449,7 +449,7 @@ def write(usb, songs, lists, backups, mine=()):
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
-        ours_said, wrote, typed = energy.marks(app, key), {}, {}  # (energy.py: "Energy N" in the Comment)
+        ours_said, crate_tags, wrote, typed = energy.marks(app, key), energy.own(app), {}, {}  # (energy.py: "Energy N")
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
         def art_id(h):
@@ -543,10 +543,9 @@ def write(usb, songs, lists, backups, mine=()):
                 # there last, and the song's own file has no comment (that one is the song's); yours stays
                 if not s.get("comment"):
                     now_said = con.execute("SELECT comment FROM Track WHERE id=?", (tid,)).fetchone()[0] or ""
-                    last = ours_said.get(s["rel"])
-                    if energy.tagged(now_said) and now_said != last and not s.get("energy_yours"):
-                        typed[s["rel"]] = energy.tagged(now_said)  # (an "Energy N" you typed in Engine DJ: your rating)
-                    to = energy.comment(now_said, s.get("energy_tag") or "", last)
+                    to, n = energy.row(s, now_said, ours_said.get(s["rel"]), crate_tags)
+                    if n:
+                        typed[s["rel"]] = n  # (an "Energy N" you typed in Engine DJ: your rating)
                     if to is not None:
                         con.execute("UPDATE Track SET comment=? WHERE id=?", (to, tid))
                         wrote[s["rel"]] = to
@@ -652,6 +651,7 @@ def write(usb, songs, lists, backups, mine=()):
         if bad:
             con.execute("ROLLBACK")
             raise RuntimeError(f"the change didn't add up ({len(bad)} loose links); the library was left as it was")
+        energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
         con.execute("COMMIT")
         ok = con.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":

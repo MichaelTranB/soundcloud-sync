@@ -113,6 +113,67 @@ class Notes(unittest.TestCase):
         self.assertEqual(energy.marks(self.d, "engine@x"), {"a.mp3": "Energy 6"})
         self.assertEqual(energy.marks(self.d, "rbusb@y"), {})
 
+    def test_marks_follow_a_library_kept_under_another_name(self):
+        energy.mark(self.d, "rbusb@born:1.5@2026", {"a.mp3": "Energy 5"})
+        self.assertEqual(energy.marks(self.d, "rbusb@id:x@2026", "rbusb@born:1.5@2026"), {"a.mp3": "Energy 5"})
+        energy.pending(self.d, "rbusb@id:x@2026", {"b.mp3": "Energy 7"})
+        energy.mark(self.d, "rbusb@id:x@2026", {"b.mp3": "Energy 7"}, "rbusb@born:1.5@2026")
+        self.assertEqual(energy._read(self.d, energy.WROTE),
+                         {"rbusb@id:x@2026": {"a.mp3": "Energy 5", "b.mp3": "Energy 7"}})  # (moved over, settled)
+
+    def test_own_is_every_rating_it_had_and_everything_it_wrote(self):
+        energy._write(self.d, energy.NOTE, {"a.mp3": {"e": 8, "past": [6]}, "bad.mp3": {"e": 0}})
+        energy.mark(self.d, "engine@x", {"a.mp3": "Energy 5", "c.mp3": "Energy 3"})
+        energy.pending(self.d, "rekordbox@1", {"c.mp3": "Energy 4"})  # (a run that stopped after its commit)
+        self.assertEqual(energy.own(self.d), {"a.mp3": {"Energy 8", "Energy 6", "Energy 5"}, "bad.mp3": set(),
+                                              "c.mp3": {"Energy 3", "Energy 4"}})
+
+    def test_a_deck_row(self):
+        ours = {"a.mp3": {"Energy 6", "Energy 8"}, "new.mp3": set()}
+        s = {"rel": "a.mp3", "energy_tag": "Energy 8", "energy_yours": False}
+        self.assertEqual(energy.row(s, "Energy 6", None, ours), ("Energy 8", 0))  # its own, mark lost: follows
+        self.assertEqual(energy.row(s, "Energy 6", "Energy 5", ours), ("Energy 8", 0))  # (a mark from before)
+        self.assertEqual(energy.row(s, "Energy 7", "Energy 6", ours), (None, 7))  # typed: his
+        self.assertEqual(energy.row(s, "NA - Energy 7", None, ours), (None, 7))  # his own words around it
+        self.assertEqual(energy.row(s, "\U0001f525\U0001f525", "Energy 6", ours), (None, 0))  # his emoji stay
+        self.assertEqual(energy.row(s, "", "Energy 6", ours), (None, 0))  # he cleared it: stays clear
+        self.assertEqual(energy.row(s, "", None, ours), ("Energy 8", 0))
+        self.assertEqual(energy.row(dict(s, rel="b.mp3", was="a.mp3"), "Energy 6", None, ours), ("Energy 8", 0))
+        self.assertEqual(energy.row({"rel": "z.mp3"}, "Energy 6", None, ours), (None, 0))  # not rated yet: waits
+        self.assertEqual(energy.row({"rel": "new.mp3"}, "Energy 6", None, ours), (None, 6))  # rated (couldn't be)
+        self.assertEqual(energy.row(dict(s, energy_tag="Energy 9", energy_yours=True), "Energy 6", None, ours),
+                         ("Energy 9", 0))  # your pick follows over The Crate's own
+
+    def test_status_while_it_runs_or_waits(self):
+        p = os.path.join(self.d, energy.PROGRESS)
+        for text, want in ((f"3\t10\t{os.getpid()}", [3, 10, ""]), (f"3\t10\t{os.getpid()}\trekordbox", [3, 10, "rekordbox"]),
+                           ("3\t10\t999999999", None), ("junk", None)):
+            with open(p, "w") as f:
+                f.write(text)
+            self.assertEqual(energy.status(self.d), want)
+
+    def test_dj_open(self):
+        from types import SimpleNamespace as R
+        with mock.patch("subprocess.run", lambda *a, **k: R(returncode=1, stdout="")):
+            self.assertEqual(energy.dj_open(), "")
+        with mock.patch("subprocess.run", lambda *a, **k: R(returncode=0, stdout="9106 Engine DJ\n")):
+            self.assertEqual(energy.dj_open(), "Engine DJ")
+        with mock.patch("subprocess.run", side_effect=OSError("no pgrep")):
+            self.assertEqual(energy.dj_open(), "a DJ app")  # (can't tell: waits)
+
+    def test_start_waits_for_the_dj_app_and_runs_in_the_background(self):
+        src = os.path.join(self.d, "music"); os.mkdir(src)
+        with open(os.path.join(src, "a.mp3"), "wb") as f:
+            f.write(b"x")
+        with mock.patch.object(energy, "dj_open", lambda: "rekordbox"), mock.patch("subprocess.Popen") as pop:
+            self.assertFalse(energy.start(self.d, src, ["a.mp3"], "/bin/sh"))
+            pop.assert_not_called()
+        with mock.patch.object(energy, "dj_open", lambda: ""), mock.patch("subprocess.Popen") as pop:
+            self.assertTrue(energy.start(self.d, src, ["a.mp3"], "/bin/sh"))
+        lead = [energy.TASKPOLICY, "-b"] if os.path.exists(energy.TASKPOLICY) else []
+        self.assertEqual(pop.call_args[0][0], lead + ["/bin/sh", os.path.abspath(energy.__file__)])
+        self.assertLessEqual(energy.workers(), 2)
+
     def test_todo_is_new_changed_or_older_measure(self):
         src = os.path.join(self.d, "music"); os.mkdir(src)
         for n in ("a.mp3", "b.mp3", "c.mp3"):
@@ -147,7 +208,7 @@ class Run(unittest.TestCase):
         wav(os.path.join(src, "soft.wav"), 20, 0.05, 0.002)
         with open(os.path.join(src, "tiny.wav"), "wb") as f:
             f.write(b"not a sound")
-        with mock.patch("autodecks.mark") as told:
+        with mock.patch("autodecks.mark") as told, mock.patch.object(energy, "dj_open", lambda: ""):
             self.assertEqual(energy.run({"dir": d, "src": src, "rels": ["hard.wav", "soft.wav", "tiny.wav"]}), 3)
             told.assert_called_once_with(d, "energy")
         note = energy.load(d)
@@ -158,12 +219,61 @@ class Run(unittest.TestCase):
             self.assertEqual(energy.run({"dir": d, "src": src, "rels": ["hard.wav", "soft.wav", "tiny.wav"]}), 0)
             told.assert_not_called()
 
+    def test_waits_while_a_dj_app_is_open_then_goes_on(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        src = os.path.join(d, "music"); os.mkdir(src)
+        for n in ("a.wav", "b.wav", "c.wav"):
+            wav(os.path.join(src, n), 6, 0.5, 0.1)
+        looks, seen = [], []
+
+        def dj_open():  # rekordbox open for the first two looks, then closed
+            looks.append(1)
+            return "rekordbox" if len(looks) <= 2 else ""
+
+        def sleep(_):
+            seen.append(energy.status(d))
+
+        with mock.patch("autodecks.mark"), mock.patch.object(energy, "dj_open", dj_open), \
+                mock.patch.object(energy.time, "sleep", sleep):
+            self.assertEqual(energy.run({"dir": d, "src": src, "rels": ["a.wav", "b.wav", "c.wav"]}), 3)
+        self.assertEqual(seen, [[0, 3, "rekordbox"], [0, 3, "rekordbox"]])  # (paused, the page told, nothing rated)
+        self.assertEqual(sorted(energy.load(d)), ["a.wav", "b.wav", "c.wav"])  # (then where it left off)
+        self.assertIsNone(energy.status(d))
+
+    def test_a_new_rating_keeps_the_ones_before(self):
+        note = {}
+        energy._keep(note, "a.mp3", {"e": 6})
+        energy._keep(note, "a.mp3", {"e": 8})
+        energy._keep(note, "a.mp3", {"e": 6})
+        self.assertEqual(note["a.mp3"], {"e": 6, "past": [8]})
+        energy._keep(note, "a.mp3", {"e": 0})
+        self.assertEqual(note["a.mp3"]["past"], [6, 8])
+
 
 class Page(unittest.TestCase):
     def test_the_keep_open_line_while_rating(self):
         import app
-        with mock.patch.object(app, "progress", lambda n: [40, 1179] if n == energy.PROGRESS else None):
+        with mock.patch.object(energy, "status", lambda d: [40, 1179, ""]):
             self.assertEqual(app.keep_open("", None, {}, False), "Rating your songs' energy · 40 of 1,179 · keep your Mac on")
+        with mock.patch.object(energy, "status", lambda d: [40, 1179, "rekordbox"]):
+            self.assertEqual(app.keep_open("", None, {}, False),
+                             "Energy: paused while rekordbox is open · 40 of 1,179 · keep your Mac on")
+
+    def test_the_page_says_keep_your_mac_on_and_paused(self):  # (one term, as keep_open says it: the job runs on its own)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8") as f:
+            line = next(x for x in f if "if (f.energy) d.append" in x)
+        self.assertIn("Keep your Mac on", line)
+        self.assertNotIn("Keep The Crate open", line)
+        self.assertIn("paused while", line)
+
+    def test_a_problem_starting_it_is_logged_and_the_run_goes_on(self):
+        import dj
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch.object(energy, "start", side_effect=OSError("no room")), \
+                mock.patch.object(dj, "tracks", lambda dir, src: ["a.mp3"]):
+            self.assertFalse(dj.rate_energy(d, d))
+        with open(os.path.join(d, "dj.log")) as f:
+            self.assertIn("ENERGY PROBLEM", f.read())
 
     def test_its_notes_never_go_in_git(self):  # (the app folder is the git checkout: an update must not trip on them)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".gitignore"), encoding="utf-8") as f:
@@ -171,6 +281,8 @@ class Page(unittest.TestCase):
         for name in (energy.NOTE, energy.MINE, energy.WROTE, energy.PROGRESS, energy.LOCK):
             self.assertIn(name, ignored)
             self.assertIn(name + (".tmp" if name != energy.LOCK else ""), ignored)
+        for name in (energy.MINE, energy.WROTE):  # (pick() and mark() lock them while they write)
+            self.assertIn(name + ".lock", ignored)
 
 
 if __name__ == "__main__":

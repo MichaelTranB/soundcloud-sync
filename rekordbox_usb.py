@@ -1235,19 +1235,24 @@ def one(job, master=None, is_open=running):
         # before, by the stick's name, is read once and moved over)
         key = f"rbusb@{usbcopy.ident(folder)}@{created}"
         under = ledger.find(app, key, f"rbusb@{name}@{created}")
+        born = usbcopy.born(folder)  # (the names its energy marks were kept under before: energy.marks)
+        was_keys = [f"rbusb@{k}@{created}" for k in (f"born:{born!r}" if born is not None else "",
+                                                       usbcopy.volume(folder), name) if k]
         rec = ledger.one(app, under)
         # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where it is empty or still
         # exactly what The Crate wrote there last, and the song's own file has no comment; one you typed stays (an
         # "Energy N" of yours becomes your rating)
-        ours_said, typed, recomment, wrote = energy.marks(app, key), {}, [], {}
+        ours_said, crate_tags, typed, recomment, wrote = energy.marks(app, key, *was_keys), energy.own(app), {}, [], {}
         for s in songs:
             o = own.get(at[s["rel"]])
             if o is None:
                 continue
-            cur, last = o.get("comment") or "", ours_said.get(s["rel"])
-            if energy.tagged(cur) and cur != last and not s.get("energy_yours"):
-                typed[s["rel"]] = energy.tagged(cur)
-            want = None if s.get("comment") else energy.comment(cur, s.get("energy_tag") or "", last)
+            cur = o.get("comment") or ""
+            want, n = energy.row(s, cur, ours_said.get(s["rel"]), crate_tags)
+            if n:
+                typed[s["rel"]] = n
+            if s.get("comment"):
+                want = None  # (the song's own comment is the song's)
             if want is not None:
                 recomment.append((s, cur, want))
         energy.adopt(app, typed)
@@ -1563,6 +1568,7 @@ def one(job, master=None, is_open=running):
                     run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
                 lay(mt, final, kid)
             run("UPDATE property SET numberOfContents = (SELECT count(*) FROM content)")
+            energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
             lib.session.commit()
         except Exception:
             lib.session.rollback()
@@ -1581,7 +1587,7 @@ def one(job, master=None, is_open=running):
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
         ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)
-        energy.mark(app, key, wrote)
+        energy.mark(app, key, wrote, *was_keys)
         clear(junk)
         keep_copies(job, cp, seen, cp0)
         there = [s["rel"] for s in songs if at[s["rel"]] in own]
