@@ -1,5 +1,6 @@
 {
   "2026-12-21": [
+    "Eject all USBs: one button ejects every USB plugged in, after any copy finishes, and asks before closing rekordbox.",
     "Only one copy of The Crate runs at a time, two screens never overwrite each other's edits, and one Mac sends to the cloud at a time.",
     "My playlists: make your own, add songs from any ⋯, or copy one from a SoundCloud, Spotify or Apple Music link.",
     "Cue Editor and phone: right-click or hold a cue to Change to a part or Move to bar (19 is 19.1). Parts renumber.",

@@ -14,7 +14,8 @@
   twins    an original with the same song beside it as a real 320 MP3 (as long, to the second) isn't made again:
            the libraries point at that MP3, and the original is kept in iCloud like the rest;
   when     in small batches, while no deck library is open (rekordbox, Engine DJ) and the USB stays in. A run that
-           stops (the USB came out, this Mac ran short of room while iCloud uploads) carries on at the next one.
+           stops (the USB came out, this Mac ran short of room while iCloud uploads, Eject all USBs is on its way)
+           carries on at the next one.
 
   usb_mp3.py start DIR USB    in the background (usb.sh, after each copy, when "Keep MP3 copies" is on)
   usb_mp3.py run DIR USB      here
@@ -467,10 +468,23 @@ def stop_why(dir, usb, need):
     return ""
 
 
+EJECT = "Eject all USBs is ejecting it"
+
+
+def eject_due(dir, usb):
+    """Eject all USBs is on its way for this USB, still waiting included (ejectall.pending): a run stops between
+    batches (it holds .usb-mp3.lock for hours otherwise, and the eject would wait it out) and carries on next time."""
+    import ejectall
+    return ejectall.pending(dir, os.path.basename(os.path.normpath(usb)))
+
+
 def room(dir, usb, need, rec):
-    """Waits (giving back what iCloud has) until this Mac has room for the next batch's originals. False: gave up."""
+    """Waits (giving back what iCloud has) until this Mac has room for the next batch's originals. False: gave up,
+    or an eject is on its way."""
     end = time.time() + WAIT
     while shutil.disk_usage(dir).free < MAC_ROOM + need:
+        if eject_due(dir, usb):
+            return False
         give_back(dir, usb, rec)
         if shutil.disk_usage(dir).free >= MAC_ROOM + need:
             break
@@ -486,6 +500,9 @@ def run(dir, usb):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return 0  # one run at a time
+        if eject_due(dir, usb):  # (asked once the lock is had, the eject marks itself first: nothing on the USB is touched)
+            log(dir, f"USB MP3: not started on {os.path.basename(usb)}: {EJECT}. It carries on next time.")
+            return 0
         return go(dir, usb)
 
 
@@ -532,11 +549,11 @@ def go(dir, usb):
                     batch.append(rel)
                     taken.add(name)
             need = sum(os.path.getsize(usb + r) for r in batch + twins if os.path.isfile(usb + r))  # (each is kept on this Mac on its way to iCloud)
-            why = stop_why(dir, usb, need)
+            why = EJECT if eject_due(dir, usb) else stop_why(dir, usb, need)  # (between batches: an eject goes first)
             if why:
                 break
             if not room(dir, usb, need, rec):
-                why = "this Mac is out of room while iCloud uploads"
+                why = EJECT if eject_due(dir, usb) else "this Mac is out of room while iCloud uploads"
                 break
             songs = {rel: {"mp3": target(rel), "rate": rate_of(usb + target(rel)), "twin": True} for rel in twins}
             for rel, err, for_good in pool.map(make, [usb] * len(batch), batch):
@@ -579,6 +596,9 @@ def go(dir, usb):
     left = len(waiting(dir, usb, load(dir))) if os.path.ismount(usb) else total - made
     if os.path.exists(os.path.join(dir, PROGRESS)):
         os.remove(os.path.join(dir, PROGRESS))
+    if why == EJECT:  # (not a problem: the eject was asked for)
+        log(dir, f"USB MP3: stopped after {made} for Eject all USBs. {left} left; it carries on next time.")
+        return 0
     if why:
         log(dir, f"USB MP3 PROBLEM: stopped after {made}: {why}. {left} left; it carries on next time.")
         return 1
