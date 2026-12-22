@@ -115,6 +115,29 @@ test('a Mac from before tags replaces the lists as before; the first tagged copy
   assert.equal((await a('/api/mac/lists', {method: 'POST', json: {lists: [], hash: 'c'.repeat(64), mac: 'nope'}})).status, 400);
 });
 
+test("two Macs' tags: the phone gets both Macs' names; each Mac replaces only its own; a Mac that leaves takes its own", async () => {
+  const web = await signIn(env, 'tags2@example.com'), a = await macNamed(web, 'a'), b = await macNamed(web, 'b');
+  const la = [{name: 'All songs', files: ['a1.mp3']}], lb = [{name: 'All songs', files: ['b1.mp3']}];
+  const putT = async (mac, lists, tag, tags) => mac('/api/mac/lists', {method: 'POST',
+    json: {lists, hash: await sha(JSON.stringify([lists, tags])), mac: tag, tags}});
+  const names = async () => (await web('/api/dj/playlists')).data.tags;
+  await putT(a, la, A, {'0a': 'Mood: Dark'});
+  assert.deepEqual(await names(), {'0a': 'Mood: Dark'});
+  let r = await putT(b, lb, B, {'0b': 'Set: Warmup'});
+  assert.deepEqual(await names(), {'0a': 'Mood: Dark', '0b': 'Set: Warmup'});
+  const h = r.data.hash;
+  r = await putT(a, la, A, {'0a': 'Mood: Dark'});  // (A sends its own again: the same file, so neither sends again)
+  assert.equal(r.data.hash, h);
+  await putT(a, la, A, {'0a': 'Mood: Darker'});  // (A renames its tag: B's stays)
+  assert.deepEqual(await names(), {'0a': 'Mood: Darker', '0b': 'Set: Warmup'});
+  await putT(b, lb, B, {});  // (B's tags all gone: A's stay)
+  assert.deepEqual(await names(), {'0a': 'Mood: Darker'});
+  await putT(b, lb, B, {'0b': 'Set: Warmup'});
+  assert.deepEqual(await turn(b, {release: true, mac: B}), {ok: true});  // (B's Disconnect)
+  await putT(a, la, A, {'0a': 'Mood: Darker'});
+  assert.deepEqual(await names(), {'0a': 'Mood: Darker'});
+});
+
 const progressOf = async email => JSON.parse((await env.db.prepare('SELECT mac_progress FROM users WHERE email = ?').bind(email).first()).mac_progress);
 
 test('a Mac that leaves takes its playlists with it: the other Mac sends its own again; a Mac alone leaves the phone its last ones', async () => {

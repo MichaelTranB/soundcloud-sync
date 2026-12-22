@@ -938,6 +938,15 @@ def _tidy(dir, freed, held=False):
                     c["gc_due"] = True
 
 
+def _tag_names(dir):
+    """Your tags' names by id (tags.py), for the phone: {} when there are none or the file won't read."""
+    import tags
+    try:
+        return tags.name_map(tags.load(dir))
+    except Exception:
+        return {}
+
+
 LISTS_EVERY = 7 * 86400  # (sent again at least this often, unchanged: the cloud lets a Mac's part go after 60 days quiet)
 
 
@@ -946,10 +955,12 @@ def _send_lists(dir, st, decks):
     went by: one write then, never one a run. The cloud keeps each Mac's own (cloud/src/library.js putLists): this
     one's replace only its own, never another Mac's, whichever Mac's turn it is to send songs."""
     try:
-        h, was = _sha(json.dumps(decks, sort_keys=True).encode()), load(dir)
+        names = _tag_names(dir)  # (with them, once: a song row carries only its tags' ids; the cloud keeps them per Mac too)
+        h, was = _sha(json.dumps([decks, names] if names else decks, sort_keys=True).encode()), load(dir)
         if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got") \
                 or not time.time() - LISTS_EVERY < (was.get("lists_at") or 0) <= time.time():
-            got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir)})
+            got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir),
+                                                      **({"tags": names} if names else {})})
             with change(dir) as c2:
                 if token(dir):
                     c2["lists_sent"], c2["lists_got"], c2["lists_at"] = h, str(got.get("hash") or h), time.time()

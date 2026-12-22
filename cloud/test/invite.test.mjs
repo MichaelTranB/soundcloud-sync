@@ -135,6 +135,13 @@ test('playlists and cues-only packs: each account sees only its own', async () =
   assert.equal((await macA('/api/mac/state')).data.lists, h);
   assert.deepEqual((await webA('/api/dj/playlists')).data, {lists});
   assert.equal((await webB('/api/dj/playlists')).status, 404);
+  // (your tags' names come once with them, by id: a bad map is refused, a bad entry dropped)
+  const tags = {'0a1b2c3d4e': 'Mood: Dark', 'NOT-AN-ID': 'x', 'ff': 7};
+  assert.equal((await macA('/api/mac/lists', {method: 'POST', json: {lists, hash: h, tags}})).status, 200);
+  assert.deepEqual((await webA('/api/dj/playlists')).data, {lists, tags: {'0a1b2c3d4e': 'Mood: Dark'}});
+  assert.equal((await macA('/api/mac/lists', {method: 'POST', json: {lists, hash: h, tags: ['x']}})).status, 400);
+  assert.equal((await macA('/api/mac/lists', {method: 'POST', json: {lists, hash: h}})).status, 200);
+  assert.deepEqual((await webA('/api/dj/playlists')).data, {lists});
   // cues only (wave=0), and the songs answer says it is the cloud
   const wave = JSON.stringify({rate: 75, n: 1, bands: 'AAAAAA=='});
   const ws = await sha(wave);

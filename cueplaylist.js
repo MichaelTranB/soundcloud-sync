@@ -197,9 +197,10 @@
     el.dataset.i = i; el.setAttribute('role', 'option');
     el.onclick = () => choose(i, true); el.ondblclick = () => choose(i, true, true);
     if (window.myLists && window.songMenu && s.only !== 'usb') {  // its ⋯ (and a right-click): Add to playlist ▸
-      const add = () => [window.myLists.menu([s.file], t => window.crateToast && window.crateToast(t))];
+      const say = t => window.crateToast && window.crateToast(t);
+      const add = () => [window.myLists.menu([s.file], say), window.crateTags && window.crateTags.menu([s.file], say)].filter(Boolean);  // and Tags ▸ (tags.js)
       const dots = window.songMenu('cue-row:' + s.file, s.title || 'Song', add);
-      dots.classList.add('pDots'); dots.title = 'Add to playlist';
+      dots.classList.add('pDots'); dots.title = 'Song options';
       dots.ondblclick = e => e.stopPropagation();
       el.append(dots);
       el.oncontextmenu = e => { e.preventDefault(); window.songMenuOpen('cue-row:' + s.file, s.title || 'Song', add, dots, e.clientX); };

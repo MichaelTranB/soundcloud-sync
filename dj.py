@@ -941,7 +941,7 @@ def _once(dir, src, volumes, usb, keep, stick):
     try:  # your own playlists (myplaylists.py): songs that came in take their places; their own deck folder
         import myplaylists
         myplaylists.fill(dir, src, songs)
-        mine = spelt_as(songs + kept, myplaylists.deck(dir))
+        mine = spelt_as(songs + kept, myplaylists.deck(dir, songs))  # (a Smartlist: filled from its rules)
     except Exception as e:  # (None: each deck's folder of them is left exactly as it is, never emptied)
         mine = None
         log(dir, f"LIST PROBLEM: your playlists couldn't be read ({e!r})"[:300])
@@ -1109,6 +1109,11 @@ def better(dir, src):
             if a in g["songs"] and b not in g["songs"]:
                 g["songs"][b] = g["songs"].pop(a)
                 changed = True
+            try:  # and its tags (tags.py)
+                import tags
+                tags.follow(dir, {a: b})
+            except Exception as e:
+                log(dir, f"TAG PROBLEM: {name}'s tags couldn't follow it ({e!r})"[:300])
             log(dir, f"a {'good' if row[2] == swap.DAMAGED else 'better'} copy of {name} came in"
                      f"{'' if '(good copy' in os.path.basename(new) else ' from Soulseek'} "
                      f"({os.path.splitext(now)[1][1:].upper()}); the one it replaces is in the Trash" +

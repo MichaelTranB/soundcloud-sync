@@ -474,6 +474,12 @@ def follow(dir, src, old, new):
     tempo.moved(dir, old, new, st.st_size, int(st.st_mtime))  # the tempo it goes by: the sound is the same
     details.moved(dir, old, new)  # a cover or details filled in before stay undoable
     naming.moved(dir, old, new)  # and so does a name that was fixed
+    try:  # and its tags (tags.py), kept under its file's name when it has no link
+        import tags
+        name = lambda p: "file:" + os.path.splitext(os.path.basename(p))[0]
+        tags.follow(dir, {name(old): name(new)})
+    except Exception:
+        pass
 
 
 def safe(dir, src):

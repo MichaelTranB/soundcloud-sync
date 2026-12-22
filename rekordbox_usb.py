@@ -1304,7 +1304,7 @@ def one(job, master=None, is_open=running):
         look = copy.deepcopy(rec.get("mine") or {}) if not skip_mine else {}
         mt = own_top(look)[0]
         if mt is None:
-            lists_due = lists_due or bool(mine)
+            lists_due = lists_due or ledger.makes(mine)
         else:
             cur = [(nfc(n), [str(k) for k in members(pid)]) for pid, n in own_kids(mt)]
             fin, dl, rn = ledger.mine(look, cur, own_ids(), hold)
@@ -1520,7 +1520,7 @@ def one(job, master=None, is_open=running):
                 lists_now = len(final)
             own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
             mt, mt_name = own_top(own_rec)
-            if mt is None and mine:
+            if mt is None and ledger.makes(mine):
                 seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
                 mt = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
                          "VALUES (:s, :n, 0, 1, 0)", s=seq, n=mt_name).lastrowid

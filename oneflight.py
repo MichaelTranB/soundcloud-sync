@@ -114,7 +114,7 @@ def _kind_lock(kind):
 def pressed(path):
     """Whether this POST is a press that writes (single-flight)."""
     path = path.split("?")[0]
-    return path.startswith("/api/") and path not in SKIP or path in ("/m/api/my-playlists",)
+    return path.startswith("/api/") and path not in SKIP or path in ("/m/api/my-playlists", "/m/api/tags")
 
 
 def post(handler, run, cap=4_000_000):

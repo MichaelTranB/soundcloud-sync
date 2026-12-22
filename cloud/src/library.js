@@ -521,6 +521,11 @@ export async function putLists(req, env, user) {
       return fail(400, 'bad request');
     clean.push({name: l.name, files: l.files.filter(okPath)});
   }
+  // (your tags' names by id, sent once here: each song row carries only its tags' ids, so a rename is one write)
+  const tg = b.tags, tags = {};
+  if (tg !== undefined && (!tg || typeof tg !== 'object' || Array.isArray(tg) || Object.keys(tg).length > 20000)) return fail(400, 'bad request');
+  for (const [id, name] of Object.entries(tg || {}))
+    if (/^[0-9a-f]{1,20}$/.test(id) && typeof name === 'string' && name.length <= 200) tags[id] = name;
   const L = limits(env);
   let text, n, hash, owners, seen, days;
   const make = async (u) => {  // (the file this put makes, from the lists there now: made again if they changed meanwhile)
@@ -528,19 +533,26 @@ export async function putLists(req, env, user) {
     const day = Math.floor(t / 86400), sent = k => Number.isInteger(when[k]) ? when[k] : day;  // (none yet: from today)
     const keep = new Set((Array.isArray(lby) ? lby : []).filter(k => k !== tag && sent(k) >= day - STALE_DAYS));
     const others = keep.size > 0;
-    let out = clean, merged = false;
+    // (by: each Mac's own tags, {mac: {id: name}}, kept like its lists: a Mac that leaves or goes quiet takes its own)
+    let out = clean, merged = false, by = tag && Object.keys(tags).length ? {[tag]: tags} : {};
     if (!tag) owners = [];  // (a Mac from before tags: its lists are the lists, as before)
     else if (!others) {  // (this Mac alone: no old file read)
       out = clean.map(l => ({...l, by: tag}));
-      owners = clean.length ? [tag] : [];
+      owners = clean.length || by[tag] ? [tag] : [];
     } else {
-      const o = await r2(env, user.id).get(`u/${user.id}/lists.json`);
-      out = mergeLists(o ? parse(await o.text(), {})?.lists : [], clean, tag, keep);
-      owners = [...new Set(out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)))].sort();
+      const o = await r2(env, user.id).get(`u/${user.id}/lists.json`), was = o ? parse(await o.text(), {}) : null;
+      out = mergeLists(was?.lists, clean, tag, keep);
+      const wb = was?.tagsBy && typeof was.tagsBy === 'object' && !Array.isArray(was.tagsBy) ? was.tagsBy : {};
+      for (const [k, v] of Object.entries(wb))
+        if (k !== tag && keep.has(k) && v && typeof v === 'object' && !Array.isArray(v)) by[k] = v;
+      owners = [...new Set([...out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)), ...Object.keys(by)])].sort();
       merged = true;
     }
+    // (the phone reads one {id: name} map, every Mac's; in Mac order, so the same tags sent again make the same file)
+    const macs = Object.keys(by).sort(), all = tag ? Object.assign({}, ...macs.map(k => by[k])) : tags;
     days = Object.fromEntries(owners.map(k => [k, k === tag ? day : sent(k)]));
-    text = JSON.stringify({lists: out});
+    text = JSON.stringify(!Object.keys(all).length ? {lists: out}
+      : {lists: out, tags: all, ...(macs.length ? {tagsBy: Object.fromEntries(macs.map(k => [k, by[k]]))} : {})});
     const bytes = new TextEncoder().encode(text);
     n = bytes.byteLength;
     hash = merged ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('') : h;
