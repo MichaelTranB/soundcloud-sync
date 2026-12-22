@@ -3398,8 +3398,8 @@ if __name__ == "__main__":
         import cuemend
         said, ok = cuemend.mend(job["dir"], job["src"], job.get("usb") or "", smart=job.get("smart") or False,
                                 keep=job.get("keep", True), bars=job.get("bars", True), look=job.get("look"),
-                                sync=sync, h=job.get("h"), skip=job.get("skip") or ())  # (sync: this run's own,
-        # its USB's label is set here)
+                                sync=sync, h=job.get("h"), skip=job.get("skip") or (),
+                                take=job.get("take") or ())  # (sync: this run's own, its USB's label is set here)
         print(said if ok else "PROBLEM: " + said)
     elif job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or "", only=job.get("only"), since=job.get("since"),

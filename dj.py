@@ -1630,7 +1630,7 @@ def rebase(dir, uid, mount, tag):
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False, only=None,
-         since=None, mend=False, at=None):  # (mend: True, or {"h", "skip"} from its confirm)
+         since=None, mend=False, at=None):  # (mend: True, or {"h", "skip", "take"} from its confirm)
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
     in rekordbox on this Mac or on a club's decks reach the other two. Nothing is ever deleted; undo puts the last
     run's replaced ones back (at: that run's, by its time). mend: the page's Put them back (cuemend.py), its line
@@ -1810,11 +1810,11 @@ if __name__ == "__main__":
         json.dump(library(d, s), sys.stdout, ensure_ascii=False)
     elif "--cues-back" in sys.argv:
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes"))
-    elif "--cue-mend" in sys.argv:  # (the Library page's Put them back, cuemend.py; on stdin {"h", "skip"}: the list
-        # its confirm showed, the songs unticked there)
+    elif "--cue-mend" in sys.argv:  # (the Library page's Put them back, cuemend.py; on stdin {"h", "skip", "take"}:
+        # the list its confirm showed, the songs unticked there, the ones a deck moved together ticked)
         job = {} if sys.stdin.isatty() else json.loads(sys.stdin.read() or "{}")
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes",
-                           mend={k: job[k] for k in ("h", "skip") if k in job} or True))
+                           mend={k: job[k] for k in ("h", "skip", "take") if k in job} or True))
     elif "--cue-mend-undo" in sys.argv:  # (on stdin, {"at"}: its Undo, that run alone)
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", at=str(json.load(sys.stdin)["at"])))
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)

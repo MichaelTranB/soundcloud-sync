@@ -3261,10 +3261,11 @@ def cue_mend_post(body):
     if now.get("run") != body["go"] or cuemend.digest(cuemend.plan(DIR, dj.options(DIR)["smartCues"])) != body.get("h"):
         return cuemend.CHANGED  # (the list he looked over is no longer what would go: the page opens the new one)
     skip = [str(r) for r in body.get("skip") or () if isinstance(r, str)]
+    take = [str(r) for r in body.get("take") or () if isinstance(r, str)]  # (the ones a deck moved together he ticked)
     p = subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend"], stdin=subprocess.PIPE,
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:  # (the same list again in the run itself, and the songs he left out)
-        p.stdin.write(json.dumps({"h": body.get("h"), "skip": skip}))
+        p.stdin.write(json.dumps({"h": body.get("h"), "skip": skip, "take": take}))
         p.stdin.close()
     except OSError:
         pass
@@ -5055,9 +5056,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/dj/cue-mend":  # Put them back's confirm: each song and what it gets back (cuemend.py)
             import cuemend
             p = cuemend.plan(DIR, dj.options(DIR)["smartCues"])
+            row = lambda x: {k: x[k] for k in ("rel", "name", "back", "fill", "order", "yours")}
             return self.send(200, {"run": p["run"], "date": p["date"], "n": p["n"], "hash": cuemend.digest(p),
-                                   "songs": [{k: x[k] for k in ("rel", "name", "back", "fill", "order", "yours")}
-                                             for x in p["songs"]]} if p else {"n": 0, "songs": []})
+                                   "songs": [row(x) for x in p["songs"]], "deck": [row(x) for x in p.get("deck") or ()]}
+                             if p else {"n": 0, "songs": [], "deck": []})
         if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
