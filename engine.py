@@ -739,6 +739,8 @@ def _edit(usb, backups, what, out, change):
         if not info or info[1] != 3:  # (nothing written in a library The Crate doesn't know)
             out["why"] = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
             return out
+        import engineseen
+        engineseen.note(app, usb)  # (the deck's own edits, up to now: what change() makes is The Crate's, its ours())
         con.execute("BEGIN IMMEDIATE")  # (first: nothing written between the copy and the change)
         saved = backup(db, backups, os.path.basename(usb.rstrip("/")))
         why = change(con, info[0], db, saved, app)
@@ -772,7 +774,9 @@ def merge_copies(usb, backups, pairs=None):
         inside = inside_of(usb)
         now = copies(con, crate_rows(con, inside), inside, usb)
         want = now if pairs is None else {int(d): int(c) for d, c in pairs if now.get(int(d)) == int(c)}
-        rows = [_fold(con, uuid, d, c) for d, c in sorted(want.items())]
+        import engineseen
+        seen = engineseen.times(app, uuid)  # (when the deck last changed each copy's cues: its Undo's row keeps it)
+        rows = [dict(_fold(con, uuid, d, c), seen=seen.get(d)) for d, c in sorted(want.items())]
         if not rows:
             return "nothing to make one: each was changed since"
         undo, taken, n = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}", _merged(app), 1
@@ -791,6 +795,7 @@ def merge_copies(usb, backups, pairs=None):
             if data.pop(undo, None) is not None:
                 _keep_merged(app, data)
         _checked(con, db, saved, kept, undone)
+        engineseen.ours(app, usb, [r["crate"] for r in rows])  # (The Crate's own: never a deck's edit)
         out.update(merged=sorted(want.items()), undo=undo, backup=saved)
     return _edit(usb, backups, "Making Engine DJ's copies one", out, change)
 
@@ -938,7 +943,8 @@ def unmerge(usb, backups, undo, only=None):
     def change(con, uuid, db, saved, app):
         if uuid != rec["uuid"]:
             return "that merge was on another USB's library"
-        left = []  # (each one not put back keeps its Undo: a throw-back of The Crate's row still hands it its lists)
+        left, back, at = [], {}, {}  # (each one not put back keeps its Undo: a throw-back of The Crate's row still
+        # hands it its lists; back: each row put back, by the id it was; at: the time noted for that one's cues)
         for r in rec["rows"]:
             path = _uncell(r["track"].get("path")) or ""
             if (only is not None and nfc(path[3:]) != nfc(only)) or \
@@ -946,11 +952,17 @@ def unmerge(usb, backups, undo, only=None):
                     not os.path.isfile(os.path.join(usb, path[3:])):
                 left.append(r)
                 continue
-            _put_back(con, uuid, r)
+            t = _put_back(con, uuid, r)
+            back[t] = int(_uncell(r["track"].get("id")) or 0)
+            if isinstance(r.get("seen"), (int, float)):
+                at[t] = r["seen"]
             out["back"] += 1
         if not out["back"]:
             return ""
         _checked(con, db, saved)
+        import engineseen
+        engineseen.ours(app, usb, {t: w or t for t, w in back.items()}, at=at)  # (each row back: its old row's
+        # time, as noted before the merge; never the time the put back stamps)
         if left:  # (dropped only once the put back is kept: one stopped before leaves the Undo as it was)
             data[undo] = {**rec, "rows": left}
         else:
@@ -1047,6 +1059,8 @@ def write(usb, songs, lists, backups, mine=()):
         app = os.path.dirname(os.path.abspath(backups))  # the app's folder (the lists' and the USB's records)
         key = f"engine@{uuid}"
         lib = ledger.one(app, key)
+        import engineseen
+        engineseen.note(app, usb)  # (the deck's own edits, up to now: the cues this write puts in are The Crate's)
         con.execute("BEGIN IMMEDIATE")
         before = con.total_changes
         now = int(time.time())
@@ -1063,6 +1077,7 @@ def write(usb, songs, lists, backups, mine=()):
                     ours.add(i)
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
+        cued, made = set(), set()  # (the rows whose cues this write puts in, and the rows it makes: engineseen.ours)
         looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
         deck, reused, reused_was = None, {}, lib.get("deck_rows") or {}  # (the deck's own copies used: deck_copy())
         files_was, files = lib.get("deck_files") or {}, {}  # (each one's file when first used: _file())
@@ -1104,6 +1119,7 @@ def write(usb, songs, lists, backups, mine=()):
             if fresh:
                 con.execute("UPDATE Track SET isAnalyzed=1 WHERE id=?", (tid,))
                 ours.add(tid)
+                cued.add(tid)
             return True
         # (a row left at a place the folder had before follows its file, the same way)
         by = layout.rows(have, tuple(f"../{m}/" for m in [music] + place.others(usb)))
@@ -1193,6 +1209,7 @@ def write(usb, songs, lists, backups, mine=()):
             cur = con.execute(f"INSERT INTO Track ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", tuple(r.values()))
             ids[s["rel"]] = cur.lastrowid
             fresh.add(cur.lastrowid)
+            made.add(cur.lastrowid)
             added += 1
             ready += analyse(cur.lastrowid, s, True)
         # (one not on the USB this run, still in the library: kept for when its file is back, its lists as they are)
@@ -1332,6 +1349,7 @@ def write(usb, songs, lists, backups, mine=()):
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
         energy.mark(app, key, wrote)
+        engineseen.ours(app, usb, cued, fresh=made & cued)  # (The Crate's own cues: never a deck's edit)
         if put_back:  # (each one put back: no longer for Undo; one left over is harmless, Undo skips a row that's back)
             data = _merged(app)
             for u, i, k in put_back:

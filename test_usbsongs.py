@@ -207,6 +207,18 @@ class EngineAndSerato(Stick):
         usbsongs.flush(dict(self.job))
         self.assertEqual([p and p[0] for p in engine_pads(self.rows(1)[0][4])[:2]], ["Drop", "Two"])
 
+    def test_its_engine_write_is_never_read_as_a_decks_cue_edit(self):
+        """engineseen: the cues saved here are The Crate's, so the deck's last edit time stays, whatever Engine
+        stamps the track with."""
+        import engineseen
+        was = engineseen.note(self.dir, self.usb)[1]
+        self.assertTrue(self.save(base=self.song()["cues"], want={"hot:A": PAD})["ok"])
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE Track SET lastEditTime = ? WHERE id = 1", (was + 9000,))  # (Engine's own stamp on it)
+        con.commit()
+        con.close()
+        self.assertEqual(engineseen.note(self.dir, self.usb)[1], was)
+
     def test_not_analysed_by_engine_waits_for_it(self):
         con = sqlite3.connect(self.db)
         con.execute("UPDATE Track SET isAnalyzed = 0 WHERE id = 1")
