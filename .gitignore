@@ -29,6 +29,7 @@ saved.json
 saved.json.tmp
 Crate Helper.app/
 .crate-helper.sha
+.in-dock
 signin.log
 Quarantine/
 safety-ok.tsv
