@@ -704,9 +704,11 @@ def write_mac(s, writes, grid, backups):
 def write_engine(s, writes, grid, backups):
     """Engine DJ on the USB: the song's quickCues and loops, and its beatData; all in one change, checked after."""
     import engine, gridedit
+    import engineseen
     h = s.places["engine"]
     db = cues.engine_db(s.usb)
     saved = engine.backup(db, backups, stick(s.usb))
+    engineseen.note(s.dir, s.usb)  # (the deck's own edits, up to now: this write is The Crate's, ours() below)
     con = sqlite3.connect(db, timeout=20, isolation_level=None)
     full = []
     try:
@@ -743,6 +745,7 @@ def write_engine(s, writes, grid, backups):
     if ok != "ok":
         engine.restore(saved, db)
         raise RuntimeError("Engine DJ's library didn't pass its check after the change; put back as it was")
+    engineseen.ours(s.dir, s.usb, [h["id"]])  # (The Crate's own: never a deck's edit)
     try:
         os.remove(os.path.join(os.path.dirname(db), "._m.db"))
     except OSError:

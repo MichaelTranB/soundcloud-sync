@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, energy, safesync, usbroles
+import autodecks, bartag, energy, engineseen, safesync, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -908,6 +908,11 @@ def _once(dir, src, volumes, usb, keep, stick):
     if keep and not stick:
         return
     ready = bool(stick)  # (the USB part is going ahead: Main in, its OK given)
+    if stick:  # (before anything here writes the USB's Engine library: when a deck last changed each song's cues)
+        try:
+            engineseen.note(dir, stick)
+        except Exception as e:
+            log(dir, f'USB PROBLEM on "{usb}": its Engine library couldn\'t be read ({e})')
     if not keep:
         waiting.begin(dir, usb if stick else "")  # (what waits for rekordbox to close is this stick's, from this run)
     if stick:  # The Crate's folder goes where you chose on the page (place.py); the decks' rows follow it below
@@ -1648,11 +1653,14 @@ def rebase(dir, uid, mount, tag):
 
 
 def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False,
-            only=None, since=None):
-    """cues.py's job: the same one for a sync (cues) and for its dry run (plan's "What will change")."""
+            only=None, since=None, mend=False, at=None):
+    """cues.py's job: the same one for a sync (cues) and for its dry run (plan's "What will change"); an Undo (at:
+    that run's, by its time) or Put them back (mend) as well."""
     return {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"],
-            **({"undo": True, **({"only": only, "since": since} if only is not None else {})}
-               if undo else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {}}),
+            **({"undo": True, **({"only": only, "since": since} if only is not None else {}), **({"at": at} if at else {})}
+               if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
+                             **(mend if isinstance(mend, dict) else {})}
+               if mend else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {}}),
             # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
             # "Lexar 1" one day is still it)
             **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
@@ -1660,13 +1668,14 @@ def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars
 
 
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False, only=None,
-         since=None):
+         since=None, mend=False, at=None):  # (mend: True, or {"h", "skip", "take"} from its confirm)
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
     in rekordbox on this Mac or on a club's decks reach the other two. Nothing is ever deleted; undo puts the last
-    run's replaced ones back. Quietly nothing when the private Python isn't there."""
+    run's replaced ones back (at: that run's, by its time). mend: the page's Put them back (cuemend.py), its line
+    returned when it couldn't. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
-        return "The DJ tools aren't set up on this Mac yet." if undo else None
-    job = cue_job(dir, src, stick, rels, undo, smart, keep, bars, look, follow, only, since)
+        return "The DJ tools aren't set up on this Mac yet." if undo or mend else None
+    job = cue_job(dir, src, stick, rels, undo, smart, keep, bars, look, follow, only, since, mend, at)
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
@@ -1678,17 +1687,19 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
         log(dir, f'CUES PROBLEM {where}: ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
         return "The cues couldn't be read. Nothing was changed."
     out = r.stdout.strip().splitlines()
-    for p in (l for l in out if l.startswith("PROBLEM:")):  # (a library that couldn't take them: never "done")
+    bad = [l for l in out if l.startswith("PROBLEM:")]
+    for p in bad:  # (a library that couldn't take them: never "done")
         log(dir, f"CUES PROBLEM {where}: " + p[8:].strip()[:300])
     out = [l for l in out if not l.startswith("PROBLEM:")]
     if out:
-        log(dir, ("cues put back: " if undo else "cues: ") + out[-1][:300])
-    return None
+        log(dir, ("cues put back: " if undo or mend else "cues: ") + out[-1][:300])
+    return bad[-1][8:].strip()[:200] if mend and bad else None
 
 
-def cues_back(dir, src, volumes, only=None, since=None):
+def cues_back(dir, src, volumes, only=None, since=None, at=None, mend=False):
     """The page's Undo for cues: the last run's replaced cues go back (only: Undo of Redo auto cues, those songs'
-    redo alone, from the runs since that Redo, cues.undo). Waits for a run in flight to finish first."""
+    redo alone, from the runs since that Redo, cues.undo; at: that run's, the Undo of Put them back). mend: Put them
+    back itself (cuemend.py), on Main only, with the cue options. Waits for a run in flight to finish first."""
     usb = usbroles.main_name(dir, volumes)
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
     uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
@@ -1700,7 +1711,13 @@ def cues_back(dir, src, volumes, only=None, since=None):
             with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Putting the cues back"):
                 if stick and not usbroles.allowed(dir, stick, volumes, "main"):  # (still that one, after the wait)
                     stick = ""
-                return cues(dir, src, stick, usb, undo=True, only=only, since=since)
+                if mend:
+                    if not stick:
+                        return "Plug in your USB first."
+                    o = options(dir)
+                    return cues(dir, src, stick, usb, smart=o["smartCues"], keep=o["cues"], bars=o["smartBars"],
+                                look=o["smartLook"], mend=mend)
+                return cues(dir, src, stick, usb, undo=True, only=only, since=since, at=at)
         except decklock.Busy as e:
             return f"Putting the cues back couldn't start: {e.why}"
 
@@ -1891,6 +1908,13 @@ if __name__ == "__main__":
         log(d, f"SYNC UNDO PROBLEM: {said}" if said else ("sync redone" if job.get("redo") else "sync undone")
             + (f", {kept} change{'s' * (kept != 1)} made since kept" if kept else ""))
         safesync.undo_said(d, said, redo=bool(job.get("redo")), kept=kept)
+    elif "--cue-mend" in sys.argv:  # (the Library page's Put them back, cuemend.py; on stdin {"h", "skip", "take"}:
+        # the list its confirm showed, the songs unticked there, the ones a deck moved together ticked)
+        job = {} if sys.stdin.isatty() else json.loads(sys.stdin.read() or "{}")
+        sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes",
+                           mend={k: job[k] for k in ("h", "skip", "take") if k in job} or True))
+    elif "--cue-mend-undo" in sys.argv:  # (on stdin, {"at"}: its Undo, that run alone)
+        sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", at=str(json.load(sys.stdin)["at"])))
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)
         job = json.load(sys.stdin)
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", only=job["files"], since=job.get("since")))

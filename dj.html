@@ -631,6 +631,17 @@
   .ceAskList { margin: 6px 0; padding: 0; list-style: none; font-size: 13px; }
   .ceAskList li { padding: 2px 0; } .ceAskList b { display: inline-block; width: 16px; } .ceAskList span { color: var(--dim); }
   .ceAskNote { color: var(--dim); }
+  .mendList { max-height: 45vh; overflow-y: auto; margin: 8px 0; font-size: .8125rem; border-top: 1px solid var(--line); }
+  .mendList summary { display: flex; gap: .5rem; align-items: baseline; padding: .3rem 0; cursor: pointer; border-bottom: 1px solid var(--line); }
+  .mendList summary > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mendList summary > small { flex: none; color: var(--dim); }
+  .mendList summary > small.yours { color: var(--text); }
+  .mendList ul { margin: .25rem 0 .4rem; padding: 0 0 0 1rem; list-style: none; }
+  .mendList li { padding: 1px 0; } .mendList li span { color: var(--dim); }
+  .mendList .ms { display: flex; gap: .45rem; align-items: flex-start; } .mendList .ms > input { flex: none; margin: .45rem 0 0; }
+  .mendList .ms > details { flex: 1 1 auto; min-width: 0; } .mendFind { width: 100%; margin-top: 4px; }
+  .mendList h4 { margin: .7rem 0 0; padding: .3rem 0; font-size: .75rem; font-weight: 600; color: var(--dim); border-bottom: 1px solid var(--line); }
+  .mendList i { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; margin-right: .4rem; border: 1px solid var(--line); vertical-align: middle; }
   .ceAskBtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   dialog.ceAsk .ceDanger { background: var(--hot); color: #fff; border: 0; }
   dialog.ceAsk .ceDanger:disabled { opacity: .45; cursor: default; }
@@ -896,6 +907,7 @@
   <div class="alert hot" id="gridAlert" role="status" hidden></div>
   <div class="alert hot deck" id="nrgAlert" role="status" hidden></div>
   <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
+  <div class="alert hot deck" id="mendAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1278,6 +1290,65 @@ function deckAlert(D) {
     r.title = q.title; rows.push(r); });
   if ((D.held || []).length) rows.push(el('small', { textContent: 'Your other cues stay. Undo puts yours back.' }));
   a.replaceChildren(...rows);
+}
+// cues a deck import moved by mistake (cuemend.py): one line and Put them back, whose confirm lists each song and
+// what it gets back; how far it is (keep The Crate open); then the done line with Undo and its X
+function mendAlert(M) {
+  const a = $('mendAlert'), key = JSON.stringify(M || null);
+  a.hidden = !M;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  const s = n => num(n) + (n === 1 ? ' song' : ' songs'), row = (...kids) => el('div', { className: 'r' }, ...kids);
+  const x = at => { const b = el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => post('/api/dj/cue-mend', { hide: at }) });
+    b.setAttribute('aria-label', 'Hide'); return b; };
+  if (M.doing) a.replaceChildren(row(el('span', {}, el('span', { className: 'spin' }), 'Putting the cues back on ' + s(M.doing)),
+    el('small', { textContent: 'Keep The Crate open' })));
+  else if (M.done) a.replaceChildren(row(el('span', { textContent: M.done }),
+    el('button', { className: 'ghost', textContent: 'Undo', onclick: () => post('/api/dj/cue-mend', { undo: M.at }) }), x(M.at)));
+  else if (M.undone) a.replaceChildren(row(el('span', { textContent: M.undone }), x(M.at)));
+  else a.replaceChildren(row(el('span', { textContent: 'The ' + M.date + ' deck import moved cues on ' + s(M.n) }),
+    el('button', { textContent: 'Put them back', onclick: () => mendAsk() }), x(M.run)),
+    ...(M.failed ? [el('small', { textContent: M.failed })] : []));
+}
+async function mendAsk() {
+  let P = null;
+  try { const r = await fetch('/api/dj/cue-mend'); P = r.ok ? await r.json() : null; } catch (e) { P = null; }
+  if (!P) return say('The app didn\'t answer. Try again in a moment.', true);
+  if (!P.n) return say('Nothing to put back.');
+  const L = el('div', { className: 'mendList' }), rows = [];
+  const title = () => { const n = new Set(rows.filter(r => r.cb.checked).map(r => r.x.rel)).size, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
+    if (h) h.textContent = 'Put the cues back on ' + num(n) + (n === 1 ? ' song?' : ' songs?'); if (ok) ok.disabled = !n; };
+  const song = (x, deck) => {
+    const d = el('details'), mine = !!x.yours, cb = el('input', { type: 'checkbox', checked: !deck, onchange: title });
+    cb.setAttribute('aria-label', x.name);
+    d.append(el('summary', {}, el('span', { textContent: x.name, title: x.name }),
+      el('small', { className: mine ? 'yours' : '', textContent: mine ? 'Your cues as you set them on ' + x.yours : num(x.back.length) + (x.back.length === 1 ? ' cue' : ' cues') })));
+    d.ontoggle = () => { if (!d.open || d.children.length > 1) return;
+      const crate = x.fill.length || x.order ? [el('li', {}, el('span', { textContent: 'The Crate\'s own cues back in order'
+        + (x.fill.length ? ', and ' + num(x.fill.length) + ' more in empty pads' : '') }))] : [];
+      d.append(el('ul', {}, ...x.back.map(b => { const dot = el('i'); if (b.color) dot.style.background = b.color;
+        return el('li', {}, dot, b.back + ' · ', el('span', { textContent: b.what })); }), ...crate)); };
+    const r = { x, cb, deck, row: el('div', { className: 'ms' }, cb, d) }; rows.push(r); return r.row; };
+  // (his own cues first: those are the ones to look over; then the ones a deck's own save moved together, unticked)
+  const deck = P.deck || [];
+  L.append(...P.songs.filter(x => x.yours).map(x => song(x)), ...P.songs.filter(x => !x.yours).map(x => song(x)),
+    ...(deck.length ? [el('h4', { textContent: 'Moved together by the deck' }), ...deck.map(x => song(x, true))] : []));
+  const fold = t => (t || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const find = el('input', { type: 'search', className: 'mendFind', placeholder: 'Search ' + num(P.n) + (P.n === 1 ? ' song' : ' songs'),
+    oninput: () => { const q = fold(find.value.trim()); rows.forEach(r => { r.row.hidden = !!q && !fold(r.x.name).includes(q); }); } });
+  find.setAttribute('aria-label', 'Search the songs');
+  const n = P.songs.length, mine = P.songs.filter(x => x.yours).length;
+  const asking = askFirst({ title: 'Put the cues back on ' + num(n) + (n === 1 ? ' song?' : ' songs?'),
+    text: 'Each cue the ' + P.date + ' import moved goes back to where it was' + (mine ? ', and ' + num(mine) + (mine === 1 ? ' song gets' : ' songs get') + ' your cues as you set them' : '') + '. Untick a song to leave it as it is.',
+    list: el('div', {}, find, L), note: 'Cues your decks added stay, and so does anything you set since. rekordbox and Engine DJ need to be closed. Undo puts it all back.',
+    yes: 'Put them back', working: 'Starting…',
+    go: async () => {
+      const skip = rows.filter(r => !r.deck && !r.cb.checked).map(r => r.x.rel), take = rows.filter(r => r.deck && r.cb.checked).map(r => r.x.rel);
+      if (await post('/api/dj/cue-mend', { go: P.run, h: P.hash, skip, take })) return;
+      const why = $('note').textContent || 'That didn\'t work.';
+      if (/list changed/i.test(why)) setTimeout(mendAsk);  // (the new list, to look over again)
+      throw new Error(why); } });
+  title(); await asking;
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
@@ -2345,6 +2416,7 @@ function draw() {
   nrgAlert(S.energyOld || {});
   deckAlert(S.deckCues);
   drawSafe();
+  mendAlert(S.cueMend);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');

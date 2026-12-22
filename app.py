@@ -2780,7 +2780,7 @@ def dj_state():
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
-            "deckCues": deck_cues(),
+            "deckCues": deck_cues(), "cueMend": cue_mend(),
             "problem": dj_problem(log[-6:])}
     out["safe"] = safe_state(out["options"])  # Send to decks' "What will change", Sync history (safesync.py)
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
@@ -3223,6 +3223,63 @@ def deck_cues():
             _deck_said.add(repr(e))
             dj.log(DIR, f"DECK CUES: couldn't read the songs you streamed on your decks ({e!r})"[:300])
         return None
+
+
+def cue_mend():
+    """The Library page's "The <date> deck import moved cues on N songs" (cuemend.py), None when there's nothing."""
+    try:
+        import cuemend
+        return cuemend.status(DIR, dj.options(DIR)["smartCues"])
+    except Exception as e:  # (never the whole page: logged once each, as the page asks every few seconds)
+        if repr(e) not in _deck_said:
+            _deck_said.add(repr(e))
+            dj.log(DIR, f"CUE MEND: couldn't work out the cues to put back ({e!r})"[:300])
+        return None
+
+
+def cue_mend_post(body):
+    """Put them back (go: the run its confirm showed), its Undo (undo: the Put them back's own time), the gray X
+    (hide). Put them back runs on its own; the alert shows how far, then the done line with Undo."""
+    import cuemend
+    if body.get("hide"):
+        cuemend.hide(DIR, str(body["hide"]))
+        return None
+    if body.get("undo"):
+        if {"rekordbox", "Engine DJ"} & apps_open():
+            return "Close rekordbox and Engine DJ first, then press Undo again."
+        try:
+            r = subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend-undo"],
+                               input=json.dumps({"at": str(body["undo"])}), capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            return "That took too long. Try again in a moment."
+        return (r.stderr.strip().splitlines() or [""])[-1][:200] or None
+    if not body.get("go"):
+        return "Nothing to do."
+    if {"rekordbox", "Engine DJ"} & apps_open():
+        return "Close rekordbox and Engine DJ first, then press Put them back again."
+    now = cuemend.status(DIR, dj.options(DIR)["smartCues"]) or {}
+    if now.get("doing"):
+        return None  # (under way: the alert shows how far)
+    if now.get("run") != body["go"] or cuemend.digest(cuemend.plan(DIR, dj.options(DIR)["smartCues"])) != body.get("h"):
+        return cuemend.CHANGED  # (the list he looked over is no longer what would go: the page opens the new one)
+    skip = [str(r) for r in body.get("skip") or () if isinstance(r, str)]
+    take = [str(r) for r in body.get("take") or () if isinstance(r, str)]  # (the ones a deck moved together he ticked)
+    p = subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend"], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:  # (the same list again in the run itself, and the songs he left out)
+        p.stdin.write(json.dumps({"h": body.get("h"), "skip": skip, "take": take}))
+        p.stdin.close()
+    except OSError:
+        pass
+    cuemend.note(DIR, doing={"pid": p.pid, "n": now.get("n", 0)}, failed=None)  # (under way at once, a run in flight
+    # finishing first: cues.py notes its own as it starts)
+
+    def wait():
+        why = (p.communicate()[1] or "").strip().splitlines()
+        if p.returncode and (cuemend.status(DIR, dj.options(DIR)["smartCues"]) or {}).get("run") == body["go"]:
+            cuemend.note(DIR, failed={"run": body["go"], "line": (why or ["That didn't work."])[-1][:200]})
+    threading.Thread(target=wait, daemon=True).start()
+    return None
 
 
 def deck_cues_post(body):
@@ -4156,6 +4213,8 @@ def dj_post(path, body):
         return fix_post(path, body)
     if path == "/api/dj/deckcues":  # cues and grids from your decks' streamed songs (streamcues.py)
         return deck_cues_post(body)
+    if path == "/api/dj/cue-mend":  # cues a deck import moved by mistake: Put them back, its Undo, the X (cuemend.py)
+        return cue_mend_post(body)
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:3] if isinstance(v, list) and len(v) >= 2 else None
@@ -5004,6 +5063,13 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
             return self.send(200, smart_for(rel)) if song_path(rel) else self.send(404, {"error": "not found"})
+        if self.path == "/api/dj/cue-mend":  # Put them back's confirm: each song and what it gets back (cuemend.py)
+            import cuemend
+            p = cuemend.plan(DIR, dj.options(DIR)["smartCues"])
+            row = lambda x: {k: x[k] for k in ("rel", "name", "back", "fill", "order", "yours")}
+            return self.send(200, {"run": p["run"], "date": p["date"], "n": p["n"], "hash": cuemend.digest(p),
+                                   "songs": [row(x) for x in p["songs"]], "deck": [row(x) for x in p.get("deck") or ()]}
+                             if p else {"n": 0, "songs": [], "deck": []})
         if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
