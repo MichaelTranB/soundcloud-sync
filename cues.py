@@ -644,14 +644,34 @@ def dat_alone(files):
     return not any(f.upper().endswith(".EXT") for f in files)
 
 
+def anlz_cut(data):
+    """Has the .EXT analysis file lost its end (a copy or write cut off): shorter than its header says, and ending
+    in a part it can't read, or with no cue lists or nothing after them (rekordbox ends a whole .EXT with its
+    colour waveforms)? Its cue lists may then end early, so its cues are only some of the song's: they add to the .DAT's
+    (anlz_merged), and it isn't mended (anlz_mend), since what it lost past the cut is gone; rekordbox on this Mac
+    gives the song whole files again (rekordbox_usb.from_mac). A whole file whose header alone is wrong isn't."""
+    try:
+        if data[:4] != b"PMAI":
+            return True
+        if struct.unpack(">I", data[8:12])[0] <= len(data):
+            return False
+        names = [name for name, i, end in parts(data)]
+    except (struct.error, IndexError, ValueError):
+        return True
+    cue = (b"PCOB", b"PCO2", b"PCPT", b"PCP2")
+    last = max([k for k, n in enumerate(names) if n in cue], default=None)
+    return last is None or names[-1] == b"" or all(n in cue for n in names[last:])
+
+
 def anlz_merged(files):
     """One song's cues from its analysis files ({path: bytes}): the .EXT's, exactly, for each kind of list it has
-    (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks."""
+    (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks. A cut-off .EXT
+    (anlz_cut) only adds its cues to the .DAT's: its lists may end early, so a cue it lacks isn't gone."""
     out, ext = {}, {}
     for f in sorted(files, key=lambda f: f.upper().endswith(".EXT")):
         kinds = set()
         got = anlz_cues(files[f], kinds)
-        if f.upper().endswith(".EXT"):
+        if f.upper().endswith(".EXT") and not anlz_cut(files[f]):
             out = {k: v for k, v in out.items() if ("hot" if k.startswith("hot:") else "mem") not in kinds}
         out.update(got)
     return out
@@ -936,6 +956,10 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None
         return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
     n, failed = 0, []
     for a, files in bad.items():
+        cut = sorted(f for f, d in files.items() if f.upper().endswith(".EXT") and anlz_cut(d))
+        if cut:  # (what it lost past the cut is gone: left for rekordbox on this Mac to give whole files again)
+            failed += cut
+            continue
         try:
             have = anlz_merged(files)
         except Exception:

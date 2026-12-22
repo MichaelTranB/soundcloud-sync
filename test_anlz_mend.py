@@ -36,6 +36,21 @@ def broken(dat):
     raise AssertionError("no hot cue list")
 
 
+def cuts(data):
+    """Every place a cut could end the file inside its cue lists: each list's start and header's end, each cue
+    entry's end, and the middle of each entry."""
+    out = set()
+    for name, i, end in cues.parts(data):
+        if name in (b"PCOB", b"PCO2"):
+            j = i + struct.unpack(">I", data[i + 4:i + 8])[0]
+            out |= {i, i + 6, j}
+            while j < end:
+                step = struct.unpack(">I", data[j + 8:j + 12])[0]
+                out |= {j + step // 2, j + step}
+                j += step
+    return sorted(out)
+
+
 def parsed(data):
     """The file's parts in order, once pyrekordbox has read every part but its cue lists (it stops on the short cue
     entries rekordbox 7 itself writes; cues.anlz_ok checks those)."""
@@ -256,6 +271,30 @@ class Mend(unittest.TestCase):
         self.assertIn(self.usb + self.first[:-3] + "EXT", failed)
         self.assertEqual(self.got("DAT"), dat)  # (left as it was: D to H still there)
         self.assertEqual(set(cues.anlz_cues(self.got("DAT"))), set(full))
+
+    def test_an_ext_cut_off_inside_its_cue_lists_is_never_mended_and_loses_no_cue(self):
+        full = dict(CUES, **{f"hot:{k}": {"ms": 4000 + 500 * i, "name": "", "color": 0} for i, k in enumerate("DEFGH")})
+        dat, ext = cues.anlz_apply(self.dat, full, False), cues.anlz_apply(self.ext, full, True)  # (rekordbox 7's)
+        want = {k: c["ms"] for k, c in cues.anlz_merged({".DAT": dat, ".EXT": ext}).items()}
+        self.assertEqual(set(want), set(full))
+        for at in cuts(ext):
+            cut = ext[:at]
+            self.assertTrue(cues.anlz_cut(cut))
+            self.put("DAT", dat)
+            self.put("EXT", cut)
+            n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
+            self.assertEqual((n, failed), (0, [self.usb + self.first[:-3] + "EXT"]), at)
+            self.assertEqual((self.got("DAT"), self.got("EXT")), (dat, cut), at)  # (both left as they were)
+            seen = {k: c["ms"] for k, c in {**cues.anlz_cues(dat), **cues.anlz_cues(cut)}.items()}
+            got = cues.anlz_merged({".DAT": dat, ".EXT": cut})
+            self.assertEqual({k: got[k]["ms"] for k in seen if k in got}, seen, at)  # (every cue either file holds)
+
+    def test_rekordbox_73s_broken_file_is_not_cut_off(self):
+        self.assertFalse(cues.anlz_cut(broken(self.dat)))
+        self.assertFalse(cues.anlz_cut(self.dat) or cues.anlz_cut(self.ext))
+        self.assertTrue(cues.anlz_cut(self.ext[:-1]) and cues.anlz_cut(b"") and cues.anlz_cut(b"PMAI"))
+        wrong = self.ext[:8] + struct.pack(">I", len(self.ext) + 56) + self.ext[12:]  # (whole, its header alone wrong)
+        self.assertFalse(cues.anlz_cut(wrong))
 
     def test_a_dat_with_no_ext_keeps_every_hot_cue(self):
         full, dat, ext = self.eight()
@@ -645,6 +684,7 @@ class FromMac(unittest.TestCase):
         self.job = {"usb": self.usb, "dir": self.d, "backups": os.path.join(self.d, "dj-backups")}
         share = os.path.join(self.d, "rb", "share")
         a = "/PIONEER/USBANLZ/761/474ff/ANLZ0000.DAT"
+        self.mac_at = share + a
         os.makedirs(os.path.dirname(share + a))
         self.mac_dat, self.mac_ext = anlz.files(G, np.tile(np.linspace(0.1, 1, 3000, dtype=np.float32)[:, None],
                                                            (1, 5)), "/m/b.mp3")  # (the Mac's: no cues)
@@ -781,6 +821,38 @@ class FromMac(unittest.TestCase):
         got = {".DAT": self.got("DAT"), ".EXT": self.got("EXT")}
         self.assertTrue(all(cues.anlz_ok(d) for d in got.values()))
         self.assertEqual(cues.anlz_merged(got), cues.anlz_merged({".DAT": dat, ".EXT": ext}))  # (D to H kept)
+
+    def test_an_ext_cut_off_inside_its_cue_lists_put_right_from_the_mac_keeps_every_cue(self):
+        full, dat, ext = self.all_eight()
+        full = {**full, "mem:500": {"ms": 500}, "mem:6000": {"ms": 6000}}
+        dat, ext = cues.anlz_apply(dat, full, False), cues.anlz_apply(ext, full, True)
+        want = {k: c["ms"] for k, c in cues.anlz_merged({".DAT": dat, ".EXT": ext}).items()}
+        self.assertEqual(set(want), set(full))
+        for at in cuts(ext):
+            seen = {k: c["ms"] for k, c in {**cues.anlz_cues(dat), **cues.anlz_cues(ext[:at])}.items()}
+            self.put("DAT", dat)
+            self.put("EXT", ext[:at])
+            self.mend()
+            got = {".DAT": self.got("DAT"), ".EXT": self.got("EXT")}
+            self.assertTrue(all(cues.anlz_ok(d) for d in got.values()), at)
+            got = cues.anlz_merged(got)
+            self.assertEqual({k: got[k]["ms"] for k in seen if k in got}, seen, at)  # (A to C and memory kept)
+
+    def test_hot_cues_past_where_the_usbs_ext_was_cut_off_stay_from_the_mac(self):
+        full, dat, ext = self.all_eight()
+        for part, data in (("DAT", dat), ("EXT", ext)):  # (rekordbox on this Mac has the song's cues too)
+            with open(self.mac_at[:-3] + part, "wb") as f:
+                f.write(rekordbox_usb.repath(data, "/m/b.mp3"))
+        start = next(i for name, i, end in cues.parts(ext) if name == b"PCOB")
+        mine = dict(CUES, **{"hot:C": {"ms": 3300, "name": "", "color": 0}})  # (C moved on the USB: the USB's wins)
+        dat = cues.anlz_apply(dat, mine, False)
+        self.put("DAT", dat)
+        self.put("EXT", ext[:start + 16])  # (cut inside its first cue list: D to H unreadable on the USB)
+        self.assertTrue(cues.anlz_cut(self.got("EXT")))
+        self.mend()
+        got = cues.anlz_merged({".DAT": self.got("DAT"), ".EXT": self.got("EXT")})
+        self.assertEqual({k: c["ms"] for k, c in got.items()},
+                         {k: c["ms"] for k, c in dict(full, **mine).items()})
 
     def test_a_song_with_no_ext_copied_from_a_mac_with_none_keeps_every_hot_cue(self):
         full = dict(CUES, **{f"hot:{k}": {"ms": 4000 + 500 * i, "name": "", "color": 0} for i, k in enumerate("DEFGH")})

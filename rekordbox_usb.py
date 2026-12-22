@@ -732,6 +732,9 @@ def mend(job, run, own, is_open=running):
     return "; ".join(said)
 
 
+HOT_EXT = {"hot:" + k for k in "DEFGH"}  # (rekordbox 7 keeps hot cues D to H in the .EXT alone)
+
+
 def from_mac(usb, want, song, backups, whole=None, mac_db=None):
     """A USB song's analysis parts that are missing, broken or blank (want: {first file: {"DAT", "EXT", "2EX"}}, a
     list of broken files also taken) replaced by the same song's analysis in rekordbox on this Mac (same file name
@@ -790,9 +793,20 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                 break
             except Exception:
                 pass
+        cut = "EXT" in here and cues.anlz_cut(here["EXT"])
         new = {}
         for src in mac:
             new = {}
+            use = have
+            if have is not None and cut:  # (the USB's .EXT cut off: hot cues D to H it held may be past the cut, so
+                try:                      # the Mac's for the slots the USB lost stay; A to C and memory are the USB's)
+                    theirs = {}
+                    for x in ("DAT", "EXT"):
+                        with open(src[:-3] + x, "rb") as fh:
+                            theirs["." + x] = fh.read()
+                    use = dict({k: c for k, c in cues.anlz_merged(theirs).items() if k in HOT_EXT}, **have)
+                except Exception:
+                    use = have
             for f, x in parts.items():
                 try:
                     with open(src[:-3] + x, "rb") as fh:
@@ -803,7 +817,7 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                     if x == "EXT" and "DAT" not in want[a] and part(d, b"PQT2"):
                         d = swap(d, b"PQT2")  # (the USB's .DAT and its grid stay: no second grid that disagrees)
                     if have is not None and x != "2EX":
-                        d = cues.anlz_apply(d, have, x == "EXT", "EXT" not in parts.values()
+                        d = cues.anlz_apply(d, use, x == "EXT", "EXT" not in parts.values()
                                             and not os.path.isfile(usb + a[:-3] + "EXT"))
                 except Exception:
                     break
@@ -812,6 +826,15 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                 new[f] = d
             if len(new) == len(parts):
                 break
+        if len(new) == len(parts) and have is not None:  # (every cue the USB held still there, read back)
+            after = {"." + x: d for x, d in here.items()}
+            after.update({"." + parts[f]: d for f, d in new.items() if parts[f] != "2EX"})
+            try:
+                back = cues.anlz_merged(after)
+                if any(k not in back or back[k].get("ms") != c.get("ms") for k, c in have.items()):
+                    new = {}
+            except Exception:
+                new = {}
         if len(new) != len(parts):
             left += bad
             continue
