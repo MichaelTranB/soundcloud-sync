@@ -36,6 +36,7 @@
   .siAlt { display: block; text-align: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }
   .siForgot { text-align: center; font-size: 13px; color: var(--dim); }
   header h1 { margin: 0; font-size: 20px; }
+  #list > header.bar { flex-wrap: wrap; } #list > header.bar h1 { white-space: nowrap; flex: 1 0 auto; }  /* (narrow or zoomed: its buttons wrap as whole items, the name stays whole) */
   header h1 span { color: var(--hot); }
   #net { font-size: 12px; border-radius: 99px; padding: 3px 9px; border: 1px solid var(--line); color: var(--dim); }
   #net.off { color: var(--warn); border-color: var(--warn); }
@@ -104,6 +105,8 @@
   #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
+  #histList { margin: 4px 0; } #histList div { display: flex; align-items: center; gap: 8px; padding: 5px 2px; font-size: 13px; border-top: 1px solid var(--line); }
+  #histList div:first-child { border-top: 0; } #histList small { font-size: 12px; } #histSay { margin: 2px 2px 6px; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
            background: #222230; border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 14px; z-index: 5; }
   #toast.on { display: flex; }
@@ -114,7 +117,7 @@
   #adminOpen { line-height: 1; font-size: 13px; }
   #bell svg, #scOpen svg { width: 18px; height: 18px; }
   #mlOpen svg { width: 18px; height: 18px; } #mlOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
-  #scOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
+  #scOpen, #histOpen { min-height: 34px; padding: 4px 10px; line-height: 0; } #histOpen svg { width: 18px; height: 18px; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
   dialog.sheet { width: min(96vw, 560px); max-height: 86vh; overflow: auto; padding: 10px 12px; }
   dialog.sheet button { width: auto; margin: 0; min-height: 32px; padding: 3px 9px; font-size: 13px; }
@@ -196,7 +199,7 @@
   <a class="siForgot" href="/forgot">Forgot password?</a>
 </form></section>
 <section id="list">
-  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="mlOpen" aria-label="My playlists" title="My playlists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 12h12M3 18h7"/><circle cx="17" cy="18" r="3"/><path d="M20 18V8"/></svg></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
+  <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="mlOpen" aria-label="My playlists" title="My playlists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 12h12M3 18h7"/><circle cx="17" cy="18" r="3"/><path d="M20 18V8"/></svg></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><button id="histOpen" aria-label="Sync history" title="Sync history" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
   <div class="bar" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:40%"></select>
@@ -264,6 +267,8 @@
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
   <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button> <button id="acctMl">My playlists</button></p>
   <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Download for Mac</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+<dialog id="histM" class="sheet" aria-label="Sync history"><div class="top"><b>Sync history</b><button data-close aria-label="Close">✕</button></div>
+  <div id="histSay" class="dim" role="status" hidden></div><div id="histList"></div></dialog>
 <dialog id="safeM" class="sheet" aria-label="What will change"><div class="top"><b>What will change</b><button data-close aria-label="Close">✕</button></div>
   <div id="safeList"></div><p class="nudge"><button data-close type="button">Cancel</button><button id="safeGo" class="go grow">Go</button></p></dialog>
 <dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
@@ -549,7 +554,7 @@ function joins(list) {
 let safeAt = null, safeWas = null;
 const safeWhen = t => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 async function safeNote(got) {
-  if (HOME !== 'the Mac' || !isOn) { $('#safe').innerHTML = ''; return; }
+  if (HOME !== 'the Mac' || !isOn) { $('#safe').innerHTML = ''; $('#histOpen').hidden = true; return; }
   try { safeAt = got || await api('/m/api/safe', null, 8000); } catch (e) { return; }
   const F = safeAt, n = new Set((F.held || []).map(x => x.rel)).size, U = F.undo || {};
   // an Undo's end, once: done, what it left as the sync made it, or what stopped it
@@ -560,7 +565,35 @@ async function safeNote(got) {
     : F.rest ? '<div class="note"><span class="grow">Undo stopped partway</span><button data-safe="rest">Undo the rest</button></div>'
     : F.paused ? '<div class="note"><span class="grow">Auto sync paused after your Undo</span><button data-safe="go">Sync now</button></div>'
     : n ? `<div class="note"><span class="grow">Cues differ on ${many(n)} ${n === 1 ? 'song' : 'songs'}</span><button data-safe="review">Review</button></div>` : '';
+  $('#histOpen').hidden = !(F.rows || []).length;
+  $('#histSay').hidden = !U.running; $('#histSay').textContent = U.running ? 'Putting your libraries back…' : '';
+  $('#histList').innerHTML = histRows(F);
+  clearTimeout(safeNote.t); if (U.running) safeNote.t = setTimeout(safeNote, 4000);  // (its end soon after, not in 30 s)
 }
+// Sync history (the Mac's): each sync, newest first, with its own Undo; Redo on the one just undone; Undo the rest
+// on one that stopped partway (only it, till it's done)
+const safeMb = (b, m = Math.round(b / 1e6)) => b < 1e6 ? Math.max(1, Math.round((b || 0) / 1e3)) + ' KB'
+  : m >= 1000 ? Math.round(m / 100) / 10 + ' GB' : m + ' MB';  // (its restore point's size, as the Mac says it)
+function histRows(F) {
+  const off = (F.undo || {}).running ? ' disabled' : '';
+  return (F.rows || []).map(r => {
+    const what = (r.libs || []).join(', ') + ((r.sticks || []).length ? ' · ' + r.sticks.join(', ') : '') + ' · ' + safeMb(r.size);
+    const b = r.rest ? `<button data-h="rest"${off}>Undo the rest</button>`
+      : (r.undone && !r.redo) || F.rest ? '' : `<button data-h="${r.undone ? 'redo' : 'undo'}" data-id="${esc(r.id)}"${off}>${r.undone ? 'Redo' : 'Undo'}</button>`;
+    return `<div><span class="grow one"><b>${esc(safeWhen(r.at))}</b> <small class="dim">${r.rest ? 'Stopped partway · ' : r.undone ? 'Undone · ' : ''}${esc(what)}</small></span>${b}</div>`;
+  }).join('') || '<div class="dim">No syncs yet.</div>';
+}
+async function histGo(b) {
+  const h = b.dataset.h, redo = h === 'redo';
+  if (!h || !safeAt) return;
+  if (h === 'rest') return safeRest();
+  if (!redo && !confirm('Undo this sync?\nWhat it changed in rekordbox, Engine DJ, Serato and your USB goes back, with the syncs after it. '
+    + 'Anything you changed since stays.\nClose your DJ apps first. Redo takes it back.')) return;
+  try { await safeNote(await api('/m/api/safe', {op: 'undo', id: b.dataset.id, redo})); toast(redo ? 'Taking the Undo back.' : 'Putting your libraries back.'); }
+  catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
+}
+$('#histList').onclick = e => { const b = e.target.closest('[data-h]'); if (b && !b.disabled) histGo(b); };
+$('#histOpen').onclick = () => { $('#histM').showModal(); safeNote(); };
 const safeCue = k => /^hot:/.test(k) ? 'Hot cue ' + k.slice(4) : /^mem:/.test(k) ? 'Memory cue' : k;
 $('#safe').onclick = e => {
   const b = e.target.closest('[data-safe]'); if (!b || !safeAt) return;

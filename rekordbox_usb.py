@@ -1534,13 +1534,7 @@ def one(job, master=None, is_open=running):
                 gone_rows.append(o)
                 keep = twins.stay(handed, p[len(inside):] if p.startswith(inside) else p, o.get("size") or 0)
                 k = own[at[keep]]["id"] if keep in at and at[keep] in own else None
-                parts = [usb + o["anlz"][:-3] + part for part in PARTS] if o["anlz"].startswith("/PIONEER/USBANLZ/") \
-                    and o["anlz"].count("/") == 5 else []
-                if k and k != o["id"]:  # (a merge: it stays merged after an Undo)
-                    _folded("usb", usb, gone=o["id"], live=k, files=parts)
-                else:  # (only taken out: an Undo puts it back while its file is there)
-                    _folded("usb", usb, gone=o["id"], drop=usb + p, files=parts)
-                n_junk = len(junk)
+                n_junk, cover = len(junk), []
                 if k and k != o["id"]:  # one of the same song twice: what you gave it passes to the copy that stays
                     passed[o["id"]] = k
                     run("UPDATE playlist_content SET content_id = :k WHERE content_id = :i AND playlist_id NOT IN "
@@ -1559,8 +1553,13 @@ def one(job, master=None, is_open=running):
                 if o["image"] and not run("SELECT count(*) FROM content WHERE image_id = :m", m=o["image"]).scalar():
                     pic = run("SELECT path FROM image WHERE image_id = :m", m=o["image"]).scalar() or ""
                     run("DELETE FROM image WHERE image_id = :m", m=o["image"])
+                    cover = [("image", o["image"])]
                     if pic.startswith("/PIONEER/Artwork/"):
                         junk += [usb + pic, usb + pic[:-4] + "_m.jpg"]
+                if k and k != o["id"]:  # (a merge: it stays merged after an Undo)
+                    _folded("usb", usb, gone=o["id"], live=k, files=junk[n_junk:], rows=cover)
+                else:  # (only taken out: an Undo puts it back, its own cover too, while its file is there)
+                    _folded("usb", usb, gone=o["id"], drop=usb + p, files=junk[n_junk:], rows=cover)
                 went += junk[n_junk:]
             def lay(top, final, kid):  # each list in its place, only the differences written
                 for seq, (n, keys) in enumerate(final):

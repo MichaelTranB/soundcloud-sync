@@ -5202,7 +5202,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
             got, err = tags_do(body)
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
-        if self.path == "/m/api/safe":  # the cues of yours waiting, or the syncs paused after an Undo: Go, at home
+        if self.path == "/m/api/safe":  # Go (cues of yours waiting, syncs paused after an Undo), Undo, Redo, at home
             err = safe_op(body)
             return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR)))
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
@@ -5968,10 +5968,13 @@ def safe_undo(body):
 
 
 def safe_op(body):
-    """The phone's: Go (the cues of yours waiting, or the syncs paused after an Undo), or Undo the rest."""
+    """The phone's: Go (the cues of yours waiting, or the syncs paused after an Undo), Sync history's Undo or Redo,
+    or Undo the rest."""
     op = body.get("op")
     if op == "go":
         return safe_answer({"sigs": body.get("sigs"), "go": True})
+    if op == "undo":
+        return safe_undo({"id": body.get("id"), "redo": bool(body.get("redo"))})
     if op == "rest":  # (an Undo that stopped partway: on from where it stopped)
         rest = safesync.status(DIR).get("rest")
         return safe_undo({"id": rest}) if rest else "Nothing left to undo"

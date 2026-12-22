@@ -25,6 +25,7 @@ A = {"ms": 4000, "name": "Deck"}
 MP3 = b"\xff\xfb\x90\x00" + b"\x00" * 4000
 HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = shutil.which("node")
+PDB_WRITE = safesync._pdb_write  # (the real one: History stands in its own)
 
 
 def place(name, kind, have, t=1.0):
@@ -547,28 +548,35 @@ class History(unittest.TestCase):
         left = "; ".join(said.get("left") or ())
         return said.get("said") or ("Undone, except: " + left + "." if left else "Sync undone.")
 
-    def drop_sync(self, back=False):
+    def drop_sync(self, back=False, cover=False):
         """A sync that takes one song off the USB (no merge: its file goes, as rekordbox_usb's gone loop takes it),
-        then, with back, its file put on the USB again before the Undo."""
+        then, with back, its file put on the USB again before the Undo. cover: the song had a cover only it used
+        (its image row and jpgs go with it, as the gone loop notes them: test CoverNote)."""
         two = os.path.join(self.stick, "Music/two.mp3")
         dat2 = os.path.join(self.stick, "PIONEER/USBANLZ/P003/0003/ANLZ0000.DAT")
+        pics = [os.path.join(self.stick, "PIONEER/Artwork/00001", f) for f in ("b7.jpg", "b7_m.jpg")] if cover else []
         song(two)
         put(dat2, "anlz two")
+        for f in pics:
+            put(f, "cover two")
         sql(self.usb, "INSERT INTO content VALUES (2, 'Two');"
                       "CREATE TABLE playlist_content (playlist_id INTEGER, content_id INTEGER, sequenceNo INTEGER);"
-                      "INSERT INTO playlist_content VALUES (5, 1, 1), (5, 2, 2);")
-        away = [(f, os.path.join(self.d, os.path.basename(f) + ".away")) for f in (two, dat2)]
+                      "INSERT INTO playlist_content VALUES (5, 1, 1), (5, 2, 2);"
+                      "CREATE TABLE image (image_id INTEGER PRIMARY KEY, path TEXT);"
+                      "INSERT INTO image VALUES (6, '/PIONEER/Artwork/00001/b6.jpg')" +
+                      (", (7, '/PIONEER/Artwork/00001/b7.jpg')" if cover else ""))
+        away = [(f, os.path.join(self.d, os.path.basename(f) + ".away")) for f in [two, dat2] + pics]
 
         def usb(db):
-            safesync.folded("usb", self.stick, gone=2, drop=two, files=[dat2])
+            safesync.folded("usb", self.stick, gone=2, drop=two, files=[dat2] + pics, rows=[("image", 7)] if cover else ())
             sql(db, "DELETE FROM playlist_content WHERE content_id = 2; DELETE FROM content WHERE content_id = 2;"
-                    "UPDATE content SET title = 'Uno' WHERE content_id = 1;")
-            cues.anlz_backup(self.stick, [dat2], self.b, "gone")
+                    "DELETE FROM image WHERE image_id = 7; UPDATE content SET title = 'Uno' WHERE content_id = 1;")
+            cues.anlz_backup(self.stick, [dat2] + pics, self.b, "gone")
             for f, to in away:  # (to the Trash, as the gone loop puts them)
                 os.rename(f, to)
         sid = self.lib_sync(usb=usb, pdb=lambda f: put(f, "pdb 2"))
         if back:
-            for f, to in away:
+            for f, to in away[:1]:  # (its song file: the Undo puts back what went with it)
                 os.rename(to, f)
         return sid, dat2
 
@@ -598,6 +606,97 @@ class History(unittest.TestCase):
             self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
                                              "The library for older decks on LEXAR stays as it is.")
         self.assertEqual(text(self.pdb), "pdb 2")
+
+    def whole(self):
+        """The USB's newer library read only as a whole file (one this Python can't read row by row)."""
+        real = safesync._db_diff
+
+        def diff(before, after, kind, *a, **k):
+            if kind == "usb":
+                raise ValueError("can't read it")
+            return real(before, after, kind, *a, **k)
+        return mock.patch.object(safesync, "_db_diff", diff)
+
+    def test_a_library_kept_whole_stays_as_it_is_when_a_dropped_songs_file_is_gone(self):
+        with self.whole():
+            sid, dat2 = self.drop_sync()
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                         "The rekordbox library on LEXAR stays as it is.")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "Uno")])
+        self.assertFalse(os.path.exists(dat2))
+        self.assertEqual((self.pdbw, text(self.pdb)), ([self.stick], "pdb again"))  # (the two list the same)
+
+    def test_a_library_kept_whole_comes_back_whole_when_the_dropped_songs_file_is_back(self):
+        with self.whole():
+            sid, dat2 = self.drop_sync(back=True)
+        self.assertEqual(self.undo(sid), "Sync undone.")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One"), (2, "Two")])
+        self.assertEqual((text(dat2), text(self.pdb), self.pdbw), ("anlz two", "pdb 1", []))
+
+    def test_an_older_library_that_cant_be_read_is_not_taken_for_written_again(self):
+        sid, _ = self.drop_sync()
+        with mock.patch.object(safesync, "_pdb_write", PDB_WRITE), \
+                mock.patch.object(rekordbox_usb, "crate_lists", lambda job: None), \
+                mock.patch.object(rekordbox_usb, "older", lambda *a, **k: self.fail("written with nothing read")):
+            self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                             "The library for older decks on LEXAR stays as it is.")
+        self.assertEqual(text(self.pdb), "pdb 2")
+
+    def test_a_full_disk_leaves_the_older_library_as_it_is_and_the_undo_goes_on(self):
+        sid, _ = self.drop_sync()
+        real = shutil.copy2
+
+        def copy(src, dst, *a, **k):  # (the older library's copy for Redo: no room for it)
+            if os.path.basename(dst) == "export.pdb" and os.path.realpath(src) == os.path.realpath(self.pdb):
+                raise OSError(28, "No space left on device")
+            return real(src, dst, *a, **k)
+        with mock.patch.object(safesync.shutil, "copy2", copy):
+            self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                             "The library for older decks on LEXAR stays as it is.")
+        self.assertEqual(self.pdbw, [])  # (never written over without its copy for Redo)
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One")])
+
+    def test_a_dropped_songs_cover_stays_off_while_its_file_is_gone(self):
+        sid, _ = self.drop_sync(cover=True)
+        pic = os.path.join(self.stick, "PIONEER/Artwork/00001/b7.jpg")
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone).")
+        self.assertEqual((os.path.exists(pic), os.path.exists(pic[:-4] + "_m.jpg")), (False, False))
+        self.assertEqual(sql(self.usb, "SELECT image_id FROM image"), [(6,)])
+
+    def test_a_dropped_songs_cover_comes_back_with_its_file(self):
+        sid, _ = self.drop_sync(back=True, cover=True)
+        pic = os.path.join(self.stick, "PIONEER/Artwork/00001/b7.jpg")
+        self.assertEqual(self.undo(sid), "Sync undone.")
+        self.assertEqual((text(pic), text(pic[:-4] + "_m.jpg")), ("cover two", "cover two"))
+        self.assertEqual(sql(self.usb, "SELECT image_id FROM image ORDER BY 1"), [(6,), (7,)])
+
+    def test_a_merges_own_cue_copy_is_written_the_way_rekordbox_sees_a_change(self):
+        self.cue_tables()
+        sql(self.mac, "ALTER TABLE djmdCue ADD COLUMN created_at TEXT;"
+                      "ALTER TABLE djmdContent ADD COLUMN CueUpdated TEXT;"
+                      "ALTER TABLE djmdContent ADD COLUMN updated_at TEXT;"
+                      "UPDATE djmdContent SET CueUpdated = '4';"
+                      "CREATE TABLE contentCue (ID TEXT PRIMARY KEY, ContentID TEXT, Cues TEXT, rb_cue_count INTEGER,"
+                      " rb_local_usn INTEGER, updated_at TEXT);"
+                      "INSERT INTO contentCue VALUES ('k1', '1', '[old]', 2, 3, 'then');"
+                      "CREATE TABLE agentRegistry (registry_id TEXT PRIMARY KEY, int_1 INTEGER, updated_at TEXT);"
+                      "INSERT INTO agentRegistry VALUES ('localUpdateCount', 40, 'then');")
+
+        def mac(db):
+            safesync.folded("mac", gone="2", live="1")
+            sql(db, "UPDATE djmdCue SET ContentID = '1' WHERE ID = 'c2'; UPDATE djmdCue SET InMsec = 1500 WHERE ID = 'c1';"
+                    "DELETE FROM djmdContent WHERE ID = '2';"
+                    "UPDATE contentCue SET Cues = '[merged]', rb_cue_count = 2 WHERE ID = 'k1';")
+        sid = self.lib_sync(mac=mac)
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song merged in rekordbox stays merged.")
+        usn, at = sql(self.mac, "SELECT rb_local_usn, updated_at FROM contentCue WHERE ID = 'k1'")[0]
+        song, song_at = sql(self.mac, "SELECT CueUpdated, updated_at FROM djmdContent WHERE ID = '1'")[0]
+        count = sql(self.mac, "SELECT int_1 FROM agentRegistry")[0][0]
+        self.assertGreater(usn, 40)
+        self.assertEqual(count, max(usn, sql(self.mac, "SELECT rb_local_usn FROM djmdContent WHERE ID = '1'")[0][0]))
+        self.assertEqual(song, "5")  # (one more than it had)
+        self.assertRegex(at, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+        self.assertEqual(at, song_at)
 
     def test_a_song_taken_out_of_rekordbox_whose_file_is_gone_stays_out(self):
         gone = os.path.join(self.m, "two.mp3")  # (never there: out of the library, its file gone)
@@ -771,6 +870,33 @@ class History(unittest.TestCase):
         t0 = time.time()
         with mock.patch.object(safesync.time, "time", lambda: t0 + safesync.PAUSE + 5):
             self.assertFalse(safesync.paused(self.d))  # (a day at most)
+
+
+class CoverNote(unittest.TestCase):
+    """rekordbox_usb's own gone loop (a song thrown back, its cover only it used): the note Sync history keeps of it
+    has the cover's row and jpgs, so its Undo puts them back only with the song (History has the Undo)."""
+    import test_hand_edits as _he
+    setUp, sql, run_once = _he.Usb.setUp, _he.Usb.sql, _he.Usb.run_once
+
+    def test_a_thrown_back_songs_cover_is_noted_with_it(self):
+        import usb_tidy
+        art = os.path.join(self.usb, "PIONEER/Artwork/00001")
+        for f in ("b1.jpg", "b1_m.jpg"):
+            put(os.path.join(art, f), "cover")
+        self.sql("INSERT INTO image (image_id, path) VALUES (1, '/PIONEER/Artwork/00001/b1.jpg')")
+        self.sql("UPDATE content SET image_id = 1")
+        folder = songplace.folder(self.usb)
+        usb_tidy.trash(folder, os.path.join(folder, self.rel), self.d)
+        log = os.path.join(self.d, "sync", "log.jsonl")
+        os.makedirs(os.path.dirname(log))
+        self.song = dict(self.song, rel="other.mp3")  # (a's no longer one of the USB's songs)
+        with mock.patch.dict(os.environ, {safesync.LOG: log}):
+            self.assertIn("1 taken out", self.run_once(lists=[]))
+        with open(os.path.join(self.d, "sync", safesync.FOLDS)) as f:
+            e = json.loads(f.read().splitlines()[-1])
+        self.assertEqual((e["gone"], e["rows"]), ("1", [["image", "1"]]))
+        self.assertEqual([os.path.basename(p) for p in e["files"] if "/Artwork/" in p], ["b1.jpg", "b1_m.jpg"])
+        self.assertFalse(os.path.exists(os.path.join(art, "b1.jpg")))  # (off the USB: the Undo has it)
 
 
 class AppsOpen(unittest.TestCase):
@@ -1211,6 +1337,64 @@ class Phone(unittest.TestCase):
             self.assertIsNone(app.safe_op({"op": "rest"}))
             self.assertEqual(app.safe_op({"op": "bogus"}), "bad request")
         self.assertEqual(said, [{"id": "s1"}])
+
+    def test_undo_and_redo_a_sync_from_the_phone(self):
+        import app
+        said = []
+        with mock.patch.object(app, "safe_undo", lambda b: said.append(b)):
+            self.assertIsNone(app.safe_op({"op": "undo", "id": "s2"}))
+            self.assertIsNone(app.safe_op({"op": "undo", "id": "s1", "redo": 1}))
+        self.assertEqual(said, [{"id": "s2", "redo": False}, {"id": "s1", "redo": True}])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_sync_history_on_the_phone(self):
+        """m.html's own list and buttons: each sync with its Undo, Redo on the one just undone, Undo the rest
+        alone while an Undo stopped partway, all off while one runs; Undo asks first, Redo doesn't."""
+        m = text(os.path.join(HERE, "m.html"))
+        part = lambda a, b: m[m.index(a):m.index(b, m.index(a))]
+        code = (m[m.index("const esc = "):m.index("\n", m.index("const esc = "))] + "\n"
+                + m[m.index("const safeWhen = "):m.index("\n", m.index("const safeWhen = "))] + "\n"
+                + part("const safeMb = ", "$('#histList').onclick") + r"""
+const $ = () => ({}), toast = t => toasts.push(t), toasts = [], posts = [], asked = [];
+let safeAt = {}, yes = false, rested = 0;
+const api = async (u, b) => { posts.push([u, b]); return {}; }, safeNote = async () => {}, safeRest = () => { rested++; };
+const confirm = t => { asked.push(t.split('\n')[0]); return yes; };
+const btn = (h, id) => ({ dataset: id ? { h, id } : { h } });
+const now = Date.now() / 1000, out = {};
+const F = { rows: [{ id: 'a', at: now, libs: ['rekordbox', 'USB'], sticks: ['LEXAR'], size: 3000 },
+                   { id: 'b', at: now - 60, libs: ['Engine DJ'], sticks: [], size: 2e6, undone: 'redo-x', redo: 'redo-x' },
+                   { id: 'c', at: now - 120, libs: ['Serato'], sticks: [], size: 1.25e9, undone: 'x' }] };
+const rows = h => h.split('<div>').slice(1).map(d => [d.replace(/<small[^]*/, '').replace(/<[^>]+>/g, '').trim() ? 1 : 0,
+  (d.match(/<small[^>]*>([^<]*)/) || [])[1], (d.match(/<button[^>]*>[^<]*/g) || []).map(b => b.replace(/^<button/, ''))]);
+out.list = rows(histRows(F));
+out.running = rows(histRows({ ...F, undo: { running: true } })).map(r => r[2]);
+out.rest = rows(histRows({ ...F, rows: [{ ...F.rows[0], rest: true }, F.rows[1]], rest: 'a' })).map(r => r[1] + '|' + r[2]);
+out.none = histRows({ rows: [] });
+(async () => {
+  await histGo(btn('undo', 'a')); out.no = [asked.slice(), posts.length];
+  yes = true; await histGo(btn('undo', 'a')); await histGo(btn('redo', 'b')); await histGo(btn('rest'));
+  out.go = [asked.length, posts, rested, toasts];
+  console.log(JSON.stringify(out));
+})();
+""")
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["list"], [[1, "rekordbox, USB · LEXAR · 3 KB", [' data-h="undo" data-id="a">Undo']],
+                                       [1, "Undone · Engine DJ · 2 MB", [' data-h="redo" data-id="b">Redo']],
+                                       [1, "Undone · Serato · 1.3 GB", []]])
+        self.assertEqual(out["running"], [[' data-h="undo" data-id="a" disabled>Undo'],
+                                          [' data-h="redo" data-id="b" disabled>Redo'], []])
+        self.assertEqual(out["rest"], ["Stopped partway · rekordbox, USB · LEXAR · 3 KB| data-h=\"rest\">Undo the rest",
+                                       "Undone · Engine DJ · 2 MB|"])
+        self.assertIn("No syncs yet.", out["none"])
+        self.assertEqual(out["no"], [["Undo this sync?"], 0])  # (asked first; no, nothing sent)
+        self.assertEqual(out["go"], [2, [["/m/api/safe", {"op": "undo", "id": "a", "redo": False}],
+                                         ["/m/api/safe", {"op": "undo", "id": "b", "redo": True}]], 1,
+                                     ["Putting your libraries back.", "Taking the Undo back."]])
+        for s in ('<dialog id="histM"', 'id="histOpen"', "$('#histOpen').hidden = !(F.rows || []).length",
+                  "$('#histList').innerHTML = histRows(F)"):
+            self.assertIn(s, m)
 
 
 if __name__ == "__main__":
