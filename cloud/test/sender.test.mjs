@@ -114,3 +114,46 @@ test('a Mac from before tags replaces the lists as before; the first tagged copy
   assert.deepEqual(await shown(web), [['All songs', ['a1.mp3']], ['Mine', ['b1.mp3']]]);
   assert.equal((await a('/api/mac/lists', {method: 'POST', json: {lists: [], hash: 'c'.repeat(64), mac: 'nope'}})).status, 400);
 });
+
+const progressOf = async email => JSON.parse((await env.db.prepare('SELECT mac_progress FROM users WHERE email = ?').bind(email).first()).mac_progress);
+
+test('a Mac that leaves takes its playlists with it: the other Mac sends its own again; a Mac alone leaves the phone its last ones', async () => {
+  const web = await signIn(env, 'lists3@example.com'), a = await macNamed(web, 'a'), b = await macNamed(web, 'b');
+  const mine = [{name: 'All songs', files: ['a1.mp3']}, {name: 'Techno', files: ['a1.mp3']}];
+  await put(a, mine, A);
+  await put(b, [{name: 'All songs', files: ['b1.mp3']}, {name: 'House', files: ['b1.mp3']}], B);
+  assert.deepEqual(await shown(web), [['All songs', ['a1.mp3', 'b1.mp3']], ['Techno', ['a1.mp3']], ['House', ['b1.mp3']]]);
+  assert.deepEqual(await turn(b, {release: true, mac: B}), {ok: true});  // (B's Disconnect)
+  assert.equal((await a('/api/mac/state')).data.lists ?? null, null);  // (so A sends its own again)
+  let p = await progressOf('lists3@example.com');
+  assert.deepEqual([p.lby, Object.keys(p.lat)], [[A], [A]]);
+  const r = await put(a, mine, A);
+  assert.equal(r.data.hash, await sha(JSON.stringify(mine)));  // (A alone now: its own lists, as one Mac's)
+  assert.deepEqual(await shown(web), [['All songs', ['a1.mp3']], ['Techno', ['a1.mp3']]]);
+  assert.deepEqual(await turn(a, {release: true, mac: A}), {ok: true});  // (the last Mac leaves: the phone keeps them)
+  assert.deepEqual(await shown(web), [['All songs', ['a1.mp3']], ['Techno', ['a1.mp3']]]);
+  p = await progressOf('lists3@example.com');
+  assert.deepEqual([p.lby, p.lat], [[], {}]);
+});
+
+test("a Mac quiet for STALE_DAYS has its playlists go at the next Mac's put, never the Mac sending them", async () => {
+  const web = await signIn(env, 'lists4@example.com'), a = await macNamed(web, 'a'), b = await macNamed(web, 'b');
+  const mine = [{name: 'All songs', files: ['a1.mp3']}], theirs = [{name: 'All songs', files: ['b1.mp3']}, {name: 'House', files: ['b1.mp3']}];
+  const day = Math.floor(Date.now() / 86400000), set = (k, v) => env.db.prepare(
+    "UPDATE users SET mac_progress = json_set(mac_progress, '$.lat." + k + "', ?) WHERE email = ?").bind(v, 'lists4@example.com').run();
+  await put(a, mine, A);
+  await put(b, theirs, B);
+  await env.db.prepare("UPDATE users SET mac_progress = json_remove(mac_progress, '$.lat') WHERE email = ?").bind('lists4@example.com').run();
+  await put(a, [{name: 'All songs', files: ['a1.mp3', 'a2.mp3']}], A);  // (from before the days were kept: both stay)
+  assert.deepEqual(await shown(web), [['All songs', ['a1.mp3', 'a2.mp3', 'b1.mp3']], ['House', ['b1.mp3']]]);
+  assert.deepEqual((await progressOf('lists4@example.com')).lat, {[A]: day, [B]: day});
+  await set(B, day - 59);  // (quiet, but not long enough)
+  await put(a, mine, A);
+  assert.deepEqual(await shown(web), [['All songs', ['a1.mp3', 'b1.mp3']], ['House', ['b1.mp3']]]);
+  await set(B, day - 61);  // (that Mac given away, or set up again under a new install)
+  await set(A, day - 100);  // (and the sending Mac itself long quiet: its own always stay)
+  await put(a, mine, A);
+  assert.deepEqual(await shown(web), [['All songs', ['a1.mp3']]]);
+  const p = await progressOf('lists4@example.com');
+  assert.deepEqual([p.lby, p.lat], [[A], {[A]: day}]);
+});

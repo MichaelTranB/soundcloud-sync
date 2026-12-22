@@ -376,7 +376,8 @@ def admin_reset(dir, id, ask=False):
 
 def disconnect(dir):
     """This Mac leaves the cloud: its token is ended there and forgotten here. The songs in the cloud stay. Its shared
-    cue styles (if it shared them) are taken out first."""
+    cue styles (if it shared them) are taken out first. Its turn and its playlists go with it (cloud/src/sender.js:
+    the account's other Macs send theirs again without this one's; a Mac alone leaves the phone its last ones)."""
     if load(dir).get("share_cues") or load(dir).get("unshare_due"):
         try:
             share(dir, False)
@@ -390,7 +391,7 @@ def disconnect(dir):
     _drop_token(dir)
     with change(dir) as c:  # (seq and account stay: connecting this account again takes no edit twice)
         for k in ("on", "pending", "email", "name", "sent", "media", "skip", "wait", "probe", "full", "asks", "asks_seen", "unread", "admin",
-                  "style_sent", "shared", "sender", "lists_sent", "lists_got"):
+                  "style_sent", "shared", "sender", "lists_sent", "lists_got", "lists_at"):
             c.pop(k, None)
 
 
@@ -937,6 +938,29 @@ def _tidy(dir, freed, held=False):
                     c["gc_due"] = True
 
 
+LISTS_EVERY = 7 * 86400  # (sent again at least this often, unchanged: the cloud lets a Mac's part go after 60 days quiet)
+
+
+def _send_lists(dir, st, decks):
+    """The decks' playlists up, when they changed here or in the cloud (another Mac's, or one that left), or a week
+    went by: one write then, never one a run. The cloud keeps each Mac's own (cloud/src/library.js putLists): this
+    one's replace only its own, never another Mac's, whichever Mac's turn it is to send songs."""
+    try:
+        h, was = _sha(json.dumps(decks, sort_keys=True).encode()), load(dir)
+        if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got") \
+                or not time.time() - LISTS_EVERY < (was.get("lists_at") or 0) <= time.time():
+            got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir)})
+            with change(dir) as c2:
+                if token(dir):
+                    c2["lists_sent"], c2["lists_got"], c2["lists_at"] = h, str(got.get("hash") or h), time.time()
+    except CloudError as e:
+        if e.status not in (409, 413, 429, 503):
+            raise
+        _log(dir, f"cloud: the playlists wait ({e})")
+    except Exception as e:
+        _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
+
+
 def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
@@ -1029,7 +1053,15 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         if not token(dir):
             return changed
         c["sender"] = other
-    if other:
+    if other:  # (its playlists still go: each Mac's own are kept apart in the cloud, so the phone has this one's too)
+        decks = None
+        if lists:
+            try:
+                decks = lists()
+            except Exception as e:
+                _log(dir, f"CLOUD PROBLEM: the playlists could not be read ({e!r})")
+        if decks is not None and not st.get("hold"):  # (held: nothing sent, as below)
+            _send_lists(dir, st, decks)
         return changed
     turned = 0.0
 
@@ -1316,22 +1348,9 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         except Exception as e:
             _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
-    # 3. the decks' playlists (the phone's filter), when they changed here or in the cloud (another Mac's). The cloud
-    # keeps each Mac's own (cloud/src/library.js putLists): this one's replace only its own, never another Mac's.
+    # 3. the decks' playlists (the phone's filter)
     if decks is not None and not rest:
-        try:
-            h, was = _sha(json.dumps(decks, sort_keys=True).encode()), load(dir)
-            if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got"):
-                got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir)})
-                with change(dir) as c2:
-                    if token(dir):
-                        c2["lists_sent"], c2["lists_got"] = h, str(got.get("hash") or h)
-        except CloudError as e:
-            if e.status not in (409, 413, 429, 503):
-                raise
-            _log(dir, f"cloud: the playlists wait ({e})")
-        except Exception as e:
-            _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
+        _send_lists(dir, st, decks)
 
     try:
         _tidy(dir, freed, held=bool(rest))

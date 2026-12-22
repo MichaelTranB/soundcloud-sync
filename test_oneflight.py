@@ -219,7 +219,7 @@ class MergedSavePage(unittest.TestCase):
             js = f.read()
         i = js.index("  const cueKey = c =>")
         key = js[i:js.index("\n", i)]
-        i = js.index("  function theirs(D, s, sent, m) {")
+        i = js.index("  function takeMerged(D, s, sent, m) {")
         part = js[i:js.index("  // ---- the waveforms", i)]
         code = """
 const decks = []; let quant = false, S; const isUsb = () => false, tick = () => false, say = () => {}, stale = () => {},

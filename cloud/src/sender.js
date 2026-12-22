@@ -23,9 +23,15 @@ export async function turn(req, env, user) {
       || (b.mac !== undefined && !TAG.test(String(b.mac))) || (b.label !== undefined && (typeof b.label !== 'string' || b.label.length > 100)))
     return fail(400, 'bad request');
   const by = b.mac || String(user.hash).slice(0, 16), t = now();
-  if (b.release) {  // (this Mac leaves the cloud: another one can send at once)
-    await env.DB.prepare(`UPDATE users SET mac_progress = json_remove(mac_progress, '$.by', '$.label', '$.until')
-        WHERE id = ? AND json_valid(mac_progress) AND json_extract(mac_progress, '$.by') = ?`).bind(user.id, by).run();
+  if (b.release) {  // (this Mac leaves the cloud: another one can send at once, and its playlists go at the next
+    // Mac's put (library.js putLists: it's no longer among lby; lists_hash cleared so the others send theirs again).
+    // With no other Mac they stay on the phone until a Mac sends its own: one write, as before)
+    await env.DB.prepare(`UPDATE users SET
+        lists_hash = CASE WHEN EXISTS (SELECT 1 FROM json_each(users.mac_progress, '$.lby') WHERE value = ?2) THEN NULL ELSE lists_hash END,
+        mac_progress = json_set(json_remove(CASE WHEN json_extract(mac_progress, '$.by') = ?2
+              THEN json_remove(mac_progress, '$.by', '$.label', '$.until') ELSE mac_progress END, '$.lat."' || ?2 || '"'),
+            '$.lby', json((SELECT json_group_array(value) FROM json_each(users.mac_progress, '$.lby') WHERE value != ?2)))
+        WHERE id = ?1 AND json_valid(mac_progress)`).bind(user.id, by).run();
     return json({ok: true});
   }
   const r = await env.DB.prepare(`UPDATE users SET mac_progress = json_set(

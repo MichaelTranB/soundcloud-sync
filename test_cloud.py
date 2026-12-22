@@ -94,9 +94,11 @@ class Fake:
                 if u.path == "/api/mac/sender":
                     b = json.loads(raw)
                     fake.sender_bodies.append(b)
-                    if b.get("release"):
+                    if b.get("release"):  # (its turn, and its playlists: the others send theirs again, as sender.js)
                         if fake.turn and fake.turn["by"] == b.get("mac"):
                             fake.turn = None
+                        if fake.mac_lists.pop(b.get("mac"), None) is not None:
+                            fake.lists_hash = None
                         return self.reply(200, {"ok": True})
                     if fake.other:
                         return self.reply(200, {"ok": False, "by": fake.other})
@@ -258,6 +260,54 @@ class Cloud(unittest.TestCase):
         decks = [{"name": "All songs", "files": ["two.aiff"]}]
         run()
         self.assertEqual(self.fake.lists, decks)
+
+    def test_a_mac_waiting_for_another_macs_turn_still_sends_its_playlists(self):
+        # (each Mac's own are kept apart in the cloud: the phone has this one's at once, not once that Mac is done)
+        self.connect()
+        self.fake.other = "Studio iMac"
+        decks = [{"name": "All songs", "files": ["song.aiff", "two.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        self.assertEqual(self.fake.lists, decks)
+        self.assertFalse(self.fake.songs)  # (its songs still wait for that Mac)
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 1)  # (unchanged: no write a run)
+        self.fake.limited = True  # (the account held: nothing sent, as when it's this Mac's turn)
+        decks = [{"name": "All songs", "files": ["two.aiff"]}]
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 1)
+
+    def test_the_playlists_go_again_once_a_week_unchanged_so_the_cloud_knows_this_mac_is_still_there(self):
+        self.connect()
+        decks = [{"name": "All songs", "files": ["song.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 1)
+        with cloud.change(self.dir) as c:
+            c["lists_at"] = time.time() - cloud.LISTS_EVERY - 60
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 2)
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 2)
+        cloud.disconnect(self.dir)
+        self.assertNotIn("lists_at", cloud.load(self.dir))
+
+    def test_a_mac_that_left_takes_its_playlists_and_this_one_sends_its_own_again(self):
+        self.connect()
+        gone = "b" * 16
+        self.fake.mac_lists[gone] = [{"name": "Old Mac", "files": ["old.aiff"]}]
+        decks = [{"name": "All songs", "files": ["song.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        run()
+        self.assertIn("Old Mac", [l["name"] for l in self.fake.lists])
+        cloud.api(self.dir, "POST", "/api/mac/sender", {"release": True, "mac": gone})  # (that Mac's Disconnect)
+        run()
+        self.assertEqual(sum(1 for c in self.fake.calls if c[1] == "/api/mac/lists"), 2)
+        self.assertEqual(self.fake.lists, decks)
+        cloud.disconnect(self.dir)  # (this one's own go the same way)
+        self.assertIn({"release": True, "mac": cloud._mac_tag(self.dir)}, self.fake.sender_bodies)
+        self.assertFalse(self.fake.mac_lists)
 
     def test_each_batch_goes_up_as_soon_as_it_is_ready_and_a_stop_part_way_keeps_it(self):
         """A first run of a whole library takes hours: the phone gets the first songs within minutes, not at the end."""

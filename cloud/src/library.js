@@ -473,15 +473,16 @@ export async function removeSongs(req, env, user) {
  * Mac's (mine) in place of its own from before, and every other Mac's left as they were. A list only one Mac has is
  * that Mac's (by); one both have (All songs, a genre) shows the songs of both (files), each Mac's part kept (parts) so
  * each changes or drops only its own. The order stays put (a new list goes last), so the same lists sent again make
- * the same file. A list from before tags (no by) goes with the first tagged copy, as a copy from before replaced it. */
-export function mergeLists(stored, mine, tag) {
-  const out = [], at = new Map(), took = new Set();
+ * the same file. A list from before tags (no by) goes with the first tagged copy, as a copy from before replaced it.
+ * keep: the other Macs whose parts stay (a Mac that left, or sent nothing for STALE_DAYS, has its part go). */
+export function mergeLists(stored, mine, tag, keep = null) {
+  const out = [], at = new Map(), took = new Set(), kept = k => k !== tag && (!keep || keep.has(k));
   for (const l of Array.isArray(stored) ? stored : []) {
     if (!l || typeof l.name !== 'string' || !Array.isArray(l.files)) continue;
     const parts = {};
     if (l.parts && typeof l.parts === 'object') {
-      for (const [k, v] of Object.entries(l.parts)) if (k !== tag && Array.isArray(v)) parts[k] = v;
-    } else if (typeof l.by === 'string' && l.by && l.by !== tag) parts[l.by] = l.files;
+      for (const [k, v] of Object.entries(l.parts)) if (kept(k) && Array.isArray(v)) parts[k] = v;
+    } else if (typeof l.by === 'string' && l.by && kept(l.by)) parts[l.by] = l.files;
     if (!at.has(l.name)) at.set(l.name, out.length);
     out.push({name: l.name, parts});
   }
@@ -504,7 +505,11 @@ export function mergeLists(stored, mine, tag) {
 /** The decks' playlists from the Mac (the phone's filter, in their order), kept as one file: u/<id>/lists.json. A Mac
  * that says which it is (mac) replaces only its own lists: another Mac's stay (mergeLists; who has lists there:
  * mac_progress.lby, so one Mac alone never reads the old file). {ok, hash}: the cloud's lists now (the Mac sends its
- * own again once another Mac's changed them, so both land whatever the order). */
+ * own again once another Mac's changed them, so both land whatever the order). The day each Mac last sent its own
+ * (mac_progress.lat, written with lby): one that left (sender.js release) or sent nothing for STALE_DAYS (it sends
+ * its own at least weekly while it's on: a Mac given away, or set up again under a new install id) has its part go
+ * at the next Mac's put, never the sending Mac's own. The file is an object ({lists}), so more can sit beside lists. */
+export const STALE_DAYS = 60;
 export async function putLists(req, env, user) {
   const b = await body(req, 8_000_000);
   const h = b && b.hash, lists = b && b.lists, tag = b && b.mac;
@@ -517,9 +522,12 @@ export async function putLists(req, env, user) {
     clean.push({name: l.name, files: l.files.filter(okPath)});
   }
   const L = limits(env);
-  let text, n, hash, owners, seen;
+  let text, n, hash, owners, seen, days;
   const make = async (u) => {  // (the file this put makes, from the lists there now: made again if they changed meanwhile)
-    const lby = parse(u.lby, []), others = Array.isArray(lby) && lby.some(k => k !== tag);
+    const lby = parse(u.lby, []), w = parse(u.lat, null), when = w && typeof w === 'object' && !Array.isArray(w) ? w : {};
+    const day = Math.floor(t / 86400), sent = k => Number.isInteger(when[k]) ? when[k] : day;  // (none yet: from today)
+    const keep = new Set((Array.isArray(lby) ? lby : []).filter(k => k !== tag && sent(k) >= day - STALE_DAYS));
+    const others = keep.size > 0;
     let out = clean, merged = false;
     if (!tag) owners = [];  // (a Mac from before tags: its lists are the lists, as before)
     else if (!others) {  // (this Mac alone: no old file read)
@@ -527,10 +535,11 @@ export async function putLists(req, env, user) {
       owners = clean.length ? [tag] : [];
     } else {
       const o = await r2(env, user.id).get(`u/${user.id}/lists.json`);
-      out = mergeLists(o ? parse(await o.text(), {})?.lists : [], clean, tag);
+      out = mergeLists(o ? parse(await o.text(), {})?.lists : [], clean, tag, keep);
       owners = [...new Set(out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)))].sort();
       merged = true;
     }
+    days = Object.fromEntries(owners.map(k => [k, k === tag ? day : sent(k)]));
     text = JSON.stringify({lists: out});
     const bytes = new TextEncoder().encode(text);
     n = bytes.byteLength;
@@ -545,7 +554,8 @@ export async function putLists(req, env, user) {
   let room, old;
   for (let i = 0; i < 3 && !room?.meta.changes; i++) {  // (old: the size counted before, put back if the put is refused)
     const u = await env.DB.prepare(`SELECT lists_bytes, lists_busy > ? AS busy, lists_hash,
-        CASE WHEN json_valid(mac_progress) THEN json_extract(mac_progress, '$.lby') END AS lby FROM users WHERE id = ?`).bind(t, user.id).first();
+        CASE WHEN json_valid(mac_progress) THEN json_extract(mac_progress, '$.lby') END AS lby,
+        CASE WHEN json_valid(mac_progress) THEN json_extract(mac_progress, '$.lat') END AS lat FROM users WHERE id = ?`).bind(t, user.id).first();
     if (!u || u.busy) return fail(u ? 409 : 401, u ? 'Your playlists are already on their way.' : 'Sign in again.');
     old = u.lists_bytes;
     if (text === undefined || seen !== (u.lists_hash || '')) await make(u);
@@ -579,8 +589,9 @@ export async function putLists(req, env, user) {
     throw err;
   }
   await env.DB.prepare(`UPDATE users SET bytes_used = max(0, bytes_used - lists_bytes + ?1), lists_bytes = ?1, lists_hash = ?2,
-      lists_busy = 0, mac_progress = json_set(CASE WHEN json_valid(mac_progress) THEN mac_progress ELSE '{}' END, '$.lby', json(?4))
-      WHERE id = ?3`).bind(n, hash, user.id, JSON.stringify(owners)).run();
+      lists_busy = 0, mac_progress = json_set(CASE WHEN json_valid(mac_progress) THEN mac_progress ELSE '{}' END, '$.lby', json(?4),
+        '$.lat', json(?5))
+      WHERE id = ?3`).bind(n, hash, user.id, JSON.stringify(owners), JSON.stringify(days)).run();
   return json({ok: true, hash});
 }
 

@@ -1208,7 +1208,7 @@
   // A save made on an older copy that the app merged (the other screen changed other slots): their slots come onto
   // this page, its Undo steps and a save of the song still waiting its turn, wherever you haven't changed them here
   // since, so nothing you do next (a save, an Undo) takes the other screen's cues out
-  function theirs(D, s, sent, m) {
+  function takeMerged(D, s, sent, m) {
     const at = m.pads.map((c, i) => cueKey(c) !== cueKey(sent.pads[i]) ? i : -1).filter(i => i >= 0);
     const had = new Set(sent.mem.map(cueKey)), now = new Set(m.mem.map(cueKey));
     const add = m.mem.filter(c => !had.has(cueKey(c))), gone = new Set(sent.mem.map(cueKey).filter(k => !now.has(k)));
@@ -1242,7 +1242,7 @@
       if (typeof S !== 'undefined') { S = j; if (typeof draw === 'function') draw(); }
       D.saving--;
       const m = j.merged && Array.isArray(j.merged.pads) && j.merged.pads.length === 8 && Array.isArray(j.merged.mem) ? j.merged : null;
-      if (m) theirs(D, s, sent, m);  // (saved on an older copy and merged: the next save is built on the merged one)
+      if (m) takeMerged(D, s, sent, m);  // (saved on an older copy and merged: the next save is built on the merged one)
       D.lastOk = { s, pads: m ? m.pads : sent.pads, mem: m ? m.mem : sent.mem };
       if (D.song === s) { D.saved = D.lastOk.pads; D.savedMem = D.lastOk.mem; }
       if (!decks.some(x => x.saving)) { const d = D.did && D.did.rev === D.rev && D.song === s;  // a menu's ✓ (and Undo) stays
