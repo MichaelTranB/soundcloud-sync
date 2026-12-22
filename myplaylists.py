@@ -38,9 +38,13 @@ def nfc(s):
 
 
 def gkey(s):
-    """A genre as a Smartlist's rule matches it on a song (_rule_ok): "house" is House, "Future-Bass" is not Future
-    Bass. Every check of a rule's genres goes by it, so what one lets through is what the rule picks."""
-    return nfc(s).casefold()
+    """A genre as a Smartlist's rule matches it on a song (_rule_ok): genres.norm, the rule your genre list itself
+    goes by ("house" is House, "Future-Bass" is Future Bass, "Straße" is not "STRASSE"), so a rule picks the songs of
+    the one genre it names, never of two your list keeps apart. Every check of a rule's genres goes by it, so what
+    one lets through is what the rule picks. (Dec 22: casefold here made Straße and STRASSE, two genres on the list,
+    one to a rule.)"""
+    import genres
+    return genres.norm(s)
 
 
 def unbroken(s):
@@ -650,7 +654,7 @@ def _live(d, rules, v=None, me=None):
         had = (((find(v, me) if me else None) or {}).get("rules") or {}).get("rules") or []
         here = {gkey(x) for x in [*g["list"], *(x for picks in g["songs"].values() for x in picks)]} | \
                {gkey(x) for r in had if r.get("f") == "genre" for x in r.get("is") or []}
-        if any(gkey(x) not in here for x in named):  # (as the rule matches: Future Bass renamed Future-Bass is gone)
+        if any(gkey(x) not in here for x in named):  # (as the rule matches: Trance renamed Psytrance is gone)
             return "That genre is gone."
     tag_rules = [r for r in rules["rules"] if r["f"] == "tag"]
     if not tag_rules:
@@ -735,15 +739,14 @@ def goes_by_genre(d, names):
     """The refusal when a Smartlist goes by one of these genres ("" when none does): taking a genre off your list or
     merging it into another would change what that Smartlist picks ("is not House" with no House: every song).
     Playlists that can't be read refuse it (no names: a rename, whose new name goes into their rules)."""
-    import genres
     v = load(d)
     if v.get("damaged"):
         return CANT_CHECK
-    names = [x for x in names if x]  # (the name as your list goes by it, or as a rule matches it: either refuses)
-    by_norm, by_key = {genres.norm(x): x for x in names}, {gkey(x): x for x in names}
-    hit = [(p["name"], by_norm.get(genres.norm(x)) or by_key[gkey(x)]) for p in v["lists"]
+    names = [x for x in names if x]  # (as a rule matches it, which is as your list goes by it)
+    by_key = {gkey(x): x for x in names}
+    hit = [(p["name"], by_key[gkey(x)]) for p in v["lists"]
            for r in (p.get("rules") or {}).get("rules") or [] if r.get("f") == "genre" for x in r.get("is") or []
-           if genres.norm(x) in by_norm or gkey(x) in by_key]
+           if gkey(x) in by_key]
     return refusal(list(dict.fromkeys(n for n, _ in hit)), hit[0][1]) if hit else ""
 
 
