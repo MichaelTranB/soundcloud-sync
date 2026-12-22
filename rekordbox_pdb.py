@@ -449,9 +449,10 @@ def sync(data, want):
     # The Crate's folder, and the folders beside it that are its own too ("My playlists": want["more"])
     # (want["more"] by id only: a folder of yours with the same name is never The Crate's)
     groups = [want] + list(want.get("more") or [])
-    ids = {g["id"] for g in groups[1:] if g.get("id") is not None}
+    # (not called `ids`: that name is the reader above, and a local `ids` here broke every write: Dec 21)
+    own_tops = {g["id"] for g in groups[1:] if g.get("id") is not None}
     tops = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (
-        k in ids or r["name"] == nfc(want["folder"]))]
+        k in own_tops or r["name"] == nfc(want["folder"]))]
     mine = set(tops) | {k for k, r in t.items() if r["parent"] in tops}
     rows, songs = {}, {}
     for g in groups:
