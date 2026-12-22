@@ -168,13 +168,68 @@ class Copies(Lib):
         crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
         calls = []
         with mock.patch("engineseen.note", lambda d, usb: calls.append("note")), \
-                mock.patch("engineseen.ours", lambda d, usb, tids, fresh=(): calls.append(("ours", tids))):
+                mock.patch("engineseen.ours", lambda d, usb, tids, fresh=(), at=None: calls.append(("ours", tids))):
             got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
             engine.unmerge(self.usb, self.backups, got["undo"])
             back = self.at(DECK)[0][0]
             self.write()
         self.assertEqual(calls[:4], ["note", ("ours", [crate]), "note", ("ours", {back: deck})])
         self.assertEqual((calls[4], calls[-1][0]), ("note", "ours"))
+
+    def stamps(self):
+        """Engine DJ's own triggers (as in a real library): a change to a track's tags or its cues stamps its
+        lastEditTime with the time now."""
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.executescript("""
+            CREATE TRIGGER trigger_after_update_only_Track_timestamp AFTER UPDATE OF length, bpm, year, filename,
+                bitrate, bpmAnalyzed, albumArtId, title, artist, album, genre, comment, label, composer, remixer, key,
+                rating, albumArt, fileType, isAnalyzed, isBeatgridLocked, explicitLyrics ON Track FOR EACH ROW
+            BEGIN UPDATE Track SET lastEditTime = strftime('%s') WHERE ROWID=NEW.ROWID; END;
+            CREATE TRIGGER trigger_PerformanceData_after_update_Track_timestamp AFTER UPDATE OF trackData, isAnalyzed,
+                overviewWaveFormData, beatData, quickCues, loops, activeOnLoadLoops ON PerformanceData FOR EACH ROW
+            BEGIN UPDATE Track SET lastEditTime = strftime('%s') WHERE id = NEW.trackId; END;""")
+        con.close()
+
+    def seen(self):
+        import engineseen
+        return engineseen.note(self.dir, self.usb)
+
+    def test_its_own_merge_never_reads_as_a_deck_edit_on_the_next_sync(self):
+        """Engine stamps The Crate's row (its rating, its play history) when a copy is made one with it: the next
+        sync still has its cues from when they last changed, even with nothing noted before (a new install)."""
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET lastEditTime=1000 WHERE id=?", (crate,))  # (its cues: last changed then)
+        con.close()
+        self.stamps()
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "engine-seen.json")))  # (nothing noted yet)
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        self.assertEqual(got["merged"], [(deck, crate)])
+        self.assertGreater(self.q("SELECT lastEditTime FROM Track WHERE id=?", crate)[0][0], 1000)  # (stamped)
+        self.assertEqual(self.seen()[crate], 1000.0)
+
+    def test_its_own_unmerge_never_reads_as_a_deck_edit_on_the_next_sync(self):
+        """The deck copy's row put back (a new id) keeps the time its cues last changed on the deck, as noted before
+        the merge; never the stamp a write of The Crate's left on the row it was."""
+        deck, _ = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET lastEditTime=1000 WHERE id=?", (deck,))  # (the deck's cue edit)
+        con.close()
+        self.assertEqual(self.seen()[deck], 1000.0)
+        con = sqlite3.connect(self.db, isolation_level=None)  # (a later write of The Crate's stamped the row)
+        con.execute("UPDATE Track SET lastEditTime=5000 WHERE id=?", (deck,))
+        con.close()
+        self.assertEqual(self.seen()[deck], 1000.0)
+        mine = self.seen()[crate]
+        self.stamps()
+        got = engine.merge_copies(self.usb, self.backups, [(deck, crate)])
+        self.assertEqual(engine.unmerge(self.usb, self.backups, got["undo"])["back"], 1)
+        back = self.at(DECK)[0][0]
+        self.assertNotEqual(back, deck)
+        self.assertEqual(self.seen()[back], 1000.0)
+        self.assertEqual(self.seen()[crate], mine)  # (The Crate's row: its rating put back, its time as it was)
 
     def test_all_made_one_one_already_in_the_list_not_put_twice(self):
         deck, deck2 = self.two()

@@ -774,7 +774,9 @@ def merge_copies(usb, backups, pairs=None):
         inside = inside_of(usb)
         now = copies(con, crate_rows(con, inside), inside, usb)
         want = now if pairs is None else {int(d): int(c) for d, c in pairs if now.get(int(d)) == int(c)}
-        rows = [_fold(con, uuid, d, c) for d, c in sorted(want.items())]
+        import engineseen
+        seen = engineseen.times(app, uuid)  # (when the deck last changed each copy's cues: its Undo's row keeps it)
+        rows = [dict(_fold(con, uuid, d, c), seen=seen.get(d)) for d, c in sorted(want.items())]
         if not rows:
             return "nothing to make one: each was changed since"
         undo, taken, n = f"{uuid}-{time.strftime('%Y%m%d-%H%M%S')}-{len(rows)}", _merged(app), 1
@@ -793,7 +795,6 @@ def merge_copies(usb, backups, pairs=None):
             if data.pop(undo, None) is not None:
                 _keep_merged(app, data)
         _checked(con, db, saved, kept, undone)
-        import engineseen
         engineseen.ours(app, usb, [r["crate"] for r in rows])  # (The Crate's own: never a deck's edit)
         out.update(merged=sorted(want.items()), undo=undo, backup=saved)
     return _edit(usb, backups, "Making Engine DJ's copies one", out, change)
@@ -942,8 +943,8 @@ def unmerge(usb, backups, undo, only=None):
     def change(con, uuid, db, saved, app):
         if uuid != rec["uuid"]:
             return "that merge was on another USB's library"
-        left, back = [], {}  # (each one not put back keeps its Undo: a throw-back of The Crate's row still hands it
-        # its lists; back: each row put back, by the id whose noted time it keeps)
+        left, back, at = [], {}, {}  # (each one not put back keeps its Undo: a throw-back of The Crate's row still
+        # hands it its lists; back: each row put back, by the id it was; at: the time noted for that one's cues)
         for r in rec["rows"]:
             path = _uncell(r["track"].get("path")) or ""
             if (only is not None and nfc(path[3:]) != nfc(only)) or \
@@ -951,13 +952,17 @@ def unmerge(usb, backups, undo, only=None):
                     not os.path.isfile(os.path.join(usb, path[3:])):
                 left.append(r)
                 continue
-            back[_put_back(con, uuid, r)] = int(_uncell(r["track"].get("id")) or 0)
+            t = _put_back(con, uuid, r)
+            back[t] = int(_uncell(r["track"].get("id")) or 0)
+            if isinstance(r.get("seen"), (int, float)):
+                at[t] = r["seen"]
             out["back"] += 1
         if not out["back"]:
             return ""
         _checked(con, db, saved)
         import engineseen
-        engineseen.ours(app, usb, {t: w or t for t, w in back.items()})  # (each row back: its old row's time)
+        engineseen.ours(app, usb, {t: w or t for t, w in back.items()}, at=at)  # (each row back: its old row's
+        # time, as noted before the merge; never the time the put back stamps)
         if left:  # (dropped only once the put back is kept: one stopped before leaves the Undo as it was)
             data[undo] = {**rec, "rows": left}
         else:

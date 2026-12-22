@@ -349,7 +349,9 @@ def engine_read(usb, rels, mp3=None, seen=None):
 
 
 def engine_write(usb, have, writes, backups):
-    """Puts the cues in ({rel: {key: cue}}); returns the keys that had no free place, as (rel, key)."""
+    """Puts the cues in ({rel: {key: cue}}); returns the keys that had no free place, as (rel, key), and (rel, None)
+    for a song whose cues changed on the library since they were read (a deck's save meanwhile): it is left as it is
+    now, never written over, and read again next run."""
     import engine
     db = engine_db(usb)
     saved = engine.backup(db, backups, os.path.basename(usb.rstrip("/")))
@@ -361,6 +363,10 @@ def engine_write(usb, have, writes, backups):
         try:
             for rel, want in writes.items():
                 h = have[rel]
+                now = con.execute("SELECT quickCues, loops FROM PerformanceData WHERE trackId=?", (h["id"],)).fetchone()
+                if not now or (now[0], now[1]) != (h["qc"], h["lp"]):  # (as usbsongs.write_engine: never over newer)
+                    full.append((rel, None))
+                    continue
                 qc, lp, no_room = engine_apply(h["qc"], h["lp"], h["rate"], want, h.get("off", 0.0))
                 full += [(rel, k) for k in no_room]
                 if (qc, lp) != (h["qc"], h["lp"]):
@@ -2393,6 +2399,11 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
                 both = {**p.have, **getattr(p, "mp3", {})}
                 engineseen.note(getattr(p, "dir", None), usb)  # (the deck's own, up to now: then The Crate's write)
                 for rel, key in engine_write(usb, both, w, backups):
+                    if key is None:  # (changed on Engine's library since it was read: nothing of this run's there)
+                        w.pop(rel, None)
+                        problems.append(f"{rel}: its cues changed on the USB's Engine library while saving; "
+                                        "read again next run")
+                        continue
                     w[rel].pop(key, None)
                     problems.append(f"{rel}: no free loop on the Prime 4 for the loop at {when(int(key[4:]))}")
                 engineseen.ours(getattr(p, "dir", None), usb, [both[r]["id"] for r in w if (both.get(r) or {}).get("id")])

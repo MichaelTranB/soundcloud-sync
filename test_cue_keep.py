@@ -195,6 +195,33 @@ class Seen(unittest.TestCase):
                               lambda: False, lambda: False)
         self.assertEqual((done, calls), ({"engine@LEXAR"}, ["note", "write", ("ours", self.dir, [7])]))
 
+    def test_a_song_a_deck_saved_since_it_was_read_is_never_written_over(self):
+        """cues.engine_write reads each song's cues again inside its write: one changed since the run read it (the
+        Prime 4 saved it meanwhile) is left as the deck saved it, said, and read again next run; the others are
+        written."""
+        self.change("INSERT INTO Track VALUES (8, 1000)")
+        self.change("INSERT INTO PerformanceData VALUES (8, NULL, NULL)")
+        start = [tuple(r) for r in sqlite3.connect(engineseen.db(self.usb)).execute(
+            "SELECT trackId, quickCues, loops FROM PerformanceData ORDER BY trackId")]
+        have = {REL: {"id": 7, "qc": start[0][1], "lp": start[0][2], "rate": 44100.0, "cues": {}},
+                "two.mp3": {"id": 8, "qc": None, "lp": None, "rate": 44100.0, "cues": {}}}
+        deck = cues.Place("engine@LEXAR", "engine", have, True)
+        deck.dir = self.dir
+        saved = self.qc(b"cues the Prime 4 saved meanwhile")
+        self.change("UPDATE PerformanceData SET quickCues = ? WHERE trackId = 7", saved)
+        self.change("UPDATE Track SET lastEditTime = 9000 WHERE id = 7")  # (the deck's save, stamped)
+        w = {"engine@LEXAR": {REL: {"hot:A": {"ms": 1000}}, "two.mp3": {"hot:A": {"ms": 2000}}}}
+        problems = []
+        with mock.patch.object(cues, "engine_apply", lambda qc, lp, rate, want, off=0.0: (b"put", lp, [])):
+            done = cues.apply([deck], self.usb, w, os.path.join(self.dir, "dj-backups"), problems,
+                              lambda: False, lambda: False)
+        rows = dict(sqlite3.connect(engineseen.db(self.usb)).execute("SELECT trackId, quickCues FROM PerformanceData"))
+        self.assertEqual((rows[7], rows[8]), (saved, b"put"))  # (the deck's save stays; the other song written)
+        self.assertEqual((done, w["engine@LEXAR"]), ({"engine@LEXAR"}, {"two.mp3": {"hot:A": {"ms": 2000}}}))
+        self.assertEqual(problems, [f"{REL}: its cues changed on the USB's Engine library while saving; "
+                                    "read again next run"])
+        self.assertEqual(engineseen.note(self.dir, self.usb)[7], 9000.0)  # (the deck's edit, at its own time)
+
     def test_no_engine_library_no_times(self):
         self.assertEqual(engineseen.note(self.dir, os.path.join(self.tmp.name, "NONE")), {})
         self.assertEqual(engineseen.note("", self.usb), {})

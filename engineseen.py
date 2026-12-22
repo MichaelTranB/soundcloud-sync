@@ -41,13 +41,22 @@ def note(dir, usb):
     return {int(k): v[1] for k, v in new.items()}
 
 
-def ours(dir, usb, tids, fresh=()):
+def times(dir, lib):
+    """{Engine track id: the time noted for its cues} in this library (its uuid), as note() last kept it."""
+    data = _load(os.path.join(dir, "engine-seen.json")) if dir else {}
+    got = data.get(str(lib or "")) if isinstance(data.get(str(lib or "")), dict) else {}
+    return {int(k): float(v[1]) for k, v in got.items() if _kept(v)}
+
+
+def ours(dir, usb, tids, fresh=(), at=None):
     """Just after The Crate's own write to these tracks (note() just before it, so what is noted is the deck's own):
     each one's cues as they are now are noted as seen, with the time noted for it before the write (tids: [Engine
     track id], or {id: the id whose time it takes}, a row put back under a new id), else 0 for a row the write made
-    (fresh: never edited on a deck), else its own lastEditTime as Engine kept it. The next note() never takes The
-    Crate's write for a deck's edit, whatever time it stamped."""
+    (fresh: never edited on a deck), else its own lastEditTime as Engine kept it. at: {id: time} kept for a row
+    whose own was noted before its row went (unmerge: the time merge_copies kept with it). The next note() never
+    takes The Crate's write for a deck's edit, whatever time it stamped."""
     fresh = {int(t) for t in fresh or ()}
+    at = {int(t): float(v) for t, v in (at or {}).items() if isinstance(v, (int, float))}
     tids = {int(t): int((tids.get(t) if isinstance(tids, dict) else None) or t) for t in tids or ()}
     if not tids or not dir or not usb or not os.path.isfile(db(usb)):
         return
@@ -74,7 +83,7 @@ def ours(dir, usb, tids, fresh=()):
         if tid not in tids:
             continue
         was = old.get(str(tids[tid])) if _kept(old.get(str(tids[tid]))) else old.get(str(tid))
-        old[str(tid)] = [_fp(qc, lp), was[1] if _kept(was) else 0.0 if tid in fresh else
+        old[str(tid)] = [_fp(qc, lp), at[tid] if tid in at else was[1] if _kept(was) else 0.0 if tid in fresh else
                          float(had.get(tids[tid], edited) or 0)]
     data[lib] = old
     _save(path, data)
