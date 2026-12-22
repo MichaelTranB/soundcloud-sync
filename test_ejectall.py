@@ -18,18 +18,22 @@ class Fake:
 
     def __init__(self, test):
         self.t, self.info, self.open, self.ejected, self.calls = test, {}, {}, [], []
-        self.rb, self.rb_quits, self.refuse = False, True, set()
+        self.rb, self.rb_quits, self.refuse, self.quit_says = False, True, set(), (0, b"")
         self.tm, self.apfs = {}, {"Containers": []}  # (Time Machine's backup disks: none)
 
-    def __call__(self, cmd, timeout=60):
+    @staticmethod
+    def answer(d):  # (None: the command fails; "timeout": it never answers, _run's 127)
+        return (1, b"") if d is None else (127, b"") if d == "timeout" else (0, ejectall.plistlib.dumps(d))
+
+    def __call__(self, cmd, timeout=60, err=False):
         self.calls.append(cmd)
         if cmd[0] == ejectall.TOOL and cmd[1] == "info":
             d = self.info.get(cmd[-1] if cmd[-1] == "/" else os.path.basename(cmd[-1]))  # ("/": the startup disk)
             return (0, ejectall.plistlib.dumps(d)) if d is not None else (1, b"")
         if cmd[0] == ejectall.TOOL and cmd[1:] == ["apfs", "list", "-plist"]:
-            return 0, ejectall.plistlib.dumps(self.apfs)
-        if cmd == ["/usr/bin/tmutil", "destinationinfo", "-X"]:  # (None: tmutil fails, no Full Disk Access)
-            return (0, ejectall.plistlib.dumps(self.tm)) if self.tm is not None else (1, b"")
+            return self.answer(self.apfs)
+        if cmd == ["/usr/bin/tmutil", "destinationinfo", "-X"]:  # (a backup drive asleep, one out of reach)
+            return self.answer(self.tm)
         if cmd[0] == ejectall.TOOL and cmd[1] == "eject":
             path = cmd[-1]
             name = os.path.basename(path)
@@ -49,7 +53,7 @@ class Fake:
                 self.rb = False
                 for k in self.open:
                     self.open[k] = [h for h in self.open[k] if not ejectall.rb_app(h[1])]
-            return 0, b""
+            return self.quit_says
         raise AssertionError(f"ran something it shouldn't: {cmd}")
 
 
@@ -124,6 +128,54 @@ class WhichVolumes(Base):
         self.assertEqual([r["state"] for r in s["sticks"]], ["ejected", "ejected"])
         self.assertFalse(s["again"])
 
+    def test_safe_to_unplug_only_once_its_whole_drive_is_gone(self):
+        """One eject can unmount one volume and fail on the other, still in use: neither is safe to unplug."""
+        for code in (1, 0):  # (the disk tool says it failed, or that it went though its drive's other half stayed)
+            with self.subTest(code=code):
+                for name in os.listdir(self.vol):
+                    self.unplug(name)
+                self.fake.ejected = []
+                self.stick("Music", "A", DeviceIdentifier="disk4s2", ParentWholeDisk="disk4")
+                self.stick("Photos", "B", DeviceIdentifier="disk4s3", ParentWholeDisk="disk4")
+                self.fake.open["Photos"] = [("4242", "Engine DJ")]
+                real = self.fake.__call__
+
+                def half(cmd, timeout=60, err=False):
+                    if cmd[:2] == [ejectall.TOOL, "eject"] and os.path.basename(cmd[-1]) == "Music":
+                        self.unplug("Music")
+                        return code, b""
+                    return real(cmd, timeout, err)
+                with mock.patch.object(ejectall, "_run", half):
+                    s = self.run_it()
+                rows = {r["name"]: (r["state"], r["said"]) for r in s["sticks"]}
+                self.assertEqual(rows["Music"], ("busy", '"Music" isn\'t safe to unplug yet: "Photos" on the same '
+                                                 "drive is in use by Engine DJ. Close it and try again."))
+                self.assertEqual(rows["Photos"][0], "busy")
+                self.assertTrue(s["again"])
+        self.fake.open["Photos"] = []
+        s = self.run_it()  # (Try again: Music is long gone, Photos goes now)
+        self.assertEqual([(r["name"], r["state"]) for r in s["sticks"]], [("Photos", "ejected")])
+        self.assertFalse(s["again"])
+
+    def test_one_that_went_first_is_safe_once_the_rest_of_its_drive_goes_after_it(self):
+        self.stick("Music", "A", DeviceIdentifier="disk4s2", ParentWholeDisk="disk4")
+        self.stick("Photos", "B", DeviceIdentifier="disk4s3", ParentWholeDisk="disk4")
+        real, seen = self.fake.__call__, []
+
+        def half(cmd, timeout=60, err=False):
+            if cmd[:2] == [ejectall.TOOL, "eject"] and os.path.basename(cmd[-1]) == "Music":
+                self.unplug("Music")  # (it went, its drive's other half stayed)
+                return 0, b""
+            if cmd[:2] == [ejectall.TOOL, "eject"]:
+                seen.append(next(r["state"] for r in ejectall.load(self.dir)["sticks"] if r["name"] == "Music"))
+            return real(cmd, timeout, err)
+        with mock.patch.object(ejectall, "_run", half):
+            s = self.run_it()
+        self.assertEqual(seen, ["busy"])  # (never "safe to unplug" while Photos was still in)
+        self.assertEqual([r["said"] for r in s["sticks"]],
+                         ['"Music" ejected: safe to unplug', '"Photos" ejected: safe to unplug'])
+        self.assertFalse(s["again"])
+
     def test_kept_stick_logs_as_usb_sh_does(self):
         p = self.stick("Spare", "B")
         ejectall.usbroles.set_role(self.dir, p, "keep")
@@ -194,12 +246,70 @@ class WhichVolumes(Base):
         self.run_it()
         self.assertEqual(sorted(self.fake.ejected), ["Drive", "Lexar"])
 
-    def test_time_machine_unreadable_still_ejects_the_rest(self):
-        self.stick("Lexar", "A")
-        self.fake.tm, self.fake.apfs = None, "not a list"
-        tm = ejectall.time_machine()
-        self.assertEqual((tm["mounts"], tm["devs"], tm["apfs"], tm["drives"]), (set(), set(), {}, set()))
-        self.assertEqual([n for n, _ in ejectall.sticks()], ["Lexar"])
+    def test_time_machine_read_with_no_backup_disk_is_no_failure(self):  # (tmutil's real answer then: <dict/>)
+        self.stick("Lexar", "A", FilesystemType="apfs")
+        self.assertFalse(ejectall.time_machine()["failed"])
+        self.assertEqual(ejectall.look(), ([("Lexar", os.path.join(self.vol, "Lexar"))], []))
+
+    def unreadable(self):
+        """A split SSD whose backup half Time Machine can't be asked about (disk4: "Music" exFAT beside "TM Backup",
+        APFS), an older Mac OS Extended stick, and Lexar, exFAT on a drive of its own."""
+        self.split()
+        self.stick("Old Mac", "D", DeviceIdentifier="disk8s2", ParentWholeDisk="disk8", FilesystemType="hfs")
+        self.fake.info["Lexar"]["FilesystemType"] = "exfat"
+
+    def test_time_machine_unreadable_keeps_every_mac_volume_and_its_drive(self):
+        for apfs in (None, "timeout", "not a list"):  # (the APFS list fails, never answers, or says nothing)
+            with self.subTest(apfs=apfs):
+                self.setUp_again()
+                self.unreadable()
+                self.fake.apfs = apfs
+                self.assertTrue(ejectall.time_machine()["failed"])
+                found, kept = ejectall.look()
+                self.assertEqual([n for n, _ in found], ["Lexar"])
+                self.assertEqual([n for n, _ in kept], ["Music", "Old Mac", "TM Backup"])  # (Music: the same drive)
+                self.assertFalse(ejectall.removable(os.path.join(self.vol, "Music")))
+        for tm in (None, "timeout"):  # (tmutil fails or never answers: the APFS list still finds the Backup role)
+            with self.subTest(tm=tm):
+                self.setUp_again()
+                self.unreadable()
+                self.fake.tm = tm
+                self.assertTrue(ejectall.time_machine()["failed"])
+                found, kept = ejectall.look()
+                self.assertEqual(([n for n, _ in found], [n for n, _ in kept]), (["Lexar"], ["Old Mac"]))
+
+    def setUp_again(self):
+        self.fake.info.clear()
+        self.fake.tm, self.fake.apfs = {}, {"Containers": []}
+        for name in os.listdir(self.vol):
+            self.unplug(name)
+
+    def test_time_machine_unreadable_says_so_and_offers_try_again(self):
+        self.unreadable()
+        self.fake.tm = "timeout"
+        s = self.run_it()
+        self.assertEqual(self.fake.ejected, ["Lexar"])
+        rows = {r["name"]: (r["state"], r["said"]) for r in s["sticks"]}
+        self.assertEqual(rows["Old Mac"],
+                         ("left", 'Couldn\'t check for your Time Machine disk, so "Old Mac" stayed plugged in'))
+        self.assertEqual(rows["Lexar"], ("ejected", '"Lexar" ejected: safe to unplug'))
+        self.assertTrue(s["again"])
+        self.assertIn('USB "Old Mac": not ejected, couldn\'t check for your Time Machine disk', self.usblog())
+        self.assertFalse(ejectall.pending(self.dir, "Old Mac"))  # (never on its way out: copies to it carry on)
+        self.fake.tm = {}  # (Try again, once Time Machine answers)
+        s = self.run_it()
+        self.assertEqual(self.fake.ejected, ["Lexar", "Old Mac"])
+        self.assertFalse(s["again"])
+
+    def test_only_kept_ones_plugged_in_finishes_at_once(self):
+        self.stick("Old Mac", "D", FilesystemType="hfs")
+        self.fake.apfs = None
+        t = time.time()
+        with mock.patch.object(ejectall, "SETTLE", 5):
+            s = self.run_it()
+        self.assertLess(time.time() - t, 2)  # (nothing to eject: no waiting for anything)
+        self.assertEqual(([r["state"] for r in s["sticks"]], s["said"], s["again"]), (["left"], "", True))
+        self.assertEqual(self.fake.ejected, [])
 
     def split(self, mounted=True):
         """A split SSD, disk4: "Music" (exFAT, disk4s2) and a Time Machine backup (APFS, its container disk5 on
@@ -467,7 +577,9 @@ class OneAtATime(Base):
         def cli(*a):  # (usb.sh asks this way: it only reads the state)
             return subprocess.run([sys.executable, ejectall.__file__, "ejecting", self.dir, *a],
                                   capture_output=True, timeout=30).returncode
-        self.assertEqual((cli("Lexar"), cli("Other"), cli()), (0, 1, 0))
+        self.assertEqual((cli("Lexar"), cli("Other"), cli()), (0, 2, 0))  # (2: no. Anything else: it couldn't say)
+        ejectall._save(self.dir, {**s, "phase": "done"})
+        self.assertEqual((cli("Lexar"), cli()), (2, 2))
 
 
 class Pending(Base):
@@ -498,9 +610,9 @@ class Press(Base):
         import app
         self.app, self.a, self.started, self.on = app, self.stick("Lexar", "A"), [], False
 
-        def start(dir, found, quit_rb=False, settle=False):
+        def start(dir, found, quit_rb=False, settle=False, kept=()):
             time.sleep(0.3)  # (slow, so two presses overlap)
-            self.started.append({"found": found, "quit_rb": quit_rb, "settle": settle})
+            self.started.append({"found": found, "quit_rb": quit_rb, "settle": settle, "kept": kept})
             self.on = True
             return 4321
         for p in (mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "state", lambda: {}),
@@ -546,7 +658,17 @@ class Press(Base):
     def test_nothing_on_its_way(self):
         self.assertEqual(self.post()["code"], 200)
         self.app.dj_run.assert_not_called()
-        self.assertEqual(self.started, [{"found": [("Lexar", self.a)], "quit_rb": False, "settle": False}])
+        self.assertEqual(self.started, [{"found": [("Lexar", self.a)], "quit_rb": False, "settle": False,
+                                         "kept": []}])
+
+    def test_one_kept_plugged_in_is_still_shown(self):  # (Time Machine couldn't be checked: its row says so)
+        self.fake.info["Lexar"]["FilesystemType"] = "hfs"
+        self.fake.tm = None
+        self.assertEqual(self.post()["code"], 200)
+        self.assertEqual(self.started[0]["kept"], [("Lexar", self.a)])
+        self.unplug("Lexar")
+        self.on = False
+        self.assertEqual(self.post(), {"code": 400, "reply": {"error": "No USB plugged in."}})
 
 
 class DecksDue(Folders):
@@ -622,6 +744,7 @@ class Rekordbox(Base):
         self.assertEqual(sorted(self.fake.ejected), ["Lexar", "Spare"])
         self.assertIn("rekordbox quit", self.usblog())
         self.assertEqual(s["said"], "")
+        self.assertFalse(s["again"])
 
     def test_waits_after_rekordbox_quits_for_its_library_update(self):
         t = time.time()
@@ -636,7 +759,29 @@ class Rekordbox(Base):
         self.assertEqual(s["said"], "rekordbox didn't quit. It may be asking you to save.")
         row = next(r for r in s["sticks"] if r["name"] == "Lexar")
         self.assertEqual(row["state"], "left")
+        self.assertTrue(s["again"])  # (a stick still in after a quit: Try again)
         self.assertIn("rekordbox didn't quit", self.usblog())
+
+    def test_not_allowed_to_quit_rekordbox_says_so_at_once(self):  # (the Mac's Automation setting said no: -1743)
+        self.fake.rb_quits = False
+        self.fake.quit_says = (1, b"0:44: execution error: Not authorized to send Apple events to rekordbox. (-1743)\n")
+        t = time.time()
+        with mock.patch.object(ejectall, "QUIT_WAIT", 30):
+            s = self.run_it(quit_rb=True)
+        self.assertLess(time.time() - t, 10)  # (no waiting for a quit that was never sent)
+        self.assertEqual(s["said"], "The Crate isn't allowed to quit rekordbox. Quit it, then press Try again.")
+        self.assertEqual(self.fake.ejected, ["Spare"])
+        self.assertEqual(next(r["state"] for r in s["sticks"] if r["name"] == "Lexar"), "left")
+        self.assertTrue(s["again"])
+        self.assertIn("isn't allowed to quit rekordbox", self.usblog())
+        quit = [c for c in self.fake.calls if c[0] == "/usr/bin/osascript"]
+        self.assertEqual(len(quit), 1)
+
+    def test_a_quit_that_times_out_is_still_waited_for(self):  # (osascript itself gave up: rekordbox may still go)
+        self.fake.quit_says = (127, b"")
+        s = self.run_it(quit_rb=True)
+        self.assertEqual(sorted(self.fake.ejected), ["Lexar", "Spare"])
+        self.assertEqual((s["said"], s["again"]), ("", False))
 
 
 class Page(unittest.TestCase):

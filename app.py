@@ -4742,8 +4742,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/eject-all":  # the USB field's Eject all USBs (and its Try again): ejectall.py
             with _eject_lock:  # (two presses at once start one: ejectall.start() also holds .eject-all.lock)
                 if not ejectall.running(DIR):
-                    found = ejectall.sticks()
-                    if not found:
+                    found, kept = ejectall.look()  # (kept: Time Machine couldn't be checked, so they stay in)
+                    if not found and not kept:
                         return self.send(400, {"error": "No USB plugged in."})
                     pick = body.get("rekordbox")  # (the answer to "rekordbox is open. Quit it and eject?": quit or skip)
                     held = ejectall.rb_holds(found) if ejectall.rb_open() else []
@@ -4752,7 +4752,8 @@ class Handler(BaseHTTPRequestHandler):
                     settle = bool(_dj["timer"])  # (an edit's decks' update is on its way: it goes now, the eject after)
                     if settle:
                         dj_run(0)
-                    if ejectall.start(DIR, found, quit_rb=bool(held) and pick == "quit", settle=settle) is None:
+                    if ejectall.start(DIR, found, quit_rb=bool(held) and pick == "quit", settle=settle,
+                                      kept=kept) is None:
                         return self.send(409, {"error": "Eject all USBs is already going."})
         elif self.path == "/api/eject":
             flag = os.path.join(DIR, "usb-eject.txt")

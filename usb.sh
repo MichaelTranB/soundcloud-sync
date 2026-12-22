@@ -32,9 +32,18 @@ DEST="${VOLUMES:-/Volumes}/$NAME"
 # and the check itself once it is done.
 kill -0 "$(cat "$DIR/.rebuilding" 2>/dev/null)" 2>/dev/null && exit 0
 # While Eject all USBs ejects this USB (ejectall.py), nothing new starts on it: it is on its way out. Asked again
-# once this copy has marked itself (below), the way the eject marks itself before it looks.
+# once this copy has marked itself (below), the way the eject marks itself before it looks. Its "no" is exit 2: when
+# it can't answer at all (an app update replacing it, a Python error), an eject that isn't done counts as ejecting
+# while its mark is younger than the longest a run ever takes (ejectall._stale: 7 hours), never for good.
 ejecting() {
-  [ -f "$DIR/.eject-all.json" ] && [ -f "$DIR/ejectall.py" ] && python3 "$DIR/ejectall.py" ejecting "$DIR" "$NAME" 2>>"$DIR/usb.log" || return 1
+  local M="$DIR/.eject-all.json" RC=1
+  [ -f "$M" ] || return 1
+  [ -f "$DIR/ejectall.py" ] && { python3 "$DIR/ejectall.py" ejecting "$DIR" "$NAME" 2>>"$DIR/usb.log"; RC=$?; }
+  [ "$RC" = 2 ] && return 1
+  if [ "$RC" != 0 ]; then
+    [ $(( $(date +%s) - $(stat -f %m "$M" 2>/dev/null || echo 0) )) -lt 25620 ] || return 1
+    grep -q '"phase": "done"' "$M" 2>/dev/null && return 1
+  fi
   echo "$(date '+%F %R')  USB \"$NAME\": not copied, Eject all USBs is ejecting it" >> "$DIR/usb.log"
 }
 ejecting && exit 0

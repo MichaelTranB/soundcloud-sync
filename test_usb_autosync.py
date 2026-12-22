@@ -152,6 +152,51 @@ class PlugIn(Twins):
         mark = sh.index('echo "$$ checking 0')
         self.assertLess(sh.index("ejecting && exit 0", mark), sh.index('MID=""', mark))  # (before any copying)
 
+    def broken_eject(self, how="raise SystemExit(1)\n"):  # (it can't answer: an update halfway, a Python error)
+        if how is None:
+            os.rename(os.path.join(self.dir, "ejectall.py"), os.path.join(self.t.name, "ejectall.py.gone"))
+            return
+        with open(os.path.join(self.dir, "ejectall.py"), "w") as f:
+            f.write(how)
+
+    def test_an_eject_that_cant_answer_still_stops_the_copy(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        for how in ("raise SystemExit(1)\n", "def (:\n", "import os; os.kill(os.getpid(), 9)\n", None):
+            with self.subTest(how=how):
+                self.broken_eject(how)
+                self.run_sh()
+                self.assertEqual(self.reached(), [])
+                self.assertIn('USB "Lexar": not copied, Eject all USBs is ejecting it', self.usb_log())
+
+    def test_a_broken_eject_with_no_eject_going_lets_the_copy_go(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        self.broken_eject()
+        os.rename(os.path.join(self.dir, ".eject-all.json"), os.path.join(self.t.name, "eject-all.gone"))
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+
+    def test_a_broken_eject_thats_done_lets_the_copy_go(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now("done")
+        self.broken_eject()
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+
+    def test_a_broken_eject_stops_copies_no_longer_than_a_run_ever_takes(self):  # (never for good)
+        import ejectall
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        self.broken_eject()
+        old = time.time() - 8 * 3600
+        os.utime(os.path.join(self.dir, ".eject-all.json"), (old, old))
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+        with open(os.path.join(HERE, "usb.sh")) as f:
+            sh = f.read()
+        self.assertIn(f"-lt {ejectall.QUIT_WAIT + ejectall.LONGEST + 300 + ejectall.MARGIN} ]", sh)  # (_stale's)
+
     def test_plugging_in_b_under_as_name_writes_nothing(self):
         self.swap_in_b()
         before = sorted(os.listdir(self.b))
