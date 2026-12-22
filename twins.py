@@ -145,6 +145,13 @@ def _plain(text):
     return "".join(c for c in t if not unicodedata.combining(c)).casefold()
 
 
+def clean(s):
+    """The clean cut, by its title or its file's name ("Gold (Clean).mp3" tagged plain "Gold"): never one with the
+    explicit one."""
+    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
+    return "clean" in _kind(s) | freedl.version_of(TAIL.sub(r" (\1)", stem.partition(" - ")[2] or stem))
+
+
 def _versions(s):
     stem = os.path.splitext(os.path.basename(s["rel"]))[0]
     return _who(_bare(s)) | _who(stem.partition(" - ")[2] or stem)
@@ -181,7 +188,7 @@ def cued(d):
         with open(os.path.join(d, "cues-state.json")) as f:
             tracks = json.load(f).get("tracks") or {}
     except (OSError, ValueError, AttributeError):
-        return set()
+        tracks = {}  # (a grid you set still counts)
     out = set()
     for rel, places in tracks.items():
         for slots in (places.values() if isinstance(places, dict) else ()):
@@ -198,8 +205,8 @@ def cued(d):
 
 FACTS = "rekordbox-facts.json"  # written by rekordbox.py each run: what each row in rekordbox on this Mac holds
 BANK = "the copy that would go is in a hot cue bank list in rekordbox (both copies stay until you answer)"
-GRID = ("the copy that would go has a beat grid of its own in rekordbox (both copies stay until you answer; Yes keeps "
-        "the other copy's grid)")
+GRID = ("the copy that would go has a beat grid of its own in rekordbox (both copies stay until you answer; the copy "
+        "that stays keeps its own grid unless you pick the other one)")
 TEMPO, PHASE = 0.05, 20.0  # BPM, ms: an analysis is this close to another (rekordbox's beats are kept to the ms)
 
 
@@ -214,13 +221,15 @@ def facts(d):
         return {"songs": {}, "held": {}}
 
 
-def fresh(d, rel):
+def fresh(d, rel, counts=None):
     """The Crate's own count of the song's beats (dj-analysis.json, beats.py) as [bpm, ms] on rekordbox's clock
-    (gridedit.crate turned round); None when there is none."""
+    (gridedit.crate turned round); None when there is none. counts: dj-analysis.json, read once for many."""
     import ast
     try:
-        with open(os.path.join(d, "dj-analysis.json")) as f:
-            g = (json.load(f).get(rel) or {}).get("grid")
+        if counts is None:
+            with open(os.path.join(d, "dj-analysis.json")) as f:
+                counts = json.load(f)
+        g = (counts.get(rel) or {}).get("grid")
         g = ast.literal_eval(g) if isinstance(g, str) else g
         return [float(g["bpm"]), (float(g["first"]) + 0.031 + float(g.get("lead") or 0)) * 1000]
     except (OSError, ValueError, AttributeError, TypeError, KeyError, SyntaxError):
@@ -287,8 +296,8 @@ def _same(a, b):
     """"" when not the same song; else "sure" or the reason to ask."""
     if not a.get("length") or not b.get("length") or _base(a) != _base(b) or not _base(a):
         return ""
-    if _versions(a) != _versions(b) or not _shared(a, b):  # another remixer: another song, never asked
-        return ""
+    if _versions(a) != _versions(b) or not _shared(a, b) or clean(a) != clean(b):  # another remixer, another cut:
+        return ""  # another song, never asked
     gap = abs(a["length"] - b["length"])
     if _kind(a) != _kind(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)", "Radio Edit"
         return "the names say different versions" if gap <= NEAR else ""
@@ -458,14 +467,15 @@ def uncarry(d, m):
             pass
 
 
-def by_play(d, src, keep, gone, why, mine=frozenset()):
+def by_play(d, src, keep, gone, why, mine=frozenset(), plays=None):
     """Never the copy that doesn't play through kept over one that does (health.decode, read from the health check's
     record when it has one). (keep, gone, why); why is "" when neither plays: both stay, and the health check
-    looks for a good copy of the song."""
+    looks for a good copy of the song. plays: health.plays or one that remembers (dupes.py)."""
     import health
-    if health.plays(d, os.path.join(src, keep["rel"])) is not False:
+    plays = plays or (lambda p: health.plays(d, p))
+    if plays(os.path.join(src, keep["rel"])) is not False:
         return keep, gone, why
-    if health.plays(d, os.path.join(src, gone["rel"])) is not True:
+    if plays(os.path.join(src, gone["rel"])) is not True:
         return keep, gone, ""
     if keep["rel"] in mine and why == "sure":
         why = "the copy with your cues doesn't play through"
@@ -546,25 +556,41 @@ def undo(d, src, rel):
     m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel), None)
     if not m:
         return "That copy wasn't merged."
-    said = back(d, src, m)
-    if not said:
+    said = back(d, src, m, emptied=True)
+    if not said or said == EMPTIED:
         rec = load(d)
         rec["no"].append(pair_of(m["keep"], rel))
         save(d, rec)
     return said
 
 
-def back(d, src, m):
-    """A merged-away copy's file back from the Trash, back in rekordbox's keeping and on the USB; its merge undone."""
+EMPTIED = "Its file was emptied from the Trash, so it can't come back. The merge is undone on the copy that stayed."
+
+
+def back(d, src, m, emptied=False):
+    """A merged-away copy's file back from the Trash, back in rekordbox's keeping and on the USB; its merge undone:
+    its rekordbox row gets back its playlist places, tags, rating and analysis (rekordbox.py's tombs) and its cues
+    and grid (dupes.restore). emptied (his Undo): a file gone from the Trash for good still has the rest undone on
+    the copy that stayed (EMPTIED)."""
     to = os.path.join(src, m["gone"])
     if os.path.exists(to):
         return "A file is already there."
+    import dj
     if not os.path.isfile(m["trash"]):
-        return "It's no longer in the Trash."
+        if not emptied:
+            return "It's no longer in the Trash."
+        uncarry(d, m)
+        if m.get("dupes"):
+            import dupes
+            dupes.unput(d, m)
+        rec = load(d)
+        rec["merged"] = [x for x in rec["merged"] if x != m]
+        save(d, rec)
+        return EMPTIED
     os.makedirs(os.path.dirname(to), exist_ok=True)
     os.rename(m["trash"], to)
-    import dj
     dj.unforget(d, to)
+    dj.revive(d, to)
     try:  # its USB copy stays (or comes back at the next copy)
         with open(os.path.join(d, soulseek.USB_THROWN)) as f:
             rows = [l for l in f if l.split("\t")[0] != to]
@@ -573,9 +599,10 @@ def back(d, src, m):
     except OSError:
         pass
     uncarry(d, m)
-    if m.get("dupes"):  # (the cues and grid Merge put on the kept copy: dupes.py)
+    if m.get("dupes"):  # (the cues and grid Merge put on the kept copy, and those of the copy back: dupes.py)
         import dupes
         dupes.unput(d, m)
+        dupes.restore(d, m)
     rec = load(d)
     rec["merged"] = [x for x in rec["merged"] if x != m]
     save(d, rec)

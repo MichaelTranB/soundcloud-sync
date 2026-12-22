@@ -1178,6 +1178,37 @@ def unforget(dir, path):
     return p
 
 
+REVIVE = "rekordbox-revive.txt"  # merged-away copies brought back by Undo (twins.back): their new row in rekordbox on
+# this Mac gets back what the old one held (rekordbox.py's tombs)
+
+
+def revive(dir, path):
+    with open(os.path.join(dir, REVIVE), "a") as f:
+        f.write(os.path.abspath(path) + "\n")
+
+
+def reviving(dir):
+    """The copies to bring back whose old row went (rekordbox.py wrote its tomb); one whose row never went, or that
+    is back already (its tomb taken), is let go."""
+    try:
+        with open(os.path.join(dir, REVIVE)) as f:
+            want = list(dict.fromkeys(l for l in f.read().splitlines() if l.strip()))
+    except OSError:
+        return []
+    try:
+        with open(os.path.join(dir, "rekordbox-tombs.json")) as f:
+            tombs = json.load(f)
+    except (OSError, ValueError):
+        tombs = {}
+    nfc = lambda p: unicodedata.normalize("NFC", p)
+    left = [l for l in want if isinstance(tombs, dict) and nfc(l) in tombs]
+    if left != want:
+        with open(os.path.join(dir, REVIVE) + ".tmp", "w") as f:
+            f.writelines(l + "\n" for l in left)
+        os.replace(os.path.join(dir, REVIVE) + ".tmp", os.path.join(dir, REVIVE))
+    return left
+
+
 def forgotten(dir):
     try:
         with open(os.path.join(dir, FORGET)) as f:
@@ -1324,7 +1355,7 @@ def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
            "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
-           "twins": [g for g in hand if g in twinned]}
+           "twins": [g for g in hand if g in twinned], "revive": reviving(dir)}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox.py")], input=json.dumps(job), capture_output=True,
                            text=True, timeout=900)
