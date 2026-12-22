@@ -145,6 +145,13 @@ def _plain(text):
     return "".join(c for c in t if not unicodedata.combining(c)).casefold()
 
 
+def clean(s):
+    """The clean cut, by its title or its file's name ("Gold (Clean).mp3" tagged plain "Gold"): never one with the
+    explicit one."""
+    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
+    return "clean" in _kind(s) | freedl.version_of(TAIL.sub(r" (\1)", stem.partition(" - ")[2] or stem))
+
+
 def _versions(s):
     stem = os.path.splitext(os.path.basename(s["rel"]))[0]
     return _who(_bare(s)) | _who(stem.partition(" - ")[2] or stem)
@@ -181,7 +188,7 @@ def cued(d):
         with open(os.path.join(d, "cues-state.json")) as f:
             tracks = json.load(f).get("tracks") or {}
     except (OSError, ValueError, AttributeError):
-        return set()
+        tracks = {}  # (a grid you set still counts)
     out = set()
     for rel, places in tracks.items():
         for slots in (places.values() if isinstance(places, dict) else ()):
@@ -198,8 +205,8 @@ def cued(d):
 
 FACTS = "rekordbox-facts.json"  # written by rekordbox.py each run: what each row in rekordbox on this Mac holds
 BANK = "the copy that would go is in a hot cue bank list in rekordbox (both copies stay until you answer)"
-GRID = ("the copy that would go has a beat grid of its own in rekordbox (both copies stay until you answer; Yes keeps "
-        "the other copy's grid)")
+GRID = ("the copy that would go has a beat grid of its own in rekordbox (both copies stay until you answer; the copy "
+        "that stays keeps its own grid unless you pick the other one)")
 TEMPO, PHASE = 0.05, 20.0  # BPM, ms: an analysis is this close to another (rekordbox's beats are kept to the ms)
 
 
@@ -214,13 +221,15 @@ def facts(d):
         return {"songs": {}, "held": {}}
 
 
-def fresh(d, rel):
+def fresh(d, rel, counts=None):
     """The Crate's own count of the song's beats (dj-analysis.json, beats.py) as [bpm, ms] on rekordbox's clock
-    (gridedit.crate turned round); None when there is none."""
+    (gridedit.crate turned round); None when there is none. counts: dj-analysis.json, read once for many."""
     import ast
     try:
-        with open(os.path.join(d, "dj-analysis.json")) as f:
-            g = (json.load(f).get(rel) or {}).get("grid")
+        if counts is None:
+            with open(os.path.join(d, "dj-analysis.json")) as f:
+                counts = json.load(f)
+        g = (counts.get(rel) or {}).get("grid")
         g = ast.literal_eval(g) if isinstance(g, str) else g
         return [float(g["bpm"]), (float(g["first"]) + 0.031 + float(g.get("lead") or 0)) * 1000]
     except (OSError, ValueError, AttributeError, TypeError, KeyError, SyntaxError):
@@ -287,8 +296,8 @@ def _same(a, b):
     """"" when not the same song; else "sure" or the reason to ask."""
     if not a.get("length") or not b.get("length") or _base(a) != _base(b) or not _base(a):
         return ""
-    if _versions(a) != _versions(b) or not _shared(a, b):  # another remixer: another song, never asked
-        return ""
+    if _versions(a) != _versions(b) or not _shared(a, b) or clean(a) != clean(b):  # another remixer, another cut:
+        return ""  # another song, never asked
     gap = abs(a["length"] - b["length"])
     if _kind(a) != _kind(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)", "Radio Edit"
         return "the names say different versions" if gap <= NEAR else ""
@@ -373,23 +382,100 @@ def merge(d, src, keep, gone, say=print, yes=False):
     if a in g["songs"] and b and b not in g["songs"]:  # your genre pick goes with it (kept under both keys: the file
         g["songs"][b] = list(g["songs"][a])          # may now be known by the other copy's link)
         genres.save(d, g)
+    took = carry(d, keep, gone)
     rec = load(d)
     rec["merged"].append({"keep": keep["rel"], "gone": gone["rel"], "link": link, "trash": to, "size": size,
-                          "at": int(time.time()), **({"yes": True} if yes else {})})
+                          "at": int(time.time()), **({"yes": True} if yes else {}), **({"took": took} if took else {})})
     rec["ask"] = [q for q in rec["ask"] if gone["rel"] not in (q["a"], q["b"])]
     save(d, rec)
     say(f"same song twice: kept {keep['rel']}, the other copy ({gone['rel']}) is in the Trash")
     return True
 
 
-def by_play(d, src, keep, gone, why, mine=frozenset()):
+def carry(d, keep, gone):
+    """Your tags and My Playlists places of the copy that goes, onto the copy that stays (a list holding both keeps
+    one, in the first place); never lost. Returns what Undo puts back: {"tags": {"ids", "added"}, "lists": [[list
+    id, index, "in" (it took the place) or "out" (taken out: the other was there)]]}."""
+    import tags, myplaylists
+    out = {}
+    a, b = tags.nfc(gone.get("key") or ""), tags.nfc(keep.get("key") or "")
+    if a and b and a != b:
+        try:
+            with tags._edit(d) as v:
+                if v["songs"].get(a):
+                    ids, had = v["songs"].pop(a), v["songs"].get(b) or []
+                    v["songs"][b] = list(dict.fromkeys(had + ids))
+                    out["tags"] = {"ids": ids, "added": [i for i in ids if i not in had], "from": a, "to": b}
+        except (tags.Damaged, tags.Refused):
+            pass  # (a tags file that won't read is never written over: the page says so)
+    g, k = myplaylists.nfc(gone["rel"]), myplaylists.nfc(keep["rel"])
+    try:
+        with myplaylists._edit(d) as v:
+            for p in v["lists"]:
+                if p.get("rules") or not any(i.get("rel") == g for i in p["items"]):
+                    continue  # (a Smartlist fills itself from its rules)
+                there, items = any(i.get("rel") == k for i in p["items"]), []
+                for n, i in enumerate(p["items"]):
+                    if i.get("rel") != g:
+                        items.append(i)
+                    elif there:
+                        out.setdefault("lists", []).append([p["id"], n, "out"])
+                    else:
+                        items.append(dict(i, rel=k))
+                        out.setdefault("lists", []).append([p["id"], n, "in"])
+                        there = True
+                p["items"] = items
+    except (myplaylists.Damaged, myplaylists.Refused):
+        pass
+    return out
+
+
+def uncarry(d, m):
+    """carry() undone: the tags and playlist places go back to the copy that came back (the ones you gave the kept
+    copy since stay)."""
+    took = m.get("took") or {}
+    t = took.get("tags") or {}
+    if t.get("from") and t.get("to"):
+        import tags
+        try:
+            with tags._edit(d) as v:
+                a, b = tags.nfc(t["from"]), tags.nfc(t["to"])
+                v["songs"][a] = list(dict.fromkeys((v["songs"].get(a) or []) + list(t.get("ids") or [])))
+                left = [i for i in v["songs"].get(b) or [] if i not in (t.get("added") or [])]
+                if left:
+                    v["songs"][b] = left
+                else:
+                    v["songs"].pop(b, None)
+        except (tags.Damaged, tags.Refused):
+            pass
+    if took.get("lists"):
+        import myplaylists
+        g, k = myplaylists.nfc(m["gone"]), myplaylists.nfc(m["keep"])
+        try:
+            with myplaylists._edit(d) as v:
+                for lid, n, how in sorted(took["lists"], key=lambda x: x[1]):
+                    p = myplaylists.find(v, lid)
+                    if not p or p.get("rules") or any(i.get("rel") == g for i in p["items"]):
+                        continue
+                    if how == "in":
+                        i = next((i for i in p["items"] if i.get("rel") == k), None)
+                        if i is not None:
+                            i["rel"] = g
+                    else:
+                        p["items"].insert(min(int(n), len(p["items"])), {"rel": g})
+        except (myplaylists.Damaged, myplaylists.Refused):
+            pass
+
+
+def by_play(d, src, keep, gone, why, mine=frozenset(), plays=None):
     """Never the copy that doesn't play through kept over one that does (health.decode, read from the health check's
     record when it has one). (keep, gone, why); why is "" when neither plays: both stay, and the health check
-    looks for a good copy of the song."""
+    looks for a good copy of the song. plays: health.plays or one that remembers (dupes.py)."""
     import health
-    if health.plays(d, os.path.join(src, keep["rel"])) is not False:
+    plays = plays or (lambda p: health.plays(d, p))
+    if plays(os.path.join(src, keep["rel"])) is not False:
         return keep, gone, why
-    if health.plays(d, os.path.join(src, gone["rel"])) is not True:
+    if plays(os.path.join(src, gone["rel"])) is not True:
         return keep, gone, ""
     if keep["rel"] in mine and why == "sure":
         why = "the copy with your cues doesn't play through"
@@ -464,12 +550,21 @@ def asks(d):
     return out
 
 
-def undo(d, src, rel):
-    """The merged-away copy comes back from the Trash (never over another file); the pair is never merged again."""
+def undo(d, src, rel, clear=False):
+    """The merged-away copy comes back from the Trash (never over another file); the pair is never merged again.
+    A copy whose file was emptied from the Trash can't: nothing is taken off the copy that stayed (its cues, grid,
+    tags and playlist places now exist nowhere else) and EMPTIED says so; clear (his click on that) only takes the
+    Undo off its menu (the record stays: the copy that stayed keeps its places and the link is never fetched again)."""
     rec = load(d)
-    m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel), None)
+    m = next((m for m in reversed(rec["merged"]) if m["gone"] == rel and not m.get("final")), None)
     if not m:
         return "That copy wasn't merged."
+    if gone_for_good(m):
+        if not clear:
+            return EMPTIED
+        m["final"] = True
+        save(d, rec)
+        return ""
     said = back(d, src, m)
     if not said:
         rec = load(d)
@@ -478,17 +573,33 @@ def undo(d, src, rel):
     return said
 
 
+EMPTIED = "The other file was emptied from the Trash, so it can't come back. Everything stays on this copy."
+
+
+def gone_for_good(m):
+    """A merged-away copy whose file is no longer in the Trash."""
+    return not os.path.isfile(str(m.get("trash") or ""))
+
+
+def undoable(d):
+    """{kept rel: (the merged-away rel, its file emptied from the Trash)}: the Undo on each kept song's menu."""
+    return {m["keep"]: (m["gone"], gone_for_good(m)) for m in load(d)["merged"] if not m.get("final")}
+
+
 def back(d, src, m):
-    """A merged-away copy's file back from the Trash, back in rekordbox's keeping and on the USB; its merge undone."""
+    """A merged-away copy's file back from the Trash, back in rekordbox's keeping and on the USB; its merge undone:
+    its rekordbox row gets back its playlist places, tags, rating and analysis (rekordbox.py's tombs) and its cues
+    and grid (dupes.restore). A file no longer in the Trash: nothing is touched."""
     to = os.path.join(src, m["gone"])
     if os.path.exists(to):
         return "A file is already there."
-    if not os.path.isfile(m["trash"]):
+    import dj
+    if gone_for_good(m):
         return "It's no longer in the Trash."
     os.makedirs(os.path.dirname(to), exist_ok=True)
     os.rename(m["trash"], to)
-    import dj
     dj.unforget(d, to)
+    dj.revive(d, to)
     try:  # its USB copy stays (or comes back at the next copy)
         with open(os.path.join(d, soulseek.USB_THROWN)) as f:
             rows = [l for l in f if l.split("\t")[0] != to]
@@ -496,6 +607,11 @@ def back(d, src, m):
             f.writelines(rows)
     except OSError:
         pass
+    uncarry(d, m)
+    if m.get("dupes"):  # (the cues and grid Merge put on the kept copy, and those of the copy back: dupes.py)
+        import dupes
+        dupes.unput(d, m)
+        dupes.restore(d, m)
     rec = load(d)
     rec["merged"] = [x for x in rec["merged"] if x != m]
     save(d, rec)

@@ -373,7 +373,7 @@ def engine_write(usb, have, writes, backups):
     finally:
         con.close()
     if ok != "ok":
-        shutil.copy2(saved, db)
+        engine.restore(saved, db)
         raise RuntimeError("the Engine library didn't pass its check after the change; put back as it was")
     try:  # macOS leaves a "._m.db" note beside a file it wrote on a USB
         os.remove(os.path.join(os.path.dirname(db), "._m.db"))

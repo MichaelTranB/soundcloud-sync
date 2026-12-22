@@ -321,10 +321,7 @@ def merge(dir, usb, groups):
                 if con:
                     con.close()
                     con = None
-                    shutil.copy2(keep_m, mdb)
-                    for x in ("-wal", "-shm"):  # (the copy is whole: a journal left beside it would be replayed)
-                        if os.path.isfile(mdb + x):
-                            os.remove(mdb + x)
+                    eng.restore(keep_m, mdb)  # (the sqlite way: a -wal beside it is never deleted or read over)
                 for c in crates:
                     shutil.copy2(os.path.join(keep_ser, os.path.relpath(c, ser)), c)
                 raise

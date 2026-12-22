@@ -226,8 +226,22 @@ def title_parts(t):
     return tuple(words(t))
 
 
+CUTS = {"explicit": "", "dirty": "", "uncensored": "", "clean": "clean", "censored": "clean"}  # (which cut: a
+# clean one is its own version; the explicit one is the song itself, "(Dirty)" and "(Explicit Version)" too)
+
+
 def version_of(t):
-    return frozenset(w for b in BRACKET.findall(t) if not CREDIT.match(b) for w in words(b)) - SAYS_NOTHING
+    """The words of a title's brackets that say which version: "(Clean Version)", "(Clean Edit)" and "(Clean)" are
+    one, the clean cut; "(Explicit)", "(Dirty)", "(Original Mix)" say nothing."""
+    out = set()
+    for b in BRACKET.findall(t):
+        if CREDIT.match(b):
+            continue
+        w = set(words(b))
+        if w & CUTS.keys():
+            w = (w - CUTS.keys() - {"version", "edit"}) | {CUTS[x] for x in w & CUTS.keys() if CUTS[x]}
+        out |= w
+    return frozenset(out) - SAYS_NOTHING
 
 
 def same_title(name, base, tag_title=""):
