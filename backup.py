@@ -772,6 +772,29 @@ def say(names):
     return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1] if names else ""
 
 
+def ejecting(dir, usb):
+    """Eject all USBs is ejecting this USB (ejectall.py): nothing new starts on it. Asked once the locks are had,
+    the way the eject marks itself before it looks at what is busy."""
+    try:
+        import ejectall
+    except ImportError:
+        return False
+    return ejectall.ejecting(dir, os.path.basename(os.path.normpath(usb)))
+
+
+def eject_due(dir, usb):
+    """Eject all USBs is on its way for this USB, still waiting included (ejectall.pending): the songs going up stop
+    at their next turn, so the eject never waits a day for them. They carry on at the next plug-in."""
+    try:
+        import ejectall
+    except ImportError:
+        return False
+    return ejectall.pending(dir, os.path.basename(os.path.normpath(usb)))
+
+
+EJECTING = "Eject all USBs is ejecting it"
+
+
 def run(dir, usb, src, keep="", fail=None):
     """One backup of the USB, when anything on it changed since the last one. Returns that backup's note. fail: a
     list that gets the reason when what is on the USB now could not be kept (restore() then changes nothing).
@@ -793,6 +816,12 @@ def run(dir, usb, src, keep="", fail=None):
         fail.append(e.why)
         return None
     with hold:
+        if ejecting(dir, usb):  # (left alone: it is on its way out. usb.sh then copies nothing either)
+            log(dir, f'USB "{os.path.basename(os.path.normpath(usb))}": not backed up, {EJECTING}')
+            if fail is None:
+                raise decklock.Busy(EJECTING)
+            fail.append(EJECTING)
+            return None
         try:
             here, name, i = os.path.basename(os.path.normpath(usb)), named(dir, usb), usb_ask.mark(usb)
             was = note(dir, name).get("now") or here  # (what it was called at its last backup)
@@ -1061,17 +1090,24 @@ def songs(dir, usb, src=""):
         except OSError:
             return False
     try:
+        if eject_due(dir, usb):  # (it carries on at the next plug-in)
+            return
         idle, skip, start = 0, set(), ((snaps(dir, name) or [{}])[0]).get("waiting")
         with open(os.path.join(dir, ".backup.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if eject_due(dir, usb):  # (asked once the lock is had: the eject marks itself, then looks at it)
+                return
             up = cloud() if load(dir)["place"] == "icloud" else ""
             if up:
                 heal(dir, up, name)  # (a backup an older version left out of iCloud goes up now)
         why = ""
-        while idle < 2880:
+        while idle < 2880:  # (unheld between turns: an eject on its way is seen at the next one, and it stops)
             with open(os.path.join(dir, ".backup.lock"), "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if not mine():  # taken over by a pass for this USB under its new name
+                    return
+                if eject_due(dir, usb):
+                    log(dir, f'backup: "{name}": its songs stopped going up for Eject all USBs; they carry on at the next plug-in.')
                     return
                 moved, left = _songs(dir, usb, name, skip)
             why = (note(dir, name).get("up") or {}).get("why")
@@ -1490,6 +1526,8 @@ def restore(dir, usb, src, name, day, uid=""):
     with hold:
         if not still():
             return moved  # (every wait is over)
+        if ejecting(dir, usb):
+            return f'BACKUP PROBLEM: "{shown}" was not repaired: {EJECTING}. Nothing on it was changed.'
         try:
             todo, stale, pre = [], [], []
             if place == "icloud":
