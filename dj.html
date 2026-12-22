@@ -44,6 +44,7 @@
   @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
   @keyframes r { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+  .spin.paused { animation: none; border-top-color: currentColor; opacity: .5; }  /* a job waiting (energy, while a DJ app is open) */
 
   .strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; margin: 40px 0 14px; }
   .stat { background: var(--panel); padding: 22px 24px; min-width: 0; }
@@ -151,6 +152,16 @@
   .adm td.who small { display: block; color: var(--dim); }
   .adm .st-warned { color: var(--warn); } .adm .st-limited, .adm .st-paused { color: var(--bad); }
   .adm button.mini, .sheet button.mini { padding: 3px 9px; font-size: 12.5px; }
+  /* an "Energy N" in your decks The Crate didn't write: one row per song, yours and The Crate's, Keep mine / Use The Crate's */
+  .nrgRows { list-style: none; margin: .625rem 0 0; padding: 0; }
+  .nrgRows li { display: flex; align-items: center; gap: .5rem; padding: .5rem 0; border-top: 1px solid var(--line); font-size: .875rem; }
+  .nrgRows li > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nrgRows li > small { flex: none; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .nrgRows li button { flex: none; white-space: nowrap; }
+  .nrgRows li.nhd { border-top: 0; padding: 0 0 .25rem; color: var(--dim); }
+  .nrgRows li.nhd > * { font-size: .75rem; }
+  .nrgAll { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-top: .875rem; }
+  .nrgAll button { white-space: nowrap; }
   .adm td.acts { display: flex; gap: 4px; }
   .sheet input.confirm { width: 100%; margin: 8px 0; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
   /* Options: the same sheet, one line a switch. */
@@ -294,6 +305,20 @@
   button.play.on { background: var(--hot); border-color: var(--hot); }
   .tag.low { color: var(--warn); border-color: #6b5a1a; }
   .tag.only { font-size: 11px; padding: 2px 5px; }
+  /* energy (energy.py): its 1-to-10 chip, a red edge when it's yours; What mixes next (mixnext.js) under a row */
+  .tag.nrg { color: var(--text); min-width: 2.6em; text-align: center; }
+  .tag.nrg.mine { border-color: var(--hot); }
+  .mixes { margin: 0.5rem 0 0 4.9rem; padding-left: 0.75rem; border-left: 2px solid var(--hot); display: grid; gap: 0.3rem; }
+  .mixes .mh { display: flex; align-items: center; color: var(--dim); font-size: 0.8125rem; font-weight: 700; }
+  .mixes .mh span { flex: 1; }
+  .mixes .mr { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; min-width: 0; color: var(--dim); }
+  .mixes .mr b { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text); }
+  .mixes .mr b small { color: var(--dim); font-weight: 400; font-size: inherit; }
+  .mixes .mr .tag { font-size: 0.75rem; padding: 0.1rem 0.35rem; }
+  .mixes .mr button { flex: none; padding: 0.3rem 0.8rem; font-size: 0.8125rem; background: none; border: 1px solid var(--hot); color: var(--text); }
+  .mixes .mr button.add { background: none; border: 1px solid var(--line); color: var(--text); }
+  .mixes button.x { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; cursor: pointer; }
+  @media (max-width: 40rem) { .mixes { margin-left: 0; } .mixes .mr .tag:not(.nrg) { display: none; } }
   .fix { margin: 6px 0 0 78px; color: var(--dim); font-size: 13.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: baseline; }
   .fix button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 13.5px; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 20px; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
@@ -498,6 +523,17 @@
   .ceMeta b { color: var(--text); font-family: var(--mono); font-size: 15px; }
   .ceNote { color: var(--warn); font-size: 12px; }
   .ceNote:empty { display: none; }
+  .ceMeta .ceMine b { box-shadow: inset 0 -2px 0 var(--hot); }  /* energy you set yourself */
+  .ceMix { grid-column: 1 / -1; margin-top: 0.6rem; padding-left: 0.6rem; border-left: 2px solid var(--hot); display: grid; gap: 0.25rem; font-size: 0.8125rem; }
+  .ceMix[hidden] { display: none; }
+  .ceMixHead { display: flex; align-items: center; color: var(--dim); font-weight: 700; }
+  .ceMixHead span { flex: 1; }
+  #cueEditor .ceMix button.ceX { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; }
+  .ceMixRow { display: flex; align-items: center; gap: 0.5rem; min-width: 0; color: var(--dim); }
+  .ceMixRow b { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+  .ceMixRow span { flex: none; font-family: var(--mono); font-size: 0.75rem; white-space: nowrap; }
+  #cueEditor .ceMixRow button { flex: none; padding: 0.2rem 0.6rem; font-size: 0.75rem; white-space: nowrap; background: none; border: 1px solid var(--hot); color: var(--text); }
+  #cueEditor .ceMixRow button.ceAdd { background: none; border: 1px solid var(--line); color: var(--text); }
   .ceTrans { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
   #cueEditor .ceBig { width: 40px; height: 34px; padding: 0; background: #23232e; color: var(--text); border: 1px solid var(--line); font-size: 13px; }
   #cueEditor .ceBig:first-child { color: #9be36b; }
@@ -772,6 +808,11 @@
     <div class="faqTop"><h2 id="inboxHead">Messages</h2><span><button class="ghost mini" id="inboxAll">Mark all read</button> <button class="ghost" id="inboxClose" aria-label="Close">&times;</button></span></div>
     <ul class="msgs" id="msgs"></ul>
   </dialog>
+  <dialog id="nrgList" class="sheet" aria-labelledby="nrgHead">
+    <div class="faqTop"><h2 id="nrgHead">Energy in your decks</h2><button class="ghost" id="nrgClose" aria-label="Close">&times;</button></div>
+    <ul class="nrgRows" id="nrgRows"></ul>
+    <div class="nrgAll" id="nrgAll"></div>
+  </dialog>
   <dialog id="admin" class="sheet wide" aria-labelledby="adminHead">
     <div class="faqTop"><h2 id="adminHead">Admin</h2><button class="ghost" id="adminClose" aria-label="Close">&times;</button></div>
     <div class="admTop" id="admTop"></div>
@@ -805,6 +846,7 @@
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
   <div class="alert hot" id="gridAlert" role="status" hidden></div>
+  <div class="alert hot deck" id="nrgAlert" role="status" hidden></div>
   <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
@@ -933,11 +975,12 @@
     <p>Each one's <b>Undo</b> is in the song's &#8943;.</p>
   </div>
   <div class="bar">
-    <input id="q" type="search" placeholder="Search song, artist, genre, key or format" aria-label="Search">
+    <input id="q" type="search" placeholder="Search song, artist, genre, key, format or energy (e7)" aria-label="Search">
     <select id="sort" aria-label="Sort by">
       <option value="artist">Artist A to Z</option>
       <option value="bpm">Tempo, slow to fast</option>
       <option value="key">Key (mixing wheel)</option>
+      <option value="energy">Energy, low to high</option>
     </select>
   </div>
   <div class="doit">
@@ -978,6 +1021,7 @@
 
 <script src="/songmenu.js"></script>
 <script src="/mylists.js"></script>
+<script src="/mixnext.js"></script>
 <script src="/tags.js"></script>
 <script src="/smartlists.js"></script>
 <script>
@@ -1005,6 +1049,7 @@ const wheelNo = k => { const w = WHEEL[k]; return w ? parseInt(w) * 2 + (w.endsW
 let S = null, raw = '';       // what the app last said, and its text (to skip drawing when nothing changed)
 let view = 'all';             // 'all', 'none', or a genre name
 let open = new Set();         // songs whose genre picker is open
+let mixFor = '';              // the song whose What mixes next list is open under it (mixnext.js)
 let kept = new Set();         // songs you just fixed stay in view until you change the filter (so a second genre is one more tap)
 let tidy = false;             // "Edit genres": tapping a genre pill opens its rename / delete row
 let editing = '';             // the genre whose rename / delete row is open
@@ -1089,6 +1134,68 @@ function gridAlert(G) {
       el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]
     : [el('span', { textContent: s(n) + ' need' + (n === 1 ? 's' : '') + ' analysing in rekordbox' }),
       el('button', { textContent: 'Open in rekordbox', onclick: () => post('/api/dj/grid-analyse', {}).then(ok => ok && say('rekordbox is opening them. Select them, then right-click > Analyze Track.')) })]));
+}
+// an "Energy N" in your decks The Crate didn't write as far as it can tell (energy.Look: perhaps typed there before
+// it was installed): never written over unasked. One line and one button that opens the list, song by song; the
+// line for what Use The Crate's replaced, with Undo and the X
+function nrgAlert(O) {
+  const a = $('nrgAlert'), n = O.n || 0, g = O.gave || 0, key = JSON.stringify([n, g, !!S.busy]);
+  if ($('nrgList').open) nrgList();
+  a.hidden = !(n || g) || !!S.busy;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  const s = k => num(k) + (k === 1 ? ' song' : ' songs'), row = (...kids) => el('div', { className: 'r' }, ...kids), rows = [];
+  if (n) rows.push(row(el('span', { textContent: s(n) + (n === 1 ? ' has' : ' have') + ' an energy in your decks The Crate didn\'t write' }),
+    el('button', { textContent: 'Keep or replace', onclick: () => { nrgList(); $('nrgList').showModal(); } })));
+  if (g) { const x = el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => post('/api/dj/energy-old', { hide: true }) });
+    x.setAttribute('aria-label', 'Hide');
+    rows.push(row(el('span', { textContent: 'The Crate\'s energy replaces yours on ' + s(g) }),
+      el('button', { className: 'ghost', textContent: 'Undo', onclick: () => nrgUndo(true) }), x)); }
+  a.replaceChildren(...rows);
+}
+const nrgN = c => String(c).replace(/^Energy /, '');
+const nrgName = f => { const x = (S.songs || []).find(s => s.file === f); return x ? asName(x) : f.split('/').pop(); };
+const nrgUndo = what => post('/api/dj/energy-old', { undo: what }).then(ok => ok && say('Putting yours back in your decks.'));
+// Use The Crate's, for these [file, comment] pairs (all: the whole list, as shown): said with its Undo on the ✓
+async function nrgUse(pairs, all) {
+  if (!await post('/api/dj/energy-old', { use: pairs, all })) return;
+  say('Using The Crate\'s energy on ' + (pairs.length === 1 ? nrgName(pairs[0][0]) : num(pairs.length) + ' songs') + ' in your decks.');
+  $('note').append(' ', link('Undo', () => nrgUndo(pairs)));
+}
+// Keep mine, for these pairs (all: the whole list, as shown): said with its Undo on the ✓ (The Crate's back)
+async function nrgKeep(pairs, all) {
+  if (!await post('/api/dj/energy-old', { keep: pairs, all })) return;
+  const n = new Set(pairs.map(p => p[0])).size;
+  say('Kept your energy on ' + (n === 1 ? nrgName(pairs[0][0]) : num(n) + ' songs') + '.');
+  $('note').append(' ', link('Undo', () => post('/api/dj/energy-old', { unkeep: pairs }).then(ok => ok && say('Putting The Crate\'s energy back.'))));
+}
+function nrgList() {
+  const R = ((S && S.energyOld) || {}).rows || [], d = $('nrgList');
+  if (!R.length) { if (d.open) d.close(); return; }
+  const key = JSON.stringify(R);
+  if (d.dataset.k === key) return;
+  d.dataset.k = key;
+  const mini = (t, c, f) => el('button', { className: 'mini' + (c ? ' ' + c : ''), textContent: t, onclick: f });
+  $('nrgRows').replaceChildren(el('li', { className: 'nhd' }, el('span', { textContent: 'Song' }), el('small', { textContent: 'Yours → The Crate\'s' })),
+    ...R.map(([f, c, n]) => { const t = nrgName(f), li = el('li', {}, el('span', { textContent: t, title: t }),
+      el('small', { textContent: nrgN(c) + ' → ' + (n || '–') }),
+      mini('Keep mine', 'ghost', () => nrgKeep([[f, c]])), mini('Use The Crate\'s', '', () => nrgUse([[f, c]])));
+      return li; }));
+  const all = R.map(([f, c]) => [f, c]), few = k => num(k) + (k === 1 ? ' song' : ' songs');
+  const top = (L5, f) => { const L = el('ul', { className: 'ceAskList' }, ...L5.slice(0, 5).map(x => el('li', { textContent: f(x) })));
+    if (L5.length > 5) L.append(el('li', {}, el('span', { textContent: 'and ' + num(L5.length - 5) + ' more' })));
+    return L; };
+  const ask = () => askFirst({ title: 'Replace your energy on ' + few(R.length) + '?',
+      text: 'Your "Energy" comment in your decks is written over with The Crate\'s.', list: top(R, ([f, c, n]) => nrgName(f) + ': ' + nrgN(c) + ' → ' + (n || '–')),
+      note: 'Undo puts yours back.', yes: 'Replace' }).then(yes => yes && nrgUse(all, true));
+  // (Keep mine for all: each song's rating becomes yours, and your other decks get it: a song with two, its first)
+  const songs = R.filter((r, i) => !i || R[i - 1][0] !== r[0]);
+  const keepAll = () => askFirst({ title: 'Keep your energy on ' + few(songs.length) + '?',
+      text: 'Each song\'s energy becomes yours, and your other decks get it in place of The Crate\'s.',
+      list: top(songs, ([f, c, n, k]) => nrgName(f) + ': ' + (n || '–') + ' → ' + (k || nrgN(c))),
+      note: 'Undo puts The Crate\'s back.', yes: 'Keep mine' }).then(yes => yes && nrgKeep(all, true));
+  $('nrgAll').replaceChildren(el('button', { className: 'ghost', textContent: 'Keep mine for all', onclick: keepAll }),
+    el('button', { textContent: 'Use The Crate\'s for all', onclick: ask }));
 }
 // cues and grids set on your decks while streaming SoundCloud (streamcues.py): one line and one button that brings
 // them all in, how far it is (keep The Crate open), the done line with its X; then one row per question: "Same
@@ -1886,6 +1993,8 @@ function menu(song) {
       run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
         if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
     window.crateCueOpen && { label: 'Open in Cue Editor', hint: 'On a free deck (deck 1 when both hold a song), ready to play', run: () => { crateCueOpen(song); } },
+    globalThis.crateMix && { label: 'What mixes next', hint: 'Songs that fit its key, tempo and energy', run: () => { mixFor = song.file; draw(); } },
+    energyItem(song),
     song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
       : { label: 'Mark OK', hint: 'This song is fine as it is: no check flags it or throws it back again', run: () => post('/api/dj/song', { file: song.file, do: 'ok' }) },
     song.better ? { label: 'Stop looking for a better copy', run: () => post('/api/dj/better', { key: song.key, off: true }) }
@@ -1913,6 +2022,43 @@ function menu(song) {
   ];
 }
 
+// Energy (energy.py): 1 to 10, worked out from the sound; yours wins and the decks get it as "Energy N".
+const nrgTag = s => el('span', { className: 'tag nrg' + (s.energyMine ? ' mine' : ''), textContent: s.energy ? 'E' + s.energy : 'E–',
+  title: s.energy ? 'Energy ' + s.energy + ' of 10' + (s.energyMine ? ' (yours)' : '') : 'Energy: not rated yet' });
+const energyItem = song => ({ label: 'Energy ' + (song.energy || '–') + (song.energyMine ? ' (yours)' : '') + ' ▸', sub: () => [
+  ...Array.from({ length: 10 }, (_, i) => ({ label: (song.energyMine && song.energy === i + 1 ? '✓ ' : '') + (i + 1),
+    run: () => post('/api/dj/energy', { file: song.file, n: i + 1 }).then(ok => ok && toast('Energy ' + (i + 1) + '. Your decks get it at the next update.')) })),
+  song.energyMine && '-', song.energyMine && { label: 'The Crate\'s rating', run: () => post('/api/dj/energy', { file: song.file, n: 0 }).then(ok => ok && toast('Back to The Crate\'s rating.')) }] });
+
+// What mixes next (mixnext.js): up to 10 songs that fit its key, tempo and energy; each one Load or + Playlist.
+function mixBox(song) {
+  const fits = crateMix.next(song, S.songs.filter(s => s.only !== 'usb'));
+  const x = el('button', { className: 'x', textContent: '×', title: 'Close' });
+  x.setAttribute('aria-label', 'Close What mixes next');
+  x.onclick = () => { mixFor = ''; draw(); };
+  const box = el('div', { className: 'mixes' }, el('div', { className: 'mh' }, el('span', { textContent: 'What mixes next' }), x));
+  if (!fits.length) box.append(el('div', { className: 'mr', textContent: song.tone || song.bpm ? 'Nothing fits it yet.' : 'No key or tempo yet.' }));
+  for (const s of fits) {
+    const load = el('button', { textContent: 'Load', title: 'Open in Cue Editor' });
+    load.onclick = () => {  // (beside this song when it is on a deck already)
+      const on = window.crateCue ? [0, 1].find(n => (crateCue.song(n) || {}).file === song.file) : undefined;
+      if (on === undefined) return window.crateCueOpen && crateCueOpen(s);
+      crateTab('cues'); crateCue.load(1 - on, s);
+    };
+    const add = el('button', { className: 'add', textContent: '+ Playlist', title: 'Add to playlist' });
+    add.onclick = async () => {
+      try { const items = await myLists.pick([s.file], t => toast(t)); songMenuOpen('mix:' + s.file, s.title, () => items, add); }
+      catch (e) { toast((e && e.message) || "Your playlists didn't load. Try again.", true); }
+    };
+    box.append(el('div', { className: 'mr' },
+      el('b', { title: s.title + (s.artist ? ' · ' + s.artist : '') }, s.title, el('small', { textContent: s.artist ? ' · ' + s.artist : '' })),
+      el('span', { className: 'tag', textContent: s.bpm ? String(Math.round(s.bpm)) : '—' }),
+      el('span', { className: 'tag', textContent: WHEEL[s.tone] || s.tone || '—' }),
+      nrgTag(s), load, add));
+  }
+  return box;
+}
+
 function row(song) {
   const isOpen = open.has(song.key);
   const name = el('div', { className: 'n' }, song.title, el('small', { textContent: song.artist || 'Unknown artist' }));
@@ -1936,12 +2082,14 @@ function row(song) {
     el('span', { className: 'tag bpm', textContent: song.bpm ? String(Math.round(song.bpm * 10) / 10) : '—',
       title: song.bpm ? 'Tempo (beats a minute)' + (song.bpmFrom ? ': ' + song.bpmFrom : '') : 'No tempo yet: your decks work it out when they load the song' }),
     el('span', { className: 'tag', textContent: song.tone ? song.tone + (WHEEL[song.tone] ? ' · ' + WHEEL[song.tone] : '') : '—', title: 'Key, and its number on the mixing wheel' }),
+    nrgTag(song),
     el('span', { className: 'tag' + (song.low || deep ? ' low' : ''), textContent: song.low ? song.kind + ' ' + song.kbps : deep ? song.kind + ' 32-bit' : song.kind,
       title: song.low ? 'Below gig quality: ' + song.kbps + ' kbps' : deep ? 'No club deck plays 32-bit: ⋯ makes a 24-bit copy' : song.ok ? 'You marked it OK' : '' }),
     song.only ? el('span', { className: 'tag only', textContent: song.only === 'usb' ? 'USB' : 'Mac', title: song.only === 'usb' ? 'Only on your USB' : 'Only on your Mac' }) : '',
     edit, songMenu(song.file, song.title, () => menu(song)));
   if (song.only === 'usb') { play.disabled = true; play.title = 'Only on your USB'; edit.hidden = true; }
   const li = el('li', {}, top);
+  if (mixFor === song.file) li.append(mixBox(song));
   if (song.better) li.append(el('div', { className: 'fix', title: 'On Soulseek. You keep this one until it lands.' }, 'Looking for a better copy'));
   if (song.check) {
     const by = (f, saying) => () => post('/api/dj/tempo', { key: song.key, by: f }).then(ok => ok && say(saying));
@@ -2029,6 +2177,7 @@ function draw() {
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   usbAlert(S.health);
   gridAlert(S.grids || {});
+  nrgAlert(S.energyOld || {});
   deckAlert(S.deckCues);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
@@ -2379,9 +2528,11 @@ function draw() {
   const tg = window.crateTags;  // your own tags (tags.js): the bar above, a song's tags found by the search too
   if (tg) { tg.set(S.tags); tg.bar($('tagBar'), songs, draw, toast); }
   const hay = s => [s.title, s.artist, s.genres.join(' '), s.tone || '', WHEEL[s.tone] || '', s.kind, ...(tg ? tg.names(s).map(n => n[1]) : [])].join(' ').toLowerCase();
-  let rows = songs.filter(s => inView(s) && (!tg || tg.match(s)) && (!words.length || words.every(w => hay(s).includes(w))));
+  const nrg = w => globalThis.crateMix && crateMix.energyWord(w);  // e7, e7+, e5-7: by energy
+  let rows = songs.filter(s => inView(s) && (!tg || tg.match(s)) && (!words.length || words.every(w => nrg(w) ? nrg(w)(s.energy) : hay(s).includes(w))));
   if (by === 'bpm') rows = [...rows].sort((a, b) => (a.bpm || 999) - (b.bpm || 999));
   if (by === 'key') rows = [...rows].sort((a, b) => wheelNo(a.tone) - wheelNo(b.tone) || a.bpm - b.bpm);
+  if (by === 'energy') rows = [...rows].sort((a, b) => (a.energy || 99) - (b.energy || 99) || (a.bpm || 999) - (b.bpm || 999));
   const ul = $('songs'); ul.textContent = '';
   if (view === 'none') rows.forEach(s => { if (!s.genres.length) open.add(s.key); });  // the to-do pile: pickers open
   rows.slice(0, shown).forEach(s => ul.append(row(s)));
@@ -2462,7 +2613,9 @@ function drawDoit(rows, songs) {
     post('/api/dj/naming', on.some(odd) ? { files: toName.map(s => s.file) } : { all: true }).then(ok => ok &&
     say('Checking ' + num(toName.length) + (toName.length === 1 ? ' name' : ' names') + '. Only the sure ones are written; the rest wait for your pick.')); picks.clear(); };
   $('doFill').onclick = () => { say('Looking up ' + num(toFill.length) + (toFill.length === 1 ? ' song' : ' songs') + ': a few seconds each.'); post('/api/dj/details', { files: toFill.map(s => s.file) }); picks.clear(); };
-  const d = $('doing'); d.textContent = ''; d.hidden = !f.aiff && !f.mp3Busy && !f.usbMp3 && !f.details && !f.naming;
+  const d = $('doing'); d.textContent = ''; d.hidden = !f.aiff && !f.mp3Busy && !f.usbMp3 && !f.details && !f.naming && !f.energy;
+  if (f.energy) d.append(el('span', { className: f.energy[2] ? 'spin paused' : 'spin' }), f.energy[2] ? 'Energy: paused while ' + f.energy[2] + ' is open (' + num(f.energy[0]) + ' of ' + num(f.energy[1]) + '). Keep your Mac on, lid open. '
+    : 'Rating energy: ' + num(f.energy[0]) + ' of ' + num(f.energy[1]) + '. Keep your Mac on, lid open. ');
   if (f.naming) d.append(el('span', { className: 'spin' }), 'Checking names: ' + num(f.naming[0]) + ' of ' + num(f.naming[1]) + '. ');
   if (f.aiff) d.append(el('span', { className: 'spin' }), 'Converting to AIFF: ' + num(f.aiff[0]) + ' of ' + num(f.aiff[1]) + '. ');
   if (f.mp3Busy) d.append(el('span', { className: 'spin' }), f.mp3Tools ? 'Getting the tools that make MP3s (a one-time download)... ' : (f.to === 'm4a' ? 'Making M4As: ' : 'Making 320 MP3s: ') + num(f.mp3Busy[0]) + ' of ' + num(f.mp3Busy[1]) + '. ');
@@ -2836,6 +2989,8 @@ async function openInbox() {
 }
 $('bell').onclick = openInbox;
 $('inboxClose').onclick = () => $('inbox').close();
+$('nrgClose').onclick = () => $('nrgList').close();
+$('nrgList').onclick = e => { if (e.target === $('nrgList')) $('nrgList').close(); };
 // Sign in your phone: a code from the cloud for this account (10 minutes, once), typed on the phone's sign-in page.
 // (A Home Screen app keeps its own cookies apart from Safari's: this Mac is where it gets one.)
 async function phoneIn() {

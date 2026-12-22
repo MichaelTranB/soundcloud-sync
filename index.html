@@ -151,6 +151,7 @@
   .tag { font: 700 13px var(--mono); padding: 3px 7px; border-radius: 5px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
   .tag.lossless { color: var(--ok); border-color: #35502a; }
   .tag.low { color: #e0a040; border-color: #6b4a1a; }
+  .tag.nrg { color: var(--text); } .tag.nrg.mine { border-color: var(--hot); }  /* energy (energy.py); a red edge: yours */
   li a { color: var(--dim); font-size: 13.5px; text-decoration: none; border-bottom: 1px dotted var(--dim); white-space: nowrap; }
   #buy li.shop .n { flex-basis: 100%; }  /* still to get: the name on its line, the links together under it */
   li .shops { color: var(--dim); font-size: 13.5px; margin-left: 4px; }
@@ -1272,6 +1273,7 @@ function haveRow(t) {
     el('span', { className: 'n', title: facts.join('\n') },
       t.link ? el('a', { className: 'song', href: t.link, target: '_blank', rel: 'noopener' }, t.song || t.name) : t.song || t.name),
     el('span', { className: 'tag ' + chip[0], title: chip[2] || facts.join('\n'), textContent: chip[1] }),
+    ...(t.e ? [el('span', { className: 'tag nrg' + (t.e[1] ? ' mine' : ''), textContent: 'E' + t.e[0], title: 'Energy ' + t.e[0] + ' of 10' + (t.e[1] ? ' (yours)' : '') })] : []),
     ...(soon ? [el('span', { className: 'tag', textContent: 'Opens in rekordbox soon', title: 'It opens once your decks are updated' })] : []),
     ...(playing === t.file ? [waveBox] : []),
     songMenu(t.file, t.song || t.name, () => [
