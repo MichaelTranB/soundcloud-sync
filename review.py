@@ -23,6 +23,9 @@ The playlist's name is the truth, exactly as the playlist shows it:
                  other dash stays: "Selena Gomez - Slow Down (COSTA FLIP)" by COSTA is how SoundCloud has it.
     Spotify      its artist and title.
     Apple Music  the name it was got as, "Artist - Title".
+One exception, naming.py's rule (wrong_way): a playlist name that is the file's artist and title the wrong way round
+("Weekend - Mac Miller (GRiZ flip)" by GRiZ, split as artist "Weekend") is never written or offered; the file's own
+name stays, so no two jobs undo each other.
 
 Tidying writes the title and artist inside the file (what rekordbox, Engine DJ and every deck show; naming.py keeps
 the undo, and the decks and the USB follow). A song from Soulseek also gets the file name "Artist - Title": its
@@ -303,18 +306,23 @@ def lists(d, src, lib=None):
     them = peers(d, src)
     sus = {os.path.relpath(os.path.realpath(p), os.path.realpath(src)): why for p, why in soulseek.suspects(d).items()}
     wrong, tidy, done = [], [], []
+    mine = {r for r, f in naming.load(d)["fixed"].items() if isinstance(f, dict) and f.get("yours")}
     for rel, s in lib.items():
         link, how = where.get(rel) or (s.get("url") or "", "own")
         if link not in tr:
             continue
         artist, title = tr[link]
         cur = has(src, rel, s)
+        # the playlist's name is the file's the wrong way round ("Weekend - Mac Miller (GRiZ flip)" by GRiZ): the
+        # file's own name is right, by the one rule naming.py puts a wrong swap back with, so it's never tidied
+        backwards = naming.wrong_way(dict(zip(("artist", "title"), cur)), {"artist": artist, "title": title},
+                                     naming._heard(s))
         ext = os.path.splitext(rel)[1]
         item = {"file": rel, "link": link, "from": how, "artist": cur[0], "title": cur[1],
                 "want": {"artist": artist, "title": title}, "name": os.path.basename(rel),
                 "mtime": s.get("mtime") or 0, "new": now - (s.get("mtime") or 0) < NEW}
         was = rec["done"].get(link)
-        if was:
+        if was and not backwards:
             done.append({**item, "was": was.get("was", ""), "said": was.get("said") or [], "at": was.get("at", 0),
                          "waiting": bool(was.get("rename"))})
         why = sus.get(rel) or (doubt(artist, title, s, rel, cur, them.get(rel, "") if how == "soulseek" else "")
@@ -322,6 +330,8 @@ def lists(d, src, lib=None):
         if why and rec["keep"].get(link) != s.get("size"):
             wrong.append({**item, "why": why})
             continue
+        if backwards or rel in mine:
+            continue  # (mine: a name he picked for this song himself, never tidied over, Dec 22)
         named = how != "soulseek" or os.path.basename(rel) == wanted(artist, title, ext)
         if cur == (artist, title) and named:
             continue
@@ -336,9 +346,12 @@ def lists(d, src, lib=None):
             "done": sorted(done, key=lambda x: -x["at"])[:50]}
 
 
-def tidy(d, src, rels=(), rename=True):
+def tidy(d, src, rels=(), rename=True, yours=True):
     """The playlist's name for these songs (none: every song on Names to tidy). Returns how many changed. rename
-    False: inside the file only, its file name stays on Names to tidy (auto)."""
+    False: inside the file only, its file name stays on Names to tidy (auto). yours: you asked (Tidy on the page),
+    so no job of The Crate's puts the name back by itself (auto: False); only for one song picked alone, never a
+    Tidy of every song or of many at once."""
+    yours = yours and len(rels) == 1
     lib = songs(d, src)
     todo = {t["file"]: t for t in lists(d, src, lib)["tidy"]}
     n = 0
@@ -357,7 +370,7 @@ def tidy(d, src, rels=(), rename=True):
             except Exception as e:
                 print(f"{rel}: its name now couldn't be read ({e}), so it's left as it is", file=sys.stderr)
                 continue
-            naming.apply(d, src, s, way, " (the playlist's name)")
+            naming.apply(d, src, s, way, " (the playlist's name)", yours=yours)
         naming.fine(d, rel, way["artist"], way["title"])  # the Library Manager doesn't suggest another way round
         with locked(d):
             rec = load(d)
@@ -388,7 +401,7 @@ def auto(d, src):
         way = credit.keep(d, t["file"], t["want"], src)
         if (text(t["artist"]), text(t["title"])) != (text(way.get("artist")), text(way.get("title"))):
             rels.append(t["file"])
-    return tidy(d, src, rels, rename=False) if rels else 0
+    return tidy(d, src, rels, rename=False, yours=False) if rels else 0
 
 
 @contextlib.contextmanager

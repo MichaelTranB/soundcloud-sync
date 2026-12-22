@@ -107,6 +107,16 @@ class Credit(unittest.TestCase):
         self.assertIsNone(naming.look({**s, "artist": "Selena Gomez, COSTA", "title": "slow down 6 (Master)",
                                        "tagged": True}, False, naming.load(self.d)))
 
+    def test_a_name_you_picked_is_never_credited_over_nor_tried_again(self):
+        song = naming._songs(self.d, self.src)[self.costa]
+        self.assertTrue(naming.apply(self.d, self.src, song, {"artist": "Selena Gomez", "title": "Slow Down (my pick)"},
+                                     " (your pick)", yours=True))
+        self.assertNotIn(self.costa, [m["file"] for m in credit.missing(self.d, self.src)])  # (off its list)
+        for _ in range(2):
+            self.assertEqual(credit.auto(self.d, self.src), 0)
+            self.assertEqual(tags(os.path.join(self.src, self.costa)), ("Selena Gomez", "Slow Down (my pick)"))
+        self.assertTrue(naming.load(self.d)["fixed"][self.costa]["yours"])
+
     def test_its_mp3_keeps_the_credit(self):
         credit.auto(self.d, self.src)
         from mutagen import id3
