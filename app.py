@@ -1336,8 +1336,8 @@ def my_lists_do(body):
     that can't be read is never written over: the change is refused, saying where its copy was kept."""
     try:
         return _my_lists_do(body)
-    except (myplaylists.Damaged, myplaylists.Refused) as e:
-        return None, str(e)
+    except (myplaylists.Damaged, myplaylists.Refused) as e:  # (with the one button that does the fix, if any)
+        return ({"fix": e.fix} if getattr(e, "fix", "") else None), str(e)
 
 
 def _my_lists_do(body):
@@ -1359,8 +1359,9 @@ def _my_lists_do(body):
         if name is None:
             return None, "Type a name." if not myplaylists.clean_name(body.get("name")) else "That playlist is gone."
         out = {"name": name}
-    elif op == "delete":
-        if not myplaylists.delete(DIR, id):
+    elif op == "delete":  # (the library only when a Smartlist could go by the playlist: one songs came from)
+        smart = any(p.get("rules") for p in myplaylists.load(DIR)["lists"])
+        if not myplaylists.delete(DIR, id, library_kept() if smart else None, untangle=body.get("untangle") is True):
             return None, "That playlist is gone."
         out = {}
     elif op == "order":
@@ -4187,7 +4188,7 @@ def dj_post(path, body):
             return "Type a genre name."
         was = genres.find(g, old)
         merge = any(genres.norm(x) == genres.norm(new) and x != was for x in g["list"])
-        err = merge and myplaylists.goes_by_genre(DIR, [was, new]) or genres.rename(g, old, new)
+        err = myplaylists.goes_by_genre(DIR, [was, new] if merge else []) or genres.rename(g, old, new)
         if err:  # (a merge a Smartlist goes by is refused: what it picks would change; a rename goes into its rules)
             return err
         renamed = None if merge or not was else (was, genres.find(g, new))
@@ -4632,10 +4633,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/my-playlists":  # make, rename, delete, add to or take from your playlists, at home
             got, err = my_lists_do(body)
-            return self.send(400, {"error": err}) if err else self.send(200, got)
+            return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
         if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
             got, err = tags_do(body)
-            return self.send(400, {"error": err}) if err else self.send(200, got)
+            return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
@@ -5474,7 +5475,7 @@ def deck_lists():
     out = [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
     try:  # then your own (myplaylists.py), as the decks have them: in their own folder, so a name never clashes
         out += [{"name": f"{myplaylists.MINE_PREFIX}{n}", "label": n, "mine": i, "files": rels}
-                for i, n, rels in myplaylists.deck(DIR, lib)]
+                for i, n, rels in myplaylists.deck(DIR, lib, remember=False)]
     except Exception:
         pass
     return out

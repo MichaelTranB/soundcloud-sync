@@ -49,7 +49,9 @@ def clean_name(name):
 
 class Refused(OSError):
     """The file couldn't be saved, in plain words: nothing was changed. (An OSError, as the disk's own error was, so
-    every caller that already stops on one still does.)"""
+    every caller that already stops on one still does.) `fix`: the one button that does the whole fix, when there
+    is one."""
+    fix = ""
 
 
 class Damaged(Exception):
@@ -196,28 +198,40 @@ def refusal(hit, what):
             f"{'go' if more else 'goes'} by {what}. Change {'their' if more else 'its'} rules first.")
 
 
-def delete(d, id):
+def delete(d, id, songs=None, untangle=False):
     """The playlist goes (its songs stay on the Mac and the USB); a SoundCloud link it came from stops being read.
-    A Smartlist that goes by it loses it from its rules, unless that could make it pick more songs (the only
-    playlist left in a rule, or an "is not" rule and songs in it): then the delete is refused, the Smartlist named."""
+    A Smartlist that goes by it loses it from its rules, unless that could make it pick more songs or break it: the
+    rule would name nothing still here (yours, or a playlist songs came from: `songs`, the library; without it none
+    counts), or an "is not" rule and songs in it. Then the delete is refused, the Smartlist named, and
+    `refused.fix` is the one button that takes it out of those rules anyway (`untangle`: the songs it held join an
+    "is not" one), when each rule still names something here after; never a rule left with nothing in it."""
+    came = _came(songs)
     with _edit(d) as v:
         p = find(v, id)
         if not p:
             return False
-        hit, trim, full = [], [], any(i.get("rel") for i in p["items"])
+        hit, trim, full, fixable = [], [], any(i.get("rel") for i in p["items"]), True
         mine = {q["id"] for q in v["lists"] if not q.get("rules") and q["id"] != id}
         for q in (v["lists"] if not p.get("rules") else ()):  # (no rule goes by a Smartlist: _live)
             for r in (q.get("rules") or {}).get("rules") or []:
                 if r.get("f") != "list" or "m:" + id not in (r.get("is") or []):
                     continue
                 left = [x for x in r["is"] if x != "m:" + id]
-                if not any(x[2:] in mine if x.startswith("m:") else x.startswith("p:") for x in left) or \
-                        (r.get("not") and full):
-                    hit += [q["name"]] if q["name"] not in hit else []
-                else:
+                here = [x for x in left if (x[2:] in mine if x.startswith("m:") else
+                                            x.startswith("p:") and x[2:] in came)]
+                sound = bool(here) and (not r.get("not") or len(here) == len(left))  # (as why() asks of it after)
+                if sound and not (r.get("not") and full):
                     trim.append((r, left))
-        if hit:
-            raise Refused(refusal(hit, p["name"]))
+                    continue
+                hit += [q["name"]] if q["name"] not in hit else []
+                fixable = fixable and sound
+                if sound and untangle:
+                    trim.append((r, left))
+        if hit and not (untangle and fixable):
+            no = Refused(refusal(hit, p["name"]))
+            no.fix = (f"Take it out of {hit[0]}'s rules and delete" if len(hit) == 1 else
+                      "Take it out of their rules and delete") if fixable else ""
+            raise no
         for r, left in trim:
             r["is"] = left
         v["lists"].remove(p)
@@ -282,21 +296,75 @@ def move(d, id, keys):
         return True
 
 
-def deck(d, songs=None):
+def deck(d, songs=None, remember=True):
     """For the decks: [(id, name, [rels])] in your order, the songs here only, each once. A Smartlist is filled
-    from its rules over `songs` (the library: dj.library) and left out when no songs are given."""
+    from its rules over `songs` (the library: dj.library) and left out when no songs are given. One that is broken
+    (why(): its page shows the error chip and its fix) keeps the songs the decks were last given for it
+    (ON_DECKS, noted each time unless `remember` is off: the pages' look), never none, never every song; and
+    when that note can't be read, the decks' run stops here so each deck's folder of them is left as it is, as
+    for a playlists file that won't read."""
     v = load(d)
     if v.get("damaged"):  # (never taken as no playlists: that would empty every deck's folder of them)
         raise Damaged(damaged(v))
     ctx = _smart_ctx(d, v, songs) if songs is not None and any(p.get("rules") for p in v["lists"]) else None
-    out = []
+    was, now, out = _on_decks(d) if ctx is not None else None, {}, []
     for p in v["lists"]:
         if p.get("rules"):
-            if ctx is not None:  # (broken: a tag or playlist its rules go by is gone. Never run: it could pick more)
-                out.append((p["id"], p["name"], [] if broken(p["rules"], ctx) else smart_rels(p["rules"], ctx)))
+            if ctx is None:
+                continue
+            if not broken(p["rules"], ctx):
+                rels = smart_rels(p["rules"], ctx)
+            elif was is None and remember:
+                raise Damaged(f"What your decks have of {p['name']} can't be read, so your playlists on them were "
+                              "left as they are.")
+            elif p["id"] not in (was or {}):  # (broken since it was made: never given to the decks)
+                continue
+            else:  # (of them, the songs still here)
+                here = {s.get("rel") for s in songs}
+                rels = [r for r in was[p["id"]] if r in here]
+            now[p["id"]] = rels
+            out.append((p["id"], p["name"], rels))
         else:
             out.append((p["id"], p["name"], list(dict.fromkeys(i["rel"] for i in p["items"] if i.get("rel")))))
+    if remember and ctx is not None and now != was:
+        _note_on_decks(d, now)
     return out
+
+
+ON_DECKS = "smartlists-on-decks.json"  # {Smartlist id: [rel]}: what the decks were last given of each
+
+
+def _on_decks(d):
+    """ON_DECKS as written ({} before the decks were first given a Smartlist), or None when it won't read."""
+    try:
+        with open(os.path.join(d, ON_DECKS), "rb") as f:
+            v = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(v, dict) or not all(isinstance(r, list) and all(isinstance(x, str) for x in r)
+                                          for r in v.values()):
+        return None
+    return v
+
+
+def _note_on_decks(d, now):
+    """ON_DECKS written whole or not at all. One that can't be written stops the decks' run (Refused): a Smartlist
+    that broke later would otherwise not know what its decks hold."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=ON_DECKS + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(json.dumps(now, ensure_ascii=False).encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, os.path.join(d, ON_DECKS))
+    except (OSError, ValueError) as e:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise Refused("What your decks have of your smartlists couldn't be saved, so your playlists on them were "
+                      "left as they are.") from e
 
 
 def coming(d):
@@ -444,6 +512,7 @@ def _came(songs):
 
 
 GONE = "A tag in its rules is gone. Edit its rules."
+CANT_CHECK = "Can't check your Smartlists right now. Try again."  # (a tag, playlist or genre delete)
 LIST_GONE = "A playlist in its rules is gone. Edit its rules."
 
 
@@ -554,11 +623,12 @@ def _live(d, rules, v=None, me=None):
     return None
 
 
-def drop_tags(d, ids):
-    """Tags deleted (tags.py): out of every Smartlist's rules. tags.py first refuses a delete that would leave a
-    rule without a tag of a group it named, so what each Smartlist picks stays the same."""
-    ids = set(ids)
+def drop_tags(d, first):
+    """Tags deleted (tags.py): out of every Smartlist's rules. `first(lists)` is the delete, made while the
+    Smartlists are held still, giving the tag ids gone: it refuses one that would leave a rule without a tag of a
+    group it named, so what each Smartlist picks stays the same (and a refusal changes nothing here)."""
     with _edit(d) as v:
+        ids = set(first(v["lists"]))
         for p in v["lists"]:
             for r in (p.get("rules") or {}).get("rules") or []:
                 if r.get("f") == "tag" and ids & set(r.get("is") or []):
@@ -620,10 +690,14 @@ def preview(d, rules, songs):
 
 def goes_by_genre(d, names):
     """The refusal when a Smartlist goes by one of these genres ("" when none does): taking a genre off your list or
-    merging it into another would change what that Smartlist picks ("is not House" with no House: every song)."""
+    merging it into another would change what that Smartlist picks ("is not House" with no House: every song).
+    Playlists that can't be read refuse it (no names: a rename, whose new name goes into their rules)."""
     import genres
+    v = load(d)
+    if v.get("damaged"):
+        return CANT_CHECK
     want = {genres.norm(x): x for x in names if x}
-    hit = [(p["name"], want[x]) for p in load(d)["lists"] for r in (p.get("rules") or {}).get("rules") or []
+    hit = [(p["name"], want[x]) for p in v["lists"] for r in (p.get("rules") or {}).get("rules") or []
            if r.get("f") == "genre" for x in map(genres.norm, r.get("is") or []) if x in want]
     return refusal(list(dict.fromkeys(n for n, _ in hit)), hit[0][1]) if hit else ""
 

@@ -473,11 +473,13 @@ class DeletedTags(Temp):
         tags.put(self.d, ["file:s0"], add=[dark])
         p, _ = mp.smart_create(self.d, "Not dark", {"rules": [{"f": "tag", "is": [dark], "not": True}]})
         mp.smart_create(self.d, "Fresh", {"rules": [{"f": "added", "days": 30}]})
+        before = self.deck()
+        self.assertEqual(len(before["Not dark"]), 4)
         with open(os.path.join(self.d, tags.FILE), "w") as f:  # (a damaged file, then Start fresh)
             f.write("{")
         self.assertEqual(tags.do(self.d, {"op": "fresh"}, set())[0]["say"], "Started your tags fresh.")
         got = self.deck()
-        self.assertEqual(got["Not dark"], [])  # (never all 5)
+        self.assertEqual(got["Not dark"], before["Not dark"])  # (what the decks had: never all 5, never none)
         self.assertEqual(len(got["Fresh"]), 5)  # (a Smartlist with no tag rule is as it was)
         v = {x["name"]: x for x in mp.view(self.d, self.songs())}
         self.assertEqual((v["Not dark"]["N"], v["Not dark"]["state"], v["Not dark"]["error"]),
@@ -528,9 +530,9 @@ class NeverGrows(Temp):
         self.assertEqual(str(e.exception), "Warmup only and 1 other smartlist go by Warmup. Change their rules first.")
         self.assertIsNotNone(mp.find(mp.load(self.d), w["id"]))
         self.never_more(before)
-        with mp._edit(self.d) as v:  # (taken out by hand: picks none, says why)
+        with mp._edit(self.d) as v:  # (taken out by hand: the decks keep what they had, the page says why)
             v["lists"] = [p for p in v["lists"] if p["id"] != w["id"]]
-        self.assertEqual(self.never_more(before)["Not warmup"], [])
+        self.assertEqual(self.never_more(before)["Not warmup"], before["Not warmup"])
         got = self.view()["Not warmup"]
         self.assertEqual((got["N"], got["state"], got["error"]), (0, "error", "A playlist in its rules is gone. Edit its rules."))
 
@@ -562,6 +564,105 @@ class NeverGrows(Temp):
             mp.delete(self.d, c["id"])
         self.never_more(before)
 
+    def test_a_playlist_whose_other_one_is_gone_cant_be_deleted(self):  # (the third review's repro)
+        gym, _ = mp.create(self.d, "Gym", ["s0.mp3", "s3.mp3"])
+        self.smart("Gym mix", {"f": "list", "is": ["m:" + gym["id"], "p:Gone list"]})
+        ng = self.smart("Not gym", {"f": "list", "is": ["m:" + gym["id"], "p:Gone list"], "not": True})
+        before = self.deck()
+        self.assertEqual(before["Gym mix"], ["s0.mp3", "s3.mp3"])
+        self.assertNotIn("Not gym", before)  # (broken since it was made: never given to the decks, never all songs)
+        for songs in (self.songs(), None):  # (the library not given: a playlist songs came from counts as gone)
+            with self.assertRaises(mp.Refused) as e:
+                mp.delete(self.d, gym["id"], songs)
+            self.assertEqual(str(e.exception), "Not gym and 1 other smartlist go by Gym. Change their rules first.")
+        self.assertIsNotNone(mp.find(mp.load(self.d), gym["id"]))
+        self.assertEqual(self.deck(), before)
+        self.assertEqual(self.view()["Gym mix"]["state"], "")
+        self.came = "Gone list"  # (a playlist songs came from: the rule still names something here)
+        mp.delete(self.d, ng["id"])
+        self.assertTrue(mp.delete(self.d, gym["id"], self.songs()))
+        self.assertEqual(self.deck()["Gym mix"], ["s0.mp3", "s1.mp3"])
+
+    def test_a_broken_smartlist_keeps_what_the_decks_had(self):  # (the third review: never none, never every song)
+        w, _ = mp.create(self.d, "Warmup", ["s0.mp3", "s1.mp3"])
+        on = self.smart("Warmup only", {"f": "list", "is": ["m:" + w["id"]]})
+        off = self.smart("Not warmup", {"f": "list", "is": ["m:" + w["id"]], "not": True})
+        note = os.path.join(self.d, mp.ON_DECKS)
+        mp.deck(self.d, self.songs(), remember=False)  # (the page's look notes nothing)
+        self.assertFalse(os.path.exists(note))
+        before = self.deck()
+        self.assertEqual((before["Warmup only"], len(before["Not warmup"])), (["s0.mp3", "s1.mp3"], 4))
+        with mp._edit(self.d) as v:  # (Warmup taken out by hand: both broken)
+            v["lists"] = [p for p in v["lists"] if p["id"] != w["id"]]
+        for _ in range(2):
+            self.assertEqual(self.deck(), {n: r for n, r in before.items() if n != "Warmup"})
+        v = self.view()  # (the page still shows the error chip and its fix)
+        self.assertEqual([(v[n]["N"], v[n]["state"], v[n]["error"]) for n in ("Warmup only", "Not warmup")],
+                         [(0, "error", mp.LIST_GONE)] * 2)
+        left = [s for s in self.songs() if s["rel"] != "s1.mp3"]  # (a song gone from the library goes from it too)
+        self.assertEqual({n: r for _, n, r in mp.deck(self.d, left)}["Warmup only"], ["s0.mp3"])
+        with open(note, "w") as f:  # (what the decks had can't be read: the decks' run stops, as for a damaged file)
+            f.write("{")
+        with self.assertRaises(mp.Damaged) as e:
+            self.deck()
+        self.assertIn("left as they are", str(e.exception))
+        self.assertEqual(mp.deck(self.d, self.songs(), remember=False), [])  # (the page's look: never them)
+        self.assertEqual(self.view()["Warmup only"]["state"], "error")
+        for p in (on, off):  # (fixed: their rules again, and noted)
+            self.assertIsNone(mp.smart_set(self.d, p["id"], {"rules": [{"f": "added", "days": 30}]}))
+        with mock.patch.object(mp.os, "replace", side_effect=OSError("full")):  # (the note can't be saved: stops)
+            with self.assertRaises(mp.Refused):
+                self.deck()
+        self.assertEqual([x for x in os.listdir(self.d) if x.endswith(".tmp")], [])
+        got = self.deck()
+        with open(note) as f:
+            self.assertEqual(json.load(f), {on["id"]: got["Warmup only"], off["id"]: got["Not warmup"]})
+        self.assertIn("smartlists-on-decks.json\n", read(".gitignore"))
+
+    def test_the_phone_gets_one_button_that_does_the_fix(self):  # (the third review)
+        import app
+        w, _ = mp.create(self.d, "Warmup", ["s0.mp3"])
+        c, _ = mp.create(self.d, "Closing", ["s1.mp3"])
+        nt = self.smart("Not these", {"f": "list", "is": ["m:" + w["id"], "m:" + c["id"]], "not": True})
+        with mock.patch.object(app, "DIR", self.d), mock.patch.object(app, "dj_change", lambda *a: None), \
+                mock.patch.object(app, "library_kept", self.songs):
+            self.assertEqual(app.my_lists_do({"op": "delete", "id": w["id"]}),
+                             ({"fix": "Take it out of Not these's rules and delete"},
+                              "Not these goes by Warmup. Change its rules first."))
+            self.assertIsNotNone(mp.find(mp.load(self.d), w["id"]))  # (the refusal changes nothing)
+            got, err = app.my_lists_do({"op": "delete", "id": w["id"], "untangle": True})  # (the button)
+            self.assertIsNone(err)
+            v = mp.load(self.d)
+            self.assertIsNone(mp.find(v, w["id"]))
+            self.assertEqual(mp.find(v, nt["id"])["rules"]["rules"][0]["is"], ["m:" + c["id"]])  # (it loses that one)
+            self.smart("Closing only", {"f": "list", "is": ["m:" + c["id"]]})
+            for untangle in (False, True):  # (it would leave a rule with nothing: refused, no button)
+                self.assertEqual(app.my_lists_do({"op": "delete", "id": c["id"], "untangle": untangle}),
+                                 (None, "Closing only and 1 other smartlist go by Closing. Change their rules first."))
+            self.assertIsNotNone(mp.find(mp.load(self.d), c["id"]))
+        self.assertEqual(read("app.py").count('self.send(400, {**(got or {}), "error": err}) if err else'), 2)
+        ph = read("m.html")
+        part = ph[ph.index("// My playlists"):]
+        self.assertIn('class="go" data-fix="${esc(p.id)}">${esc(fix.label)}</button>', part)  # (red, one button)
+        self.assertIn("if (e.status && e.data && e.data.fix) { fix = {id, why: e.message, label: e.data.fix};", part)
+        self.assertIn("if (b.dataset.fix) { b.disabled = true; return del(b.dataset.fix, true); }", part)
+        self.assertIn("untangle ? {op: 'delete', id, untangle} : {op: 'delete', id}", part)
+        self.assertIn("button.go { background: var(--hot);", ph)
+
+    def test_playlists_that_cant_be_read_refuse_a_delete(self):  # (never let through unchecked)
+        dark = self.tag("mood", "Dark")
+        self.smart("Not dark", {"f": "tag", "is": [dark], "not": True})
+        with open(os.path.join(self.d, mp.FILE), "w") as f:
+            f.write("{")
+        for op in ({"op": "tag-delete", "id": dark}, {"op": "group-delete", "id": "mood"}):
+            self.assertEqual(tags.do(self.d, op, set()), (None, "Can't check your Smartlists right now. Try again."))
+        self.assertEqual(tags.tag_of(tags.load(self.d), dark)["name"], "Dark")
+        self.assertEqual(mp.goes_by_genre(self.d, ["House"]), mp.CANT_CHECK)  # (a genre taken off or merged)
+        self.assertEqual(mp.goes_by_genre(self.d, []), mp.CANT_CHECK)  # (renamed: its new name goes into their rules)
+        with mock.patch.object(mp, "_edit", side_effect=mp.Refused("busy")):  # (can't be held still: the same)
+            self.assertEqual(tags.do(self.d, {"op": "tag-delete", "id": dark}, set())[1], mp.CANT_CHECK)
+        self.assertEqual(tags.tag_of(tags.load(self.d), dark)["name"], "Dark")
+
     def test_a_playlist_that_isnt_one_is_never_saved_into_rules(self):
         w, _ = mp.create(self.d, "Warmup", ["s0.mp3"])
         f = self.smart("Fresh", {"f": "added", "days": 30})
@@ -571,9 +672,10 @@ class NeverGrows(Temp):
             self.assertEqual(mp.smart_set(self.d, f["id"], rules), why)
             self.assertEqual(mp.preview(self.d, rules, self.songs()), (None, why))
         self.assertEqual(mp.smart_set(self.d, f["id"], {"rules": [{"f": "list", "is": ["m:" + w["id"]]}]}), None)
+        self.assertEqual(self.deck()["Fresh"], ["s0.mp3"])
         with mp._edit(self.d) as v:  # (Warmup made a Smartlist by hand: no longer a playlist it can go by)
             mp.find(v, w["id"])["rules"] = {"match": "all", "rules": [{"f": "added", "days": 1}]}
-        self.assertEqual(self.deck()["Fresh"], [])
+        self.assertEqual(self.deck()["Fresh"], ["s0.mp3"])  # (what the decks had)
         self.assertEqual(self.view()["Fresh"]["error"], mp.LIST_GONE)
 
     def test_a_playlist_songs_came_from_taken_off_or_renamed(self):
@@ -586,7 +688,8 @@ class NeverGrows(Temp):
         for now in ("", "SC Set (2)"):  # (a re-import took it off; SoundCloud renamed it)
             self.came = now
             after = self.never_more(before)
-            self.assertEqual((after["Not SC"], after["SC"], after["Neither"]), ([], [], []))
+            self.assertEqual((after["Not SC"], after["SC"], after["Neither"]),
+                             (before["Not SC"], before["SC"], before["Neither"]))  # (what the decks had)
             self.assertEqual(after["SC or Friday"], ["s2.mp3"])
             self.assertEqual(self.view()["Not SC"]["error"], mp.LIST_GONE)
 
@@ -629,7 +732,7 @@ class NeverGrows(Temp):
                 with open(path, "w") as f:
                     f.write("{" if how == "the file damaged" else json.dumps(v))
             after = self.never_more(before)
-            self.assertEqual(after["Not dark or deep"], [], how)
+            self.assertEqual(after["Not dark or deep"], before["Not dark or deep"], how)  # (what the decks had)
             self.assertEqual(self.view()["Not dark or deep"]["state"], "error", how)
             with open(path, "w") as f:
                 json.dump(raw, f)

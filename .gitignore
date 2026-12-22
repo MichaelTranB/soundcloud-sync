@@ -300,3 +300,5 @@ tags.json.damaged-*
 .eject-all.json
 .eject-all.lock
 .decks-due
+smartlists-on-decks.json
+smartlists-on-decks.json.*.tmp

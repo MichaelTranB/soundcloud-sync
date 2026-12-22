@@ -212,15 +212,10 @@ def group_rename(d, gid, name):
     return None
 
 
-def _in_use(d, v, ids, what):
+def _in_use(v, lists, ids, what):
     """A smartlist whose rules would pick more without these tags (a rule left with none of its tags in a group:
     "is not Dark" would pick every song; or an "is not" rule and songs with one of them) stops the delete, named.
     Refused, or None."""
-    import myplaylists
-    try:
-        lists = myplaylists.load(d)["lists"]
-    except Exception:
-        lists = []
     hit = []
     for p in lists:
         for r in (p.get("rules") or {}).get("rules") or []:
@@ -243,22 +238,36 @@ def _in_use(d, v, ids, what):
                    f"{'go' if more else 'goes'} by {what}. Change {'their' if more else 'its'} rules first.")
 
 
-def _tidy_rules(d, ids):
-    """Deleted tags out of the smartlists' rules (each rule still has a tag of every group it named: _in_use)."""
+def _deleting(d, change):
+    """A tag delete, done while the Smartlists are held still (myplaylists.drop_tags): `change(v, lists)` checks them
+    (_in_use) and makes it, giving (its answer, the tag ids gone); the tags saved, those ids come out of their rules.
+    Playlists that can't be read refuse it, never let through unchecked."""
     import myplaylists
-    with contextlib.suppress(Exception):  # (a playlists file that won't read keeps them: unknown tags are skipped)
-        myplaylists.drop_tags(d, ids)
+    done = []
+
+    def first(lists):
+        with _edit(d) as v:
+            done.append(change(v, lists))
+        return done[0][1]
+    try:
+        myplaylists.drop_tags(d, first)
+    except myplaylists.Damaged:
+        raise Refused(myplaylists.CANT_CHECK) from None
+    except myplaylists.Refused:  # (the rules couldn't be saved after the tags were: a Smartlist shows the tag gone)
+        if not done:
+            raise Refused(myplaylists.CANT_CHECK) from None
+    return done[0][0]
 
 
 def group_delete(d, gid):
     """The group and its tags go (off every song): how many songs lost a tag, or None if there is no such group.
     Refused when a smartlist goes by its tags."""
-    with _edit(d) as v:
+    def change(v, lists):
         g = next((x for x in v["groups"] if x["id"] == gid), None)
         if not g:
-            return None
+            return None, set()
         ids = {t["id"] for t in g["tags"]}
-        stop = _in_use(d, v, ids, "tags in " + g["name"])
+        stop = _in_use(v, lists, ids, "tags in " + g["name"])
         if stop:
             raise stop
         n = 0
@@ -271,8 +280,8 @@ def group_delete(d, gid):
                 else:
                     del v["songs"][k]
         v["groups"].remove(g)
-    _tidy_rules(d, ids)
-    return n
+        return n, ids
+    return _deleting(d, change)
 
 
 def tag_add(d, gid, name):
@@ -311,11 +320,11 @@ def tag_rename(d, tid, name):
 def tag_delete(d, tid):
     """The tag goes, off every song: how many songs lost it, or None if there is no such tag. Refused when a
     smartlist goes by it alone."""
-    with _edit(d) as v:
+    def change(v, lists):
         g = group_of(v, tid)
         if not g:
-            return None
-        stop = _in_use(d, v, {tid}, tag_of(v, tid)["name"])
+            return None, set()
+        stop = _in_use(v, lists, {tid}, tag_of(v, tid)["name"])
         if stop:
             raise stop
         n = 0
@@ -326,8 +335,8 @@ def tag_delete(d, tid):
                 if not v["songs"][k]:
                     del v["songs"][k]
         g["tags"] = [t for t in g["tags"] if t["id"] != tid]
-    _tidy_rules(d, {tid})
-    return n
+        return n, {tid}
+    return _deleting(d, change)
 
 
 # ---- tags on songs ----------------------------------------------------------------------------------------------
