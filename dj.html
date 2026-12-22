@@ -74,6 +74,13 @@
   .songs li small { color: var(--dim); }
   .songs button { padding: 3px 10px; font-size: 13px; }
   .alert .warnLine { flex-basis: 100%; font-size: 13px; color: var(--dim); }
+  /* cues from your decks' streamed songs: the line and its button, then one row per question */
+  .alert.deck { flex-direction: column; align-items: stretch; gap: .5rem; }
+  .alert.deck .r { display: flex; align-items: center; gap: .5rem .75rem; flex-wrap: wrap; }
+  .alert.deck .r > span { flex: 1 1 14rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .alert.deck .r + .r { border-top: 1px solid var(--line); padding-top: .5rem; }
+  .alert.hot button.ghost { background: none; border: 1px solid var(--line); color: var(--text); }
+  .alert.deck small { color: var(--dim); font-size: .8125rem; }
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
   .setup[hidden] { display: none; }
@@ -793,6 +800,7 @@
   <div class="alert" id="alert" hidden></div>
   <div class="alert" id="usbAlert" role="status" hidden></div>
   <div class="alert hot" id="gridAlert" role="status" hidden></div>
+  <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1068,6 +1076,40 @@ function gridAlert(G) {
       el('button', { textContent: 'Undo', onclick: () => post('/api/dj/grid-both', { undo: true }).then(ok => ok && (say('Put back as before.'), load())) }), x]
     : [el('span', { textContent: s(n) + ' need' + (n === 1 ? 's' : '') + ' analysing in rekordbox' }),
       el('button', { textContent: 'Open in rekordbox', onclick: () => post('/api/dj/grid-analyse', {}).then(ok => ok && say('rekordbox is opening them. Select them, then right-click > Analyze Track.')) })]));
+}
+// cues and grids set on your decks while streaming SoundCloud (streamcues.py): one line and one button that brings
+// them all in, how far it is (keep The Crate open), the done line with its X; then one row per question: "Same
+// song?" when the length isn't quite the same, and Replace / Keep mine where the deck's cue sits on a pad of yours
+function deckAlert(D) {
+  const a = $('deckAlert'), s = n => num(n) + (n === 1 ? ' song' : ' songs'), key = JSON.stringify(D || null);
+  a.hidden = !D;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  const send = (body, said) => post('/api/dj/deckcues', body).then(ok => ok && said && say(said));
+  const btn = (t, body, said, c) => el('button', { className: c || '', textContent: t, onclick: () => send(body, said) });
+  const row = (...kids) => el('div', { className: 'r' }, ...kids);
+  const rows = [];
+  if (D.run) rows.push(row(el('span', {}, el('span', { className: 'spin' }), 'Bringing in cues from your decks · ' + num(D.run.i) + ' of ' + num(D.run.n)),
+    el('small', { textContent: 'Keep The Crate open' })));
+  else if (D.n && D.stopped) rows.push(row(el('span', { textContent: 'Bringing in cues from your decks stopped partway' }),
+    btn('Try again', { bring: true })));
+  else if (D.n) rows.push(row(el('span', { textContent: 'You set cues on ' + s(D.n) + ' you streamed on your decks' }),
+    btn('Bring in cues for ' + s(D.n), { bring: true })));
+  else if (D.last) { const x = btn('×', { hide: true }, '', 'x'); x.title = 'Hide'; x.setAttribute('aria-label', 'Hide');
+    rows.push(row(el('span', { textContent: 'Cues brought in from your decks for ' + s(D.last.n) }), x)); }
+  if (D.unsure && !D.run) rows.push(row(el('span', { textContent: s(D.unsure) + ' couldn\'t be lined up exactly' }),
+    btn('Bring in anyway', { bring: 'anyway' }, '', 'ghost')));
+  (D.same || []).forEach(q => { const r = row(el('span', { textContent: 'Same song? ' + q.file }),
+    btn('Same song', { id: q.id, same: true }, 'Its cues come in with the others.', 'ghost'), btn('Not the same', { id: q.id, same: false }, '', 'ghost'));
+    r.title = 'On your decks: ' + q.title + '\nIn your library: ' + q.file; rows.push(r); });
+  (D.held || []).forEach(q => { const what = (q.pads.length ? 'your cue' + (q.pads.length === 1 ? ' on pad ' : 's on pads ') + q.pads.join(', ') : '')
+      + (q.pads.length && q.grid ? ' and ' : '') + (q.grid ? 'your beat grid' : '');
+    const r = row(el('span', { textContent: 'Replace ' + what + ' with the deck\'s? ' + q.title }),
+      btn('Replace', { id: q.id, replace: true }, q.grid ? 'Replaced. Undo is on the Cues line, and in the Cue Editor for the grid.'
+        : 'Replaced. Undo on the Cues line puts yours back.'), btn('Keep mine', { id: q.id, replace: false }, '', 'ghost'));
+    r.title = q.title; rows.push(r); });
+  if ((D.held || []).length) rows.push(el('small', { textContent: 'Your other cues stay. Undo puts yours back.' }));
+  a.replaceChildren(...rows);
 }
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
@@ -1970,6 +2012,7 @@ function draw() {
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   usbAlert(S.health);
   gridAlert(S.grids || {});
+  deckAlert(S.deckCues);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');

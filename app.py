@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
 import scimport
+import streamcues
 import myplaylists
 import searchname
 import download_status, file_convert
@@ -2465,6 +2466,7 @@ def dj_state():
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
+            "deckCues": deck_cues(),
             "problem": dj_problem(log[-6:])}
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
     if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)
@@ -2891,6 +2893,57 @@ def grid_apply(rel, bpm, t0, b0, why="you", t=None):
     e = gridedit.put(DIR, rel, bpm, ms, was=settled_grid(rel), why=why, t=t)
     smart_follow(rel, e)
     return e
+
+
+_deck_said = set()
+
+
+def deck_cues():
+    """Cues and grids you set on your decks while streaming SoundCloud, ready to come over to the same songs here
+    (streamcues.py): the Library page's "Streamed on your decks" card, None when there's nothing."""
+    try:
+        return streamcues.offer(DIR, OUT)
+    except Exception as e:  # (never the whole page: the log says so, once each, since the page asks every few seconds)
+        if repr(e) not in _deck_said:
+            _deck_said.add(repr(e))
+            dj.log(DIR, f"DECK CUES: couldn't read the songs you streamed on your decks ({e!r})"[:300])
+        return None
+
+
+def deck_cues_post(body):
+    """The card's buttons: Bring in (anyway: the songs that couldn't be lined up), Same song? Yes/No, Replace or
+    Keep mine, and the gray X on the done line. What comes in waits for the decks' next run, like a Cue Editor save."""
+    if "bring" in body:
+        if streamcues.running():
+            return None  # (it's under way: the card shows how far)
+
+        def go():
+            try:
+                if streamcues.bring(DIR, OUT, anyway=body.get("bring") == "anyway", follow=smart_follow):
+                    dj_change("cue", 8)
+            except Exception as e:  # (no banner: the card says it stopped, with Try again)
+                dj.log(DIR, f"DECK CUES: bringing in your decks' cues stopped ({e!r})"[:300])
+                streamcues.stopped(DIR)
+        threading.Thread(target=go, daemon=True).start()
+        for _ in range(20):  # (the card shows it at once)
+            if streamcues.running():
+                break
+            time.sleep(0.01)
+        return None
+    sid = str(body.get("id", ""))
+    if body.get("hide"):
+        return streamcues.answer(DIR, OUT, "", hide=True)
+    if not re.fullmatch(r"\d{1,20}", sid):
+        return "That song isn't on your decks any more."
+    if "same" in body:
+        said = streamcues.answer(DIR, OUT, sid, same=body["same"] is True)
+        return said
+    if "replace" in body:
+        said = streamcues.answer(DIR, OUT, sid, replace=body["replace"] is True, follow=smart_follow)
+        if not said and body["replace"] is True:
+            dj_change("cue", 8)
+        return said
+    return "bad request"
 
 
 def smart_follow(rel, e):
@@ -3743,6 +3796,8 @@ def dj_post(path, body):
         return None
     if path in ("/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/dj/put", "/api/dj/usb-ok", "/api/dj/cues"):
         return fix_post(path, body)
+    if path == "/api/dj/deckcues":  # cues and grids from your decks' streamed songs (streamcues.py)
+        return deck_cues_post(body)
     if path == "/api/dj/twins":  # the same song twice (twins.py): make one, keep both, or Undo one made
         a, b = str(body.get("a", "")), str(body.get("b", ""))
         if body.get("undo"):
