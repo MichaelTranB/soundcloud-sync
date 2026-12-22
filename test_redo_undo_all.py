@@ -173,10 +173,14 @@ class NoBadTimes(unittest.TestCase):
 
     def test_the_usb_analysis_file_leaves_out_a_bad_time_and_keeps_the_rest(self):
         head = b"PMAI" + struct.pack(">II", 28, 28) + bytes(16)
-        got = cues.anlz_apply(head, {"hot:A": {"ms": -1772, "name": "Intro"}, "hot:B": {"ms": 45023, "name": "Drop"},
-                                     "mem:1": {"ms": 1, "end": 2 ** 33}}, True)
+        some = {"hot:A": {"ms": -1772, "name": "Intro"}, "hot:B": {"ms": 45023, "name": "Drop"},
+                "mem:1": {"ms": 1, "end": 2 ** 33}}
+        got = cues.anlz_apply(head, some, True)
         self.assertIn(b"PCOB", got)
-        self.assertEqual(got.count(b"PCPT"), 1)  # (hot:B alone)
+        self.assertEqual(got.count(b"PCP2"), 1)  # (hot:B alone; the .EXT's old list holds only hot cues D to H)
+        self.assertEqual(struct.unpack(">I", got[8:12])[0], len(got))
+        got = cues.anlz_apply(head, some, False)
+        self.assertEqual(got.count(b"PCPT"), 1)  # (the .DAT: hot:B alone)
         self.assertEqual(struct.unpack(">I", got[8:12])[0], len(got))
 
     def test_the_8_bar_lines_never_put_a_cue_before_1_1(self):

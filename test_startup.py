@@ -33,7 +33,9 @@ class Server:
                         mock.patch.object(app.SHARE, "clear_stale", lambda: None),  # (nor this Mac's own slskd)
                         mock.patch.object(app, "tools", lambda *a: None),
                         mock.patch.object(app, "get_ready", ready),
-                        mock.patch.object(app, "_ready", threading.Event())]
+                        mock.patch.object(app, "_ready", threading.Event()),
+                        # (the pages themselves, not the sign-in screen a fresh checkout with no account shows)
+                        mock.patch.dict(os.environ, {"CRATE_NO_GATE": "1"})]
 
     def __enter__(self):
         for p in self.patches:
