@@ -225,9 +225,9 @@ class Routes(unittest.TestCase):
         self.assertEqual(saved["code"], 200)
         self.assertEqual(self.rules(id)[0]["min"], 100)
 
-    def test_a_genre_renamed_in_its_spelling_alone_is_gone_too(self):
-        # Future Bass renamed Future-Bass: a rule matches a song's genre by its letters (the case aside), so the
-        # retried Save of a stale "is not Future Bass" would pick every Future-Bass song in its BPM range
+    def test_a_genre_renamed_in_its_spelling_alone_is_the_same_genre(self):
+        # Future Bass renamed Future-Bass: one genre to your list (genres.norm), so one to a rule too: the retried
+        # Save of a stale "is not Future Bass" is kept and still leaves out every Future-Bass song
         bpm = [{"f": "bpm", "min": 120, "max": 128}]
         y = self.post("/api/my-playlists", {"op": "smart", "name": "Y", "rules": {"rules": bpm}})["reply"]["made"]
         x = self.post("/api/my-playlists", {"op": "smart", "name": "X", "rules": {"rules": bpm + [
@@ -235,22 +235,39 @@ class Routes(unittest.TestCase):
         self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Future Bass", "to": "Future-Bass"}))
         stale = {"rules": bpm + [{"f": "genre", "is": ["Future Bass"], "not": True}]}
         got = self.post("/api/my-playlists", {"op": "rules", "id": y, "rules": stale, "v": oneflight.version(self.tmp, "lists")})
-        self.assertEqual((got["code"], got["reply"]["error"]), (400, "That genre is gone."))
-        self.assertEqual([r["f"] for r in self.rules(y)], ["bpm"])
-        # a saved one goes by the new name, and still picks its songs
-        self.assertEqual(self.rules(x)[1]["is"], ["Future-Bass"])
+        self.assertEqual(got["code"], 200)
         song = {"key": "k", "rel": "a.mp3", "genres": ["Future-Bass"], "bpm": 124}
         ctx = app.myplaylists._smart_ctx(self.tmp, app.myplaylists.load(self.tmp), [song])
+        self.assertFalse(app.myplaylists._rule_ok(self.rules(y)[1], song, ctx))  # ("is not": not this song)
+        # a saved one goes by the new name, and still picks its songs
+        self.assertEqual(self.rules(x)[1]["is"], ["Future-Bass"])
         self.assertTrue(app.myplaylists._rule_ok(self.rules(x)[1], song, ctx))
         self.assertIn("X", app.dj_post("/api/dj/list", {"remove": "future bass"}))  # (X goes by it)
-        # the case alone: the same genre to a rule, so the stale one is saved and matches as it did
+        # the case alone: the same
         self.assertIsNone(app.dj_post("/api/dj/list", {"rename": "Future-Bass", "to": "future-bass"}))
         self.assertEqual(self.rules(x)[1]["is"], ["future-bass"])
-        same = {"rules": bpm + [{"f": "genre", "is": ["Future-Bass"], "not": True}]}
-        got = self.post("/api/my-playlists", {"op": "rules", "id": y, "rules": same, "v": oneflight.version(self.tmp, "lists")})
-        self.assertEqual(got["code"], 200)
         song["genres"] = ["future-bass"]
-        self.assertFalse(app.myplaylists._rule_ok(self.rules(y)[1], song, ctx))  # ("is not": not this song)
+        self.assertTrue(app.myplaylists._rule_ok(self.rules(x)[1], song, ctx))
+
+    def test_two_genres_your_list_keeps_apart_are_two_to_a_rule(self):
+        # Straße and STRASSE are two genres on your list (it goes by lower case, not casefold): a rule naming one
+        # picks only its songs, and taking the other off is not refused for it (Dec 22: casefold made them one)
+        g = app.genres.load(self.tmp)
+        g["list"] = [*g["list"], "Straße", "STRASSE", "ΚΟΣΜΟΣ", "κοσμοσ"]
+        app.genres.save(self.tmp, g)
+        self.assertEqual(len({app.genres.norm(x) for x in ("Straße", "STRASSE")}), 2)
+        rule = {"f": "genre", "is": ["Straße"], "not": False}
+        made = self.post("/api/my-playlists", {"op": "smart", "name": "S", "rules": {"rules": [rule]}})
+        self.assertEqual(made["code"], 200)
+        songs = [{"key": k, "rel": f"{k}.mp3", "genres": [k]} for k in ("Straße", "STRASSE", "straße")]
+        ctx = app.myplaylists._smart_ctx(self.tmp, app.myplaylists.load(self.tmp), songs)
+        self.assertEqual([s["key"] for s in songs if app.myplaylists._rule_ok(rule, s, ctx)], ["Straße", "straße"])
+        self.assertEqual(app.myplaylists.goes_by_genre(self.tmp, ["STRASSE"]), "")
+        self.assertIn("S", app.myplaylists.goes_by_genre(self.tmp, ["STRASSE", "straße"]))
+        # Greek: the final sigma is the same letter to lower case (ΚΟΣΜΟΣ is κοσμος), a misspelt σ at the end is not
+        greek = {"f": "genre", "is": ["ΚΟΣΜΟΣ"], "not": False}
+        songs = [{"key": k, "rel": f"{k}.mp3", "genres": [k]} for k in ("Κοσμος", "κοσμοσ")]
+        self.assertEqual([s["key"] for s in songs if app.myplaylists._rule_ok(greek, s, ctx)], ["Κοσμος"])
 
     def test_a_rules_save_and_a_genre_list_change_go_one_at_a_time(self):
         # (between a genre change's check that no Smartlist goes by it and its save, no Smartlist is saved going by it)
