@@ -10,25 +10,29 @@ writes it, only where that field is empty or still holds exactly what The Crate 
 library (WROTE): a comment you typed in a deck, or one you cleared, is never written over, and an "Energy N" you
 typed becomes your rating. With that library's note lost, a comment that is one of The Crate's own anywhere (own())
 may be its or yours, so it is left alone (row()); one that holds exactly its rating now is its own again (heal()).
-A row whose bare "Energy N" The Crate didn't write as far as it can tell (Look: its mark lost, nothing of The Crate's
-to tell it by, a cloned USB's, one you gave back) may be yours, typed before The Crate was installed: it is never
-taken as yours nor written over unasked. The page asks about each (asked()): Keep mine makes it your rating for good
-(keep_old()); Use The Crate's, song by song or for all once you confirm, writes The Crate's rating over it at that
-library's next run (use_old()), each comment it replaces kept, so Undo puts them all back (undo_old()).
+A row whose bare "Energy N" The Crate didn't write as far as it can tell (Look: no mark for the row, a cloned USB's,
+one you gave back) may be yours, typed before The Crate was installed, or The Crate's own from before its note was
+lost: it is never taken as yours nor written over unasked. The page asks about each (asked()): Keep mine, song by
+song or for all once you confirm, makes it your rating for good (keep_old(); Undo: undo_keep()); Use The Crate's,
+the same way, writes The Crate's rating over it at that library's next run (use_old()), each comment it replaces
+kept, so Undo puts them all back (undo_old()).
 The job waits while a DJ app is open (never a beat lost mid-set), and runs in the background otherwise (taskpolicy -b,
 two songs at a time at most). Standard library only, but measure() needs the private Python (numpy)."""
 import fcntl, json, os, re, sys, time
 
 NOTE = "dj-energy.json"  # {rel: {"size", "mtime", "v", "f": the measures, "e": 1..10 (0: couldn't be read)}}
 MINE = "dj-energy-mine.json"  # {rel: 1..10}: your own picks
-TYPED = "dj-energy-typed.json"  # {"from": {rel: the deck comment a pick of yours was taken from (adopt)},
-#                                  "drop": {rel: [such comments you went back to The Crate's rating from (pick 0)]}}
+TYPED = "dj-energy-typed.json"  # {"from": {rel: [each deck comment a pick of yours was taken from (adopt, keep_old)]},
+#   "drop": {rel: [such comments you went back to The Crate's rating from (pick 0)]},
+#   "undo": what the last Keep mine changed, for its Undo (undo_keep): {"rows": [[library, rel, comment, was]],
+#           "n": {rel: the pick it made}, "new": {rel: [comments it added to "from"]}, "drop": {rel: [taken from "drop"]}}}
 WROTE = "dj-energy-wrote.json"  # {library: {rel: the comment The Crate last wrote on that song's row there}}
 OLD = "dj-energy-old.json"  # {"stuck": {library: {rel: a bare "Energy N" there it can't tell from yours (Look)}},
 #   "fix": {library: {rel: one of those you said to replace with The Crate's rating (use_old)}},
 #   "gave": {library: {rel: each comment of yours that replaced (use_old): what Undo puts back (undo_old)}},
-#   "back": {library: {rel: one Undo puts back (written where The Crate's own went over it; asked about again)}}}
-KINDS = ("stuck", "fix", "gave", "back")
+#   "back": {library: {rel: one Undo puts back (written where The Crate's own went over it; asked about again)}},
+#   "was": {library: {rel: a stuck row's song's place before it moved (asked(): what Use The Crate's writes)}}}
+KINDS = ("stuck", "fix", "gave", "back", "was")
 PROGRESS = ".energy-progress"  # "done<TAB>of<TAB>pid<TAB>the DJ app it waits for" while the job runs (status())
 LOCK = ".energy.lock"
 V = 1  # the measure's version: a new one re-rates every song
@@ -122,12 +126,26 @@ def picks(dir):
     return {k: int(v) for k, v in _read(dir, MINE).items() if isinstance(v, int) and 1 <= v <= 10}
 
 
+def _strs(v):
+    """A list of comments (one alone, as an older TYPED kept it, is a list of one)."""
+    return [c for c in ([v] if isinstance(v, str) else v if isinstance(v, list) else []) if c and isinstance(c, str)]
+
+
+def _lists(d):
+    return {r: v for r, v in ((r, _strs(v)) for r, v in d.items()) if v} if isinstance(d, dict) else {}
+
+
 def _typed(dir):
     t = _read(dir, TYPED)
-    fr, dr = t.get("from"), t.get("drop")
-    return {"from": {r: c for r, c in fr.items() if c and isinstance(c, str)} if isinstance(fr, dict) else {},
-            "drop": {r: [c for c in v if isinstance(c, str)] for r, v in dr.items() if isinstance(v, list)}
-            if isinstance(dr, dict) else {}}
+    out = {"from": _lists(t.get("from")), "drop": _lists(t.get("drop"))}
+    u = t.get("undo") if isinstance(t.get("undo"), dict) else {}
+    rows = [list(x) for x in (u.get("rows") if isinstance(u.get("rows"), list) else [])
+            if isinstance(x, list) and len(x) == 4 and all(isinstance(y, str) for y in x)]
+    if rows:
+        n = u.get("n") if isinstance(u.get("n"), dict) else {}
+        out["undo"] = {"rows": rows, "n": {r: v for r, v in n.items() if isinstance(v, int) and 1 <= v <= 10},
+                       "new": _lists(u.get("new")), "drop": _lists(u.get("drop"))}
+    return out
 
 
 def pick(dir, rel, n):
@@ -142,10 +160,11 @@ def pick(dir, rel, n):
         else:
             mine.pop(rel, None)
             t = _typed(dir)
-            c = t["from"].pop(rel, None)
-            if c:
+            cs = t["from"].pop(rel, [])
+            for c in cs:  # (each one it was taken from, in any library)
                 if c not in t["drop"].setdefault(rel, []):
                     t["drop"][rel].append(c)
+            if cs:
                 _write(dir, TYPED, t)
         _write(dir, MINE, mine)
 
@@ -164,8 +183,9 @@ def adopt(dir, found):
             if r in mine or not 1 <= int(n) <= 10 or (c and c in t["drop"].get(r, ())):
                 continue
             new[r] = int(n)
-            if c:
-                t["from"][r], said = c, True
+            if c and c not in t["from"].get(r, []):
+                t["from"].setdefault(r, []).append(c)
+                said = True
         if new:
             mine.update(new)
             _write(dir, MINE, mine)
@@ -360,22 +380,25 @@ def row(s, cur, said, ours, **how):
     While this library keeps its mark for the row, only that mark (or the song's rating now) is The Crate's there: it
     follows the rating. Any other comment is yours, an "Energy N" in it your rating ("Energy 7" typed back over The
     Crate's 6, even where it once rated the song 7 or another library still holds its 7), and an empty one you cleared.
-    With the mark lost (a new Mac, a damaged note), a comment that is one of The Crate's own anywhere (ours) may be its
-    or yours: it is left alone, and never taken as yours. So is a bare "Energy N" with nothing of The Crate's to tell
-    it by (a new install: no mark, no rating before; an old install's may be its). A song whose own file has a
-    comment keeps it in the decks, and one The Crate hasn't rated yet waits (it can't tell)."""
+    With the mark lost (a new Mac, a damaged note, a USB it hasn't seen), a comment that is one of The Crate's own
+    anywhere (ours) may be its or yours: it is left alone, and never taken as yours. So is any bare "Energy N" there
+    (one typed before The Crate was installed, or its own from before): asked about, never taken. Your own words
+    around one ("8A - Energy 6") are yours. A song whose own file has a comment keeps it in the decks, and one The
+    Crate hasn't rated yet waits (it can't tell)."""
     return judge(s, cur, said, ours, **how)[:2]
 
 
-def judge(s, cur, said, ours, usb=False, was=None, drop=None, fix=None, back=None, kept=None):
+def judge(s, cur, said, ours, usb=False, drop=None, fix=None, back=None, kept=None):
     """row(), with how the row stands: (its new comment or None, the rating you typed there or 0, "" / "heal" (it
     holds The Crate's rating now, its mark lost: heal()) / "stuck" (a bare "Energy N" it can't tell from yours,
     left and asked about: OLD) / "fix" (one of those you said to replace with The Crate's: written) / "back" (one of
     yours Undo puts back over The Crate's own: written)).
     usb: a USB's library (a cloned stick has the same one: its mark may be the other stick's, so a bare one of The
-    Crate's own, past or present, is never taken as yours there); was: this library's rows noted stuck last time
-    ({rel: comment}: one stays so after a new rating); drop: TYPED "drop"; fix, back: OLD's for this library; kept:
-    TYPED "from" (one you said Keep mine to is yours: never asked about again)."""
+    Crate's own, past or present, is never taken as yours there); drop: TYPED "drop"; fix, back: OLD's for this
+    library; kept: TYPED "from" (one you said Keep mine to is yours: never asked about again).
+    A bare "Energy N" on a row this library holds no mark for is never taken as yours: it may be one you typed before
+    The Crate was installed, or The Crate's own from before its note was lost, even where The Crate rated the song
+    something else since (an old USB's "Energy 4", the song rated 6 then 7 since). So it is asked about ("stuck")."""
     cur, want, yours = cur or "", s.get("energy_tag") or "", bool(s.get("energy_yours"))
     rels = [r for r in (s.get("rel"), s.get("was")) if r]
     last = set().union(*(said.get(r, ()) for r in rels))
@@ -391,8 +414,8 @@ def judge(s, cur, said, ours, usb=False, was=None, drop=None, fix=None, back=Non
     else:
         to = comment(cur, want, None)  # (an empty one gets it; any other stays)
         his = cur not in pool and known  # (one of its own: can't tell)
-        cant = bare and (not his or given or not pool - now or any((was or {}).get(r) == cur for r in rels))
-    mine = bool(cur) and any((kept or {}).get(r) == cur for r in rels)  # (Keep mine: yours, never asked again)
+        cant = bare  # (no mark: can't tell, whatever it rated the song before or since)
+    mine = bool(cur) and any(cur in _strs((kept or {}).get(r)) for r in rels)  # (Keep mine: yours, never asked again)
     cant = cant and not mine
     put = next((back[r] for r in rels if (back or {}).get(r)), "")  # (one of yours Undo puts back)
     asked = bool(put) and cur == put and not mine  # (put back: asked about again, never taken as yours unasked)
@@ -428,6 +451,8 @@ def _old_change(dir, change):
         o = _olds(dir)
         was = json.dumps(o, sort_keys=True)
         out = change(o)
+        o["was"] = {lib: {r: w for r, w in rows.items() if r in (o["stuck"].get(lib) or {})}
+                    for lib, rows in o["was"].items()}  # (only for a row still asked about)
         for k in KINDS:  # (a library with none left goes)
             o[k] = {lib: rows for lib, rows in o[k].items() if rows}
         if json.dumps(o, sort_keys=True) != was:
@@ -448,11 +473,19 @@ def listed(dir):
 
 def asked(dir):
     """The page's energy line: how many songs (n), each row it asks about ([rel, the deck's comment, the song's
-    rating now: what Use The Crate's writes]), and how many songs Use The Crate's replaced (gave: its Undo)."""
-    o, ev = _olds(dir), view(dir)
+    rating now: exactly what Use The Crate's writes, as the decks get it (a moved song's from its place before
+    too: OLD "was"), what Keep mine leaves as its rating (your pick where you made one, else the comment's)]), and
+    how many songs Use The Crate's replaced (gave: its Undo)."""
+    o = _olds(dir)
     rows = sorted({(r, c) for v in o["stuck"].values() for r, c in v.items()})
-    return {"n": len({r for r, _ in rows}), "rows": [[r, c, (ev.get(r) or [0])[0]] for r, c in rows],
-            "gave": len({r for v in o["gave"].values() for r in v})}
+    out = []
+    if rows:
+        note, mine = load(dir), picks(dir)
+        moved = {r: w for v in o["was"].values() for r, w in v.items()}
+        said = {r: (v.get("comment") or "") for r, v in _read(dir, CACHE).items() if isinstance(v, dict)}
+        for r, c in rows:
+            out.append([r, c, rating(note, mine, r, said.get(r, ""), moved.get(r, ""))[0], mine.get(r) or tagged(c)])
+    return {"n": len({r for r, _ in rows}), "rows": out, "gave": len({r for v in o["gave"].values() for r in v})}
 
 
 def _take(o, pairs, every):
@@ -468,30 +501,72 @@ def _take(o, pairs, every):
 
 def keep_old(dir, pairs, every=False):
     """Keep mine: each [rel, comment] the page asks about stays in the decks as your own rating, as one you typed
-    there (adopt: your pick here stays where you made one), never asked about or written over again (TYPED
-    "from"). every: the whole list, only as the page showed it. Returns how many, 0 when the list changed since
-    (nothing done)."""
+    there (adopt: your pick here stays where you made one; a song with two, the first), never asked about or
+    written over again (TYPED "from"): your other decks then get it in place of The Crate's. every: the whole list,
+    only as the page showed it (its confirm). What it changed is kept for one Undo (undo_keep). Returns how many,
+    0 when the list changed since (nothing done)."""
     def change(o):
         got = _take(o, pairs, every)
         if not got:
             return 0
+        undo = {"rows": [], "n": {}, "new": {}, "drop": {}}
         with open(os.path.join(dir, MINE) + ".lock", "w") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             mine, t = _read(dir, MINE), _typed(dir)
             for r, c in sorted(got):
                 if r not in mine and tagged(c):
-                    mine[r] = tagged(c)
-                t["from"][r] = c
+                    mine[r] = undo["n"][r] = tagged(c)
+                if c not in t["from"].setdefault(r, []):
+                    t["from"][r].append(c)
+                    undo["new"].setdefault(r, []).append(c)
                 if c in t["drop"].get(r, ()):
                     t["drop"][r] = [x for x in t["drop"][r] if x != c]
+                    undo["drop"].setdefault(r, []).append(c)
             t["drop"] = {r: v for r, v in t["drop"].items() if v}
+            for lib, rows in o["stuck"].items():
+                for r, c in list(rows.items()):
+                    if (r, c) in got:
+                        undo["rows"].append([lib, r, c, (o["was"].get(lib) or {}).get(r, "")])
+                        del rows[r]
+            t["undo"] = undo  # (only the last Keep mine has an Undo)
             _write(dir, TYPED, t)
             _write(dir, MINE, mine)
-        for rows in o["stuck"].values():
-            for r, c in list(rows.items()):
-                if (r, c) in got:
-                    del rows[r]
         return len(got)
+    return _old_change(dir, change)
+
+
+def undo_keep(dir, pairs):
+    """Undo for the last Keep mine (pairs: the very [rel, comment]s it kept): each is asked about again, the rating
+    it made goes (a pick you made since stays), and The Crate's goes back in your other decks at their next run.
+    Returns how many songs, 0 when there is none to undo or it was for another list."""
+    try:
+        want = {(r, c) for r, c in pairs if isinstance(r, str) and isinstance(c, str)}
+    except (TypeError, ValueError):
+        return 0
+
+    def change(o):
+        with open(os.path.join(dir, MINE) + ".lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            mine, t = _read(dir, MINE), _typed(dir)
+            u = t.get("undo")
+            if not u or not want or want != {(r, c) for _, r, c, _ in u["rows"]}:
+                return 0
+            for lib, r, c, w in u["rows"]:
+                o["stuck"].setdefault(lib, {})[r] = c
+                if w:
+                    o["was"].setdefault(lib, {})[r] = w
+            for r, n in u["n"].items():
+                if mine.get(r) == n:
+                    del mine[r]
+            for r, cs in u["new"].items():
+                t["from"][r] = [c for c in t["from"].get(r, []) if c not in cs]
+            for r, cs in u["drop"].items():
+                t["drop"][r] = t["drop"].get(r, []) + [c for c in cs if c not in t["drop"].get(r, [])]
+            t["from"] = {r: v for r, v in t["from"].items() if v}
+            del t["undo"]
+            _write(dir, TYPED, t)
+            _write(dir, MINE, mine)
+            return len({r for _, r, _, _ in u["rows"]})
     return _old_change(dir, change)
 
 
@@ -552,19 +627,18 @@ class Look:
         self.dir, self.lib, self.usb = dir, lib, usb
         self.old = tuple(k for k in old if k and k != lib)
         self.said, self.ours, o = marks(dir, lib, *old), own(dir), _olds(dir)
-        self.was, self.fix, self.back = {}, {}, {}
+        self.fix, self.back = {}, {}
         for k in reversed((lib,) + self.old):  # (this name's own over what it had under the ones before)
-            self.was.update(o["stuck"].get(k) or {})
             self.fix.update(o["fix"].get(k) or {})
             self.back.update(o["back"].get(k) or {})
         t = _typed(dir)
         self.drop, self.kept = t["drop"], t["from"]
         self.typed, self.held, self.stuck, self.fixing, self.backing, self.seen = {}, {}, {}, {}, {}, set()
+        self.moved = {}  # (a stuck row's song's place before it moved: asked())
 
     def row(self, s, cur):
         """The row's new comment, or None to leave it (judge())."""
-        to, n, state = judge(s, cur, self.said, self.ours, self.usb, self.was, self.drop, self.fix, self.back,
-                             self.kept)
+        to, n, state = judge(s, cur, self.said, self.ours, self.usb, self.drop, self.fix, self.back, self.kept)
         rel, cur = s.get("rel"), cur or ""
         self.seen.add(rel)
         if n:
@@ -573,6 +647,8 @@ class Look:
             self.backing[rel] = self.stuck[rel] = to
         elif state:
             {"heal": self.held, "stuck": self.stuck, "fix": self.fixing}[state][rel] = cur
+        if state in ("back", "stuck") and s.get("was"):
+            self.moved[rel] = s["was"]
         return to
 
     def keep(self):
@@ -595,8 +671,9 @@ class Look:
             back = {r: c for r, c in back.items() if self.back.get(r) != c or r not in self.seen
                     or self.backing.get(r) == c or self.stuck.get(r) == c}
             kept = _typed(self.dir)["from"]  # (Keep mine pressed while this run read: asked about no more)
-            stuck = {r: c for r, c in self.stuck.items() if fix.get(r) != c and kept.get(r) != c}
-            for k, v in (("fix", fix), ("stuck", stuck), ("back", back), ("gave", gave)):
+            stuck = {r: c for r, c in self.stuck.items() if fix.get(r) != c and c not in kept.get(r, ())}
+            moved = {r: self.moved[r] for r in stuck if r in self.moved}
+            for k, v in (("fix", fix), ("stuck", stuck), ("back", back), ("gave", gave), ("was", moved)):
                 o[k][self.lib] = v
         _old_change(self.dir, change)
 

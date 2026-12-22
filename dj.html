@@ -1150,8 +1150,13 @@ async function nrgUse(pairs, all) {
   say('Using The Crate\'s energy on ' + (pairs.length === 1 ? nrgName(pairs[0][0]) : num(pairs.length) + ' songs') + ' in your decks.');
   $('note').append(' ', link('Undo', () => nrgUndo(pairs)));
 }
-const nrgKeep = (pairs, all) => post('/api/dj/energy-old', { keep: pairs, all }).then(ok => ok &&
-  say('Kept your energy on ' + (pairs.length === 1 ? nrgName(pairs[0][0]) : num(pairs.length) + ' songs') + '.'));
+// Keep mine, for these pairs (all: the whole list, as shown): said with its Undo on the ✓ (The Crate's back)
+async function nrgKeep(pairs, all) {
+  if (!await post('/api/dj/energy-old', { keep: pairs, all })) return;
+  const n = new Set(pairs.map(p => p[0])).size;
+  say('Kept your energy on ' + (n === 1 ? nrgName(pairs[0][0]) : num(n) + ' songs') + '.');
+  $('note').append(' ', link('Undo', () => post('/api/dj/energy-old', { unkeep: pairs }).then(ok => ok && say('Putting The Crate\'s energy back.'))));
+}
 function nrgList() {
   const R = ((S && S.energyOld) || {}).rows || [], d = $('nrgList');
   if (!R.length) { if (d.open) d.close(); return; }
@@ -1164,14 +1169,20 @@ function nrgList() {
       el('small', { textContent: nrgN(c) + ' → ' + (n || '–') }),
       mini('Keep mine', 'ghost', () => nrgKeep([[f, c]])), mini('Use The Crate\'s', '', () => nrgUse([[f, c]])));
       return li; }));
-  const all = R.map(([f, c]) => [f, c]);
-  const ask = () => { const L = el('ul', { className: 'ceAskList' }, ...R.slice(0, 5).map(([f, c, n]) =>
-      el('li', { textContent: nrgName(f) + ': ' + nrgN(c) + ' → ' + (n || '–') })));
-    if (R.length > 5) L.append(el('li', {}, el('span', { textContent: 'and ' + num(R.length - 5) + ' more' })));
-    return askFirst({ title: 'Replace your energy on ' + (R.length === 1 ? '1 song' : num(R.length) + ' songs') + '?',
-      text: 'Your "Energy" comment in your decks is written over with The Crate\'s.', list: L, note: 'Undo puts yours back.', yes: 'Replace' })
-      .then(yes => yes && nrgUse(all, true)); };
-  $('nrgAll').replaceChildren(el('button', { className: 'ghost', textContent: 'Keep mine for all', onclick: () => nrgKeep(all, true) }),
+  const all = R.map(([f, c]) => [f, c]), few = k => num(k) + (k === 1 ? ' song' : ' songs');
+  const top = (L5, f) => { const L = el('ul', { className: 'ceAskList' }, ...L5.slice(0, 5).map(x => el('li', { textContent: f(x) })));
+    if (L5.length > 5) L.append(el('li', {}, el('span', { textContent: 'and ' + num(L5.length - 5) + ' more' })));
+    return L; };
+  const ask = () => askFirst({ title: 'Replace your energy on ' + few(R.length) + '?',
+      text: 'Your "Energy" comment in your decks is written over with The Crate\'s.', list: top(R, ([f, c, n]) => nrgName(f) + ': ' + nrgN(c) + ' → ' + (n || '–')),
+      note: 'Undo puts yours back.', yes: 'Replace' }).then(yes => yes && nrgUse(all, true));
+  // (Keep mine for all: each song's rating becomes yours, and your other decks get it: a song with two, its first)
+  const songs = R.filter((r, i) => !i || R[i - 1][0] !== r[0]);
+  const keepAll = () => askFirst({ title: 'Keep your energy on ' + few(songs.length) + '?',
+      text: 'Each song\'s energy becomes yours, and your other decks get it in place of The Crate\'s.',
+      list: top(songs, ([f, c, n, k]) => nrgName(f) + ': ' + (n || '–') + ' → ' + (k || nrgN(c))),
+      note: 'Undo puts The Crate\'s back.', yes: 'Keep mine' }).then(yes => yes && nrgKeep(all, true));
+  $('nrgAll').replaceChildren(el('button', { className: 'ghost', textContent: 'Keep mine for all', onclick: keepAll }),
     el('button', { textContent: 'Use The Crate\'s for all', onclick: ask }));
 }
 // cues and grids set on your decks while streaming SoundCloud (streamcues.py): one line and one button that brings

@@ -5,6 +5,7 @@ Temp folders only (test_handmade's scratch libraries), never a real library or U
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_energy_decks"""
 import json, os, sqlite3, sys, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -87,6 +88,18 @@ class EngineEnergy(EngineHand):
         self.assertEqual(self.comment("b.mp3"), "")
         self.assertNotIn("energy", said)
 
+    def test_nothing_written_while_engine_dj_is_open(self):
+        self.run_with(["a.mp3"], {"a.mp3": 6})
+        before = energy._read(self.dir, energy.WROTE)
+        import usbsongs
+        with mock.patch.object(usbsongs, "running", lambda app: app == "engine"):
+            said = self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertIn("left alone", said)
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (untouched, nor marked)
+        self.assertEqual(energy._read(self.dir, energy.WROTE), before)
+        self.run_with(["a.mp3"], {"a.mp3": 8})  # (it closes: caught up)
+        self.assertEqual(self.comment("a.mp3"), "Energy 8")
+
     def test_ours_follows_a_new_rating(self):
         self.run_with(["a.mp3"], {"a.mp3": 6})
         said = self.run_with(["a.mp3"], {"a.mp3": 8})
@@ -165,7 +178,7 @@ class EngineEnergy(EngineHand):
         for _ in range(3):  # (never written over, nor taken as his, by a run on its own)
             self.run_with(["a.mp3"], {"a.mp3": 6})
             self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir)), ("Energy 8", {}))
-        self.assertEqual(energy.asked(self.dir), {"n": 1, "rows": [["a.mp3", "Energy 8", 6]], "gave": 0})
+        self.assertEqual(energy.asked(self.dir), {"n": 1, "rows": [["a.mp3", "Energy 8", 6, 8]], "gave": 0})
         self.assertEqual(energy.keep_old(self.dir, [["a.mp3", "Energy 7"]]), 0)  # (not what the page showed)
         self.assertEqual(energy.keep_old(self.dir, [["a.mp3", "Energy 8"]]), 1)  # Keep mine
         self.assertEqual(energy.picks(self.dir), {"a.mp3": 8})  # (his rating now, as one he typed)
@@ -189,15 +202,15 @@ class EngineEnergy(EngineHand):
         self.assertEqual(energy.marks(self.dir, next(iter(energy._read(self.dir, energy.WROTE)))),
                          {"a.mp3": {"Energy 6"}})  # (never marked as The Crate's own)
         self.assertEqual((energy.picks(self.dir), energy.asked(self.dir)),
-                         ({}, {"n": 1, "rows": [["a.mp3", "Energy 8", 6]], "gave": 0}))  # (asked again, as before)
+                         ({}, {"n": 1, "rows": [["a.mp3", "Energy 8", 6, 8]], "gave": 0}))  # (asked again, as before)
         rated_by_job(self.dir, {"a.mp3": 7})
         self.run_with(["a.mp3"], {"a.mp3": 7})
         self.assertEqual(self.comment("a.mp3"), "Energy 8")  # (never followed by its next rating)
-        self.assertEqual(energy.asked(self.dir)["rows"], [["a.mp3", "Energy 8", 7]])
+        self.assertEqual(energy.asked(self.dir)["rows"], [["a.mp3", "Energy 8", 7, 8]])
         self.assertEqual(energy.keep_old(self.dir, [["a.mp3", "Energy 8"]]), 1)  # Keep mine after all
         self.run_with(["a.mp3"], {"a.mp3": 7})
         self.assertEqual((self.comment("a.mp3"), energy.picks(self.dir)), ("Energy 8", {"a.mp3": 8}))
-        self.assertEqual(energy._olds(self.dir), {"stuck": {}, "fix": {}, "gave": {}, "back": {}})
+        self.assertEqual(energy._olds(self.dir), {"stuck": {}, "fix": {}, "gave": {}, "back": {}, "was": {}})
 
     def test_use_the_crates_for_all_only_as_the_page_showed_it(self):  # (its confirm named those very songs)
         self.typed_before_install({"a.mp3": "Energy 8", "b.mp3": "Energy 9"})
@@ -263,7 +276,8 @@ class EngineEnergy(EngineHand):
         lose_marks(self.dir)
         rated_by_job(self.dir, {"a.mp3": 4, "b.mp3": 4, "c.mp3": 4})
         self.run_with(["a.mp3", "b.mp3", "c.mp3"], {"a.mp3": 4, "b.mp3": 4, "c.mp3": 4})
-        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7, "c.mp3": 9})
+        self.assertEqual(energy.picks(self.dir), {"a.mp3": 7})  # (his words around one: his)
+        self.assertEqual(energy.listed(self.dir), [["c.mp3", "Energy 9"]])  # (a bare one: asked, never taken)
         self.assertEqual([self.comment(r) for r in ("a.mp3", "b.mp3", "c.mp3")],
                          ["NA - Energy 7", "\U0001f525 closer", "Energy 9"])
 

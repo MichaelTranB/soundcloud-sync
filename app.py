@@ -4084,10 +4084,16 @@ def dj_post(path, body):
     if path == "/api/dj/energy-old":
         # an "Energy N" in the decks The Crate didn't write (energy.py): keep / use [[file, that comment], ...] is
         # Keep mine / Use The Crate's (all: the whole list, only as the page showed it); undo puts back what Use The
-        # Crate's replaced (true: every one, or those pairs); hide is the X on that line
+        # Crate's replaced (true: every one, or those pairs); unkeep [[file, comment], ...] is Keep mine's Undo (the
+        # very list the last Keep mine kept); hide is the X on that line
         def pairs(v):
             return isinstance(v, list) and bool(v) and all(
                 isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in v)
+        if "unkeep" in body:
+            if not pairs(body["unkeep"]) or not energy.undo_keep(DIR, body["unkeep"]):
+                return "Nothing to put back."
+            dj_change("energy", 0)  # (The Crate's back in the other decks at their next run)
+            return None
         if "undo" in body:
             u = body["undo"]
             if not (u is True or pairs(u)) or not energy.undo_old(DIR, None if u is True else u):
