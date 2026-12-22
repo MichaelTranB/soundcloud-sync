@@ -29,6 +29,7 @@ saved.json
 saved.json.tmp
 Crate Helper.app/
 .crate-helper.sha
+.in-dock
 signin.log
 Quarantine/
 safety-ok.tsv
@@ -296,3 +297,6 @@ whatsnew-seen.json.*
 tags.json
 tags.json.damaged-*
 .tags.lock
+.eject-all.json
+.eject-all.lock
+.decks-due

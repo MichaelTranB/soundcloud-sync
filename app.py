@@ -15,6 +15,7 @@ import myplaylists
 import tags
 import searchname
 import download_status, file_convert
+import ejectall
 import signin_first
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1809,7 +1810,8 @@ def _state():
         # new tracks passed the safety check since the last copy: they go on the next time it's plugged in
         "usbBehind": bool(usb) and newer("safety-ok.tsv", ".usb-done"),
         "running": running, "phase": phase, "syncTime": sync_time(),
-        "keepOpen": keep_open(phase, copy, cloud.load(DIR), bool(cloud.token(DIR)), imports),  # (the line up top)
+        "ejectAll": (eject := ejectall.status(DIR)),  # Eject all USBs: how it's going, and how it went for a while
+        "keepOpen": keep_open(phase, copy, cloud.load(DIR), bool(cloud.token(DIR)), imports, eject),  # (the line up top)
         "version": VERSION, "update": _upd["behind"], "updating": updating(),
         "updateSaid": update_said(),
         "signIn": sign_in_status(browser()),
@@ -1883,6 +1885,7 @@ def open_for_setup(what):
     return ""
 
 
+_eject_lock = threading.Lock()  # (/api/eject-all: one check-and-start at a time)
 _dj = {"timer": None}  # the wait after a genre edit before the decks' libraries are written (several edits, one write)
 
 
@@ -1935,14 +1938,34 @@ def dj_run(wait=0, press=False):
 
     def go():
         _dj["timer"], _dj["press"] = None, False
-        subprocess.Popen([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT], start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         env=pressed(press if isinstance(press, str) else "") if press else None)
+        try:
+            p = subprocess.Popen([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 env=pressed(press if isinstance(press, str) else "") if press else None)
+        except OSError:
+            return decks_due(None)
+        decks_due(p.pid)
+        threading.Thread(target=lambda: (p.wait(), decks_due(None, p.pid)), daemon=True).start()
     if _dj["timer"]:
         _dj["timer"].cancel()
+    decks_due(os.getpid())
     _dj["timer"] = threading.Timer(wait, go)
     _dj["timer"].daemon = True
     _dj["timer"].start()
+
+
+def decks_due(pid, was=None):
+    """Eject all USBs waits for a decks' update on its way (ejectall.busy()): PID, this app while the quiet minute
+    runs, then the run itself until it ends; None: none. WAS: cleared only while it still names that run."""
+    p = os.path.join(DIR, ejectall.DUE)
+    try:
+        if pid:
+            with open(p, "w") as f:
+                f.write(f"{pid}\n")
+        elif was is None or ejectall._first(p) == str(was):
+            os.remove(p)
+    except OSError:
+        pass
 
 
 DECK_APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their process names)
@@ -4827,6 +4850,22 @@ class Handler(BaseHTTPRequestHandler):
             bad = usb_answer(body.get("yes"), body.get("id"))
             if bad:
                 return self.send(400, {"error": bad})
+        elif self.path == "/api/eject-all":  # the USB field's Eject all USBs (and its Try again): ejectall.py
+            with _eject_lock:  # (two presses at once start one: ejectall.start() also holds .eject-all.lock)
+                if not ejectall.running(DIR):
+                    found, kept = ejectall.look()  # (kept: Time Machine couldn't be checked, so they stay in)
+                    if not found and not kept:
+                        return self.send(400, {"error": "No USB plugged in."})
+                    pick = body.get("rekordbox")  # (the answer to "rekordbox is open. Quit it and eject?": quit or skip)
+                    held = ejectall.rb_holds(found) if ejectall.rb_open() else []
+                    if held and pick not in ("quit", "skip"):
+                        return self.send(200, {**state(), "ejectAsk": {"held": held, "all": len(held) == len(found)}})
+                    settle = bool(_dj["timer"])  # (an edit's decks' update is on its way: it goes now, the eject after)
+                    if settle:
+                        dj_run(0)
+                    if ejectall.start(DIR, found, quit_rb=bool(held) and pick == "quit", settle=settle,
+                                      kept=kept) is None:
+                        return self.send(409, {"error": "Eject all USBs is already going."})
         elif self.path == "/api/eject":
             flag = os.path.join(DIR, "usb-eject.txt")
             if body.get("on"):
@@ -5117,6 +5156,8 @@ def usb_follow():
         return
     main = usb_plugged()  # (your main one, by its id)
     if main and not usbroles.may_sync(DIR, main):  # (Auto sync off: it waits for Send to decks, never retried)
+        with contextlib.suppress(OSError):  # (so does the sync's last copy that waited: kept, it would hold Eject
+            os.remove(again)                 # all, backups and MP3 copies for as long as the USB is in)
         return
     mount = usb and os.path.isdir(f"/Volumes/{usb}") and main
     if not mount:
@@ -5473,13 +5514,18 @@ def cloud_awake(c, connected):
     return int(p.get("n") or 0) < int(p.get("N") or 0)
 
 
-def keep_open(phase, copy, c, connected, imports=()):
+def keep_open(phase, copy, c, connected, imports=(), eject=None):
     """The main page's one line while work that needs this Mac on is running, else "": a copy to a USB, songs' sound
-    still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs. app.py runs on its
-    own (launchd), so closing the page or the menu-bar app stops none of it; the Mac sleeping or turning off does."""
+    still going up for the phone (cloud_awake: what keeps the Mac awake too), a sync getting songs, Eject all USBs
+    waiting for one of them (ejectall.status). app.py runs on its own (launchd), so closing the page or the menu-bar
+    app stops none of it; the Mac sleeping or turning off does."""
     p = c.get("progress") or {}
+    ejecting = bool(eject) and eject.get("phase") not in (None, "done")
     if copy:
-        say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "")
+        say = "Copying songs to your USB" + (f" · {copy['done']:,} of {copy['total']:,}" if copy.get("total") else "") + \
+            (", then ejecting your USBs" if ejecting else "")
+    elif ejecting:
+        say = "Ejecting your USBs" if eject["phase"] == "ejecting" else "Waiting to eject your USBs"
     elif cloud_awake(c, connected):
         say = f"Sending songs to your phone · {int(p.get('n') or 0):,} of {int(p['N']):,}"
     elif phase and (busy := [i for i in imports if i.get("state") == "reading" or i.get("state") == "working" and i.get("coming")]):

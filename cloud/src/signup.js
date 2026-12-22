@@ -24,7 +24,12 @@ const form = (name = '', email = '', msg = '') => `${msg ? `<p class="warn">${es
   <label>Email<br><input type="email" name="email" maxlength="254" autocomplete="username" value="${esc(email)}" required></label>
   <label>Password<br><input type="password" name="password" minlength="8" maxlength="${PW_MAX}" autocomplete="new-password" required></label>
   <button>Create account</button></form>
-  <p class="small">Have an account? <a href="/signin">Sign in</a></p>`;
+  <p class="small">Have an account? <a href="/signin">Sign in</a> · <a href="/get">Get The Crate on your Mac</a></p>`;
+
+/** The "You're in" email: where to sign in (first: with no password yet), and the page that puts The Crate on their Mac. */
+export const inText = (origin, first) => (first
+  ? `You're in on The Crate. Sign in here with this email; the first time, you pick your password:\n\n${origin}/signin`
+  : `You're in on The Crate. Sign in here:\n\n${origin}/signin`) + `\n\nGet The Crate on your Mac:\n\n${origin}/get`;
 
 /** GET /: the form; signed in already, straight to the songs. */
 export async function home(req, env) {
@@ -57,7 +62,8 @@ export async function ask(req, env) {
   // (a ticket only with a password: only Approve's new account is ever handed to the Mac that asked)
   const ticket = b.wait === true && pw ? random(32) : null, tHash = ticket && await sha256('ticket|' + ticket);
   const done = () => asJson ? json(ticket ? {ok: true, ticket} : {ok: true}) :
-    page('Asked', `<p>Thanks, ${esc(name)}. Michael will let you in soon. Then sign in with your email and password.</p><p><a href="/signin">Sign in</a></p>`);
+    page('Asked', `<p>Thanks, ${esc(name)}. Michael will let you in soon. Then sign in with your email and password.</p><p><a href="/signin">Sign in</a></p>
+      <p><a class="btn" href="/get">Get The Crate on your Mac</a></p>`);
   if ((await env.DB.prepare("SELECT count(*) n FROM join_requests WHERE status = 'open'").first()).n >= MAX_OPEN)
     return say(429, 'Too many people are waiting. Try again tomorrow.');
   const u = await env.DB.prepare('SELECT pw FROM users WHERE email = ?').bind(email).first();
@@ -118,10 +124,7 @@ export async function answer(req, env, user) {
   // (an account for it, made here or already there: joined, so a later deleted account never leaves it claimable)
   await env.DB.prepare(`UPDATE join_requests SET pw = NULL${made === 'made' ? '' : ', ticket = NULL'}${made || had ? ", status = 'joined'" : ''}
     WHERE id = ?`).bind(id).run();
-  const site = `${new URL(req.url).origin}/signin`;
-  const text = !made && !had
-    ? `You're in on The Crate. Sign in here with this email; the first time, you pick your password:\n\n${site}`
-    : `You're in on The Crate. Sign in here:\n\n${site}`;
+  const origin = new URL(req.url).origin, site = `${origin}/signin`, text = inText(origin, !made && !had);
   // (no mail service: no email, and they're let in all the same)
   const mailed = mailOn(env) && await sendMail(env, got.email, site, 'You\'re in on The Crate', text)
     .then(() => true, e => { console.error('PROBLEM approve mail not sent', e && e.message); return false; });
