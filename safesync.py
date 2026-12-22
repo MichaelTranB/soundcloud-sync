@@ -520,27 +520,11 @@ def _db_revert(db, kind, items):
     upkeep held off: the log has their changes too). Returns (the changes made, as a log for Redo; how many
     changes of yours since were left)."""
     con, _ = _open(db, kind)
-    done, kept = [], 0
     try:
-        tabs = _tables(con)
         con.execute("PRAGMA foreign_keys=OFF")
         con.execute("BEGIN IMMEDIATE")
         try:
-            trig = con.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL").fetchall()
-            for name, _ in trig:
-                con.execute(f"DROP TRIGGER {_q(name)}")
-            order = [it for it in items if it["b"] is None] + [it for it in items if it["b"] and it["a"]] + \
-                [it for it in items if it["a"] is None]  # (rows out first, so a row put back never meets its copy)
-            for it in order:
-                t = it["t"]
-                if t not in tabs:
-                    continue
-                d, k = _db_one(con, t, tabs[t], it)
-                kept += k
-                if d:
-                    done.append(d)
-            for _, sql in trig:
-                con.execute(sql)
+            got = _db_apply(con, items)
             con.execute("COMMIT")
         except Exception:
             con.execute("ROLLBACK")
@@ -549,9 +533,181 @@ def _db_revert(db, kind, items):
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except Exception:
             pass
-        return done, kept
+        return got
     finally:
         con.close()
+
+
+def _links(con, tabs):
+    """{table: [(the table it points at, its columns, the columns they point at)]}: the library's foreign keys."""
+    out = {}
+    for t in tabs:
+        fks = {}
+        for r in con.execute(f"PRAGMA foreign_key_list({_q(t)})").fetchall():  # (id, seq, table, from, to, ...)
+            fks.setdefault(r[0], []).append(r)
+        for rs in fks.values():
+            rs.sort(key=lambda r: r[1])
+            to = rs[0][2]
+            pk = (tabs.get(to) or ((), ()))[1]
+            out.setdefault(t, []).append((to, [r[3] for r in rs], [r[4] or (pk[i] if i < len(pk) else "rowid")
+                                                                   for i, r in enumerate(rs)]))
+    return out
+
+
+def _depth(links):
+    """{table: how many tables deep others point at it}: rows that point at others go out first, come back last."""
+    up = {}
+    for t, ls in links.items():
+        for to, _, _ in ls:
+            if to != t:
+                up.setdefault(to, set()).add(t)
+    memo = {}
+
+    def d(t, seen=()):
+        if t not in memo:
+            memo[t] = 0 if t in seen else 1 + max((d(u, seen + (t,)) for u in up.get(t, ())), default=-1)
+        return memo[t]
+    return d
+
+
+def _pointed_at(con, t, cur, links):
+    """A row something else in the library points at (a deck's playlist holding a song the sync added): it stays."""
+    for other, ls in links.items():
+        for to, cols, tos in ls:
+            if to != t or any(c not in cur for c in tos):
+                continue
+            conds = " AND ".join(f"{_q(c)} IS ?" for c in cols)
+            if con.execute(f"SELECT 1 FROM {_q(other)} WHERE {conds} LIMIT 1", [cur[c] for c in tos]).fetchone():
+                return True
+    return False
+
+
+def _db_apply(con, items):
+    """_db_revert's work, inside a write already begun: each item back where the library still holds what was
+    written. Rows the sync added go out children first, and only while nothing else points at them; rows it took
+    out come back parents first. Returns (the changes made, how many of yours were left)."""
+    tabs = _tables(con)
+    links = _links(con, tabs)
+    deep = _depth(links)
+    done, kept = [], 0
+    trig = con.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL").fetchall()
+    for name, _ in trig:
+        con.execute(f"DROP TRIGGER {_q(name)}")
+    def out(left):  # rows the sync added go, children first; one something points at waits for a later pass
+        nonlocal kept
+        while left:
+            later = []
+            for it in left:
+                d, k = _db_one(con, it["t"], tabs[it["t"]], it, links)
+                if d is HELD:
+                    later.append(it)
+                    continue
+                kept += k
+                if d:
+                    done.append(d)
+            if len(later) == len(left):
+                return later
+            left = later
+        return []
+
+    def one(it):
+        nonlocal kept
+        if it["t"] in tabs:
+            d, k = _db_one(con, it["t"], tabs[it["t"]], it, links)
+            kept += k
+            if d:
+                done.append(d)
+    left = out(sorted((it for it in items if it["b"] is None and it["t"] in tabs), key=lambda it: deep(it["t"])))
+    for it in [it for it in items if it["b"] and it["a"]]:
+        one(it)  # (fields back: a row the sync changed to point at one it added (Engine's next playlist) lets go)
+    kept += len(out(left))  # (what still points at these now is yours: they stay)
+    for it in sorted((it for it in items if it["a"] is None), key=lambda it: -deep(it["t"])):
+        one(it)  # rows the sync took out come back, parents first
+    for _, sql in trig:
+        con.execute(sql)
+    return done, kept
+
+
+NOTHING = "nothing to take back"
+
+
+def _engine_why(dir, usb):
+    """Why the Engine DJ library on this USB can't be changed now ("" when it can): engine._edit's own reasons."""
+    import engine
+    why = engine._may(usb, os.path.join(dir, "dj-backups"))
+    if why:
+        return why
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"file:{engine.db_path(usb)}?mode=ro", uri=True, timeout=20)
+        try:
+            info = con.execute("SELECT schemaVersionMajor FROM Information").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return str(e)
+    return "" if info and info[0] == 3 else f"this Engine library is version {info[0] if info else '?'}; The Crate knows version 3"
+
+
+def _tids(con, done):
+    """The Engine tracks these changes touched (their own rows, or the rows of theirs), as they are now."""
+    out = set()
+    for d in done:
+        row = d.get("a") or d.get("b") or {}
+        if d["t"] == "Track" and d.get("k"):
+            out.add(d["k"][0])
+        elif isinstance(row.get("trackId"), int):
+            out.add(row["trackId"])
+        elif d["t"] == "PerformanceData" and d.get("k"):
+            out.add(d["k"][0])
+    return sorted(t for t in out if isinstance(t, int))
+
+
+def _engine_edit(dir, usb, change):
+    """An Undo's (or Redo's) write to the USB's Engine library, made the one way every Engine write of The Crate's
+    is (engine._edit: its lock, its checks, its copy first, and engineseen marking the result as The Crate's own,
+    never a deck's edit). change(con, db): the work, inside that write; returns the tracks it touched, or None
+    for nothing to keep. Raises with engine's reason when it couldn't."""
+    import engine, engineseen
+    out = {}
+
+    def edit(con, uuid, db, saved, app):
+        con.execute("PRAGMA defer_foreign_keys=ON")
+        tids = change(con, db)
+        if tids is None:
+            return NOTHING
+        engine._checked(con, db, saved)
+        engineseen.ours(app, usb, tids)
+    engine._edit(usb, os.path.join(dir, "dj-backups"), "Undoing a sync", out, edit)
+    if out.get("why") and out["why"] != NOTHING:
+        raise RuntimeError(f"the Engine DJ library: {out['why']}")
+
+
+def _engine_revert(dir, usb, items):
+    got = [[], 0]
+
+    def change(con, db):
+        got[:] = _db_apply(con, items)
+        return _tids(con, got[0]) if got[0] else None
+    _engine_edit(dir, usb, change)
+    return got[0], got[1]
+
+
+def _engine_whole(dir, usb, copy):
+    """The whole Engine library back from a copy (only where nothing changed since: its caller checks), the sqlite
+    way, inside engine._edit like every other Engine write."""
+    import engine
+
+    def change(con, db):
+        con.execute("ROLLBACK")
+        src = engine._whole(copy, ro=True)
+        try:
+            src.backup(con)
+        finally:
+            src.close()
+        con.execute("BEGIN IMMEDIATE")
+        return [r[0] for r in con.execute("SELECT id FROM Track").fetchall()]
+    _engine_edit(dir, usb, change)
 
 
 def _match(con, t, cols, want, key=None, pk=()):
@@ -574,7 +730,10 @@ def _match(con, t, cols, want, key=None, pk=()):
     return None, None
 
 
-def _db_one(con, t, tab, it):
+HELD = {"held": True}  # (_db_one: a row the sync added that something still points at)
+
+
+def _db_one(con, t, tab, it, links=None):
     cols, pk = tab
     key = it["k"]
     where = (" AND ".join(f"{_q(c)} IS ?" for c in pk), [_dec(v) for v in key]) if key is not None else None
@@ -584,6 +743,8 @@ def _db_one(con, t, tab, it):
             return None, 0
         if not all(_is(cur[c], v) for c, v in it["a"].items() if c in cur and _mine(t, c)):
             return None, int(t not in BOOK_TABLES)
+        if links and _pointed_at(con, t, cur, links):  # (something points at it now: it waits, _db_apply)
+            return HELD, 0
         if where:
             con.execute(f"DELETE FROM {_q(t)} WHERE {where[0]}", where[1])
         else:
@@ -836,7 +997,7 @@ def _end(dir, mark, volumes):
             first.setdefault(("pdb", by_safe[m[2].group(1)][2]), (p, by_safe[m[2].group(1)]))
         elif os.path.isfile(p) and m[3] and by_name.get(m[3].group(1)):
             first.setdefault(("engine", by_name[m[3].group(1)][2]), (p, by_name[m[3].group(1)]))
-        elif os.path.isdir(p) and m[4]:
+        elif os.path.isdir(p) and m[4] and not f.startswith("mend-"):  # (Put them back's copies: its own Undo)
             src = _load(os.path.join(p, ".from"), {}).get("base")
             if src:
                 uid, name, base = _stick_of(src, sticks)
@@ -1000,12 +1161,17 @@ def _base(x, where):
     return where[x["stick"]] if x.get("stick") else ""
 
 
-def _need(rows, where):
+def _need(dir, rows, where):
     """What stops these parts going back: a USB not plugged in, or a library put back only whole that changed
     since. rows: [(folder its files are in, part)], in the order they go back."""
     for _, x in rows:
         if x.get("stick") and x["stick"] not in where:
             return f"Plug in {x.get('name') or 'that USB'} first"
+    for _, x in rows:
+        if x["kind"] == "engine" or x.get("lib") == "engine":
+            why = _engine_why(dir, where[x["stick"]]) if x.get("stick") else ""
+            if why:
+                return f"The Engine DJ library on {x.get('name') or 'the USB'} can't be changed now: {why}"
     now = {}
     for at, x in rows:
         if x["kind"] != "file":
@@ -1032,9 +1198,6 @@ def _keep_copy(dir, kind, db, name):
     elif kind == "usb":
         import rekordbox_usb
         rekordbox_usb.backup(db, folder, name)
-    else:
-        import engine
-        engine.backup(db, folder, name)
 
 
 def _revert(dir, at, x, where, out, seq):
@@ -1048,8 +1211,11 @@ def _revert(dir, at, x, where, out, seq):
         db = _mac_db() if kind == "mac" else os.path.join(base, WHERE[kind])
         if not os.path.isfile(db):
             return None, 0
-        _keep_copy(dir, kind, db, x.get("name") or "")
-        done, kept = _db_revert(db, kind, items)
+        if kind == "engine":  # (engine._edit: its own copy first, and the result marked as The Crate's own)
+            done, kept = _engine_revert(dir, base, items)
+        else:
+            _keep_copy(dir, kind, db, x.get("name") or "")
+            done, kept = _db_revert(db, kind, items)
     elif kind == "xml":
         done, kept = _xml_revert(os.path.join(os.path.dirname(_mac_db()), "masterPlaylists6.xml"), items)
     elif kind == "records":
@@ -1072,9 +1238,8 @@ def _revert(dir, at, x, where, out, seq):
                 ref = f"files/{seq}/{len(done)}-{os.path.basename(target)}"
                 os.makedirs(os.path.dirname(os.path.join(out, ref)), exist_ok=True)
                 shutil.copy2(target, os.path.join(out, ref))
-            if e["b"] and kind == "file" and x.get("lib") == "engine":
-                import engine  # (the sqlite way, with what its -wal holds: never a bare file copy)
-                engine.restore(os.path.join(at, e["b"]), target)
+            if e["b"] and kind == "file" and x.get("lib") == "engine":  # (the sqlite way, through engine._edit)
+                _engine_whole(dir, base, os.path.join(at, e["b"]))
             elif e["b"]:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.copy2(os.path.join(at, e["b"]), target + ".crate-back")
@@ -1116,7 +1281,7 @@ def undo(dir, sid, volumes):
     try:
         where = {i: p for _, p, i in _sticks(volumes)}
         plan = [(os.path.join(_root(dir), r["id"]), x) for r in todo for x in r.get("parts") or ()]
-        stop = _need(plan, where)
+        stop = _need(dir, plan, where)
         if stop:
             return stop, 0
         red = "redo-" + time.strftime("%Y%m%d-%H%M%S")
@@ -1168,7 +1333,7 @@ def redo(dir, sid, volumes):
     try:
         where = {i: p for _, p, i in _sticks(volumes)}
         plan = [(out, x) for x in _load(os.path.join(out, "parts.json"), [])][::-1]
-        stop = _need(plan, where)
+        stop = _need(dir, plan, where)
         if stop:
             return stop, 0
         kept = 0

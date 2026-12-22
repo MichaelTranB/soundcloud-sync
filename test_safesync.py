@@ -1,24 +1,68 @@
 """Safe sync (safesync.py): Send to decks' "What will change" sheet and every sync's restore point.
   1. a cue two apps changed, where the newer edit would replace yours, waits for your Go (in every place), and
      asks again on every run until you say Go (never a loop that writes it); "Don't ask again for cues": it goes
-  2. the playlists a sync would change are counted from the ones it last sent
-  3. every sync is a row of Sync history; Undo puts rekordbox, the USB's libraries, Engine DJ and The Crate's
-     Serato crates back as they were before it, Redo takes the Undo back; never with a DJ app open
+  2. the playlists a sync would change are counted from the ones it last sent; the sheet's counts are the real
+     sync run dry (the same code), for every song bound for any deck, Serato and smart cues too
+  3. every sync is a row of Sync history; its Undo puts back only what still holds what that sync wrote, in
+     rekordbox, the USB's libraries, Engine DJ, the ANLZ files, Serato's tags and The Crate's crates; whatever you
+     changed since stays as you have it and is counted; Redo takes the Undo back; never with a DJ app open; a
+     file a record-level Undo can't cover is never swapped back once it changed; Put them back's own repair is
+     never part of it; at most 10 restore points within a size cap, each with its size
   4. after an Undo the automatic syncs wait for your press (a day at most), so it isn't redone behind your back
   5. the sheet's asks are options that never start a sync
-  6. Serato hot cues you set or moved in Serato come into the shared cues (so every other app gets them)"""
-import json, os, shutil, tempfile, time, unittest
+  6. Serato hot cues you set or moved in Serato come into the shared cues (so every other app gets them), through
+     Guard like any other app's; the first read after an upgrade brings nothing in, it asks"""
+import json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
-import cues, dj, safesync
+import cues, dj, engine, engineseen, rekordbox, rekordbox_usb, safesync, serato, seratoswap, smartcues
+import place as songplace
+from test_cue_redo import BAR, DOWN, OLD
+from test_smartcues import Fake, fake_apply
 
 REL = "song.aiff"
 A = {"ms": 4000, "name": "Deck"}
+MP3 = b"\xff\xfb\x90\x00" + b"\x00" * 4000
+HERE = os.path.dirname(os.path.abspath(__file__))
+NODE = shutil.which("node")
 
 
 def place(name, kind, have, t=1.0):
     return cues.Place(name, kind, {REL: {"cues": {k: cues.project(kind, k, v, REL) for k, v in have.items()},
                                          "time": t, "times": {}}}, True)
+
+
+def put(f, text):
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, "w") as out:
+        out.write(text)
+
+
+def text(f):
+    with open(f) as got:
+        return got.read()
+
+
+def sql(db, query, args=()):
+    os.makedirs(os.path.dirname(db), exist_ok=True)
+    con = sqlite3.connect(db)
+    try:
+        if args or not query.count(";") > 1:
+            rows = con.execute(query, args).fetchall()
+        else:
+            con.executescript(query)
+            rows = []
+        con.commit()
+        return rows
+    finally:
+        con.close()
+
+
+def song(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(MP3)
+    serato.add_cues(path, {})
 
 
 class Guarded(unittest.TestCase):
@@ -115,106 +159,229 @@ class Records(unittest.TestCase):
 
 
 class History(unittest.TestCase):
-    """3 and 4, on a test USB (VOLUMES) and a test rekordbox library (REKORDBOX_DB)."""
+    """3 and 4, on a test USB (VOLUMES) and a test rekordbox library (REKORDBOX_DB): real (plain) databases, each
+    writer's own backup, Serato tags written the way seratoswap writes them."""
 
     def setUp(self):
-        self.d, self.v, self.m = (tempfile.mkdtemp() for _ in range(3))
+        self.d, self.v, self.m = (os.path.realpath(tempfile.mkdtemp()) for _ in range(3))
         for p in (self.d, self.v, self.m):
             self.addCleanup(shutil.rmtree, p, True)
         self.stick = os.path.join(self.v, "LEXAR")
+        self.b = os.path.join(self.d, "dj-backups")
+        os.makedirs(self.b)
         self.mac = os.path.join(self.m, "master.db")
-        env = {"REKORDBOX_DB": self.mac, "CRATE_UUIDS": json.dumps({os.path.realpath(self.stick): "AAAA-1111"})}
-        p = mock.patch.dict(os.environ, env)
-        p.start()
-        self.addCleanup(p.stop)
-        p = mock.patch.object(safesync, "apps_open", lambda: [])
-        p.start()
-        self.addCleanup(p.stop)
-        os.makedirs(os.path.join(self.d, "dj-backups"))
-        self.files = {"mac": self.mac, "usb": os.path.join(self.stick, "PIONEER/rekordbox/exportLibrary.db"),
-                      "pdb": os.path.join(self.stick, "PIONEER/rekordbox/export.pdb"),
-                      "engine": os.path.join(self.stick, "Engine Library/Database2/m.db"),
-                      "crate": os.path.join(self.stick, "_Serato_/Subcrates/The Crate%%House.crate"),
-                      "yours": os.path.join(self.stick, "_Serato_/Subcrates/My own.crate"),
-                      "rec": os.path.join(self.d, "dj-written.json"),
-                      "anlz": os.path.join(self.stick, "PIONEER/USBANLZ/P001/0001/ANLZ0000.DAT")}
-        for k, f in self.files.items():
-            self.put(f, k + " 1")
+        env = {"REKORDBOX_DB": self.mac, "CRATE_UUIDS": json.dumps({os.path.realpath(self.stick): "AAAA-1111"}),
+               "CRATE_SAFESYNC_IN": "1"}
+        for p in (mock.patch.dict(os.environ, env), mock.patch.object(safesync, "apps_open", lambda: []),
+                  mock.patch("usbsongs.running", lambda *a, **k: False),
+                  mock.patch("usbroles.guard", lambda *a, **k: True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.xml = os.path.join(self.m, "masterPlaylists6.xml")
+        self.usb = os.path.join(self.stick, "PIONEER/rekordbox/exportLibrary.db")
+        self.pdb = os.path.join(self.stick, "PIONEER/rekordbox/export.pdb")
+        self.eng = os.path.join(self.stick, "Engine Library/Database2/m.db")
+        sub = os.path.join(self.stick, "_Serato_/Subcrates")
+        self.crate, self.yours = os.path.join(sub, "The Crate%%House.crate"), os.path.join(sub, "My own.crate")
+        self.song = os.path.join(self.stick, "Music/a.mp3")
+        self.rec = os.path.join(self.d, "dj-written.json")
+        self.dat = os.path.join(self.stick, "PIONEER/USBANLZ/P001/0001/ANLZ0000.DAT")
+        self.mend = os.path.join(self.stick, "PIONEER/USBANLZ/P002/0002/ANLZ0000.DAT")
+        self.ext = os.path.join(self.m, "share/PIONEER/USBANLZ/x/y/ANLZ0000.EXT")
+        self.mended = [os.path.join(self.d, f) for f in ("cue-mend.json", "cues-history.json")]
+        sql(self.mac, "CREATE TABLE djmdContent (ID TEXT PRIMARY KEY, Title TEXT, Rating INTEGER, rb_local_usn INTEGER);"
+                      "CREATE TABLE djmdPlaylist (ID TEXT PRIMARY KEY, Name TEXT);"
+                      "INSERT INTO djmdContent VALUES ('1', 'One', 0, 1), ('2', 'Two', 0, 1);"
+                      "INSERT INTO djmdPlaylist VALUES ('10', 'House');")
+        self.xml0 = '<PLAYLISTS>\n<NODE Id="10" Name="House"/>\n</PLAYLISTS>\n'
+        put(self.xml, self.xml0)
+        sql(self.usb, "CREATE TABLE content (content_id INTEGER PRIMARY KEY, title TEXT);"
+                      "INSERT INTO content VALUES (1, 'One');")
+        put(self.pdb, "pdb 1")
+        sql(self.eng, "CREATE TABLE Information (id INTEGER PRIMARY KEY, uuid TEXT, schemaVersionMajor INTEGER);"
+                      "INSERT INTO Information VALUES (1, 'e-uuid', 3);"
+                      "CREATE TABLE Track (id INTEGER PRIMARY KEY, title TEXT, rating INTEGER, lastEditTime INTEGER);"
+                      "INSERT INTO Track VALUES (1, 'One', 0, 1);"
+                      "CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY REFERENCES Track(id), quickCues BLOB,"
+                      " loops BLOB);"
+                      "INSERT INTO PerformanceData VALUES (1, X'7131', X'');"
+                      "CREATE TABLE Playlist (id INTEGER PRIMARY KEY, title TEXT, nextListId INTEGER REFERENCES"
+                      " Playlist(id));"
+                      "INSERT INTO Playlist VALUES (1, 'House', NULL);"
+                      "CREATE TABLE PlaylistEntity (id INTEGER PRIMARY KEY, listId INTEGER REFERENCES Playlist(id),"
+                      " trackId INTEGER REFERENCES Track(id));")
+        put(self.crate, "crate 1")
+        put(self.yours, "yours 1")
+        song(self.song)
+        put(self.rec, json.dumps({"rekordbox": ["a.mp3"]}))
+        put(self.dat, "anlz 1")
+        put(self.mend, "mend 1")
+        put(self.ext, "grid 1")
+        for f in self.mended:
+            put(f, json.dumps({"mend": [{"at": "20261222-090000"}]}))
 
-    def put(self, f, text):
-        os.makedirs(os.path.dirname(f), exist_ok=True)
-        with open(f, "w") as out:
-            out.write(text)
-
-    def text(self, k):
-        with open(self.files[k]) as f:
-            return f.read()
-
-    def sync(self, n, stamp):
-        """One sync as dj.py makes it: each writer backs its library up first, then writes it."""
+    def sync(self, n, extra=None):
+        """One sync as dj.py makes it: each writer backs its library up first, its own way, then writes it."""
         mark = safesync.begin(self.d, self.v)
-        b = os.path.join(self.d, "dj-backups")
-        for k, name in (("mac", f"rekordbox-master-{stamp}.db"), ("usb", f"rekordbox-usb-LEXAR-{stamp}.db"),
-                        ("pdb", f"rekordbox-usb-LEXAR-{stamp}.pdb"), ("engine", f"LEXAR-m-{stamp}.db")):
-            shutil.copy2(self.files[k], os.path.join(b, name))
-        a = os.path.join(b, f"cues-anlz-LEXAR-{stamp}", os.path.relpath(self.files["anlz"], self.stick))
-        os.makedirs(os.path.dirname(a))
-        shutil.copy2(self.files["anlz"], a)
-        for k in ("mac", "usb", "pdb", "engine", "crate", "rec", "anlz"):
-            self.put(self.files[k], f"{k} {n}")
-        self.put(self.files["mac"] + "-wal", f"wal {n}")  # (a write-ahead log of the new library)
+        rekordbox.backup(self.mac, self.b)
+        sql(self.mac, "UPDATE djmdContent SET Title = ?, Rating = ?, rb_local_usn = rb_local_usn + 1 WHERE ID = '1'",
+            (f"One {n}", n))
+        sql(self.mac, "INSERT INTO djmdContent VALUES (?, ?, 0, 1)", (f"s{n}", f"New {n}"))
+        x = re.sub(r'<NODE Id="10"[^>]*/>', f'<NODE Id="10" Name="House" Timestamp="{n}"/>', text(self.xml))
+        put(self.xml, x.replace("</PLAYLISTS>", f'<NODE Id="s{n}" Name="List {n}"/>\n</PLAYLISTS>'))
+        rekordbox_usb.backup(self.usb, self.b, "LEXAR")
+        sql(self.usb, "UPDATE content SET title = ? WHERE content_id = 1", (f"One {n}",))
+        rekordbox_usb.keep(self.pdb, self.b, "LEXAR")
+        put(self.pdb, f"pdb {n}")
+        engine.backup(self.eng, self.b, "LEXAR")
+        con = sqlite3.connect(self.eng)
+        con.execute("UPDATE Track SET title = ?, lastEditTime = ? WHERE id = 1", (f"One {n}", n))
+        con.execute("UPDATE PerformanceData SET quickCues = ? WHERE trackId = 1", (f"q{n}".encode(),))
+        con.execute("INSERT INTO Track VALUES (?, ?, 0, ?)", (100 + n, f"New {n}", n))
+        con.execute("INSERT INTO PerformanceData VALUES (?, ?, ?)", (100 + n, f"q{n}".encode(), b""))
+        if extra:
+            extra(con)
+        con.commit()
+        con.close()
+        cues.anlz_backup(self.stick, [self.dat], self.b)
+        put(self.dat, f"anlz {n}")
+        cues.anlz_backup(os.path.dirname(self.ext), [self.ext], self.b, "grid-mac")
+        put(self.ext, f"grid {n}")
+        cues.anlz_backup(self.stick, [self.mend], self.b, "mend")  # (Put them back's repair in the same run)
+        put(self.mend, f"mend {n}")
+        put(self.crate, f"crate {n}")
+        rec = json.loads(text(self.rec))
+        put(self.rec, json.dumps({"rekordbox": rec["rekordbox"] + [f"s{n}.mp3"]}))
+        seratoswap.write(self.song, lambda tmp: serato.add_cues(
+            tmp, {0: {"ms": 1000 * n, "name": "S", "color": "#cc0000"}}, same_size=True, replace=True))
         return safesync.end(self.d, mark, self.v)
 
-    def test_undo_puts_every_library_back_and_redo_takes_it_back(self):
-        sid = self.sync(2, "20261222-101010")
+    def macs(self):
+        return sql(self.mac, "SELECT ID, Title, Rating, rb_local_usn FROM djmdContent ORDER BY ID")
+
+    def kept_dirs(self):
+        return sorted(f for f in os.listdir(safesync._root(self.d)) if not f.startswith("."))
+
+    def test_undo_puts_back_only_what_the_sync_wrote_and_redo_takes_it_back(self):
+        sid = self.sync(2)
         row = safesync.history(self.d)[0]
         self.assertEqual(row["id"], sid)
         self.assertEqual(sorted(row["libs"]), ["Engine DJ", "Serato", "USB", "rekordbox"])
         self.assertEqual(row["sticks"], ["LEXAR"])
-        self.assertEqual(safesync.undo(self.d, sid, self.v), "")
-        for k in ("mac", "usb", "pdb", "engine", "crate", "rec", "anlz"):
-            self.assertEqual(self.text(k), f"{k} 1", k)
-        self.assertFalse(os.path.exists(self.mac + "-wal"))  # (a newer log never replayed on the older library)
-        self.assertEqual(self.text("yours"), "yours 1")  # (your own crate: never touched)
+        self.assertGreater(safesync.status(self.d)["rows"][0]["size"], 0)  # (shown in Sync history)
+        self.assertNotIn("P002", json.dumps(row))  # (Put them back's repair: its own Undo, never this one)
+        mended = [text(f) for f in self.mended]
+        # his own edits after the sync, in every app
+        sql(self.mac, "UPDATE djmdContent SET Rating = 5 WHERE ID = '1'")
+        put(self.xml, re.sub(r'<NODE Id="10"[^>]*/>', '<NODE Id="10" Name="My House"/>', text(self.xml)))
+        serato.add_cues(self.song, {0: {"ms": 7777, "name": "Mine", "color": "#cc0000"}}, same_size=True,
+                        replace=True)
+        put(self.dat, "his anlz")
+        sql(self.eng, "UPDATE Track SET title = 'His' WHERE id = 1")
+        saved = len([f for f in os.listdir(self.b) if f.startswith("LEXAR-m-")])
+        self.assertEqual(safesync.undo(self.d, sid, self.v), ("", 5))
+        self.assertEqual(self.macs(), [("1", "One", 5, 1), ("2", "Two", 0, 1)])
+        x = text(self.xml)
+        self.assertIn('<NODE Id="10" Name="My House"/>', x)
+        self.assertNotIn('Id="s2"', x)
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One",)])
+        self.assertEqual(text(self.pdb), "pdb 1")
+        self.assertEqual(sql(self.eng, "SELECT id, title, lastEditTime FROM Track ORDER BY id"), [(1, "His", 2)])
+        self.assertEqual(sql(self.eng, "SELECT trackId, quickCues FROM PerformanceData"), [(1, b"q1")])
+        self.assertEqual(serato.cues(self.song)[0]["ms"], 7777)
+        self.assertEqual(text(self.dat), "his anlz")
+        self.assertEqual(text(self.ext), "grid 1")
+        self.assertEqual(text(self.crate), "crate 1")
+        self.assertEqual(text(self.yours), "yours 1")  # (your own crate: never touched)
+        self.assertEqual(json.loads(text(self.rec)), {"rekordbox": ["a.mp3"]})
+        self.assertEqual(text(self.mend), "mend 2")
+        self.assertEqual([text(f) for f in self.mended], mended)
+        # the Engine write went the one way: backed up first, and noted as The Crate's own, never a deck's edit
+        self.assertGreater(len([f for f in os.listdir(self.b) if f.startswith("LEXAR-m-")]), saved)
+        seen = json.loads(text(os.path.join(self.d, "engine-seen.json")))["e-uuid"]
+        self.assertEqual(seen["1"], [engineseen._fp(b"q1", b""), 2.0])
         self.assertTrue(safesync.paused(self.d))
         st = safesync.status(self.d)
         self.assertEqual((st["rows"][0]["undone"] is not None, bool(st["rows"][0]["redo"])), (True, True))
-        self.assertEqual(safesync.redo(self.d, sid, self.v), "")
-        for k in ("mac", "usb", "pdb", "engine", "crate", "rec", "anlz"):
-            self.assertEqual(self.text(k), f"{k} 2", k)
+        self.assertEqual(safesync.redo(self.d, sid, self.v)[0], "")
+        self.assertEqual(self.macs(), [("1", "One 2", 5, 2), ("2", "Two", 0, 1), ("s2", "New 2", 0, 1)])
+        self.assertIn('Id="s2"', text(self.xml))
+        self.assertIn('<NODE Id="10" Name="My House"/>', text(self.xml))
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One 2",)])
+        self.assertEqual(text(self.pdb), "pdb 2")
+        self.assertEqual(sql(self.eng, "SELECT id, title FROM Track ORDER BY id"), [(1, "His"), (102, "New 2")])
+        self.assertEqual(sql(self.eng, "SELECT trackId, quickCues FROM PerformanceData ORDER BY trackId"),
+                         [(1, b"q2"), (102, b"q2")])
+        self.assertEqual(serato.cues(self.song)[0]["ms"], 7777)
+        self.assertEqual((text(self.dat), text(self.ext), text(self.crate)), ("his anlz", "grid 2", "crate 2"))
+        self.assertEqual(json.loads(text(self.rec)), {"rekordbox": ["a.mp3", "s2.mp3"]})
         self.assertFalse(safesync.paused(self.d))
         self.assertFalse(safesync.history(self.d)[0].get("undone"))
 
     def test_undo_takes_the_syncs_since_with_it(self):
-        first = self.sync(2, "20261222-101010")
+        first = self.sync(2)
         with mock.patch.object(safesync.time, "time", lambda t0=time.time(): t0 + 5):
-            self.sync(3, "20261222-101015")
+            self.sync(3)
         self.assertEqual(len(safesync.history(self.d)), 2)
-        self.assertEqual(safesync.undo(self.d, first, self.v), "")
-        self.assertEqual(self.text("usb"), "usb 1")
+        self.assertEqual(safesync.undo(self.d, first, self.v), ("", 0))
+        self.assertEqual(self.macs(), [("1", "One", 0, 1), ("2", "Two", 0, 1)])
+        self.assertEqual(safesync._nodes(self.xml), {"10": '<NODE Id="10" Name="House"/>'})
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One",)])
+        self.assertEqual(sql(self.eng, "SELECT id, title, lastEditTime FROM Track"), [(1, "One", 1)])
+        self.assertEqual(sql(self.eng, "SELECT trackId, quickCues FROM PerformanceData"), [(1, b"q1")])
+        self.assertEqual((text(self.pdb), text(self.dat), text(self.ext), text(self.crate)),
+                         ("pdb 1", "anlz 1", "grid 1", "crate 1"))
+        self.assertEqual(serato.cues(self.song), {})
+        self.assertEqual(json.loads(text(self.rec)), {"rekordbox": ["a.mp3"]})
         self.assertTrue(all(r.get("undone") for r in safesync.history(self.d)))
-        self.assertEqual(safesync.undo(self.d, first, self.v), "That sync can't be undone any more")
+        self.assertEqual(safesync.undo(self.d, first, self.v), ("That sync can't be undone any more", 0))
 
     def test_a_sync_after_an_undo_keeps_that_undo(self):
-        sid = self.sync(2, "20261222-101010")
+        sid = self.sync(2)
         safesync.undo(self.d, sid, self.v)
         with mock.patch.object(safesync.time, "time", lambda t0=time.time(): t0 + 5):
-            self.sync(3, "20261222-101015")
+            self.sync(3)
         rows = safesync.history(self.d)
         self.assertEqual(len(rows), 1)  # (the undone one is gone, and its Redo with it)
         self.assertFalse(safesync.paused(self.d))
-        self.assertEqual(sorted(os.listdir(safesync._root(self.d))), [rows[0]["id"]])
+        self.assertEqual(self.kept_dirs(), [rows[0]["id"]])
 
     def test_never_with_a_dj_app_open_or_the_usb_away(self):
-        sid = self.sync(2, "20261222-101010")
+        sid = self.sync(2)
         with mock.patch.object(safesync, "apps_open", lambda: ["rekordbox"]):
-            self.assertEqual(safesync.undo(self.d, sid, self.v), "Close rekordbox first")
+            self.assertEqual(safesync.undo(self.d, sid, self.v), ("Close rekordbox first", 0))
         os.rename(self.stick, self.stick + "-away")
-        self.assertEqual(safesync.undo(self.d, sid, self.v), "Plug in LEXAR first")
+        self.assertEqual(safesync.undo(self.d, sid, self.v), ("Plug in LEXAR first", 0))
         os.rename(self.stick + "-away", self.stick)
-        for k in ("mac", "usb", "engine"):
-            self.assertEqual(self.text(k), f"{k} 2")  # (nothing was put back)
+        with mock.patch("usbsongs.running", lambda *a, **k: True):
+            self.assertEqual(safesync.undo(self.d, sid, self.v),
+                             ("The Engine DJ library on LEXAR can't be changed now: Engine DJ is open on this Mac", 0))
+        self.assertEqual(self.macs()[0], ("1", "One 2", 2, 2))  # (nothing was put back)
+        self.assertEqual(sql(self.usb, "SELECT title FROM content"), [("One 2",)])
+        self.assertEqual(text(self.crate), "crate 2")
         self.assertFalse(safesync.paused(self.d))
+
+    def test_a_whole_file_changed_since_is_never_swapped_back(self):
+        sid = self.sync(2)
+        put(self.pdb, "pdb his")
+        self.assertEqual(safesync.undo(self.d, sid, self.v),
+                         ("The library for older decks on LEXAR changed after this sync, so it can't be undone", 0))
+        self.assertEqual((text(self.pdb), self.macs()[0][1]), ("pdb his", "One 2"))
+
+    def test_a_song_your_own_playlist_holds_stays(self):
+        def extra(con):
+            con.execute("INSERT INTO Playlist VALUES (2, 'Crate', NULL)")
+            con.execute("UPDATE Playlist SET nextListId = 2 WHERE id = 1")
+            con.execute("INSERT INTO PlaylistEntity VALUES (60, 2, 102)")
+        sid = self.sync(2, extra)
+        sql(self.eng, "INSERT INTO PlaylistEntity VALUES (50, 1, 102)")  # (your own playlist, after the sync)
+        said, kept = safesync.undo(self.d, sid, self.v)
+        self.assertEqual(said, "")
+        self.assertGreaterEqual(kept, 1)
+        self.assertEqual(sql(self.eng, "SELECT id FROM Track ORDER BY id"), [(1,), (102,)])
+        self.assertEqual(sql(self.eng, "SELECT id, nextListId FROM Playlist"), [(1, None)])
+        self.assertEqual(sql(self.eng, "SELECT id, listId, trackId FROM PlaylistEntity"), [(50, 1, 102)])
+        self.assertEqual(sql(self.eng, "PRAGMA foreign_key_check"), [])
 
     def test_a_sync_that_wrote_nothing_adds_no_row(self):
         mark = safesync.begin(self.d, self.v)
@@ -224,10 +391,29 @@ class History(unittest.TestCase):
     def test_ten_syncs_are_kept(self):
         for n in range(safesync.KEEP + 2):
             with mock.patch.object(safesync.time, "time", lambda n=n: 1.8e9 + n):
-                self.sync(n + 2, f"20270115-0800{n:02d}")
+                self.sync(n + 2)
         rows = safesync.history(self.d)
         self.assertEqual(len(rows), safesync.KEEP)
-        self.assertEqual(sorted(os.listdir(safesync._root(self.d))), sorted(r["id"] for r in rows))
+        self.assertEqual(self.kept_dirs(), sorted(r["id"] for r in rows))
+
+    def test_restore_points_stay_within_the_size_cap(self):
+        self.assertLessEqual(safesync.cap(self.d), safesync.CAP)
+        with mock.patch.object(safesync, "cap", lambda d: 1):
+            self.sync(2)
+            with mock.patch.object(safesync.time, "time", lambda t0=time.time(): t0 + 5):
+                last = self.sync(3)
+        self.assertEqual([r["id"] for r in safesync.history(self.d)], [last])  # (the newest always stays)
+        self.assertEqual(self.kept_dirs(), [last])
+
+    def test_a_hard_link_is_counted_once(self):
+        p = os.path.join(self.d, "x")
+        put(os.path.join(p, "a"), "x" * 1000)
+        os.link(os.path.join(p, "a"), os.path.join(p, "b"))
+        self.assertEqual(safesync._size(p), 1000)
+
+    def test_put_them_back_keeps_its_own_records(self):
+        for f in ("cue-mend.json", "cues-history.json"):
+            self.assertNotIn(f, safesync.RECORDS)
 
     def test_after_an_undo_the_automatic_syncs_wait_for_your_press(self):
         safesync.undo_said(self.d, "")
@@ -251,6 +437,16 @@ class History(unittest.TestCase):
         t0 = time.time()
         with mock.patch.object(safesync.time, "time", lambda: t0 + safesync.PAUSE + 5):
             self.assertFalse(safesync.paused(self.d))  # (a day at most)
+
+
+class AppsOpen(unittest.TestCase):
+    def test_only_the_dj_apps_themselves(self):
+        for ps, want in (("/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordboxAgent\n", []),
+                         ("/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox\n", ["rekordbox"]),
+                         ("/Applications/Serato DJ Pro.app/Contents/MacOS/Serato DJ Pro\n", ["Serato DJ"]),
+                         ("/Applications/Engine DJ.app/Contents/MacOS/Engine DJ\n", ["Engine DJ"])):
+            with mock.patch.object(safesync.subprocess, "run", lambda *a, ps=ps, **k: mock.Mock(stdout=ps)):
+                self.assertEqual(safesync.apps_open(), want, ps)
 
 
 class Options(unittest.TestCase):
@@ -283,6 +479,11 @@ class Options(unittest.TestCase):
 class SeratoCues(unittest.TestCase):
     """6: a hot cue set or moved in Serato comes into the shared cues; one changed in another app as well stands."""
 
+    def setUp(self):
+        self.was = cues.GUARD
+        self.addCleanup(setattr, cues, "GUARD", self.was)
+        cues.GUARD = None
+
     def test_moved_or_renamed_is_an_edit_a_colour_alone_is_not(self):
         self.assertTrue(cues.serato_moved({"ms": 5000}, None))
         self.assertTrue(cues.serato_moved({"ms": 5000}, {"ms": 4000}))
@@ -295,7 +496,7 @@ class SeratoCues(unittest.TestCase):
         truth = {"hot:A": dict(A)}
         t = {"serato@LEXAR": {"0": {"ms": 4000, "name": "Deck"}}}
         got = ("serato@LEXAR", {0: {"ms": 9000, "name": "Drop"}, 1: {"ms": 20000, "name": "Out"}})
-        self.assertEqual(cues.serato_take(REL, t, truth, [mac], bases, got, 0), 2)
+        self.assertEqual(cues.serato_take(REL, t, truth, [mac], bases, got, 0), (2, set(), set()))
         self.assertEqual((truth["hot:A"]["ms"], truth["hot:A"]["name"]), (9000, "Drop"))
         self.assertEqual(truth["hot:B"]["ms"], 20000)
         w, _ = cues.merge(REL, [mac], truth, bases, [], set(), {})  # (then rekordbox gets it, like any edit)
@@ -307,8 +508,332 @@ class SeratoCues(unittest.TestCase):
         mac.have[REL]["cues"]["hot:A"] = cues.project("mac", "hot:A", {"ms": 7000}, REL)
         truth = {"hot:A": dict(A)}
         t = {"serato@LEXAR": {"0": {"ms": 4000, "name": "Deck"}}}
-        self.assertEqual(cues.serato_take(REL, t, truth, [mac], bases, ("serato@LEXAR", {0: {"ms": 9000}}), 0), 0)
+        got = ("serato@LEXAR", {0: {"ms": 9000}})
+        self.assertEqual(cues.serato_take(REL, t, truth, [mac], bases, got, 0), (0, {"hot:A"}, set()))
         self.assertEqual(truth["hot:A"], A)
+        cues.GUARD = safesync.Guard()  # (through Guard, as every app's: it waits for your Go)
+        self.assertEqual(cues.serato_take(REL, t, truth, [mac], bases, got, 0), (0, set(), {"hot:A"}))
+        self.assertEqual(truth["hot:A"], A)
+        self.assertEqual(cues.GUARD.held, {(REL, "hot:A")})
+
+    def test_the_first_read_brings_nothing_in_it_asks(self):
+        g = cues.GUARD = safesync.Guard(ask=False)
+        truth, got = {}, ("serato@LEXAR", {0: {"ms": 9000}}, True)
+        self.assertEqual(cues.serato_take(REL, {}, truth, [], {}, got, 0), (0, set(), {"hot:A"}))
+        self.assertEqual(truth, {})
+        cues.GUARD = safesync.Guard(ok={g.found[0]["sig"]})  # (your Go on the sheet)
+        self.assertEqual(cues.serato_take(REL, {}, truth, [], {}, got, 0), (1, set(), set()))
+        self.assertEqual(truth["hot:A"]["ms"], 9000)
+
+
+class SeratoRoundTrip(unittest.TestCase):
+    """6, through a whole cues.sync with a Serato USB: Serato's own pads go through Guard, the base is what
+    Serato's file holds (a re-read is never a new edit), and the first read after an upgrade asks."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.src = os.path.join(self.d, "lib")
+        os.makedirs(self.src)
+        open(os.path.join(self.src, "a.mp3"), "wb").close()
+        self.usb = os.path.join(self.d, "LEXAR")
+        put(os.path.join(self.usb, "_Serato_", "database V2"), "")
+        self.p = os.path.join(songplace.folder(self.usb, self.d), "a.mp3")
+        song(self.p)
+        self.mac = Fake("mac", "mac", {"a.mp3": {"hot:A": {"ms": 4000, "name": "Deck", "color": "#CC0000"}}})
+        self.mac.file = os.path.join(self.d, "master.db")
+        self.mac.have["a.mp3"]["time"] = 1.0
+        for p in (mock.patch.object(cues, "apply", fake_apply), mock.patch.object(cues, "GUARD", None),
+                  mock.patch.object(cues, "gather", lambda *a, **k: ([self.mac], [], []))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_(self, g=None):
+        cues.GUARD = g
+        return cues.sync(self.d, self.src, self.usb, rels=["a.mp3"], smart=False, keep=True, is_open=lambda: False)
+
+    def pad(self):
+        return serato.cues(self.p).get(0, {}).get("ms")
+
+    def edit(self, ms, name):
+        time.sleep(0.01)
+        serato.add_cues(self.p, {0: {"ms": ms, "name": name, "color": "#CC0000"}}, same_size=True, replace=True)
+
+    def test_serato_in_and_out(self):
+        self.run_(safesync.Guard())
+        self.assertEqual(self.pad(), 4000)  # (rekordbox's cue goes to Serato)
+        self.assertEqual(self.run_(safesync.Guard()).get("line"), "")  # (a re-read is never a new edit)
+        self.edit(9000, "Drop")
+        self.assertIn("brought in from Serato", self.run_(safesync.Guard()).get("line"))
+        self.assertEqual(self.mac.cues("a.mp3")["hot:A"]["ms"], 9000)
+        self.assertEqual(self.run_(safesync.Guard()).get("line"), "")
+
+    def test_both_changed_waits_then_go(self):
+        self.run_()
+        self.edit(16000, "Ser")
+        self.mac.have["a.mp3"]["cues"]["hot:A"] = {"ms": 12000, "name": "Mine", "color": "#CC0000"}
+        self.mac.have["a.mp3"]["time"] = 2.0
+        sigs = set()
+        for _ in range(2):
+            g = safesync.Guard()
+            self.run_(g)
+            self.assertEqual(g.held, {("a.mp3", "hot:A")})
+            self.assertEqual((self.pad(), self.mac.cues("a.mp3")["hot:A"]["ms"]), (16000, 12000))
+            sigs |= {f["sig"] for f in g.found}
+        self.assertEqual(len(sigs), 1)  # (the same question each time, never a loop)
+        self.run_(safesync.Guard(ok=sigs))
+        self.assertEqual((self.pad(), self.mac.cues("a.mp3")["hot:A"]["ms"]), (12000, 12000))
+        g = safesync.Guard()
+        self.run_(g)
+        self.assertEqual((g.held, g.found), (set(), []))
+
+    def test_the_first_run_after_an_upgrade_asks(self):
+        self.run_()
+        state = os.path.join(self.d, "cues-state.json")
+        st = json.loads(text(state))
+        st.pop("seratoAt", None)
+        put(state, json.dumps(st))
+        self.edit(30000, "Old")
+        for _ in range(2):
+            g = safesync.Guard(ask=False)
+            self.run_(g)
+            self.assertEqual(g.held, {("a.mp3", "hot:A")})
+            self.assertEqual((self.pad(), self.mac.cues("a.mp3")["hot:A"]["ms"]), (30000, 4000))
+
+
+class FullSyncHeld(unittest.TestCase):
+    """1, through a whole cues.sync and the record the chip reads (held_put), then Go."""
+
+    def test_held_until_go(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src = os.path.join(d, "lib")
+        os.makedirs(src)
+        rels = ["a.mp3", "b.mp3"]
+        for r in rels:
+            open(os.path.join(src, r), "wb").close()
+        a = {"ms": 4000, "name": "Deck", "color": "#CC0000"}
+        mac = Fake("mac", "mac", {r: {"hot:A": dict(a)} for r in rels})
+        mac.file = os.path.join(d, "master.db")
+        usb = Fake("usbdb@LEXAR", "usbdb", {r: {"hot:A": dict(a)} for r in rels})
+        run = lambda: cues.sync(d, src, "", rels=rels, smart=False, keep=True, is_open=lambda: False)  # noqa: E731
+        with mock.patch.object(cues, "apply", fake_apply), mock.patch.object(cues, "GUARD", None), \
+                mock.patch.object(cues, "gather", lambda *a, **k: ([mac, usb], [], [])):
+            run()
+            mac.have["a.mp3"]["cues"]["hot:A"] = {"ms": 8000, "name": "Mine", "color": "#CC0000"}
+            mac.have["a.mp3"]["times"] = {"hot:A": 10.0}
+            usb.have["a.mp3"]["cues"]["hot:A"] = {"ms": 12000, "name": "Deck", "color": "#CC0000"}
+            usb.have["a.mp3"]["times"] = {"hot:A": 20.0}
+            mac.have["b.mp3"]["cues"]["hot:A"] = {"ms": 6000, "name": "Deck", "color": "#CC0000"}
+            mac.have["b.mp3"]["times"] = {"hot:A": 10.0}
+            sigs = set()
+            for _ in range(2):
+                cues.GUARD = safesync.guard(d)
+                run()
+                safesync.held_put(d, "LEXAR", cues.GUARD)
+                self.assertEqual((mac.cues("a.mp3")["hot:A"]["ms"], usb.cues("a.mp3")["hot:A"]["ms"]), (8000, 12000))
+                self.assertEqual(usb.cues("b.mp3")["hot:A"]["ms"], 6000)  # (one app's edit goes, as ever)
+                self.assertEqual([(x["rel"], x["key"], x["usb"]) for x in safesync.held(d)], [("a.mp3", "hot:A", "LEXAR")])
+                sigs |= {x["sig"] for x in safesync.held(d)}
+            self.assertEqual(len(sigs), 1)
+            safesync.approve(d, list(sigs))
+            cues.GUARD = safesync.guard(d)
+            run()
+            safesync.held_put(d, "LEXAR", cues.GUARD)
+            self.assertEqual((mac.cues("a.mp3")["hot:A"]["ms"], usb.cues("a.mp3")["hot:A"]["ms"]), (12000, 12000))
+            self.assertEqual(safesync.held(d), [])
+
+
+class PreviewEqualsReal(unittest.TestCase):
+    """2: the sheet's counts are the sync run dry: the same cues the real sync then writes, Serato's pads and smart
+    cues included, and the dry run changes nothing."""
+
+    def test_the_counts_are_what_the_sync_then_writes(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src = os.path.join(d, "lib")
+        os.makedirs(src)
+        rels = ["mix.mp3", "his.mp3", "pure.mp3"]
+        for r in rels + ["new.mp3"]:
+            open(os.path.join(src, r), "wb").close()
+
+        def counting(places, usb, writes, backups, problems, is_open):
+            by = {p.name: p for p in places}
+            done = ({n for n, w in writes.items() if w and by[n].writable} if cues.DRY
+                    else fake_apply(places, usb, writes, backups, problems, is_open))
+            cues.WROTE.update((rel, k) for n in done for rel, ks in writes[n].items() for k in ks)
+            return done
+        usb = os.path.join(d, "LEXAR")
+        put(os.path.join(usb, "_Serato_", "database V2"), "")
+        folder = songplace.folder(usb, d)
+        for r in rels + ["new.mp3"]:
+            song(os.path.join(folder, r))
+        made = lambda: {"points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0, "down": DOWN,  # noqa: E731
+                        "v": smartcues.VERSION, "size": 0, "rb": False}
+        smartcues.save(d, {"songs": {r: made() for r in rels}, "since": 0})
+        mac = Fake("mac", "mac", {r: {} for r in rels + ["new.mp3"]})
+        mac.file = os.path.join(d, "master.db")
+        points = lambda path, pssi=None, step=None, grid=None: {  # noqa: E731
+            "points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0, "from": "sound", "down": DOWN}
+        with mock.patch.object(cues, "apply", counting), mock.patch.object(cues, "GUARD", None), \
+                mock.patch.object(smartcues, "points", points), \
+                mock.patch.object(cues, "gather", lambda *a, **k: ([mac], [], [])):
+            cues.sync(d, src, usb, rels=rels, smart="all", keep=True, is_open=lambda: False, bars=True)
+            # then: your own cue in rekordbox, your own pad in Serato, a new song for smart cues
+            mac.have["his.mp3"]["cues"]["hot:H"] = {"ms": 90000, "name": "Mine", "color": "#CC0000"}
+            mac.have["his.mp3"]["time"] = time.time()
+            serato.add_cues(os.path.join(folder, "pure.mp3"), {7: {"ms": 120000, "name": "SerMine", "color": "#CC0000"}},
+                            same_size=True, replace=True)
+            data = smartcues.load(d)
+            data["songs"]["new.mp3"] = made()
+            smartcues.save(d, data)
+
+            def snap():
+                files = {}
+                for base in (folder, d):
+                    for f in os.listdir(base):
+                        if os.path.isfile(os.path.join(base, f)):
+                            with open(os.path.join(base, f), "rb") as got:
+                                files[os.path.join(base, f)] = got.read()
+                return json.dumps(mac.have, sort_keys=True), files
+            before = snap()
+            p = cues.preview(d, src, usb, rels=rels + ["new.mp3"], smart="all", keep=True, is_open=lambda: False)
+            dry = set(cues.WROTE)
+            self.assertEqual(snap(), before)  # (the dry run wrote nothing anywhere)
+            cues.GUARD = safesync.Guard(ask=False)
+            cues.sync(d, src, usb, rels=rels + ["new.mp3"], smart="all", keep=True, is_open=lambda: False, bars=True)
+        self.assertEqual(dry, set(cues.WROTE))
+        self.assertEqual((p["cues"], p["songs"]), (len(dry), len({r for r, _ in dry})))
+        self.assertIn(("pure.mp3", "hot:H"), dry)  # (Serato's pad)
+        self.assertIn(("new.mp3", "hot:A"), dry)  # (smart cues)
+        self.assertIn(("his.mp3", "hot:H"), dry)
+
+
+class Plan(unittest.TestCase):
+    """2: the sheet's plan runs that dry sync for every song bound for any deck, as the real run would."""
+
+    def test_the_plan_runs_the_sync_dry_for_every_song(self):
+        d, v = (os.path.realpath(tempfile.mkdtemp()) for _ in range(2))
+        for p in (d, v):
+            self.addCleanup(shutil.rmtree, p, True)
+        stick, src = os.path.join(v, "LEXAR"), os.path.join(d, "lib")
+        os.makedirs(stick)
+        o = {**dj.options(d), "cues": True, "smartCues": "all", "smartBars": True, "smartLook": {}, "askCues": True}
+        ran = []
+
+        def run(cmd, input=None, **k):
+            ran.append((cmd, json.loads(input)))
+            return mock.Mock(returncode=0, stdout='{"cues": 3, "songs": 2, "yours": [{"rel": "x/a.mp3", "key": "hot:A", '
+                                                  '"sig": "s"}]}\n')
+        with mock.patch.object(dj.usbroles, "main_name", lambda *a, **k: "LEXAR"), \
+                mock.patch.object(dj.usbroles, "info", lambda *a, **k: {"id": "AAAA"}), \
+                mock.patch.object(dj.usbroles, "tag", lambda *a, **k: "LEXAR"), \
+                mock.patch.object(dj.usbroles, "kept", lambda *a, **k: []), \
+                mock.patch.object(dj, "library", lambda *a, **k: [{"rel": "a.mp3"}, {"rel": "off.mp3"}]), \
+                mock.patch.object(dj.removed, "off_usb", lambda *a, **k: {"off.mp3"}), \
+                mock.patch.object(dj, "options", lambda *a, **k: o), \
+                mock.patch.object(dj, "playlists", lambda *a, **k: []), \
+                mock.patch.object(dj, "PY", sys.executable), mock.patch.object(dj.subprocess, "run", run):
+            got = dj.plan(d, src, v)
+            want = {**dj.cue_job(d, src, stick, ["a.mp3", "off.mp3"], smart="all", keep=True, bars=True, look={},
+                                 follow=False), "preview": True}
+        self.assertEqual(len(ran), 1)
+        self.assertTrue(ran[0][0][1].endswith("cues.py"))
+        self.assertEqual(ran[0][1], want)  # (every song: the one kept off the USB still goes to rekordbox)
+        self.assertEqual((got["cues"], got["cueSongs"], got["yours"][0]["song"], got["usb"]), (3, 2, "a", "LEXAR"))
+
+
+DOM = r"""
+class E {
+  constructor(tag) { this.tag = tag; this.kids = []; this.dataset = {}; this.hidden = false; this.className = ''; this.own = ''; this.open = false; }
+  append(...k) { this.kids.push(...k); }
+  replaceChildren(...k) { this.kids = k; this.own = ''; }
+  get textContent() { return this.own + this.kids.map(k => typeof k === 'string' ? k : k.textContent).join(''); }
+  set textContent(v) { this.own = String(v); this.kids = []; }
+  get children() { return this.kids.filter(k => typeof k !== 'string'); }
+  all(tag) { const out = []; for (const k of this.children) { if (k.tag === tag) out.push(k); out.push(...k.all(tag)); } return out; }
+  showModal() { this.open = true; } close() { this.open = false; } focus() {} click() { clicked.push(this.tag); }
+}
+const ids = {}, clicked = [], posts = [], toasts = [];
+const document = { createElement: t => new E(t), getElementById: id => ids[id] || (ids[id] = new E(id)) };
+let S = {}, pressed = null, ranAt = 0;
+const post = async (u, b) => { posts.push([u, b]); return true; };
+const say = () => {}, toast = t => toasts.push(t), load = () => {}, asName = s => s.title, askFirst = async () => true;
+"""
+
+SCRIPT = r"""
+const now = Date.now() / 1000, out = {}, sheet = $('safeSheet'), chip = $('safeChip');
+sheet.open = true; safe.at = now; safe.force = true;
+S.safe = { plan: { at: now, adds: 2, cues: 1, lists: 0, yours: [] }, ask: { adds: true, cues: true, lists: true }, held: [], rows: [] };
+drawSafe();
+const rows = $('safeRows').children;
+out.rows = rows.map(li => [li.children[0].textContent, li.className, li.all('label').map(l => l.textContent)]);
+out.mine = [$('safeMine').textContent, $('safeMine').className];
+const box = rows[0].all('input')[0]; box.checked = true; box.onchange();
+safeGo();
+out.go = posts.pop(); out.closed = !sheet.open;
+S.safe.held = [{ sig: 's1', rel: 'x/a.mp3', key: 'hot:A', song: 'a', win: { app: 'Engine DJ' }, lose: [{ app: 'rekordbox' }] },
+               { sig: 's2', rel: 'x/b.mp3', key: 'hot:B', song: 'b', win: { app: 'Serato' }, lose: [{ app: 'rekordbox' }] }];
+sheet.open = true;
+drawSafe();
+out.chip = [chip.hidden, chip.textContent, chip.all('button').map(b => b.textContent)];
+out.mine2 = [$('safeMine').all('b')[0].textContent, $('safeMine').all('li').map(li => li.textContent)];
+safeGo(); out.go2 = posts.pop();
+S.safe.held = []; S.safe.paused = true; drawSafe();
+out.paused = [chip.hidden, chip.textContent, chip.all('button').map(b => b.textContent)];
+chip.all('button')[0].onclick(); out.clicked = clicked;
+S.safe.paused = false; drawSafe(); out.gone = chip.hidden;
+S.safe.rows = [{ id: 'a', at: now, libs: ['rekordbox', 'USB'], sticks: ['LEXAR'], size: 3000 },
+               { id: 'b', at: now - 60, libs: ['Engine DJ'], sticks: ['LEXAR'], size: 2e6, undone: 'redo-x', redo: 'redo-x' }];
+drawHist(S.safe);
+out.hist = $('syncRows').children.map(li => [li.all('small')[0].textContent, li.all('button').map(b => b.textContent)]);
+S.safe = { plan: { at: now, adds: 3, cues: 0, lists: 0, yours: [] }, ask: { adds: false, cues: true, lists: true }, held: [], rows: [] };
+safe.force = false; sheet.open = true; drawSafe();
+out.quiet = [!sheet.open, posts.pop()];
+console.log(JSON.stringify(out));
+"""
+
+
+@unittest.skipUnless(NODE, "needs node")
+class Page(unittest.TestCase):
+    """The sheet, the chip and Sync history as the Mac page draws them: dj.html's own code on a stand-in page."""
+
+    def test_the_sheet_the_chip_and_sync_history(self):
+        page = text(os.path.join(HERE, "dj.html"))
+        helpers = [ln for ln in page.splitlines() if ln.startswith(("const $ = ", "const num = ", "const size = "))]
+        el = page[page.index("function el(tag"):]
+        el = el[:el.index("\n}\n") + 3]
+        code = DOM + "\n".join(helpers) + "\n" + el + page[page.index("const SAFE_SAY"):
+                                                           page.index("// Your USBs (usbroles.py)")] + SCRIPT
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["rows"], [["2 songs added", "", ["Don't ask again"]], ["1 cue changed", "", ["Don't ask again"]],
+                                       ["0 playlists changed", "zero", []]])
+        self.assertEqual(out["mine"], ["✓ Nothing of yours changes.", "safeMine ok"])
+        self.assertEqual(out["go"], ["/api/dj/sync-answer", {"go": True, "never": ["adds"], "sigs": []}])
+        self.assertTrue(out["closed"])
+        self.assertEqual(out["chip"], [False, "Cues differ on 2 songsReview", ["Review"]])
+        self.assertEqual(out["mine2"][0], "Your cues on 2 songs: the newer edit wins")
+        self.assertEqual(out["mine2"][1][0], "aHot cue A · Engine DJ's replaces rekordbox's")
+        self.assertEqual(out["go2"], ["/api/dj/sync-answer", {"go": True, "never": [], "sigs": ["s1", "s2"]}])
+        self.assertEqual(out["paused"], [False, "Auto sync paused after your UndoSync now", ["Sync now"]])
+        self.assertEqual(out["clicked"], ["run"])  # (Sync now is Send to decks, your press)
+        self.assertTrue(out["gone"])
+        self.assertEqual(out["hist"], [["rekordbox, USB · LEXAR · 3 KB", ["Undo"]],
+                                       ["Undone · Engine DJ · LEXAR · 2 MB", ["Redo"]]])
+        self.assertEqual(out["quiet"], [True, ["/api/dj/sync-answer", {"go": True, "never": [], "sigs": []}]])
+
+
+class Phone(unittest.TestCase):
+    """The phone has the same sheet and chip, through the app's own route."""
+
+    def test_the_phone_has_the_sheet_and_the_chip(self):
+        m = text(os.path.join(HERE, "m.html"))
+        for s in ('<dialog id="safeM"', "/m/api/safe", "Cues differ on", "Auto sync paused after your Undo",
+                  'data-safe="review"', 'data-safe="go"'):
+            self.assertIn(s, m)
+        self.assertIn('"/m/api/safe"', text(os.path.join(HERE, "app.py")))
 
 
 if __name__ == "__main__":
