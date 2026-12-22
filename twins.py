@@ -373,13 +373,89 @@ def merge(d, src, keep, gone, say=print, yes=False):
     if a in g["songs"] and b and b not in g["songs"]:  # your genre pick goes with it (kept under both keys: the file
         g["songs"][b] = list(g["songs"][a])          # may now be known by the other copy's link)
         genres.save(d, g)
+    took = carry(d, keep, gone)
     rec = load(d)
     rec["merged"].append({"keep": keep["rel"], "gone": gone["rel"], "link": link, "trash": to, "size": size,
-                          "at": int(time.time()), **({"yes": True} if yes else {})})
+                          "at": int(time.time()), **({"yes": True} if yes else {}), **({"took": took} if took else {})})
     rec["ask"] = [q for q in rec["ask"] if gone["rel"] not in (q["a"], q["b"])]
     save(d, rec)
     say(f"same song twice: kept {keep['rel']}, the other copy ({gone['rel']}) is in the Trash")
     return True
+
+
+def carry(d, keep, gone):
+    """Your tags and My Playlists places of the copy that goes, onto the copy that stays (a list holding both keeps
+    one, in the first place); never lost. Returns what Undo puts back: {"tags": {"ids", "added"}, "lists": [[list
+    id, index, "in" (it took the place) or "out" (taken out: the other was there)]]}."""
+    import tags, myplaylists
+    out = {}
+    a, b = tags.nfc(gone.get("key") or ""), tags.nfc(keep.get("key") or "")
+    if a and b and a != b:
+        try:
+            with tags._edit(d) as v:
+                if v["songs"].get(a):
+                    ids, had = v["songs"].pop(a), v["songs"].get(b) or []
+                    v["songs"][b] = list(dict.fromkeys(had + ids))
+                    out["tags"] = {"ids": ids, "added": [i for i in ids if i not in had], "from": a, "to": b}
+        except (tags.Damaged, tags.Refused):
+            pass  # (a tags file that won't read is never written over: the page says so)
+    g, k = myplaylists.nfc(gone["rel"]), myplaylists.nfc(keep["rel"])
+    try:
+        with myplaylists._edit(d) as v:
+            for p in v["lists"]:
+                if p.get("rules") or not any(i.get("rel") == g for i in p["items"]):
+                    continue  # (a Smartlist fills itself from its rules)
+                there, items = any(i.get("rel") == k for i in p["items"]), []
+                for n, i in enumerate(p["items"]):
+                    if i.get("rel") != g:
+                        items.append(i)
+                    elif there:
+                        out.setdefault("lists", []).append([p["id"], n, "out"])
+                    else:
+                        items.append(dict(i, rel=k))
+                        out.setdefault("lists", []).append([p["id"], n, "in"])
+                        there = True
+                p["items"] = items
+    except (myplaylists.Damaged, myplaylists.Refused):
+        pass
+    return out
+
+
+def uncarry(d, m):
+    """carry() undone: the tags and playlist places go back to the copy that came back (the ones you gave the kept
+    copy since stay)."""
+    took = m.get("took") or {}
+    t = took.get("tags") or {}
+    if t.get("from") and t.get("to"):
+        import tags
+        try:
+            with tags._edit(d) as v:
+                a, b = tags.nfc(t["from"]), tags.nfc(t["to"])
+                v["songs"][a] = list(dict.fromkeys((v["songs"].get(a) or []) + list(t.get("ids") or [])))
+                left = [i for i in v["songs"].get(b) or [] if i not in (t.get("added") or [])]
+                if left:
+                    v["songs"][b] = left
+                else:
+                    v["songs"].pop(b, None)
+        except (tags.Damaged, tags.Refused):
+            pass
+    if took.get("lists"):
+        import myplaylists
+        g, k = myplaylists.nfc(m["gone"]), myplaylists.nfc(m["keep"])
+        try:
+            with myplaylists._edit(d) as v:
+                for lid, n, how in sorted(took["lists"], key=lambda x: x[1]):
+                    p = myplaylists.find(v, lid)
+                    if not p or p.get("rules") or any(i.get("rel") == g for i in p["items"]):
+                        continue
+                    if how == "in":
+                        i = next((i for i in p["items"] if i.get("rel") == k), None)
+                        if i is not None:
+                            i["rel"] = g
+                    else:
+                        p["items"].insert(min(int(n), len(p["items"])), {"rel": g})
+        except (myplaylists.Damaged, myplaylists.Refused):
+            pass
 
 
 def by_play(d, src, keep, gone, why, mine=frozenset()):
@@ -496,6 +572,10 @@ def back(d, src, m):
             f.writelines(rows)
     except OSError:
         pass
+    uncarry(d, m)
+    if m.get("dupes"):  # (the cues and grid Merge put on the kept copy: dupes.py)
+        import dupes
+        dupes.unput(d, m)
     rec = load(d)
     rec["merged"] = [x for x in rec["merged"] if x != m]
     save(d, rec)

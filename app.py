@@ -2456,6 +2456,21 @@ def grid_check(at, plugged):
             "analyse": len(c.get("analyse") or []) if here else 0}
 
 
+def dupes_now(lib, sm):
+    """The Duplicates list (dupes.py): the Mac's pairs, then the USB's own from the last health check."""
+    import dupes
+    try:
+        with open(os.path.join(DIR, "health.json")) as f:
+            usb = json.load(f).get("items") or []
+    except (OSError, ValueError, AttributeError):
+        usb = []
+    try:
+        return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [])
+    except Exception as e:  # (one list never takes the page down: the log says why)
+        log_line(f"DUPES PROBLEM: {type(e).__name__}: {e}")
+        return []
+
+
 def dj_state():
     """Everything the DJ library page shows: each track with its tempo, key and genres, the genre list, and where
     the decks' libraries stand."""
@@ -2526,6 +2541,7 @@ def dj_state():
     last = lambda *words: last_line(log, *words)
     out = {"songs": songs, "list": g["list"], "words": g.get("words", {}), "waiting": bool(_dj["timer"]), "busy": dj.busy(DIR),
            "tags": tags.view(DIR),  # your tags (tags.py): the tag bar, each song's chips
+           "dupes": dupes_now(lib, sm),  # the same song twice, as one list (dupes.py): the Duplicates pill
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
@@ -3935,13 +3951,47 @@ def dj_post(path, body):
         return fix_post(path, body)
     if path == "/api/dj/deckcues":  # cues and grids from your decks' streamed songs (streamcues.py)
         return deck_cues_post(body)
+    if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
+        import dupes
+        pair = lambda v: [str(x) for x in v][:2] if isinstance(v, list) and len(v) >= 2 else None
+        if body.get("no"):
+            if not pair(body["no"]):
+                return "Nothing to do."
+            twins.answer(DIR, *pair(body["no"]), False)
+            return None
+        if dj.busy(DIR):
+            return "The Crate is updating your songs: try again once it's done."
+        lib = dj.library(DIR, OUT)
+        if pair(body.get("merge")):
+            said = dupes.merge(DIR, OUT, lib, *pair(body["merge"]), say=log_line)
+        elif isinstance(body.get("all"), list):
+            n, left = dupes.merge_all(DIR, OUT, lib, [p for p in map(pair, body["all"]) if p], smartedit.view(DIR),
+                                      say=log_line)
+            if n:
+                dj_run()  # (the decks follow)
+            if left:
+                return (f"Merged {n}. " if n else "") + "Left as they were: " + \
+                    "; ".join(f"{a} ({why})" for a, why in left[:4]) + ("…" if len(left) > 4 else "")
+            return None
+        else:
+            return "Nothing to do."
+        if not said:
+            dj_run()
+        return said or None
     if path == "/api/dj/twins":  # the same song twice (twins.py): make one, keep both, or Undo one made
         a, b = str(body.get("a", "")), str(body.get("b", ""))
         if body.get("undo"):
             said = twins.undo(DIR, OUT, str(body["undo"]))
         elif a and b and any(q["a"] in (a, b) and q["b"] in (a, b) for q in twins.load(DIR)["ask"]):
-            twins.answer(DIR, a, b, bool(body.get("one")))
-            said = None
+            q = next(q for q in twins.load(DIR)["ask"] if q["a"] in (a, b) and q["b"] in (a, b))
+            if body.get("one"):  # made one now, your cues and grid moved over (dupes.py)
+                if dj.busy(DIR):
+                    return "The Crate is updating your songs: try again once it's done."
+                import dupes
+                said = dupes.merge(DIR, OUT, dj.library(DIR, OUT), q["a"], q["b"], say=log_line) or None
+            else:
+                twins.answer(DIR, a, b, False)
+                said = None
         else:
             return "That question has already been answered."
         if not said:
