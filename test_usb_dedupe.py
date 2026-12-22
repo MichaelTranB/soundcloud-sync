@@ -84,9 +84,14 @@ class Dedupe(unittest.TestCase):
 
     def state(self):
         out = {}
-        for f in (self.lib, self.mdb, os.path.join(self.ser, "Subcrates", "Warmup.crate")):
+        for f in (self.lib, os.path.join(self.ser, "Subcrates", "Warmup.crate")):
             with open(f, "rb") as h:
                 out[f] = h.read()
+        con = sqlite3.connect(f"file:{self.mdb}?mode=ro", uri=True)  # (Engine's library: put back the sqlite way,
+        try:                                                           #  so its rows, not its bytes, are the same)
+            out[self.mdb] = list(con.iterdump())
+        finally:
+            con.close()
         return out
 
     def go(self):

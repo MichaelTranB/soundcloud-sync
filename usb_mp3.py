@@ -375,7 +375,7 @@ def swap(dir, usb, songs):
             if keep_pdb:
                 shutil.copy2(keep_pdb, pdbf)
             if keep_m:
-                shutil.copy2(keep_m, m_db)
+                engine.restore(keep_m, m_db)
             for rel in put:
                 if os.path.isfile(usb + songs[rel]["mp3"]) and os.path.isfile(usb + rel):
                     os.remove(usb + songs[rel]["mp3"])
