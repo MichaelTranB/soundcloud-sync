@@ -5,7 +5,7 @@ ones; a pair that changed since the page showed it is left; a song thrown back a
 only; never a real USB.
 
     python3 -m unittest test_dupes_engine"""
-import os, sqlite3, sys, time, unittest
+import os, sqlite3, struct, sys, time, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,9 +37,23 @@ class Fixture(Base):
         self.deck, self.deck2 = self.two()
         self.songs = [self.song, self.other]
 
-    def rows(self, songs=None, usb_items=()):
-        return [g for g in dupes.groups(self.dir, self.src, songs or self.songs, usb_items=usb_items,
+    def rows(self, songs=None, usb_items=(), sm=None):
+        return [g for g in dupes.groups(self.dir, self.src, songs or self.songs, sm, usb_items=usb_items,
                                         engine=(self.usb, engine.copies_of(self.usb))) if g["where"] in ("engine", "usb")]
+
+    def set_in_engine(self, rel, at, rate=44100.0):
+        """Cues set in Engine DJ on The Crate's own row of rel: [(name, seconds)]; rate None: not analysed."""
+        import cues
+        crate = self.at("../SoundCloud Sync/" + rel)[0][0]
+        slots = [[n, x * (rate or 44100.0), b"\xff\xc8\x10\x2e"] for n, x in at]
+        slots += [["", -1.0, bytes(4)] for _ in range(8 - len(slots))]
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET isAnalyzed=? WHERE id=?", (1 if rate else 0, crate))
+        con.execute("INSERT INTO PerformanceData (trackId, trackData, quickCues) VALUES (?, ?, ?) ON CONFLICT(trackId) "
+                    "DO UPDATE SET trackData=excluded.trackData, quickCues=excluded.quickCues",
+                    (crate, cues.z(struct.pack(">d", rate) + bytes(16)) if rate else None,
+                     cues.quick_build(slots, cues.EMPTY_TAIL)))
+        con.close()
 
     def merge(self, rows, safe_only=False):
         return dupes.engine_merge(self.dir, self.src, self.songs, self.usb,
@@ -92,6 +106,26 @@ class EngineRows(Fixture):
     def test_one_changed_since_the_page_showed_it_is_left(self):
         rows = self.rows()
         rows[0]["seen"] = "0" * 12
+        self.assertEqual(self.merge(rows[:1]), (0, [("CyberStep.mp3", dupes.CHANGED)]))
+        self.assertEqual(len(engine.copies_of(self.usb)), 2)
+
+    def test_cues_he_set_in_engine_on_the_crates_own_row_make_it_his(self):
+        for at, rate in (([("Cue 2", 30.0)], 44100.0), ([("Cue 2", 30.0)], None)):  # (analysed or not)
+            with self.subTest(rate=rate):
+                self.set_in_engine("Emrys - CyberStep.mp3", at, rate)
+                self.assertEqual([g["safe"] for g in self.rows()], [False, True])
+        rows = self.rows()
+        self.assertEqual(self.merge(rows, safe_only=True), (1, [("CyberStep.mp3", "it isn't a safe one any more")]))
+        self.assertEqual([g["gone"] for g in self.rows()], ["Contents/Emrys/CyberStep/CyberStep.mp3"])
+
+    def test_one_on_bar_one_alone_or_the_crates_own_cues_in_engine_stay_safe(self):
+        self.set_in_engine("Emrys - CyberStep.mp3", [("Cue 1", 0.5), ("Drop 1 (9.1)", 20.0), ("1.1Bars", 0.5)])
+        sm = {"songs": {"Emrys - CyberStep.mp3": {"points": [{"s": 0.5}], "down": 0.5, "bar": 1.875}}}
+        self.assertEqual([g["safe"] for g in self.rows(sm=sm)], [True, True])
+
+    def test_a_cue_set_in_engine_after_the_page_showed_it_leaves_it(self):
+        rows = self.rows()
+        self.set_in_engine("Emrys - CyberStep.mp3", [("Drop 1 (9.1)", 20.0)])  # (even one of The Crate's own)
         self.assertEqual(self.merge(rows[:1]), (0, [("CyberStep.mp3", dupes.CHANGED)]))
         self.assertEqual(len(engine.copies_of(self.usb)), 2)
 

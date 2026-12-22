@@ -18,7 +18,9 @@ DECK = "../Contents/Emrys/CyberStep/CyberStep.mp3"
 EMPTY = engine.pack(struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8 + struct.pack(">dBd", 0, 0, 0))
 
 
-class Copies(Base):
+class Lib(Base):
+    """A USB with an Engine DJ library and one song of The Crate's."""
+
     def setUp(self):
         super().setUp()
         self.db = engine.db_path(self.usb)
@@ -85,6 +87,8 @@ class Copies(Base):
         self.write([self.song, self.other])
         return self.deck_row(DECK), self.deck_row("../Contents/Someone/Else/Else.mp3", title="Else", artist="Someone")
 
+
+class Copies(Lib):
     def test_a_new_song_whose_bare_copy_the_deck_has_gets_no_second_row(self):
         deck = self.deck_row(DECK)
         cols = self.q("SELECT * FROM Track WHERE id=?", deck)
@@ -509,6 +513,162 @@ class Copies(Base):
             with self.assertRaisesRegex(RuntimeError, "didn't pass its check"):
                 self.write()
         self.assertFalse(self.q("SELECT 1 FROM Track"))  # (put back as it was)
+
+
+class Copied(Lib):
+    """The library's copy on the Mac and its putting back (engine.backup, engine.restore): sqlite's own copy, so a
+    change still in m.db-wal (Engine DJ or a player that kept it open) is in it, never a bare file copy."""
+
+    def wal(self):
+        """The library in WAL mode, a change of the deck's (deck2 rated 5) still only in its -wal: held open by a
+        player, nothing checkpointed."""
+        deck, deck2 = self.two()
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.close()
+        held = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(held.close)
+        held.execute("PRAGMA wal_autocheckpoint=0")
+        held.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        held.execute("UPDATE Track SET rating=5 WHERE id=?", (deck2,))
+        self.assertGreater(os.path.getsize(self.db + "-wal"), 0)
+        return deck, deck2, held
+
+    def header(self, path):
+        with open(path, "rb") as f:
+            return f.read(20)[18:]
+
+    def test_the_copy_holds_a_change_still_in_the_wal(self):
+        _, deck2, _ = self.wal()
+        saved = engine.backup(self.db, self.backups, "USB")
+        con = sqlite3.connect(saved)
+        try:
+            self.assertEqual(con.execute("SELECT rating FROM Track WHERE id=?", (deck2,)).fetchone(), (5,))
+        finally:
+            con.close()
+        self.assertEqual(self.header(saved), b"\x01\x01")  # (one file of its own, never left in WAL mode)
+        self.assertEqual([f for f in os.listdir(self.backups) if not f.endswith(".db")], [])  # (no -wal or -shm)
+
+    def test_a_failed_check_puts_back_the_library_with_what_was_in_the_wal(self):
+        deck, deck2, held = self.wal()
+        real = sqlite3.connect
+
+        class Con:  # (the library's check fails after the merge)
+            def __init__(self, *a, **k):
+                self.c = real(*a, **k)
+
+            def execute(self, sql, *a):
+                return self.c.execute("SELECT 'bad'" if sql.startswith("PRAGMA integrity_check") else sql, *a)
+
+            def __getattr__(self, n):
+                return getattr(self.c, n)
+
+        with mock.patch.object(engine.sqlite3, "connect", Con):
+            got = engine.merge_copies(self.usb, self.backups)
+        self.assertIn("didn't pass its check", got["why"])
+        self.assertEqual(self.q("SELECT rating FROM Track WHERE id=?", deck2), [(5,)])  # (the deck's change kept)
+        self.assertEqual(held.execute("SELECT rating FROM Track WHERE id=?", (deck2,)).fetchone(), (5,))
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))  # (the merge taken back)
+        self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
+        self.assertEqual(self.q("PRAGMA integrity_check"), [("ok",)])
+        self.assertEqual(self.header(self.db), b"\x02\x02")  # (still the WAL library it was)
+
+    def test_a_library_without_a_wal_stays_that_way(self):
+        deck, _ = self.two()
+        saved = engine.backup(self.db, self.backups, "USB")
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("DELETE FROM Track WHERE id=?", (deck,))
+        con.close()
+        engine.restore(saved, self.db)
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+        self.assertEqual((self.header(saved), self.header(self.db)), (b"\x01\x01", b"\x01\x01"))
+        self.assertFalse(os.path.exists(self.db + "-wal"))
+        with self.assertRaisesRegex(RuntimeError, "missing"):  # (no copy: the library left as it is)
+            engine.restore(saved + "-gone", self.db)
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+
+    def test_a_library_too_broken_to_copy_into_has_its_wal_moved_aside_first(self):
+        deck, _ = self.two()
+        saved = engine.backup(self.db, self.backups, "USB")
+        with open(self.db, "wb") as f:
+            f.write(b"not a library " * 300)
+        with open(self.db + "-wal", "wb") as f:
+            f.write(b"left over" * 50)
+        engine.restore(saved, self.db)
+        self.assertFalse(os.path.exists(self.db + "-wal"))
+        with open(saved + ".was-wal", "rb") as f:  # (moved beside the copy, never deleted)
+            self.assertEqual(f.read(), b"left over" * 50)
+        self.assertTrue(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+        self.assertEqual(self.q("PRAGMA integrity_check"), [("ok",)])
+
+
+class Played(Lib):
+    """A deck copy he played (Engine DJ's play history: isPlayed, timeLastPlayed, playedIndicator)."""
+
+    def play(self, tid, when, mark):
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET isPlayed=1, timeLastPlayed=?, playedIndicator=? WHERE id=?", (when, mark, tid))
+        con.close()
+
+    def played(self, tid):
+        return self.q("SELECT isPlayed, timeLastPlayed, playedIndicator FROM Track WHERE id=?", tid)[0]
+
+    def test_a_deck_copy_he_played_is_never_taken_as_bare_nor_listed(self):
+        deck = self.deck_row(DECK)
+        self.play(deck, 1797828329, 42)
+        before = self.q("SELECT * FROM Track WHERE id=?", deck)
+        self.write()
+        mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
+        self.assertEqual(len(mine), 1)  # (The Crate's own row; the played one left as it was)
+        self.assertEqual(self.crate_list(), [mine[0][0]])
+        self.assertEqual(self.q("SELECT * FROM Track WHERE id=?", deck), before)
+        self.assertEqual(engine.copies_of(self.usb), [])
+
+    def fold(self, deck, crate):
+        con = sqlite3.connect(self.db, isolation_level=None)
+        try:
+            uuid = con.execute("SELECT uuid FROM Information").fetchone()[0]
+            con.execute("BEGIN")
+            r = engine._fold(con, uuid, deck, crate)
+            con.execute("COMMIT")
+            return uuid, r
+        finally:
+            con.close()
+
+    def put_back(self, uuid, r):
+        con = sqlite3.connect(self.db, isolation_level=None)
+        try:
+            con.execute("BEGIN")
+            engine._put_back(con, uuid, r)
+            con.execute("COMMIT")
+        finally:
+            con.close()
+
+    def test_made_one_the_crates_row_takes_its_play_history_and_undo_gives_it_back(self):
+        deck, deck2 = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        self.play(deck, 1797828329, 42)
+        self.play(crate, 1794820051, 7)  # (played before the deck copy last was)
+        uuid, r = self.fold(deck, crate)
+        self.assertEqual(self.played(crate), (1, 1797828329, 42))  # (the newer last play, with its mark)
+        self.put_back(uuid, r)
+        self.assertEqual(self.played(crate), (1, 1794820051, 7))
+        self.assertEqual(self.played(self.at(DECK)[0][0]), (1, 1797828329, 42))
+
+    def test_the_crates_newer_play_stays_and_one_played_since_isnt_undone(self):
+        deck, deck2 = self.two()
+        crate = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")[0][0]
+        self.play(deck, 1794820051, 42)
+        self.play(crate, 1797828329, 7)
+        uuid, r = self.fold(deck, crate)
+        self.assertEqual(self.played(crate), (1, 1797828329, 7))  # (the Crate's own play is the newer)
+        crate2 = self.at("../SoundCloud Sync/Someone - Else.mp3")[0][0]
+        self.play(deck2, 1797828329, 9)
+        uuid, r2 = self.fold(deck2, crate2)
+        self.assertEqual(self.played(crate2), (1, 1797828329, 9))  # (never played: it takes the deck copy's)
+        self.play(crate2, 1797900000, 11)  # (played again since)
+        self.put_back(uuid, r2)
+        self.assertEqual(self.played(crate2), (1, 1797900000, 11))
 
 
 if __name__ == "__main__":

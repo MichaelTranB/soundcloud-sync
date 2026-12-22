@@ -322,9 +322,13 @@ def _engine(d, usb, found, by, tracks, lists, tv, smart, fetched, back=frozenset
         g = {"rel": c["deck_file"], "title": c["title"], "artist": c["artist"], "usb": True,
              "kind": os.path.splitext(c["deck_file"])[1][1:].upper(), "kbps": 0, "length": 0, "cues": 0,
              "yours": False, "lists": len(c["lists"]), "tags": 0}
-        w = held.get(c["deck_file"])
+        w, there = held.get(c["deck_file"]), c.get("cues") or {}
+        if any(q.get("ms", -1) < 0 for q in own(there).values()) or yours(there, smart.get(s["rel"])):
+            # (cues set in Engine DJ on The Crate's row are yours too; one whose spot can't be told, as well)
+            k["yours"] = True
         seen = hashlib.sha1(json.dumps([c["deck_file"], c["crate_file"], c["deck"], c["crate"], c["lists"],
                                         sorted((x, q.get("ms")) for x, q in own(v).items()),
+                                        sorted((x, q.get("ms"), q.get("name")) for x, q in there.items()),
                                         [k[x] for x in ("lib", "cues", "lists", "tags")]],
                                        default=str).encode()).hexdigest()[:12]
         out.append({"id": "engine:" + c["deck_file"], "where": "engine", "keep": c["crate_file"],

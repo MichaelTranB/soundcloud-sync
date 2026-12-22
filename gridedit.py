@@ -659,8 +659,7 @@ def engine_place(job, songs, problems, clock, apart=()):
         finally:
             c.close()
         if ok != "ok":
-            import shutil
-            shutil.copy2(saved, db)
+            engine.restore(saved, db)
             raise RuntimeError("the Engine library didn't pass its check after the change; put back as it was")
         try:
             os.remove(os.path.join(os.path.dirname(db), "._m.db"))

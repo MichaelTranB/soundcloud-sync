@@ -28,6 +28,7 @@ the ones you pick one (backed up first) and unmerge() puts one back. Before any 
 the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the library version it knows
 (3.x); anything else is left alone with a line in the log. Standard library only."""
 import base64, hashlib, json, math, os, shutil, sqlite3, struct, subprocess, tempfile, time, unicodedata, zlib
+import urllib.parse
 
 import beats, energy, layout, ledger, naming, place, usbcopy
 
@@ -53,11 +54,64 @@ def backup(db, folder, label):
     while os.path.exists(out):  # two runs in one second: never write over an earlier copy
         n += 1
         out = os.path.join(folder, f"{label}-m-{time.strftime('%Y%m%d-%H%M%S')}-{n}.db")
-    shutil.copy2(db, out)
+    # sqlite's own copy, never the file alone: a change the deck kept that still sits in m.db-wal is in it too
+    src = _whole(db, ro=True)
+    try:
+        dst = _whole(out)
+        try:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")  # (one file, whatever the library's own mode)
+        finally:
+            dst.close()
+    except BaseException:
+        if os.path.exists(out):
+            os.remove(out)
+        raise
+    finally:
+        src.close()
     mine = sorted(f for f in os.listdir(folder) if f.startswith(label + "-m-") and f.endswith(".db"))
     for old in mine[:-20]:
         os.remove(os.path.join(folder, old))
     return out
+
+
+def _whole(path, ro=False):
+    """A plain sqlite connection, for backup() and restore(): sqlite's copy takes its own kind at both ends."""
+    if ro:
+        return sqlite3.Connection(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=20)
+    return sqlite3.Connection(path, timeout=20)
+
+
+def restore(saved, db):
+    """The library put back from the copy backup() made, the sqlite way: never a bare file copy, which a -wal still
+    beside it would be read over. A library too broken for that has its -wal and -shm moved aside (beside the copy)
+    first, then the copy put in its place; its -wal is copied there before anything (sqlite drops one it can't use).
+    Without the copy nothing is touched."""
+    if not saved or not os.path.isfile(saved):
+        raise RuntimeError(f"the copy of the USB's Engine library ({saved or 'none'}) is missing, so the library on "
+                           "the USB was left as it is")
+    keep = f"{saved}.was-wal"
+    if os.path.isfile(db + "-wal"):
+        shutil.copy2(db + "-wal", keep)
+    src = _whole(saved, ro=True)
+    try:
+        try:
+            dst = _whole(db)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+            if os.path.isfile(keep):
+                os.remove(keep)  # (put back the sqlite way: the -wal's own copy isn't needed)
+            return
+        except sqlite3.DatabaseError:
+            pass
+    finally:
+        src.close()
+    for x in ("-wal", "-shm"):
+        if os.path.isfile(db + x):
+            shutil.move(db + x, f"{saved}.was{x}")
+    shutil.copy2(saved, db)
 
 
 def row(song, usb_file, music):
@@ -379,21 +433,44 @@ def file_there(usb, p):
     return bool(p) and p.startswith("../") and not p.startswith("../../") and os.path.isfile(os.path.join(usb, p[3:]))
 
 
+PLAYED = ("isPlayed", "timeLastPlayed", "playedIndicator")  # a row's play history, as Engine keeps it
+
+
+def played_onto(mine, theirs):
+    """The play history of The Crate's row (mine) with a deck copy's (theirs) made one: played when either was, the
+    newer last play kept, with its played mark."""
+    def when(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return v or ""
+    out = dict(mine)
+    if theirs.get("isPlayed") and not mine.get("isPlayed"):
+        out["isPlayed"] = theirs["isPlayed"]
+    a, b = mine.get("timeLastPlayed"), theirs.get("timeLastPlayed")
+    later = bool(b) and (not a or (type(when(a)) is type(when(b)) and when(b) > when(a)))
+    if later:
+        out["timeLastPlayed"] = b
+    if theirs.get("playedIndicator") and (later or not mine.get("playedIndicator")):
+        out["playedIndicator"] = theirs["playedIndicator"]
+    return out
+
+
 def deck_rows(con, inside, skip=()):
     """The deck's own rows (outside The Crate's folders, inside: their "../Folder/" starts; none streamed), by their
-    base title: {base: [(id, song, bare, path)]}; bare: not analysed and no grid, cue or loop of its own. The song
-    has its file's size too ("size")."""
+    base title: {base: [(id, song, bare, path)]}; bare: not analysed, never played, and no grid, cue or loop of its
+    own. The song has its file's size too ("size")."""
     import twins
     out = {}
-    for i, p, t, a, n, done, beat, qc, lp, size in con.execute(
+    for i, p, t, a, n, done, beat, qc, lp, size, *played in con.execute(
             "SELECT t.id, t.path, t.title, t.artist, t.length, t.isAnalyzed, p.beatData, p.quickCues, p.loops, "
-            "t.fileBytes FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id "
-            "WHERE coalesce(t.streamingSource, '') = ''"):
+            f"t.fileBytes, {', '.join('t.' + c for c in PLAYED)} FROM Track t "
+            "LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE coalesce(t.streamingSource, '') = ''"):
         if i in skip or not p or nfc(p).startswith(inside):
             continue
         s = {**_song(p, t, a, n), "size": size}
         if twins._base(s):
-            out.setdefault(twins._base(s), []).append((i, s, not done and bare(qc, lp, beat), p))
+            out.setdefault(twins._base(s), []).append((i, s, not done and not any(played) and bare(qc, lp, beat), p))
     return out
 
 
@@ -484,7 +561,8 @@ def lists_of(con, tid):
 def copies_of(usb):
     """The dry run: the songs this USB's Engine library lists twice, a deck's own copy with nothing of its own beside
     The Crate's (copies()), nothing changed. [{"deck": its row, "crate": The Crate's row, "title", "artist",
-    "deck_file", "crate_file" (paths on the USB), "lists": the deck copy's playlists}]; [] without a library."""
+    "deck_file", "crate_file" (paths on the USB), "lists": the deck copy's playlists, "cues": the cues on The Crate's
+    row in Engine DJ (cues_on())}]; [] without a library."""
     db = db_path(usb)
     if not os.path.isfile(db):
         return []
@@ -499,10 +577,36 @@ def copies_of(usb):
             (t, a, dp), (cp,) = (con.execute("SELECT title, artist, path FROM Track WHERE id=?", (d,)).fetchone(),
                                  con.execute("SELECT path FROM Track WHERE id=?", (c,)).fetchone())
             out.append({"deck": d, "crate": c, "title": t or "", "artist": a or "", "deck_file": dp[3:],
-                        "crate_file": cp[3:], "lists": lists_of(con, d)})
+                        "crate_file": cp[3:], "lists": lists_of(con, d), "cues": cues_on(con, c, cp[3:])})
         return out
     finally:
         con.close()
+
+
+def cues_on(con, tid, rel):
+    """A row's own hot cues and loops as Engine DJ has them, every one (none left out the way a sync would): {key:
+    {"ms" (on rekordbox's clock), "name"}}. One with no tempo to place it by (not analysed), or that can't be read,
+    is at -1 ms: there, but where can't be told."""
+    import cues
+    got = con.execute("SELECT t.isAnalyzed, p.trackData, p.quickCues, p.loops FROM Track t LEFT JOIN PerformanceData p "
+                      "ON p.trackId = t.id WHERE t.id=?", (tid,)).fetchone()
+    if not got or not (got[2] or got[3]):
+        return {}
+    done, td, qc, lp = got
+    try:
+        rate = struct.unpack(">d", cues.unz(td)[:8])[0] if done and td else 0
+        off = cues.CLOCK.get(rel, 0.0)
+        out = {}
+        for i, (label, pos, color) in enumerate(cues.quick_parse(qc)[0][:8] if qc else ()):
+            if not (pos == -1.0 and color == bytes(4)):
+                out[f"hot:{i}"] = {"ms": cues.eng_ms(pos, rate, off) if rate > 0 else -1, "name": label}
+        for label, a, b, sa, sb, _ in cues.loops_parse(lp) if lp else ():
+            if sa and sb and b > a:
+                ms = cues.eng_ms(a, rate, off) if rate > 0 else -1
+                out[f"mem:{ms}:{len(out)}"] = {"ms": ms, "name": label}
+        return out
+    except (struct.error, zlib.error, ValueError, IndexError, ZeroDivisionError):
+        return {"hot:?": {"ms": -1, "name": ""}}  # (unreadable: counted as yours, never folded in with the safe ones)
 
 
 MERGED = "dj-engine-merged.json"  # each merge's Undo: {its id: {"uuid", "label", "when", "backup", "rows": [...]}}
@@ -535,8 +639,8 @@ def _keep_merged(app, data):
 
 def _fold(con, uuid, tid, k):
     """One deck copy made one with The Crate's row: its playlist places pass to it (in the same spot; never twice in
-    one list), its prepared spots too, its rating where The Crate's has none, then its row goes (its file stays on
-    the USB). Returns what Undo needs to put it back."""
+    one list), its prepared spots too, its rating where The Crate's has none, its play history (played_onto), then
+    its row goes (its file stays on the USB). Returns what Undo needs to put it back."""
     cols = [c for (_, c, *_) in con.execute("PRAGMA table_info(Track)")]
     track = dict(zip(cols, con.execute("SELECT * FROM Track WHERE id=?", (tid,)).fetchone()))
     pcols = [c for (_, c, *_) in con.execute("PRAGMA table_info(PerformanceData)")]
@@ -562,10 +666,17 @@ def _fold(con, uuid, tid, k):
                 con.execute("DELETE FROM PreparelistEntity WHERE id=?", (i,))
     rating = con.execute("SELECT rating FROM Track WHERE id=?", (k,)).fetchone()[0]
     con.execute("UPDATE Track SET rating=? WHERE id=? AND coalesce(rating, 0)=0", (track.get("rating"), k))
+    have = [c for c in PLAYED if c in cols]  # its play history passes on too (the newer last play kept)
+    played = dict(zip(have, con.execute(f"SELECT {', '.join(have)} FROM Track WHERE id=?", (k,)).fetchone())) \
+        if have else {}
+    now = played_onto(played, {c: track.get(c) for c in have})
+    if now != played:
+        con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in have)} WHERE id=?", (*[now[c] for c in have], k))
     con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its PerformanceData goes with it: the schema's rule)
     return {"crate": k, "track": {c: _cell(v) for c, v in track.items()},
             "perf": {c: _cell(v) for c, v in zip(pcols, perf)} if perf else None, "places": places, "prep": prep,
-            "rating": rating, "rated": con.execute("SELECT rating FROM Track WHERE id=?", (k,)).fetchone()[0]}
+            "rating": rating, "rated": con.execute("SELECT rating FROM Track WHERE id=?", (k,)).fetchone()[0],
+            "played": played, "played_now": now}
 
 
 def _checked(con, db, saved, kept=None, undone=None):
@@ -586,7 +697,7 @@ def _checked(con, db, saved, kept=None, undone=None):
         raise
     if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         con.close()
-        shutil.copy2(saved, db)
+        restore(saved, db)
         if undone:
             undone()
         raise RuntimeError("the library didn't pass its check after the change; put back as it was")
@@ -628,8 +739,8 @@ def _edit(usb, backups, what, out, change):
         if not info or info[1] != 3:  # (nothing written in a library The Crate doesn't know)
             out["why"] = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
             return out
+        con.execute("BEGIN IMMEDIATE")  # (first: nothing written between the copy and the change)
         saved = backup(db, backups, os.path.basename(usb.rstrip("/")))
-        con.execute("BEGIN IMMEDIATE")
         why = change(con, info[0], db, saved, app)
         if why is not None:
             con.execute("ROLLBACK")
@@ -733,8 +844,9 @@ def _put_prep(con, tid, k, p):
 
 def _put_back(con, uuid, r, onto=None):
     """One deck copy's row back from what merge_copies() kept of it (r): its row (a new id: Engine never gives one out
-    twice) with its analysis, then its playlist places and prepared spots, and The Crate's row's rating as it was.
-    onto: a row of the deck copy's file there already (the deck read it in again), which gets its places only.
+    twice) with its analysis, then its playlist places and prepared spots, and The Crate's row's rating and play
+    history as they were. onto: a row of the deck copy's file there already (the deck read it in again), which gets
+    its places only.
     Returns its row."""
     k, tid = r["crate"], onto
     if tid is None:
@@ -756,6 +868,11 @@ def _put_back(con, uuid, r, onto=None):
     for p in r["prep"]:
         _put_prep(con, tid, k, p)
     con.execute("UPDATE Track SET rating=? WHERE id=? AND rating IS ?", (r["rating"], k, r["rated"]))
+    was, now = r.get("played") or {}, r.get("played_now") or {}
+    if was != now and set(was) == set(now):  # (its play history as it was, unless the row was played since)
+        cs = sorted(was)
+        con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in cs)} WHERE id=? AND "
+                    f"{' AND '.join(c + ' IS ?' for c in cs)}", (*[was[c] for c in cs], k, *[now[c] for c in cs]))
     return tid
 
 
@@ -1210,7 +1327,7 @@ def write(usb, songs, lists, backups, mine=()):
         ok = con.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":
             con.close()
-            shutil.copy2(saved, db)
+            restore(saved, db)
             energy.unpend(app, key, wrote, pend)  # (put back as it was: none of them is there)
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
