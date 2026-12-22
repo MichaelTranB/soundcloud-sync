@@ -407,6 +407,9 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, p
     return len(final)
 
 
+OPEN = "open on this Mac, so this USB's library was left alone; it catches up when you close it"
+
+
 def write(usb, songs, lists, backups, mine=()):
     """Brings the USB's Engine library in step. Returns a short line for the log, or "" when nothing changed or
     the USB has no Engine library (a deck makes one the first time the USB is plugged into it). While Engine DJ is
@@ -419,7 +422,7 @@ def write(usb, songs, lists, backups, mine=()):
         return ""
     import usbsongs  # (the same check as a song's own edits: the Mac app may hold this library open and write it)
     if usbsongs.running("engine"):
-        return "open on this Mac, so this USB's library was left alone; it catches up when you close it"
+        return OPEN
     music = place.web(usb)  # The Crate's folder on this USB (place.py: yours to pick)
     on_usb = [(s, os.path.join(place.folder(usb), s.get("at") or s["rel"])) for s in songs]
     on_usb = [(s, p) for s, p in on_usb if os.path.isfile(p)]

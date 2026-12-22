@@ -10,8 +10,9 @@ when the last one came, "running": {"at"}, "fails": {target: {"at", "why"}}
 (target: "main", a kept stick's id, or "run" for a run that stopped short; each cleared by that target's own good
 run), "fail": the latest of them (shown), "done": when the USB last got everything, "mac": the last change the
 Mac's own libraries had, "rb":
-rekordbox was open on the last run}. Each run acks only the changes made before it started (gen then), so one made
-during a run, or by another run going at once, stays waiting.
+rekordbox was open on the last run, "engine": {id: when} each USB whose Syncs when plugged in is off that your
+press reached while Engine DJ was open on this Mac (hold())}. Each run acks only the changes made before it started
+(gen then), so one made during a run, or by another run going at once, stays waiting.
 CLI: `autodecks.py run DIR OUT` (one update, then what it left), `mark DIR KIND`."""
 import fcntl
 import json
@@ -134,6 +135,43 @@ def result(dir, upto, ok, why="", who=""):
     return load(dir)
 
 
+def hold(dir, uid, on=True):
+    """Your press reached a USB whose Syncs when plugged in is off (uid) while Engine DJ was open on this Mac, so its
+    Engine library was left alone: the press is kept for it (dj.py: the first run once Engine DJ is closed writes it,
+    as your press; app.rekordbox_closes starts one when it closes) and Main's changes stay waiting. on=False: a run
+    wrote it (or said why not), the press is spent."""
+    if not on and uid not in held(dir):
+        return load(dir)  # (nothing held: no write at every run)
+
+    def fn(rec):
+        h = rec.get("engine") if isinstance(rec.get("engine"), dict) else {}
+        if on:
+            h[uid] = time.time()
+        else:
+            h.pop(uid, None)
+        if h:
+            rec["engine"] = h
+        else:
+            rec.pop("engine", None)
+    return change(dir, fn)
+
+
+def held(dir):
+    """{id: when} of the USBs a press is kept for until Engine DJ closes (hold())."""
+    h = load(dir).get("engine")
+    return h if isinstance(h, dict) else {}
+
+
+def _main_held(dir, h):
+    """Main is one of the USBs held (by its id: usbroles)."""
+    try:
+        import usbroles
+        sticks = usbroles.load(dir)["sticks"]
+        return any(isinstance(sticks.get(i), dict) and sticks[i].get("role") == "main" for i in h)
+    except Exception:
+        return False
+
+
 def mac_due(dir):
     """A change the Mac's own DJ libraries haven't had yet (the page restarted in the minute before its run): the
     update runs at start-up even without your main USB. A record from before this: its waiting ones, Main or not."""
@@ -228,6 +266,9 @@ def status(dir, main_in, main="", new_songs=0, auto=True):
     # new_songs: songs not copied to Main yet (a count, or True when only that some are waiting): they wait for it
     # even with no edit waiting (a sync while Main is out marks none)
     songs = ("new songs" if new_songs is True else f"{new_songs} new song{'s' if new_songs != 1 else ''}") if new_songs else ""
+    if n and main_in and _main_held(dir, held(dir)):  # (your press for Main, kept until Engine DJ closes: hold())
+        return {"say": f"{n} change{'s wait' if n != 1 else ' waits'} for Engine DJ to close", "busy": False,
+                "fail": "", "tip": "They go on when you close it"}
     if (n or songs) and not auto:  # (plugged in or not: plugging it in doesn't send them, your press does)
         what = " and ".join(w for w in (f"{n} change{'s' if n != 1 else ''}" if n else "", songs) if w)
         one = what in ("1 change", "1 new song")

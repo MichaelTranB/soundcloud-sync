@@ -9,10 +9,10 @@ song's own comment (Mixed In Key's, or yours). The decks get it as "Energy N" in
 writes it, only where that field is empty or still holds exactly what The Crate wrote there last, in that very
 library (WROTE): a comment you typed in a deck, or one you cleared, is never written over, and an "Energy N" you
 typed becomes your rating. With that library's note lost, a comment that is one of The Crate's own anywhere (own())
-may be its or yours, so it is left alone (row()); one that holds exactly its rating now is its own again (heal()).
+may be its or yours, so it is left alone (row()), even one that holds exactly its rating now.
 A row whose bare "Energy N" The Crate didn't write as far as it can tell (Look: no mark for the row, a cloned USB's,
 one you gave back) may be yours, typed before The Crate was installed, or The Crate's own from before its note was
-lost: it is never taken as yours nor written over unasked. The page asks about each (asked()): Keep mine, song by
+lost: it is never taken as yours nor written over unasked, not even once The Crate rates the song again. The page asks about each (asked()): Keep mine, song by
 song or for all once you confirm, makes it your rating for good (keep_old(); Undo: undo_keep()); Use The Crate's,
 the same way, writes The Crate's rating over it at that library's next run (use_old()), each comment it replaces
 kept, so Undo puts them all back (undo_old()).
@@ -342,22 +342,6 @@ def unpend(dir, lib, wrote, before, held=()):
         _write(dir, WROTE, all_)
 
 
-def heal(dir, lib, held, *old):
-    """Rows holding exactly The Crate's rating now where this library's mark for them was lost: kept as written there
-    (the row holds it already: nothing to commit), so they follow its next rating instead of staying put. `old`: as
-    marks() (a library with none under `lib` yet starts from the one it had under a name before)."""
-    if not held:
-        return
-    p = os.path.join(dir, WROTE)
-    with open(p + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        all_ = _read(dir, WROTE)
-        if not isinstance(all_.get(lib), dict):
-            all_[lib] = dict(next((all_[k] for k in old if k and isinstance(all_.get(k), dict)), {}))
-        all_[lib].update(held)
-        _write(dir, WROTE, all_)
-
-
 def own(dir):
     """Every comment that is The Crate's own on each song: {rel: {"Energy N", ...}}, its rating now and the ones it
     had before (NOTE), and what it wrote in any library (WROTE, one about to be written among them). A song rated
@@ -389,16 +373,17 @@ def row(s, cur, said, ours, **how):
 
 
 def judge(s, cur, said, ours, usb=False, drop=None, fix=None, back=None, kept=None):
-    """row(), with how the row stands: (its new comment or None, the rating you typed there or 0, "" / "heal" (it
-    holds The Crate's rating now, its mark lost: heal()) / "stuck" (a bare "Energy N" it can't tell from yours,
-    left and asked about: OLD) / "fix" (one of those you said to replace with The Crate's: written) / "back" (one of
-    yours Undo puts back over The Crate's own: written)).
+    """row(), with how the row stands: (its new comment or None, the rating you typed there or 0, "" / "stuck" (a
+    bare "Energy N" it can't tell from yours, left and asked about: OLD) / "fix" (one of those you said to replace
+    with The Crate's: written) / "back" (one of yours Undo puts back over The Crate's own: written)).
     usb: a USB's library (a cloned stick has the same one: its mark may be the other stick's, so a bare one of The
     Crate's own, past or present, is never taken as yours there); drop: TYPED "drop"; fix, back: OLD's for this
     library; kept: TYPED "from" (one you said Keep mine to is yours: never asked about again).
     A bare "Energy N" on a row this library holds no mark for is never taken as yours: it may be one you typed before
     The Crate was installed, or The Crate's own from before its note was lost, even where The Crate rated the song
-    something else since (an old USB's "Energy 4", the song rated 6 then 7 since). So it is asked about ("stuck")."""
+    something else since (an old USB's "Energy 4", the song rated 6 then 7 since). So it is asked about ("stuck"),
+    and one that holds exactly The Crate's rating now stays as it is, never taken as its own (its next rating would
+    then write over one you typed): asked about once it differs."""
     cur, want, yours = cur or "", s.get("energy_tag") or "", bool(s.get("energy_yours"))
     rels = [r for r in (s.get("rel"), s.get("was")) if r]
     last = set().union(*(said.get(r, ()) for r in rels))
@@ -429,9 +414,8 @@ def judge(s, cur, said, ours, usb=False, drop=None, fix=None, back=None, kept=No
     elif fixing:
         to, state = want, "fix"
     elif (cant or asked) and want and cur != want:
-        to, state = None, "stuck"
-    elif not last and not yours and want and cur == want:
-        state = "heal"
+        to, state = None, "stuck"  # (one that holds its rating now stays as it is, never taken as its own: asked
+        # about once it differs, as one typed before install would be)
     return to, typed, state
 
 
@@ -618,10 +602,9 @@ def hide_old(dir):
 
 class Look:
     """One deck library's energy, row by row (each writer: one Look, row() for each row it reads, keep() once they
-    are all read, before its commit): the ratings you typed there kept as yours (adopt), the rows that hold its
-    rating now with their mark lost marked as its own (heal), and the bare "Energy N"s it can't tell from yours
-    noted for the page to ask about (asked()), those you said Use The Crate's to written over and those Undo puts
-    back written back. `old`: the names the library was kept under before (marks()); usb: judge()'s."""
+    are all read, before its commit): the ratings you typed there kept as yours (adopt), the bare "Energy N"s it
+    can't tell from yours noted for the page to ask about (asked()), those you said Use The Crate's to written over
+    and those Undo puts back written back. `old`: the names the library was kept under before (marks()); usb: judge()'s."""
 
     def __init__(self, dir, lib, *old, usb=False):
         self.dir, self.lib, self.usb = dir, lib, usb
@@ -633,7 +616,7 @@ class Look:
             self.back.update(o["back"].get(k) or {})
         t = _typed(dir)
         self.drop, self.kept = t["drop"], t["from"]
-        self.typed, self.held, self.stuck, self.fixing, self.backing, self.seen = {}, {}, {}, {}, {}, set()
+        self.typed, self.stuck, self.fixing, self.backing, self.seen = {}, {}, {}, {}, set()
         self.moved = {}  # (a stuck row's song's place before it moved: asked())
 
     def row(self, s, cur):
@@ -646,14 +629,13 @@ class Look:
         if state == "back":  # (yours goes back: asked about again, as it was)
             self.backing[rel] = self.stuck[rel] = to
         elif state:
-            {"heal": self.held, "stuck": self.stuck, "fix": self.fixing}[state][rel] = cur
+            {"stuck": self.stuck, "fix": self.fixing}[state][rel] = cur
         if state in ("back", "stuck") and s.get("was"):
             self.moved[rel] = s["was"]
         return to
 
     def keep(self):
         adopt(self.dir, self.typed)
-        heal(self.dir, self.lib, self.held, *self.old)
 
         def change(o):
             back, gave = {}, {}

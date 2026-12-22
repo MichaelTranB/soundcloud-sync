@@ -173,17 +173,17 @@ class Notes(unittest.TestCase):
         self.assertEqual(energy.row(mine, "Energy 6", lost, ours), (None, 0))  # (can't tell: left)
         self.assertEqual(energy.row(mine, "Energy 7", said, ours), (None, 0))  # (yours: left, your pick stays)
 
-    def test_how_a_row_stands(self):  # (judge: "" / heal / stuck / fix / back)
+    def test_how_a_row_stands(self):  # (judge: "" / stuck / fix / back)
         ours = {"a.mp3": {"Energy 6", "Energy 7", "Energy 8"}}
         s, said, lost = {"rel": "a.mp3", "energy_tag": "Energy 8"}, {"a.mp3": {"Energy 6"}}, {}
         j = energy.judge
-        self.assertEqual(j(s, "Energy 8", lost, ours), (None, 0, "heal"))  # its rating now, mark lost: its own again
+        self.assertEqual(j(s, "Energy 8", lost, ours), (None, 0, ""))  # its rating now, mark lost: left as it is
         self.assertEqual(j(s, "Energy 6", lost, ours), (None, 0, "stuck"))  # its old one or his: left, on the page
         self.assertEqual(j(s, "Energy 6", lost, ours, fix={"a.mp3": "Energy 6"}), ("Energy 8", 0, "fix"))  # Update all
         self.assertEqual(j(s, "Energy 6", lost, ours, fix={"a.mp3": "Energy 7"}), (None, 0, "stuck"))  # (that very one)
         self.assertEqual(j(s, "NA - Energy 6", lost, ours), (None, 6, ""))  # (his words around it: his, never written over)
         self.assertEqual(j(dict(s, comment="from the file"), "Energy 6", lost, ours), (None, 0, ""))
-        self.assertEqual(j(dict(s, energy_yours=True), "Energy 8", lost, ours), (None, 0, ""))  # (his pick: not healed)
+        self.assertEqual(j(dict(s, energy_yours=True), "Energy 8", lost, ours), (None, 0, ""))  # (his pick)
         self.assertEqual(j({"rel": "a.mp3"}, "Energy 6", lost, ours), (None, 0, ""))  # (not rated yet: waits)
         # a new install: no mark, no rating before; a bare one may be an old install's
         new = {"a.mp3": {"Energy 8"}}
@@ -236,14 +236,6 @@ class Notes(unittest.TestCase):
         energy.unpend(self.d, lib, {"b.mp3": "Energy 5"}, {})
         self.assertEqual(energy.marks(self.d, lib), {"a.mp3": {"Energy 8"}, "b.mp3": {"Energy 2"}})
 
-    def test_heal_keeps_a_row_as_written_where_it_was_kept_under_an_old_name(self):
-        energy.mark(self.d, "rbusb@born:1@2026", {"a.mp3": "Energy 5"})
-        energy.heal(self.d, "rbusb@id:x@2026", {}, "rbusb@born:1@2026")
-        self.assertNotIn("rbusb@id:x@2026", energy._read(self.d, energy.WROTE))
-        energy.heal(self.d, "rbusb@id:x@2026", {"b.mp3": "Energy 8"}, "rbusb@born:1@2026")
-        self.assertEqual(energy.marks(self.d, "rbusb@id:x@2026", "rbusb@born:1@2026"),
-                         {"a.mp3": {"Energy 5"}, "b.mp3": {"Energy 8"}})
-
     def test_back_to_the_crates_rating_sticks_over_the_deck_comment_it_was_taken_from(self):
         self.assertEqual(energy.adopt(self.d, {"a.mp3": (9, "Energy 9")}), 1)
         self.assertEqual(energy.picks(self.d), {"a.mp3": 9})
@@ -263,11 +255,11 @@ class Notes(unittest.TestCase):
         a, b, c = ({"rel": r, "energy_tag": energy.tag(n)} for r, n in (("a.mp3", 8), ("b.mp3", 5), ("c.mp3", 4)))
         look = energy.Look(self.d, "engine@x", usb=True)
         self.assertIsNone(look.row(a, "Energy 6"))  # (an old install's or his: can't tell)
-        self.assertIsNone(look.row(b, "Energy 5"))  # (its rating now: its own again)
+        self.assertIsNone(look.row(b, "Energy 5"))  # (its rating now, or his typed before: left as it is)
         self.assertIsNone(look.row(c, "NA - Energy 3"))  # (his)
         look.keep()
         self.assertEqual(energy.asked(self.d), {"n": 1, "rows": [["a.mp3", "Energy 6", 8, 6]], "gave": 0})
-        self.assertEqual(energy.marks(self.d, "engine@x"), {"b.mp3": {"Energy 5"}})
+        self.assertEqual(energy.marks(self.d, "engine@x"), {})  # (never taken as its own)
         self.assertEqual(energy.picks(self.d), {"c.mp3": 3})
         self.assertEqual(energy.use_old(self.d, [["z.mp3", "Energy 6"]]), 0)  # (the list changed since: nothing)
         self.assertEqual(energy.use_old(self.d, [["a.mp3", "Energy 7"]]), 0)
@@ -296,7 +288,7 @@ class Notes(unittest.TestCase):
         self.assertEqual(look.row(a, "Energy 8"), "Energy 6")  # (his goes back)
         look.keep()
         energy.mark(self.d, "engine@x", {"a.mp3": "Energy 6"})
-        self.assertEqual(energy.marks(self.d, "engine@x"), {"a.mp3": {"Energy 8"}, "b.mp3": {"Energy 5"}})  # (his)
+        self.assertEqual(energy.marks(self.d, "engine@x"), {"a.mp3": {"Energy 8"}})  # (his)
         self.assertEqual(energy.pending(self.d, "engine@x", {"a.mp3": "Energy 6"}), {})
         look = energy.Look(self.d, "engine@x", usb=True)
         self.assertIsNone(look.row(a, "Energy 6"))  # (asked about again, never taken as his unasked)

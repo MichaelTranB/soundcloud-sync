@@ -134,7 +134,7 @@ class Pending(Folders):
         with open(os.path.join(HERE, "dj.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertIn("autodecks.result(dir, gen, ok=ready,", src)
-        self.assertIn("ready = ready and not keep and usbroles.allowed(dir, stick, volumes, \"main\")", src)
+        self.assertIn("ready = ready and not keep and not held and usbroles.allowed(dir, stick, volumes, \"main\")", src)
         self.assertLess(src.index("if stick and not usb_ask.ready(dir, stick):"), src.index("ready = bool(stick)"))
         autodecks.mark(self.dir, "cue")
         autodecks.finish(self.dir, 0, "", rb_open=False)  # (a good run that didn't say Main took them)
@@ -1109,6 +1109,101 @@ class HealthOnce(Folders):
             self.assertNotIn("health.py", started)
             dj.once(self.dir, self.dir, self.vol, usb="Lexar", keep=False)
         self.assertEqual(started.count("health.py"), 1)
+
+
+class EnginePress(HealthOnce):
+    """Your press for a USB whose Syncs when plugged in is off, while Engine DJ is open on this Mac: its Engine
+    library is left alone, so the press is kept (autodecks.hold) and Main's changes wait, until a run writes it:
+    the first one once Engine DJ is closed. Never a run of its own over and over."""
+
+    def once(self, usb, keep, engine_open, press=None):
+        import dj
+        wrote = []
+        quiet = dict(follow=None, better=None, analyse=None, convert=None, fetched_names=None, place=None, grids=None,
+                     settle=None, grid_check=None, smart_due=False, cues=None, rekordbox=False, playlists=[],
+                     rekordbox_usb=None, library=[], seen={})
+        env = {"CRATE_NO_HEALTH": "1", usbroles.PRESS: press} if press else {"CRATE_NO_HEALTH": "1"}
+        with mock.patch.multiple(dj, **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()}), \
+                mock.patch.multiple(dj.usb_ask, ready=lambda *a: True), \
+                mock.patch.multiple(dj.fold, move=lambda *a: ""), \
+                mock.patch.multiple(dj.usb_tidy, tidy=lambda *a: (), say=lambda *a: ""), \
+                mock.patch.multiple(dj.friend, prune=lambda *a: None), \
+                mock.patch.multiple(dj.removed, follow=lambda *a: None, off_usb=lambda *a: set(), kept=lambda *a: []), \
+                mock.patch.multiple(dj.recognise, key=lambda *a: ""), \
+                mock.patch("usbsongs.running", lambda app: engine_open), \
+                mock.patch("engine.write", lambda usb, *a: wrote.append(os.path.basename(usb)) or
+                           (engine.OPEN if engine_open else "")), \
+                mock.patch("serato.write", lambda *a: ""), mock.patch.dict(os.environ, env):
+            if not press:
+                os.environ.pop(usbroles.PRESS, None)  # (a run no one pressed)
+            dj.once(self.dir, self.dir, self.vol, usb=usb, keep=keep)
+        return wrote
+
+    def test_mains_press_waits_for_engine_dj_to_close_then_goes_once(self):
+        usbroles.set_auto(self.dir, "AAAA-1111", False)
+        autodecks.mark(self.dir)
+        self.assertEqual(self.once("Lexar", False, engine_open=True, press="1"), ["Lexar"])  # (Send to decks)
+        self.assertIn("AAAA-1111", autodecks.held(self.dir))
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)  # (not sent: Engine's library on it wasn't written)
+        st = autodecks.status(self.dir, True, "Lexar", auto=False)
+        self.assertEqual(st["say"], "1 change waits for Engine DJ to close")
+        self.assertEqual(self.once("Lexar", False, engine_open=True), [])  # (an edit's run meanwhile: left alone)
+        self.assertIn("AAAA-1111", autodecks.held(self.dir))
+        self.assertEqual(self.once("Lexar", False, engine_open=False), ["Lexar"])  # (Engine DJ closed: your press)
+        self.assertEqual(autodecks.held(self.dir), {})
+        self.assertEqual(autodecks.load(self.dir)["n"], 0)
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar", auto=False)["say"], "Up to date")
+        autodecks.mark(self.dir)
+        self.assertEqual(self.once("Lexar", False, engine_open=False), [])  # (spent: never a run of its own again)
+        self.assertEqual(autodecks.load(self.dir)["n"], 1)
+
+    def test_a_kept_usbs_press_waits_for_engine_dj_to_close(self):
+        usbroles.set_auto(self.dir, "BBBB-2222", False)
+        self.assertEqual(self.once("Lexar 1", True, engine_open=True, press="BBBB-2222"), ["Lexar 1"])
+        self.assertEqual(set(autodecks.held(self.dir)), {"BBBB-2222"})
+        self.assertEqual(self.once("Lexar 1", True, engine_open=True), [])
+        self.assertEqual(self.once("Lexar 1", True, engine_open=False), ["Lexar 1"])
+        self.assertEqual(autodecks.held(self.dir), {})
+        self.assertEqual(self.once("Lexar 1", True, engine_open=False), [])
+
+    def test_a_usb_that_syncs_by_itself_is_never_held(self):
+        autodecks.mark(self.dir)
+        self.assertEqual(self.once("Lexar", False, engine_open=True, press="1"), ["Lexar"])
+        self.assertEqual(autodecks.held(self.dir), {})  # (the run when Engine DJ closes writes it anyway)
+        self.assertEqual(autodecks.load(self.dir)["n"], 0)  # (as before: Main's changes went)
+
+    def test_the_app_runs_once_at_start_while_a_press_waits_and_engine_dj_is_closed(self):
+        import app
+        autodecks.hold(self.dir, "AAAA-1111")
+        runs, apps = [], iter([set()])
+
+        class Stop(Exception):
+            pass
+
+        def now():
+            try:
+                return next(apps)
+            except StopIteration:
+                raise Stop
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "apps_open", lambda: set()), \
+                mock.patch.object(app.usbedit, "flush", lambda *a: None), \
+                mock.patch.object(app, "dj_run", lambda w=0, press=False: runs.append(press)), \
+                mock.patch.object(app.time, "sleep", lambda s: now()):
+            with self.assertRaises(Stop):
+                app.rekordbox_closes()
+        self.assertEqual(runs, [False])  # (one run: dj.py writes the held USB as your press)
+        autodecks.hold(self.dir, "AAAA-1111", on=False)
+        runs.clear()
+        apps = iter([])
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "apps_open", lambda: set()), \
+                mock.patch.object(app.usbedit, "flush", lambda *a: None), \
+                mock.patch.object(app, "dj_run", lambda w=0, press=False: runs.append(press)), \
+                mock.patch.object(app.time, "sleep", lambda s: now()):
+            with self.assertRaises(Stop):
+                app.rekordbox_closes()
+        self.assertEqual(runs, [])  # (nothing held: no run)
+
+    test_only_mains_run_starts_the_health_check = None
 
 
 class SentPin(HealthOnce):

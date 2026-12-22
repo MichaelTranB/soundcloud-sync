@@ -138,17 +138,37 @@ class EngineEnergy(EngineHand):
         self.assertEqual(energy.old(self.dir), 0)
         rated_by_job(self.dir, {"a.mp3": 9, "b.mp3": 7})
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 9, "b.mp3": 7})
-        self.assertEqual(self.comment("b.mp3"), "Energy 7")  # (it held the rating then: its own again, follows)
+        self.assertEqual(self.comment("b.mp3"), "Energy 5")  # (it held the rating then: still can't tell, so asked)
+        self.assertEqual(energy.listed(self.dir), [["b.mp3", "Energy 5"]])
 
-    def test_marks_lost_a_row_holding_its_rating_now_follows_again(self):
+    def test_marks_lost_a_row_holding_its_rating_now_is_asked_about_once_it_differs(self):
         rated_by_job(self.dir, {"a.mp3": 6})
         self.run_with(["a.mp3"], {"a.mp3": 6})
         lose_marks(self.dir)
-        self.run_with(["a.mp3"], {"a.mp3": 6})  # (holds exactly its rating now: marked as its own, nothing written)
+        self.run_with(["a.mp3"], {"a.mp3": 6})  # (holds exactly its rating now: left as it is, never taken as its own)
+        self.assertEqual((energy._read(self.dir, energy.WROTE), energy.old(self.dir)), ({}, 0))
         rated_by_job(self.dir, {"a.mp3": 8})
         self.run_with(["a.mp3"], {"a.mp3": 8})
+        self.assertEqual(self.comment("a.mp3"), "Energy 6")
+        self.assertEqual((energy.picks(self.dir), energy.listed(self.dir)), ({}, [["a.mp3", "Energy 6"]]))
+        self.assertEqual(energy.use_old(self.dir, [["a.mp3", "Energy 6"]]), 1)  # Use The Crate's
+        self.run_with(["a.mp3"], {"a.mp3": 8})
         self.assertEqual(self.comment("a.mp3"), "Energy 8")
-        self.assertEqual((energy.picks(self.dir), energy.old(self.dir)), ({}, 0))
+        rated_by_job(self.dir, {"a.mp3": 9})
+        self.run_with(["a.mp3"], {"a.mp3": 9})
+        self.assertEqual((self.comment("a.mp3"), energy.old(self.dir)), ("Energy 9", 0))  # (its own again: follows)
+
+    def test_an_energy_typed_before_install_that_matches_its_rating_is_never_written_over(self):
+        self.typed_before_install({"a.mp3": "Energy 6"})
+        rated_by_job(self.dir, {"a.mp3": 6})
+        self.run_with(["a.mp3"], {"a.mp3": 6})  # (the same as its rating: nothing to do, nothing taken)
+        self.assertEqual((energy._read(self.dir, energy.WROTE), energy.old(self.dir)), ({}, 0))
+        rated_by_job(self.dir, {"a.mp3": 7})  # (re-rated: the file replaced, or a new measure)
+        for _ in range(2):
+            self.run_with(["a.mp3"], {"a.mp3": 7})
+            self.assertEqual(self.comment("a.mp3"), "Energy 6")  # (his: never written over unasked)
+        self.assertEqual(energy.asked(self.dir), {"n": 1, "rows": [["a.mp3", "Energy 6", 7, 6]], "gave": 0})
+        self.assertEqual(energy.picks(self.dir), {})
 
     def test_a_new_install_never_takes_an_old_energy_as_his(self):  # (no mark, no rating before: an old install's?)
         self.run_with(["a.mp3", "b.mp3"], {"a.mp3": 6, "b.mp3": 6})

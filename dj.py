@@ -845,6 +845,15 @@ def place(dir, songs, stick, usb="", file=False, rb=None):
             s["at"] = usbcopy.where(dir, dest, s["rel"]) or s["at"]
 
 
+def engine_due(dir, uid):
+    """Your press reached this USB (uid) while Engine DJ was open, and it's closed now: this run writes it, as your
+    press (autodecks.hold). While Engine DJ is still open, it waits as before."""
+    if not uid or uid not in autodecks.held(dir):
+        return False
+    import usbsongs
+    return not usbsongs.running("engine")
+
+
 def once(dir, src, volumes, usb=None, keep=None):
     """One deck update: the Mac's DJ apps, and the USB this run is for: your main USB (usbroles.py, known by its id,
     never its name), or usb: a USB you keep up to date (keep: it only follows, it is never where an edit comes
@@ -868,8 +877,10 @@ def _once(dir, src, volumes, usb, keep, stick):
     # Main's run is for Main itself (by its id): a USB you keep up to date that's under Main's last name is not it
     if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main"):
         stick = ""
-    if stick and not usbroles.may_sync(dir, stick, volumes):  # (Auto sync off for it: only your press writes it; the
-        stick = ""  # Mac's own libraries still go, and its changes wait for that press, as if it were out)
+    me = os.environ.get(usbroles.PIN, "")  # (this stick's id: once() pins it)
+    if stick and not usbroles.may_sync(dir, stick, volumes) and not engine_due(dir, me):  # (Auto sync off for it:
+        stick = ""  # only your press writes it; the Mac's own libraries still go, and its changes wait for that press,
+        # as if it were out. One your press reached while Engine DJ was open goes at the first run once it's closed)
     gen, start = None if keep else autodecks.gen(dir), len(SAID)  # (the changes this run carries: autodecks.py)
     if stick and not usb_ask.ready(dir, stick):  # it has things on it already: nothing there changes before your OK
         if "waiting for your OK" not in (read(dir, "dj.log").splitlines() or [""])[-1]:
@@ -968,9 +979,10 @@ def _once(dir, src, volumes, usb, keep, stick):
         todo = {}
         log(dir, f"NAMES PROBLEM: {e!r}"[:300])
     lib = lambda kind: todo.get(rownames.key(kind, stick, dir)) if stick else None  # (per stick, usbcopy.ident)
-    wrote = False
+    wrote = held = False
     if stick:
         import engine
+        said = None
         try:
             said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"),
                                 deck_mine)
@@ -980,6 +992,14 @@ def _once(dir, src, volumes, usb, keep, stick):
         except Exception as e:  # never silent: the page shows the last lines of dj.log
             wrote = True
             log(dir, f'ENGINE PROBLEM on "{usb}": {e}')
+        # Engine DJ open on this Mac, on a USB only your press writes: that press is kept for it until a run writes
+        # its Engine library (autodecks.hold: no retry loop, the run when Engine DJ closes), and Main's changes wait
+        held = said == engine.OPEN and bool(me) and not usbroles.may_sync(dir, stick, volumes, press="")
+        if me:
+            try:
+                autodecks.hold(dir, me, on=held)
+            except OSError as e:
+                log(dir, f"DECKS PROBLEM: {e!r}"[:300])
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
@@ -1015,7 +1035,8 @@ def _once(dir, src, volumes, usb, keep, stick):
     # How the USB's part went: Main's changes count as done only once Main itself took them all, with no writer
     # saying a problem (autodecks.py); a USB you keep up to date only says a problem
     # (and Main is still here, the same stick, still yours to change: else what it was due stays waiting)
-    ready = ready and not keep and usbroles.allowed(dir, stick, volumes, "main") and usb_ask.ready(dir, stick)
+    ready = ready and not keep and not held and usbroles.allowed(dir, stick, volumes, "main") and \
+        usb_ask.ready(dir, stick)
     try:
         autodecks.result(dir, gen, ok=ready, why=autodecks.problems("\n".join(SAID[start:])),
                          who=os.environ.get(usbroles.PIN, "") if keep else "")

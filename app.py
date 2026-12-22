@@ -2000,12 +2000,14 @@ def rekordbox_closes():
     """rekordbox's library can only be written while rekordbox is closed (rekordbox.py), and a genre you change
     in rekordbox is read back at the next run. So when rekordbox closes, the decks' libraries are brought in step
     right then, with no button; the same when Engine DJ or Serato closes (an edit made there reaches the others).
-    Also at start, when the last run had to leave rekordbox alone and it's closed now. While rekordbox is open with
-    the USB in, its analysis files are kept whole every minute (usb_mend)."""
+    Also at start, when the last run had to leave rekordbox alone and it's closed now, or a press waits for Engine DJ
+    to close (autodecks.hold: that run writes it). While rekordbox is open with the USB in, its analysis files are
+    kept whole every minute (usb_mend)."""
     log = dj.read(DIR, "dj.log").splitlines()[-40:]
     waits = lambda *words: "rekordbox is open" in ([l for l in log if any(w in l for w in words)] or [""])[-1]
     was = apps_open() | ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM")
-                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set())
+                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set()) | \
+        ({"Engine DJ"} if autodecks.held(DIR) else set())
     seen = {}
     while True:
         now = apps_open()
