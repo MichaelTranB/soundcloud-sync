@@ -1,7 +1,8 @@
 // The ⋯ beside each song (main page and Library Manager): every action for that song in one small menu.
 // songMenu(key, name, items): items() gives [{label, run, ask, hint, note}], built when the menu opens.
 //   ask: a line ("Move to Trash?") shown in the menu with Yes / Cancel before run, instead of the browser's confirm().
-//   note: a line of text only.  run may return a promise; its error is shown in the menu.
+//   note: a line of text only.  run may return a promise; its error is shown in the menu (with a button for its
+//   fix when the error has one: {label, run}).
 //   form: [{name, label, value}] boxes shown in the menu with [yes] / Cancel; run gets {name: typed text}.
 //   sub: () => items (or a promise of them): a list of its own in the same menu, with a ‹ back line on top.
 // songMenuOpen(key, name, items, anchor, x): the same menu opened by hand (a right-click on a row), at x under `anchor`.
@@ -19,6 +20,7 @@
     font-size: 14px; padding: 8px 10px; cursor: pointer; }
   .songmenu button:hover, .songmenu button:focus-visible { background: var(--line); outline: none; }
   .songmenu button.risky { color: #ff8a8a; }
+  .songmenu button.fix { color: var(--bad, #ff8a8a); border: 1px solid var(--bad, #ff8a8a); text-align: center; margin: 0 4px 2px; }
   .songmenu .say { color: var(--dim); font-size: 13px; padding: 6px 10px; line-height: 1.35; }
   .songmenu .row { display: flex; gap: 6px; padding: 2px 4px 4px; }
   .songmenu .row button { flex: 1; text-align: center; border: 1px solid var(--line); }
@@ -98,8 +100,9 @@
     items(box).forEach(b => { b.disabled = true; });
     try { await it.run(); close(true); }
     catch (e) {
+      const fix = e && e.fix && mk('button', { type: 'button', className: 'fix', textContent: e.fix.label, onclick: () => { close(); e.fix.run(); } });
       box.replaceChildren(mk('div', { className: 'say', textContent: (e && e.message) || 'Something went wrong.' }),
-        mk('button', { type: 'button', textContent: 'OK', onclick: () => close(true) }));
+        ...(fix ? [fix] : []), mk('button', { type: 'button', textContent: 'OK', onclick: () => close(true) }));
       place(); items(box)[0].focus();
     }
   }

@@ -1398,34 +1398,39 @@ def _my_lists_do(body):
 
 
 _kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
+# The files in the Crate's folder that dj.library reads (test_tags checks this against what it opens): only these
+# say the library changed, never the lock files, logs and notes the app writes all the time.
+LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv", "dj-friends.json", "dj-moved.tsv",
+                 "dj-replaced.tsv", "dj-sc-rows.json", "dj-settings.json", "dj-tempo-taps.json", "dj-tempo.json",
+                 "free.tsv", "genres.json", "library.tsv", "liked-settings.json", "liked.json", "names.json",
+                 "recognised.json", "safety-ok.tsv", "sc-imports.json", "soulseek-moved.tsv", "soulseek.tsv",
+                 "swap-ask.json", "twins.json", "usb-copied.json")
 
 
-def library_kept():
-    """dj.library, read again only when something it reads changed: a file in the Crate's folder (your tags and
-    playlists aside: it reads neither) or a folder in the music folder; at most a minute old either way (a song
-    deleted deep in Finder). The Smartlists' counts on every poll and keystroke, and a tag put, use it."""
+def library_kept(fresh=False):
+    """dj.library, read again only when something it reads changed: one of its files in the Crate's folder
+    (LIBRARY_READS) or a folder in the music folder; at most a minute old either way (a song deleted deep in
+    Finder), and read now when `fresh`. The Smartlists' counts on every poll and keystroke, and a tag put, use it."""
     def mark():
         out = [DIR, OUT, dj.library]
-        skip = (tags.FILE, tags.LOCK, myplaylists.FILE, myplaylists.LOCK)
-        for at, deep in ((DIR, False), (OUT, True)):
+        for n in LIBRARY_READS:
             try:
-                with os.scandir(at) as it:
-                    for e in it:
-                        if e.name in skip or e.name.endswith((".log", ".tmp")):
-                            continue
-                        if deep and not e.is_dir(follow_symlinks=False):
-                            continue
-                        st = e.stat(follow_symlinks=False)
-                        out.append((at == OUT, e.name, st.st_mtime_ns, st.st_size))
-                if deep:  # (a song added or gone at the top; the Crate's own folder changes on every save)
-                    out.append(os.stat(at).st_mtime_ns)
+                st = os.stat(os.path.join(DIR, n))
+                out.append((n, st.st_mtime_ns, st.st_size))
             except OSError:
-                out.append(None)
+                out.append((n, None))
+        try:
+            with os.scandir(OUT) as it:
+                out += [(e.name, e.stat(follow_symlinks=False).st_mtime_ns) for e in it
+                        if e.is_dir(follow_symlinks=False)]
+            out.append(os.stat(OUT).st_mtime_ns)  # (a song added or gone at the top)
+        except OSError:
+            out.append(None)
         return out
     k = _kept_lib
     with k["lock"]:
         now = mark()
-        if k["lib"] is None or k["mark"] != now or time.time() - k["at"] > 60:
+        if fresh or k["lib"] is None or k["mark"] != now or time.time() - k["at"] > 60:
             k["lib"] = dj.library(DIR, OUT)
             k["mark"], k["at"] = mark(), time.time()  # (after: what the read itself wrote is no change)
         return list(k["lib"])
@@ -1445,7 +1450,10 @@ def tags_do(body):
     if not isinstance(body, dict):
         return None, "bad request"
     op, nfc = str(body.get("op", "")), lambda x: unicodedata.normalize("NFC", x)
-    lib = library_kept() if isinstance(body.get("keys"), list) or isinstance(body.get("files"), list) else []
+    asked = {f: {nfc(x) for x in body[f] if isinstance(x, str)} for f in ("keys", "files") if isinstance(body.get(f), list)}
+    lib = library_kept() if asked else []
+    if asked.get("keys", set()) - {nfc(s["key"]) for s in lib} or asked.get("files", set()) - {nfc(s["rel"]) for s in lib}:
+        lib = library_kept(fresh=True)  # (a song just added: read once more before it is refused)
     here = {nfc(s["key"]) for s in lib}
     if isinstance(body.get("files"), list):  # (the pages tick songs by their file: tags go by the song's key)
         by = {nfc(s["rel"]): s["key"] for s in lib}
@@ -4120,7 +4128,7 @@ def dj_post(path, body):
         tempo.tap(DIR, key, f)
         dj_run(0)
         return None
-    g = genres.load(DIR)
+    g, renamed = genres.load(DIR), None
     if path == "/api/dj/genres" and isinstance(body.get("keys"), list):  # ticked songs: add a genre, or move to it
         how = "add" if body.get("add") else "move" if body.get("move") else ""
         name = genre_name(body.get("add") or body.get("move"))
@@ -4156,9 +4164,10 @@ def dj_post(path, body):
             return "Type a genre name."
         was = genres.find(g, old)
         merge = any(genres.norm(x) == genres.norm(new) and x != was for x in g["list"])
-        err = genres.rename(g, old, new)
-        if err:
+        err = merge and myplaylists.goes_by_genre(DIR, [was, new]) or genres.rename(g, old, new)
+        if err:  # (a merge a Smartlist goes by is refused: what it picks would change; a rename goes into its rules)
             return err
+        renamed = None if merge or not was else (was, genres.find(g, new))
         cfg = layout.load(DIR)  # not EDM before, not EDM now (a merge goes by the genre it joins)
         rest = [x for x in cfg["other"] if x.casefold() != was.casefold()]
         if len(rest) < len(cfg["other"]):
@@ -4184,6 +4193,9 @@ def dj_post(path, body):
             if err:
                 return err
         else:
+            err = myplaylists.goes_by_genre(DIR, [name])  # (a Smartlist going by it would pick other songs)
+            if err:
+                return err
             genres.remove(g, name)
             cfg = layout.load(DIR)  # a later genre of the same name starts as EDM again
             rest = [x for x in cfg["other"] if x.casefold() != name.casefold()]
@@ -4195,6 +4207,8 @@ def dj_post(path, body):
         sync_fix_usb()
         return None
     genres.save(DIR, g)
+    if renamed and renamed[1]:
+        myplaylists.genre_renamed(DIR, *renamed)
     dj_change("genre", 15)
     return None
 

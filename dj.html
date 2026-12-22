@@ -177,6 +177,7 @@
   .toast.bad { background: #2e1719; border-color: var(--bad); color: #ffd6d6; }
   .toast.out { opacity: 0; }
   .toast button { margin-left: 8px; padding: 2px 9px; font-size: 12.5px; }
+  .toast button.tFix { background: none; border: 1px solid var(--bad); color: var(--bad); border-radius: 999px; cursor: pointer; }
   button.working { cursor: progress; }
   .note:not(:empty) { position: sticky; top: 10px; z-index: 6; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
 
@@ -215,6 +216,8 @@
   .mineList .mlChip { flex: none; color: var(--dim); font-size: 0.8rem; font-variant-numeric: tabular-nums; border: 1px solid var(--line); border-radius: 999px; padding: 0.1rem 0.55rem; white-space: nowrap; }
   .mineList .mlChip.on { border-color: var(--hot); color: var(--text); }
   .mineList .mlChip.bad { border-color: var(--bad); color: var(--bad); }
+  .mineList .mlFix { flex: none; font-size: 0.8rem; padding: 0.1rem 0.55rem; border: 1px solid var(--bad); border-radius: 999px; background: none; color: var(--bad); cursor: pointer; white-space: nowrap; }
+  .mineList .mlFix:hover, .mineList .mlFix:focus-visible { border-color: var(--hot); color: var(--text); }
   .mineList .mlChip.smart { color: var(--text); }
   .mineList ol { list-style: none; margin: 0 0 0.5rem 1.6rem; padding: 0; counter-reset: ml; }
   .mineList ol li { display: flex; align-items: center; gap: 0.5rem; padding: 0.2rem 0; font-size: 0.88rem; counter-increment: ml; border-top: 1px solid #1c1c26; }
@@ -1136,7 +1139,8 @@ function toast(text, bad, undo) {
   const t = $('toast'); if (!t) return; clearTimeout(toast.t); clearTimeout(toast.u);
   t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
   t.append((bad ? '' : '✓ ') + text);
-  if (undo) t.append(link('Undo', () => { toast(''); undo.click(); }));
+  if (undo && undo.run) t.append(el('button', { className: 'tFix', textContent: undo.label, onclick: () => { toast(''); undo.run(); } }));  // (a refusal's fix)
+  else if (undo) t.append(link('Undo', () => { toast(''); undo.click(); }));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : undo ? 8000 : 4000);
 }
 window.crateToast = toast;  // (the Cue Editor's playlist box says its ✓ the same way)
@@ -1212,7 +1216,7 @@ async function post(path, body) {
     // the ✓: what the page says once it's done (the caller's line), else what it said as it started
     if (by) setTimeout(() => { const n = $('note'); toast(n.textContent || before || 'Done.', n.classList.contains('bad'), n.querySelector('button')); });
     return true;
-  } catch (e) { const why = /fetch|network|load failed/i.test(e.message) ? 'The app didn\'t answer. Try again in a moment.' : e.message; say(why, true); toast(why, true); }
+  } catch (e) { const why = /fetch|network|load failed/i.test(e.message) ? 'The app didn\'t answer. Try again in a moment.' : e.message; say(why, true); toast(why, true, (smartFix(e) || {}).fix); }
   end(); saving--; draw(); return false;
 }
 
@@ -2980,12 +2984,13 @@ function mineDraw(all) {
       { label: 'Rename', yes: 'Rename', form: [{ name: 'name', label: 'Name', value: p.name }],
         run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }) },
       { label: 'Delete playlist', yes: 'Delete', ask: 'Delete "' + p.name + '"? Its songs stay in your library and on your USB.',
-        run: () => myLists.change({ op: 'delete', id: p.id }).then(() => toast('Deleted ' + p.name + '.')) },
+        run: () => myLists.change({ op: 'delete', id: p.id }).then(() => toast('Deleted ' + p.name + '.'), e => { throw smartFix(e); }) },
     ]);
     dots.title = 'Playlist options';
     const grip = el('span', { className: 'grip', textContent: '⋮⋮', title: 'Drag to reorder' });
     const tip = p.smart && window.crateSmart ? crateSmart.sum(p.rules, mineCtx) : chip;
-    const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: tip || chip }), dots);
+    const fix = p.smart && p.state === 'error' && window.crateSmart && el('button', { className: 'mlFix', textContent: 'Edit rules', onclick: () => mineSmart(p) });
+    const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: tip || chip }), ...(fix ? [fix] : []), dots);
     const li = el('li', {}, row);
     li.dataset.id = p.id; li.draggable = true;
     mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }));
@@ -3039,9 +3044,16 @@ addEventListener('mylists', e => { mineDraw(e.detail); mineSay(); });
 // a Smartlist's rules (smartlists.js): New smartlist, or Edit rules in its ⋯
 const mineCtx = { songs: () => (S && S.songs) || [], toast: (t, bad) => toast(t, bad), saved: j => { if (j.made) { mine.open.add(j.made); mineDraw(myLists.now); } } };
 function mineSmart(p) { $('mineNameRow').hidden = true; crateSmart.edit($('smartEd'), p || null, mineCtx); }
+// A refusal naming a Smartlist ("Warmup goes by Dark. Change its rules first."): an Edit rules button on it (songmenu.js)
+function smartFix(e) {
+  const m = (e && e.message) || '', p = ((window.myLists && myLists.now) || []).filter(q => q.smart && (m.startsWith(q.name + ' goes by ') ||
+    m.startsWith(q.name + ' and '))).sort((a, b) => b.name.length - a.name.length)[0];
+  if (p && window.crateSmart && e) e.fix = { label: 'Edit rules', run: () => mineSmart(p) };
+  return e;
+}
 if (window.crateSmart) $('smartNew').onclick = () => mineSmart(null); else $('smartNew').hidden = true;
 addEventListener('cratetags', e => { if (S) S.tags = e.detail; draw(); if ((myLists.now || []).some(p => p.smart)) myLists.get(true).catch(() => {}); });
-if (window.crateTags) crateTags.hook({ songs: () => (S && S.songs) || [] });
+if (window.crateTags) crateTags.hook({ songs: () => (S && S.songs) || [], fix: smartFix });
 $('mineNew').onclick = () => { $('smartEd').hidden = true; $('mineNameRow').hidden = false; $('mineName').focus(); };
 $('mineNameNo').onclick = () => { $('mineNameRow').hidden = true; };
 $('mineName').onkeydown = e => { if (e.key === 'Enter') $('mineNameGo').click(); if (e.key === 'Escape') $('mineNameNo').click(); };

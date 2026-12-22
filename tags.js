@@ -5,7 +5,7 @@
 //   crateTags.chips(song)    small chips for a song's row
 //   crateTags.menu(files)    the "Tags ▸" line for a ⋯ (songmenu.js); pick(files) its list
 //   crateTags.bar(box, songs, redraw)  the Tags bar: pick tags to filter, make, rename, delete
-//   crateTags.hook({songs})  where the page keeps its songs (file -> key)
+//   crateTags.hook({songs, fix})  where the page keeps its songs (file -> key); fix(error): a button for a refusal
 // Every change fires a 'cratetags' event on window with the new tags.
 (function () {
   const css = `
@@ -62,7 +62,7 @@
   async function change(body) {
     const r = await fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || "That didn't go through. Try again.");
+    if (!r.ok) { const e = new Error(j.error || "That didn't go through. Try again."); throw hooks.fix ? hooks.fix(e) : e; }
     if (j.tags) { set(j.tags); tell(); }
     return j;
   }

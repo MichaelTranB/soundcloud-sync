@@ -82,7 +82,8 @@ def load(d):
         return {"groups": [], "songs": {}, "damaged": FILE}
     try:
         v = json.loads(raw.decode("utf-8"))
-        if not isinstance(v, dict) or not isinstance(v.get("groups", []), list) or not isinstance(v.get("songs", {}), dict):
+        if not isinstance(v, dict) or not isinstance(v.get("groups", []), list) or not isinstance(v.get("songs", {}), dict) \
+                or not all(isinstance(x, list) for x in (v.get("songs") or {}).values()):  # (a song's tags not a list)
             raise ValueError("not a record")
     except ValueError:
         try:
@@ -212,8 +213,9 @@ def group_rename(d, gid, name):
 
 
 def _in_use(d, v, ids, what):
-    """A smartlist whose rules would mean something else without these tags (a rule left with none of its tags in
-    a group: "is not Dark" would pick every song) stops the delete, named. Refused, or None."""
+    """A smartlist whose rules would pick more without these tags (a rule left with none of its tags in a group:
+    "is not Dark" would pick every song; or an "is not" rule and songs with one of them) stops the delete, named.
+    Refused, or None."""
     import myplaylists
     try:
         lists = myplaylists.load(d)["lists"]
@@ -229,7 +231,9 @@ def _in_use(d, v, ids, what):
                 g = group_of(v, i)
                 if g:
                     by.setdefault(g["id"], set()).add(i)
-            if any(want and not want - ids for want in by.values()):
+            gone = ids & set(r.get("is") or [])
+            if any(want and not want - ids for want in by.values()) or \
+                    (r.get("not") and gone and any(gone & set(x) for x in v["songs"].values())):
                 hit.append(p["name"])
                 break
     if not hit:
