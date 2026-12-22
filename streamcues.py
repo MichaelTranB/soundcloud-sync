@@ -38,7 +38,7 @@ LOOK_AGAIN = 86400  # a SoundCloud id that couldn't be looked up is tried again 
 FINDER_SECS = 120  # how long the matcher is kept between looks (the files it reads are checked too)
 
 _lock = threading.RLock()
-_seen = {}  # {m.db path: ((mtime, size), {id: row})}: a library is read again only when it changes
+_seen = {}  # {m.db path: ((mtime, size, its -wal's), {id: row})}: a library is read again only when it changes
 _finder = {}  # {"key", "t", "find", "urls"}
 _lengths = {}  # {(path, mtime, size): seconds}
 _run = {}  # the bring running now: {"i", "n"}
@@ -123,26 +123,41 @@ def parse(td, bd, qc, lp):
 def read(path):
     """The SoundCloud songs streamed with something set on them in one Engine DJ library: {id: row}, row = parse()'s
     with "title", "artist", "secs" (the deck's length) and "t" (its last edit). Read only; {} when it can't be read."""
-    import sqlite3
+    import sqlite3, tempfile
     try:
         st = os.stat(path)
     except OSError:
         return {}
-    key = (st.st_mtime_ns, st.st_size)
+    try:
+        w = os.stat(path + "-wal")
+        wal = (w.st_mtime_ns, w.st_size) if w.st_size else None
+    except OSError:
+        wal = None
+    key = (st.st_mtime_ns, st.st_size, wal)
     with _lock:
         hit = _seen.get(path)
         if hit and hit[0] == key:
             return hit[1]
-    try:
-        con = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=5)
+    sql = ("SELECT t.uri, t.title, t.artist, t.length, t.lastEditTime, p.trackData, p.beatData, p.quickCues, p.loops "
+           "FROM Track t JOIN PerformanceData p ON p.trackId = t.id WHERE t.uri LIKE ?")
+
+    def query(at, how):
+        con = sqlite3.connect("file:" + urllib.parse.quote(at) + how, uri=True, timeout=5)
         try:
-            rows = con.execute(
-                "SELECT t.uri, t.title, t.artist, t.length, t.lastEditTime, p.trackData, p.beatData, p.quickCues, p.loops "
-                "FROM Track t JOIN PerformanceData p ON p.trackId = t.id WHERE t.uri LIKE ?", (URI + "%",)).fetchall()
+            return con.execute(sql, (URI + "%",)).fetchall()
         finally:
             con.close()
-    except sqlite3.Error:
-        return {}  # (being written, or not an Engine library: read again next look)
+    try:
+        if wal:  # (changes still in its -wal: read from a copy, since SQLite reading it in place writes a -shm there)
+            with tempfile.TemporaryDirectory(prefix="crate-deck-") as tmp:
+                at = os.path.join(tmp, "m.db")
+                shutil.copyfile(path, at)
+                shutil.copyfile(path + "-wal", at + "-wal")
+                rows = query(at, "")
+        else:  # (all in the file: read as unchanging, so nothing is made beside it, not even in WAL mode)
+            rows = query(path, "?mode=ro&immutable=1")
+    except (sqlite3.Error, OSError):
+        return hit[1] if hit else {}  # (being written, or not an Engine library: read again next look)
     out = {}
     for uri, title, artist, secs, t, td, bd, qc, lp in rows:
         sid = uri[len(URI):].split("?")[0].strip("/")
@@ -288,9 +303,10 @@ def plan(dir, src, rows=None, data=None, look=True):
         p = {"id": sid, "rel": rel, "row": row, "url": meta["url"]}
         held, done = (data.get("held") or {}).get(sid), (data.get("done") or {}).get(sid)
         lined, same = (data.get("lined") or {}).get(sid), (data.get("same") or {}).get(sid)
-        if held and held.get("fp") == row["fp"] and held.get("rel") == rel:
+        seen = lambda r: r and r.get("rel") == rel and (r.get("fp") == row["fp"] or row["t"] < float(r.get("at") or 0))
+        if seen(held):  # (this deck edit, or an older copy of it: another library with the song, say)
             p["state"] = "held"
-        elif done and done.get("fp") == row["fp"] and done.get("rel") == rel:
+        elif seen(done):
             p["state"] = "done"
         elif same and same.get("rel") == rel and not same.get("yes"):
             continue  # (you said it isn't the same song)
@@ -387,11 +403,11 @@ def moved(deck, d):
     return out
 
 
-def take(dir, sid, rel, row, d, follow=None, replace=False):
+def take(dir, sid, rel, row, d, follow=None):
     """One streamed song's cues and grid onto your file as your own edit (d: as moved()): the Cue Editor's
     (cueedit.queue) and a grid as a deck's move is taken (gridedit.put "adopted"), so the next run takes them
     everywhere and Undo puts the old ones back. A pad holding another cue of yours, and a grid of yours that isn't the
-    deck's, are held back to ask ("held"), unless replace (your "Replace"). follow(rel, entry): after a new grid (the
+    deck's, are held back to ask ("held": what it asks about, for your Replace). follow(rel, entry): after a new grid (the
     app's smart_follow). Returns True when the deck's cues and grid are now on your file (something new went in, or
     all of it was there already); False when all that's new was held back to ask."""
     import cueedit, cues, gridedit, smartedit, swap
@@ -414,7 +430,7 @@ def take(dir, sid, rel, row, d, follow=None, replace=False):
             want[k] = c
         elif _near(have, c):
             continue
-        elif replace or k in ours or _near(have, last.get(k)):
+        elif k in ours or _near(have, last.get(k)):
             want[k] = c
         else:
             held.append(k)
@@ -426,7 +442,7 @@ def take(dir, sid, rel, row, d, follow=None, replace=False):
         mine = (mine["bpm"], mine["ms"]) if isinstance(mine, dict) and mine.get("bpm") else None
         if now and gridedit.same(g, now[:2]):
             grid = list(g)
-        elif mine and not replace and not (grid and gridedit.same(mine, grid)):
+        elif mine and not (grid and gridedit.same(mine, grid)):
             gheld = True
         else:
             e = gridedit.put(dir, rel, g[0], g[1], was=tuple(now[:2]) if now else None, why="adopted")
@@ -438,16 +454,46 @@ def take(dir, sid, rel, row, d, follow=None, replace=False):
     if new:
         cueedit.queue(dir, rel, base, want)
 
+    at = max(row["t"], float(before.get("at") or 0))  # (the deck's edit time: an older copy of it isn't brought in)
+
     def keep(data):
         if held or gheld:
-            data.setdefault("held", {})[sid] = {"fp": row["fp"], "rel": rel, "pads": held, "grid": gheld, "d": d}
+            data.setdefault("held", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "pads": held, "grid": gheld,
+                                                "cues": {k: deck[k] for k in held}, "g": list(g) if gheld else None}
         else:
             (data.get("held") or {}).pop(sid, None)
-        data.setdefault("done", {})[sid] = {"fp": row["fp"], "rel": rel, "t": time.time(), "grid": grid,
+        data.setdefault("done", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "t": time.time(), "grid": grid,
                                            "cues": dict(last, **{k: c for k, c in deck.items() if want.get(k) == c})}
         (data.get("lined") or {}).pop(sid, None)
     _edit(dir, keep)
     return bool(new or e is not None or not (held or gheld))
+
+
+def _replace(dir, sid, rel, h, follow=None):
+    """Your Replace: exactly the pads (and grid) it asked about, with the deck's cues it showed you (h: the "held"
+    record), never another pad or grid you changed since. Undo puts yours back, as for any edit."""
+    import cueedit, cues, gridedit, swap
+    base = swap.cues_of(dir, rel)
+    put = {k: c for k, c in (h.get("cues") or {}).items() if k in (h.get("pads") or [])}
+    want = dict(base, **put)
+    clean = lambda v: {k: cues.clean(x) for k, x in v.items() if x}
+    if clean(want) != clean(base):
+        cueedit.queue(dir, rel, base, want)
+    g = h.get("g") if h.get("grid") else None
+    if g:
+        now = swap.grid_of(dir, rel)
+        if not (now and gridedit.same(tuple(g), now[:2])):
+            e = gridedit.put(dir, rel, g[0], g[1], was=tuple(now[:2]) if now else None, why="adopted")
+            if follow:
+                follow(rel, e)
+
+    def keep(data):
+        (data.get("held") or {}).pop(sid, None)
+        done = data.setdefault("done", {}).setdefault(sid, {"fp": h.get("fp"), "rel": rel, "at": h.get("at", 0)})
+        done.setdefault("cues", {}).update(put)
+        if g:
+            done["grid"] = list(g)
+    _edit(dir, keep)
 
 
 def bring(dir, src, anyway=False, get=None, measure=None, follow=None):
@@ -510,7 +556,7 @@ def answer(dir, src, sid, same=None, replace=None, hide=False, follow=None):
             return "That question has already been answered."
         h = load(dir)["held"][sid]
         if replace:
-            take(dir, sid, p["rel"], p["row"], h["d"], follow, replace=True)
+            _replace(dir, sid, p["rel"], h, follow)
         else:
             _edit(dir, lambda d: d["held"].pop(sid, None))
         return None

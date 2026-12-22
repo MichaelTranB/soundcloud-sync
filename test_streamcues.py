@@ -179,6 +179,30 @@ class Reading(Base):
         self.assertEqual(body(), before)
         self.assertFalse(os.path.exists(db + "-journal") or os.path.exists(db + "-wal"))
 
+    def test_a_library_in_wal_mode_gets_nothing_made_beside_it(self):
+        db = self.library(os.path.join(self.vols, "LEXAR"))
+        con = sqlite3.connect(db)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.close()
+        self.streamed(db, "9", pads={"A": (5.0, "", "#ff0000")})
+        folder = sorted(os.listdir(os.path.dirname(db)))
+        self.assertEqual(sorted(streamcues.scan()), ["9"])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(db))), folder)  # (no -wal or -shm made by reading it)
+        writer = sqlite3.connect(db)  # (Engine DJ with it open: its newest changes still in the -wal)
+        try:
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("SELECT 1 FROM Track").fetchall()
+            self.streamed(db, "10", pads={"B": (6.0, "", "#00ff00")})
+            folder = sorted(os.listdir(os.path.dirname(db)))
+            with open(db, "rb") as f:
+                before = f.read()
+            self.assertEqual(sorted(streamcues.scan()), ["10", "9"])  # (read again: its -wal changed)
+            self.assertEqual(sorted(os.listdir(os.path.dirname(db))), folder)
+            with open(db, "rb") as f:
+                self.assertEqual(f.read(), before)
+        finally:
+            writer.close()
+
     def test_a_library_it_cant_read_is_skipped(self):
         bad = os.path.join(self.vols, "BROKEN", "Engine Library", "Database2", "m.db")
         os.makedirs(os.path.dirname(bad))
@@ -429,6 +453,35 @@ class Bringing(Base):
         self.assertEqual(streamcues.offer(self.dir, self.src)["last"]["n"], 1)
         streamcues.answer(self.dir, self.src, "", hide=True)
         self.assertIsNone(streamcues.offer(self.dir, self.src))
+
+    def test_an_older_copy_never_undoes_the_decks_newer_cue(self):
+        mac = self.library(streamcues.DESKTOP)  # (the same song in Engine DJ on the Mac, from before)
+        self.streamed(mac, self.ID, pads={"A": (10.0, "", "#ff0000")}, edited=1000)
+        self.streamed(self.db, self.ID, pads={"A": (12.0, "", "#ff0000")}, edited=2000)
+        self.assertEqual(self.bring(), 1)
+        self.assertEqual(self.waiting()["cues"]["hot:A"]["ms"], 12250)
+        shutil.move(os.path.join(self.vols, "LEXAR"), os.path.join(self.tmp, "unplugged"))
+        self.mine(self.waiting()["cues"])
+        got = streamcues.offer(self.dir, self.src)
+        self.assertEqual((got["n"], got["held"]), (0, []))
+        self.assertEqual(self.bring(), 0)
+        self.assertEqual(self.waiting()["cues"]["hot:A"]["ms"], 12250)
+
+    def test_replace_puts_in_only_what_it_asked_about(self):
+        self.mine({"hot:A": {"ms": 5000, "name": "Mine"}, "hot:C": {"ms": 30000}})
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000"), "C": (29.75, "", "#0000ff")},
+                      played=(124.0, 0.75), analysed=(124.0, 0.5))
+        self.bring()
+        self.assertEqual([h["pads"] for h in streamcues.offer(self.dir, self.src)["held"]], [["A"]])
+        import swap
+        now = swap.cues_of(self.dir, self.REL)
+        cueedit.queue(self.dir, self.REL, now, dict(now, **{"hot:C": {"ms": 35000}}))  # (then you move pad C)
+        gridedit.put(self.dir, self.REL, 126.0, 500.0)  # (and set the grid in the Cue Editor)
+        self.assertIsNone(streamcues.answer(self.dir, self.src, self.ID, replace=True))
+        e = self.waiting()
+        self.assertEqual((e["cues"]["hot:A"]["ms"], e["cues"]["hot:C"]["ms"]), (10250, 35000))
+        self.assertEqual(gridedit.load(self.dir)[self.REL]["bpm"], 126.0)
+        self.assertEqual(streamcues.offer(self.dir, self.src)["held"], [])
 
     def test_one_that_stopped_says_so_until_tried_again(self):
         self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
