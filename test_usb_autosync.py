@@ -123,6 +123,80 @@ class PlugIn(Twins):
         self.run_sh()
         self.assertEqual(self.reached(), [self.a])
 
+    def ejecting_now(self, phase="ejecting"):
+        """Eject all USBs going (its lock held here, as its run holds it), A one of the USBs it is ejecting."""
+        import ejectall
+        for f in ("ejectall.py", "decklock.py"):
+            shutil.copy(os.path.join(HERE, f), os.path.join(self.dir, f))
+        fd = ejectall._lock(self.dir)
+        self.addCleanup(os.close, fd)
+        ejectall._save(self.dir, {"pid": os.getpid(), "phase": phase, "at": time.time(),
+                                  "sticks": [{"name": "Lexar", "state": "waiting", "said": ""}]})
+
+    def test_a_usb_being_ejected_is_left_alone(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        self.run_sh()
+        self.assertEqual(self.reached(), [])
+        self.assertIn('USB "Lexar": not copied, Eject all USBs is ejecting it', self.usb_log())
+
+    def test_one_still_waiting_to_eject_is_copied_to_first(self):  # (the eject waits for that copy)
+        self.unplug("Lexar 1")
+        self.ejecting_now("waiting")
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+
+    def test_it_looks_for_an_eject_again_once_its_copy_is_marked(self):  # (one side always sees the other)
+        with open(os.path.join(HERE, "usb.sh")) as f:
+            sh = f.read()
+        mark = sh.index('echo "$$ checking 0')
+        self.assertLess(sh.index("ejecting && exit 0", mark), sh.index('MID=""', mark))  # (before any copying)
+
+    def broken_eject(self, how="raise SystemExit(1)\n"):  # (it can't answer: an update halfway, a Python error)
+        if how is None:
+            os.rename(os.path.join(self.dir, "ejectall.py"), os.path.join(self.t.name, "ejectall.py.gone"))
+            return
+        with open(os.path.join(self.dir, "ejectall.py"), "w") as f:
+            f.write(how)
+
+    def test_an_eject_that_cant_answer_still_stops_the_copy(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        for how in ("raise SystemExit(1)\n", "def (:\n", "import os; os.kill(os.getpid(), 9)\n", None):
+            with self.subTest(how=how):
+                self.broken_eject(how)
+                self.run_sh()
+                self.assertEqual(self.reached(), [])
+                self.assertIn('USB "Lexar": not copied, Eject all USBs is ejecting it', self.usb_log())
+
+    def test_a_broken_eject_with_no_eject_going_lets_the_copy_go(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        self.broken_eject()
+        os.rename(os.path.join(self.dir, ".eject-all.json"), os.path.join(self.t.name, "eject-all.gone"))
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+
+    def test_a_broken_eject_thats_done_lets_the_copy_go(self):
+        self.unplug("Lexar 1")
+        self.ejecting_now("done")
+        self.broken_eject()
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+
+    def test_a_broken_eject_stops_copies_no_longer_than_a_run_ever_takes(self):  # (never for good)
+        import ejectall
+        self.unplug("Lexar 1")
+        self.ejecting_now()
+        self.broken_eject()
+        old = time.time() - 8 * 3600
+        os.utime(os.path.join(self.dir, ".eject-all.json"), (old, old))
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a])
+        with open(os.path.join(HERE, "usb.sh")) as f:
+            sh = f.read()
+        self.assertIn(f"-lt {ejectall.QUIT_WAIT + ejectall.LONGEST + 300 + ejectall.MARGIN} ]", sh)  # (_stale's)
+
     def test_plugging_in_b_under_as_name_writes_nothing(self):
         self.swap_in_b()
         before = sorted(os.listdir(self.b))
@@ -337,6 +411,21 @@ class ReviewFixes(Twins):
             app.usb_follow()
         self.assertEqual(ran, [])  # (never started again every 30 s)
 
+    def test_the_last_copy_that_waited_is_dropped_when_main_is_off(self):  # (else Eject all waits hours for it)
+        import app, ejectall
+        self.main_off()
+        again = os.path.join(self.dir, ".usb-again")
+        with open(again, "w") as f:  # (usb.sh: the sync's last copy, asked while another copy ran)
+            f.write(f"{A}\t{self.a}\n")
+        ran = []
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
+                mock.patch.object(app, "sync_running", lambda: False), \
+                mock.patch.object(app.subprocess, "Popen", lambda *a, **k: ran.append(a)):
+            app.usb_follow()
+        self.assertFalse(os.path.exists(again))
+        self.assertEqual(ran, [])  # (Auto sync off: no copy either)
+        self.assertEqual(ejectall.busy(self.dir), "")  # (the eject goes at once)
+
     def test_the_weekly_check_after_the_upgrade(self):
         import app
         self.unplug("Lexar 1")
@@ -434,7 +523,8 @@ class RoundThree(Twins):
             def cancel(self):
                 pass
         with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.threading, "Timer", Now), \
-                mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: envs.append((k.get("env") or {}).get(usbroles.PRESS))):
+                mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: envs.append((k.get("env") or {}).get(
+                    usbroles.PRESS)) or mock.Mock(pid=999999, wait=lambda: 0)):
             app._dj["timer"] = None
             app.dj_run(0, press=A)
             app.dj_run(0, press=True)

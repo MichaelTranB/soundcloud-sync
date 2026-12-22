@@ -140,6 +140,69 @@ class Wrong(unittest.TestCase):
 
 
 
+class EjectAll(unittest.TestCase):
+    """A USB Eject all USBs is ejecting (ejectall.ejecting) is never backed up or repaired from under it."""
+    setUp, tearDown, put = Restore.setUp, Restore.tearDown, Restore.put
+
+    def ejecting(self):
+        import ejectall, time
+        fd = ejectall._lock(self.dir)  # (held here, the way its run holds it)
+        self.addCleanup(os.close, fd)
+        ejectall._save(self.dir, {"pid": os.getpid(), "phase": "ejecting", "at": time.time(),
+                                  "sticks": [{"name": "Lexar", "state": "waiting", "said": ""}]})
+
+    def test_its_backup_leaves_it_alone(self):
+        import decklock
+        backup.save(self.dir, place="mac")
+        self.ejecting()
+        fail = []
+        self.assertIsNone(backup.run(self.dir, self.usb, self.src, fail=fail))
+        self.assertEqual(fail, [backup.EJECTING])
+        with self.assertRaises(decklock.Busy):  # (the plug-in's backup: usb.sh then copies nothing either)
+            backup.run(self.dir, self.usb, self.src)
+        self.assertFalse(backup.snaps(self.dir, "Lexar"))
+        with open(os.path.join(self.dir, "dj.log")) as f:
+            self.assertIn('USB "Lexar": not backed up, Eject all USBs is ejecting it', f.read())
+        backup.songs(self.dir, self.usb, self.src)  # (its songs carry on at the next plug-in)
+        self.assertFalse([n for n in os.listdir(self.dir) if n.startswith(".backup-songs-")])
+
+    def test_its_songs_going_up_stop_at_the_next_turn(self):  # (pressed while they wait: no day-long wait for them)
+        import ejectall, time
+        backup.save(self.dir, place="mac")
+        fd = ejectall._lock(self.dir)
+        self.addCleanup(os.close, fd)
+        turns, seen = [], []
+
+        def turn(dir, usb, name, skip):
+            turns.append(name)
+            return 0, 3  # (nothing moved, 3 songs left: it would wait and try again, for up to a day)
+
+        def nap(sec):  # (between turns Eject all USBs is pressed, and is waiting for its quiet time)
+            seen.append(ejectall.busy(self.dir))  # (unheld while it waits: never what the eject waits for)
+            ejectall._save(self.dir, {"pid": os.getpid(), "phase": "waiting", "at": time.time(),
+                                      "sticks": [{"name": "Lexar", "state": "waiting", "said": ""}]})
+        with mock.patch.object(backup, "_songs", turn), mock.patch.object(backup.time, "sleep", nap):
+            backup.songs(self.dir, self.usb, self.src)
+        self.assertEqual((turns, seen), (["Lexar"], [""]))
+        self.assertFalse([n for n in os.listdir(self.dir) if n.startswith(".backup-songs-")])
+        with open(os.path.join(self.dir, "dj.log")) as f:
+            self.assertIn('"Lexar": its songs stopped going up for Eject all USBs', f.read())
+
+    def test_another_usb_is_backed_up_as_ever(self):
+        backup.save(self.dir, place="mac")
+        self.ejecting()
+        got = backup.run(self.dir, self.new, self.src)  # (NewStick: not one it is ejecting)
+        self.assertTrue(got is None or got.get("ok", True))
+
+    def test_a_repair_looks_too(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "backup.py")) as f:
+            src = f.read()
+        body = src[src.index("\ndef restore("):]
+        body = body[:body.index("\ndef ", 1)]
+        self.assertLess(body.index("if not still():"), body.index("if ejecting(dir, usb):"))
+
+
 class DiskFull(unittest.TestCase):
     def test_full_disk_stops_cleanly(self):
         import errno, subprocess, sys

@@ -143,6 +143,52 @@ class UsbMp3(unittest.TestCase):
                 um.swap(self.dir, self.usb, {rel: {"mp3": um.target(rel), "rate": 44100, "twin": True}})
         self.assertTrue(os.path.isfile(self.usb + um.target(rel)))  # a twin is never taken away on a put-back
 
+    def eject_on_its_way(self):  # (Eject all USBs pressed for this USB: its run holds its lock, still waiting)
+        import ejectall, time
+        fd = ejectall._lock(self.dir)
+        self.addCleanup(os.close, fd)
+        ejectall._save(self.dir, {"pid": os.getpid(), "phase": "waiting", "at": time.time(),
+                                  "sticks": [{"name": os.path.basename(self.usb), "state": "waiting", "said": ""}]})
+
+    def logged(self):
+        with open(os.path.join(self.dir, "dj.log")) as f:
+            return f.read()
+
+    def test_an_eject_on_its_way_leaves_the_usb(self):  # (asked once the lock is had: nothing on the USB touched)
+        left = self.usb + um.hidden("/Contents/A/one.flac")
+        open(left, "wb").close()  # (a run cut short left this: a run that starts takes it away)
+        self.eject_on_its_way()
+        with mock.patch.object(backup, "cloud", return_value=CLOUD), \
+                mock.patch.object(um, "give_back", side_effect=AssertionError("touched the USB")):
+            self.assertEqual(um.run(self.dir, self.usb), 0)
+        self.assertTrue(os.path.exists(left))
+        self.assertIn("USB MP3: not started on", self.logged())
+        self.assertNotIn("USB MP3 PROBLEM", self.logged())
+
+    def test_stops_between_batches_for_an_eject(self):  # (it holds its lock for hours otherwise: the eject waits)
+        real = um.swap
+
+        def swap(dir, usb, songs):  # (Eject all USBs is pressed while the first batch is made)
+            real(dir, usb, songs)
+            self.eject_on_its_way()
+        with mock.patch.multiple(um, BATCH=1, same=lambda d, u: True, stop_why=lambda d, u, n: "", swap=swap,
+                                 give_back=lambda d, u, r: 0), \
+                mock.patch.multiple(backup, cloud=mock.Mock(return_value=CLOUD), quota=mock.Mock(return_value=None)), \
+                mock.patch.object(um.mp3, "load", return_value={"on": True, "to": "mp3"}):
+            self.assertEqual(um.run(self.dir, self.usb), 0)
+        self.assertTrue(os.path.isfile(self.usb + "/Contents/A/one.mp3"))  # (the batch it was on finished)
+        self.assertFalse(os.path.exists(self.usb + "/Contents/B/two.mp3"))  # (the next batch never began)
+        self.assertFalse(os.path.exists(self.usb + um.hidden("/Contents/B/two.wav")))
+        self.assertIn("USB MP3: stopped after 1 for Eject all USBs. 2 left; it carries on next time.", self.logged())
+        self.assertNotIn("USB MP3 PROBLEM", self.logged())
+
+    def test_its_wait_for_room_stops_for_an_eject(self):
+        self.eject_on_its_way()
+        full = mock.Mock(free=0)
+        with mock.patch.object(um.shutil, "disk_usage", return_value=full), \
+                mock.patch.object(um, "give_back", side_effect=AssertionError("waited on")):
+            self.assertFalse(um.room(self.dir, self.usb, 1, um.load(self.dir)))
+
     def test_no_icloud_changes_nothing(self):
         with mock.patch.object(backup, "cloud", return_value=""):
             self.assertEqual(um.run(self.dir, self.usb), 1)

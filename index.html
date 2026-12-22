@@ -46,6 +46,19 @@
   @keyframes r { to { transform: rotate(360deg); } }
   .usbprog { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 13.5px; color: var(--dim); }
   .usbprog[hidden] { display: none; }
+  /* Eject all USBs: a small button beside Eject when done; a line per stick while it goes, then how it went. */
+  button.sm { padding: 5px 12px; font-size: 13.5px; }
+  .ejrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .ejrow .note { margin-top: 0; }
+  .ejask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 14.5px; }
+  .ejask[hidden], .ejlist[hidden] { display: none; }
+  .ejask span { flex: 1 0 100%; }
+  .ejlist { list-style: none; margin: 10px 0 0; padding: 0; font-size: 13.5px; color: var(--dim); }
+  .ejlist li { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; border: 0; background: none; }
+  .ejlist li span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ejlist .spin { margin: 0; width: 11px; height: 11px; color: var(--hot); flex: none; }
+  .ejlist .ok { color: var(--text); font-weight: 700; } .ejlist .bad { color: #ff8a9a; font-weight: 700; }
+  .ejlist li.say { color: var(--text); }
   .usbprog .spin { margin: 0; width: 11px; height: 11px; color: var(--hot); }
   .usbprog .ok { color: var(--ok); font-weight: 700; }
   #usbPct { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -531,7 +544,9 @@
       <div class="row"><select id="usb"></select><button class="act" id="copy" title="Copies new songs to your USB and updates its DJ lists now. Only adds.">Copy Now</button></div>
       <div class="usbprog" id="usbProg" hidden><span id="usbIcon"></span><progress id="usbBar" max="1" value="0"></progress><span id="usbPct"></span></div>
       <div class="note" id="usbNote" role="status" aria-live="polite"></div>
-      <label class="note"><input type="checkbox" id="eject"> Eject when done</label>
+      <div class="ejrow"><label class="note"><input type="checkbox" id="eject"> Eject when done</label><button class="act sm" id="ejectAll">Eject all USBs</button></div>
+      <div class="ejask" id="ejectAsk" hidden><span id="ejectAskSay">rekordbox is open. Quit it and eject?</span><button class="sm" id="ejectQuit">Quit and eject</button><button class="act sm" id="ejectSkip">Eject the others</button></div>
+      <ul class="ejlist" id="ejectList" role="status" aria-live="polite" hidden></ul>
     </div>
   </section>
   <details class="fold dl-only" id="moreSetup">
@@ -1527,6 +1542,7 @@ function paintSetup(s) {
   $('usbPct').textContent = cp ? (cp.stage === 'copying' && cp.total ? Math.floor(100 * Math.min(cp.done, cp.total) / cp.total) + '%' : '')
     : done ? (mid ? 'Syncing' : 'Done') : '';
   $('eject').checked = s.usbEject;
+  paintEject(s.ejectAll);
   if (document.activeElement !== $('syncTime') && !$('syncTime').dataset.dirty) $('syncTime').value = s.syncTime;
   const cu = (cp && cp.usb) || s.usb;  // (a USB you keep up to date is copied under its own name)
   say('usbNote', cp ? (cp.stage === 'copying' && cp.total ? 'Copying ' + cp.done + ' of ' + cp.total + ' new tracks to ' + cu + '. Keep it plugged in.'
@@ -1821,6 +1837,34 @@ $('syncTime').oninput = () => { $('syncTime').dataset.dirty = '1'; clearTimeout(
 $('syncTime').onblur = saveTime;
 window.addEventListener('pagehide', saveTime);
 $('eject').onchange = e => call('/api/eject', { on: e.target.checked }).catch(err => say('usbNote', err.message, true));
+// Eject all USBs (ejectall.py): every stick plugged in, never mid-copy; rekordbox using one is asked about first.
+let ejectAsked = 0;
+function paintEject(e) {
+  const b = $('ejectAll'), going = !!e && e.phase !== 'done' || Date.now() - ejectAsked < 4000;
+  busyBtn(b, going, going ? 'Ejecting' : 'Eject all USBs');
+  const list = $('ejectList'), rows = e ? (e.sticks || []) : [];
+  list.hidden = !e || (!rows.length && !e.said);
+  const mark = r => r.state === 'ejected' ? el('span', { className: 'ok', textContent: '✓' })
+    : r.state === 'busy' || r.state === 'left' ? el('span', { className: 'bad', textContent: '!' })
+    : e.phase === 'done' ? el('span', { className: 'bad', textContent: '!' }) : el('span', { className: 'spin' });
+  list.replaceChildren(...(e && e.said ? [el('li', { className: 'say' }, el('span', { textContent: e.said }))] : []),
+    ...rows.map(r => el('li', {}, mark(r), el('span', { textContent: r.said, title: r.said }))),
+    ...(e && e.phase === 'done' && e.again && !going ? [el('li', {}, el('button', { className: 'act sm', textContent: 'Try again',
+      onclick: ev => { busyBtn(ev.currentTarget, true, 'Try again'); ejectAll(); } }))] : []));
+}
+function ejectAll(pick) {
+  $('ejectAsk').hidden = true; ejectAsked = Date.now(); busyBtn($('ejectAll'), true, 'Ejecting');
+  call('/api/eject-all', pick ? { rekordbox: pick } : {}).then(j => {
+    if (!j.ejectAsk) return;
+    ejectAsked = 0; busyBtn($('ejectAll'), false, 'Eject all USBs');
+    $('ejectSkip').textContent = j.ejectAsk.all ? 'Not now' : 'Eject the others';
+    $('ejectSkip').dataset.none = j.ejectAsk.all ? '1' : '';
+    $('ejectAsk').hidden = false;
+  }).catch(err => { ejectAsked = 0; busyBtn($('ejectAll'), false, 'Eject all USBs'); say('usbNote', err.message, true); });
+}
+$('ejectAll').onclick = () => ejectAll();
+$('ejectQuit').onclick = () => ejectAll('quit');
+$('ejectSkip').onclick = () => $('ejectSkip').dataset.none ? ($('ejectAsk').hidden = true) : ejectAll('skip');
 $('copy').onclick = () => {
   copyAsked = Date.now(); $('copy').disabled = true; $('copy').setAttribute('aria-busy', true);
   $('copy').replaceChildren(el('span', { className: 'spin' }), 'Copying');
