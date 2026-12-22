@@ -804,6 +804,7 @@ globalThis.fetch = async (url, o) => {
         sm, page = read("smartlists.js"), read("dj.html")
         self.assertIn("myLists.change({ op: 'rules', id: list.id, rules: out() }, false, on)", sm)
         self.assertIn("{ label: 'Reload', run: () => { close(); now && edit(box, now, ctx); } }", sm)
+        self.assertIn("{ op: 'preview', rules: out(), id: self }", sm)  # (its count goes by its own genres, as its Save)
         self.assertIn("toast: (t, bad, fix) => toast(t, bad, fix)", page)
         self.assertNotIn("op: 'rules'", read("m.html"))  # (the phone never saves rules)
 

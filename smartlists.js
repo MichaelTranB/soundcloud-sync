@@ -63,7 +63,7 @@
       timer = setTimeout(async () => {
         const me = ++asked;
         try {
-          const j = await post({ op: 'preview', rules: out() });
+          const j = await post(self ? { op: 'preview', rules: out(), id: self } : { op: 'preview', rules: out() });
           if (me === asked) { n.className = 'sN'; n.textContent = songsWord(j.n); }
         } catch (e) { if (me === asked) { n.className = 'sN bad'; n.textContent = e.message; } }
       }, 350);

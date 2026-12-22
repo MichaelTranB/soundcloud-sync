@@ -622,8 +622,10 @@ def smart_rels(rules, ctx):
 
 
 def _live(d, rules, v=None, me=None):
-    """None when every tag and playlist the rules name is here, else why not ("That tag is gone."). One of your
-    playlists only: a Smartlist never goes by a Smartlist (or by itself). v: your playlists as they are now."""
+    """None when every tag, playlist and genre the rules name is here, else why not ("That tag is gone."). One of
+    your playlists only: a Smartlist never goes by a Smartlist (or by itself). v: your playlists as they are now. A
+    genre is on your list, or in the rules Smartlist `me` has now: an editor opened before House was renamed or
+    taken off never saves "is not House" (every song)."""
     for r in rules["rules"]:
         if r["f"] != "list":
             continue
@@ -634,6 +636,16 @@ def _live(d, rules, v=None, me=None):
                 return "That playlist is gone."
             if q and (q.get("rules") or q["id"] == me):
                 return "A smartlist can't go by a smartlist."
+    named = [x for r in rules["rules"] if r["f"] == "genre" for x in r["is"]]
+    if named:
+        import genres
+        v = v or load(d)
+        g = genres.load(d)  # (your list, and the songs' own picks: the genres songs can have)
+        had = (((find(v, me) if me else None) or {}).get("rules") or {}).get("rules") or []
+        here = {genres.norm(x) for x in [*g["list"], *(x for picks in g["songs"].values() for x in picks)]} | \
+               {genres.norm(x) for r in had if r.get("f") == "genre" for x in r.get("is") or []}
+        if any(genres.norm(x) not in here for x in named):
+            return "That genre is gone."
     tag_rules = [r for r in rules["rules"] if r["f"] == "tag"]
     if not tag_rules:
         return None
@@ -699,12 +711,13 @@ def is_smart(d, id):
     return bool(p and p.get("rules"))
 
 
-def preview(d, rules, songs):
-    """How many songs these rules pick, before they are saved: (n, None) or (None, why not)."""
+def preview(d, rules, songs, me=None):
+    """How many songs these rules pick, before they are saved: (n, None) or (None, why not). me: the Smartlist
+    being edited (its own genres count, as when it is saved)."""
     rules, err = clean_rules(rules)
     if not err:
         v = load(d)
-        err = _live(d, rules, v)
+        err = _live(d, rules, v, me=me)
     if err:
         return None, err
     ctx = _smart_ctx(d, v, songs)

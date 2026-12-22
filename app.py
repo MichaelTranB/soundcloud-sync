@@ -1336,8 +1336,9 @@ def my_lists_do(body):
     """One change to your own playlists, from the Library Manager, the Cue Editor or the phone: (answer, error).
     Every change goes on to the decks' libraries, noted as waiting for your main USB (dj_change). A playlists file
     that can't be read is never written over: the change is refused, saying where its copy was kept."""
-    try:
-        return _my_lists_do(body)
+    try:  # (a Smartlist's rules never saved between a genre's check and its save: _genres_post)
+        with oneflight.edits(DIR, on=isinstance(body, dict) and body.get("op") in ("smart", "rules")):
+            return _my_lists_do(body)
     except (myplaylists.Damaged, myplaylists.Refused) as e:  # (with the one button that does the fix, if any)
         return ({"fix": e.fix} if getattr(e, "fix", "") else None), str(e)
 
@@ -1391,18 +1392,18 @@ def _my_lists_do(body):
             return None, err
         out = {}
     elif op == "preview":  # (nothing saved: how many songs the rules pick, as they are typed)
-        n, err = myplaylists.preview(DIR, body.get("rules"), library_kept())
+        n, err = myplaylists.preview(DIR, body.get("rules"), library_kept(), me=id or None)
         return (None, err) if err else ({"n": n}, None)
     elif op == "import":
         got, err = my_import(body.get("url"))
         if err:
             return None, err
-        return {"made": got["id"], "lists": my_lists_view()}, None
+        return {"made": got["id"], "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None
     else:
         return None, "bad request"
     oneflight.bump(DIR, "lists")  # (a tab that still shows the lists from before can't reorder or rename over it)
     dj_change("list", 2)
-    return {**out, "lists": my_lists_view()}, None
+    return {**out, "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None  # (the version first)
 
 
 _kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
@@ -4253,6 +4254,11 @@ def dj_post(path, body):
         tempo.tap(DIR, key, f)
         dj_run(0)
         return None
+    with oneflight.edits(DIR, on=path == "/api/dj/list"):  # (from its check to its save: a Smartlist's rules saved
+        return _genres_post(path, body)                     # meanwhile never names a genre gone: myplaylists._live)
+
+
+def _genres_post(path, body):
     g, undo = genres.load(DIR), None
     if path == "/api/dj/genres" and isinstance(body.get("keys"), list):  # ticked songs: add a genre, or move to it
         how = "add" if body.get("add") else "move" if body.get("move") else ""
@@ -4604,8 +4610,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
+            v = oneflight.version(DIR, "lists")  # (before the lists: never older lists with a newer version)
             return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
-                                   "v": oneflight.version(DIR, "lists")})
+                                   "v": v})
         if self.path == "/api/tags":  # your tags (tags.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -4853,7 +4860,7 @@ class Handler(BaseHTTPRequestHandler):
                 if whole and not oneflight.fresh(DIR, "lists", body.get("v")):
                     return self.send(409, oneflight.stale(DIR, "lists"))
                 got, err = my_lists_do(body)
-            return self.send(400, {"error": err}) if err else self.send(200, dict(got, v=oneflight.version(DIR, "lists")))
+            return self.send(400, {"error": err}) if err else self.send(200, {"v": oneflight.version(DIR, "lists"), **got})
         if self.path == "/api/tags":  # your tags (tags_do)
             if urllib.parse.urlparse(origin).netloc not in HOSTS:
                 return self.send(403, {"error": "wrong origin"})
