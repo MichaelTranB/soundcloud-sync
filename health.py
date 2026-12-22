@@ -256,7 +256,7 @@ def anlz_check(path):
         try:
             if cues.anlz_old(data):
                 return "memory cues laid out the old way (rekordbox shows no waveform or cues)"
-        except (struct.error, IndexError):
+        except (struct.error, IndexError, ValueError):  # (not an analysis file at all: said broken, as before)
             pass
         return "broken inside (a part outside its place, or cut off)"
     try:

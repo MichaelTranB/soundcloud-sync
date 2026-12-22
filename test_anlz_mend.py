@@ -239,6 +239,60 @@ class Mend(unittest.TestCase):
         self.assertIn("old way", health.anlz_check(self.usb + self.first))
         self.assertEqual(health.anlz_check(self.usb + self.first[:-3] + "EXT"), "")
 
+    def eight(self):
+        """The song with all eight hot cues and a memory cue, laid out the old way in both files."""
+        full = dict(CUES, **{f"hot:{k}": {"ms": 4000 + 500 * i, "name": "", "color": 0} for i, k in enumerate("DEFGH")})
+        dat, ext = cues.anlz_apply(self.dat, full, False, True), cues.anlz_apply(self.ext, full, True)
+        dat, ext = old_layout(dat, False), old_layout(ext, True)  # (the old writer: every hot cue in both)
+        assert set(cues.anlz_cues(dat)) == set(full)
+        return full, dat, ext
+
+    def test_a_song_whose_ext_cant_be_mended_keeps_every_hot_cue_in_its_dat(self):
+        full, dat, ext = self.eight()
+        self.put("DAT", dat)
+        self.put("EXT", ext[:len(ext) // 2])  # (cut off: nothing whole to hold hot cues D to H)
+        n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
+        self.assertEqual(n, 0)
+        self.assertIn(self.usb + self.first[:-3] + "EXT", failed)
+        self.assertEqual(self.got("DAT"), dat)  # (left as it was: D to H still there)
+        self.assertEqual(set(cues.anlz_cues(self.got("DAT"))), set(full))
+
+    def test_a_dat_with_no_ext_keeps_every_hot_cue(self):
+        full, dat, ext = self.eight()
+        os.remove(self.usb + self.first[:-3] + "EXT")
+        self.put("DAT", dat)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (1, []))
+        got = self.got("DAT")
+        self.assertTrue(cues.anlz_ok(got))
+        self.assertFalse(cues.anlz_old(got))
+        self.assertEqual(cues.anlz_cues(got), cues.anlz_cues(dat))
+        self.assertEqual(cues.anlz_rest(got), cues.anlz_rest(dat))
+
+    def test_a_cue_write_to_a_dat_with_no_ext_keeps_every_hot_cue(self):
+        full, dat, ext = self.eight()
+        os.remove(self.usb + self.first[:-3] + "EXT")
+        self.put("DAT", self.dat)
+        f = self.usb + self.first
+        cues.anlz_write(self.usb, {"a": {"files": [f]}}, {"a": full}, self.backups)
+        self.assertEqual(set(cues.anlz_cues(self.got("DAT"))), set(full))
+        self.assertTrue(cues.anlz_ok(self.got("DAT")))
+
+    def test_both_files_mended_together_counts_the_song_once(self):
+        full, dat, ext = self.eight()
+        self.put("DAT", dat)
+        self.put("EXT", ext)
+        self.assertEqual(cues.anlz_mend(self.usb, [self.first], self.backups), (1, []))
+        self.assertEqual(cues.anlz_merged({p: self.got(p) for p in ("DAT", "EXT")}), cues.anlz_merged(
+            {"a.DAT": dat, "a.EXT": ext}))
+        self.assertEqual({k for k in cues.anlz_cues(self.got("DAT")) if k.startswith("hot:")},
+                         {"hot:A", "hot:B", "hot:C"})  # (rekordbox 7's own layout: D to H in the .EXT)
+
+    def test_a_file_that_isnt_analysis_at_all_is_said_broken(self):
+        import health
+        for junk in (b"", b"RIFF" + bytes(40)):
+            self.put("DAT", junk)
+            self.assertIn("broken inside", health.anlz_check(self.usb + self.first))
+
     def test_mended_with_the_cues_the_ext_holds(self):
         n, failed = cues.anlz_mend(self.usb, [self.first], self.backups)
         self.assertEqual((n, failed), (1, []))

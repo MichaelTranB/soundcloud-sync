@@ -670,6 +670,11 @@ def mend(job, run, own, is_open=running):
     usb = job["usb"].rstrip("/")
     keep = os.path.join(job.get("dir") or job["backups"], "dj-anlz-ok2.json")  # (before: dj-anlz-ok.json, files
     # with memory cues laid out the old way remembered as whole, cues.anlz_old; dj-anlz-whole.json, blank files too)
+    for gone in ("dj-anlz-ok.json", "dj-anlz-whole.json"):  # (the old lists: never read again)
+        try:
+            os.remove(os.path.join(os.path.dirname(keep), gone))
+        except OSError:
+            pass
     try:
         with open(keep) as f:
             whole = json.load(f)
@@ -775,7 +780,7 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
             except OSError:
                 pass
         try:  # (the cues on the USB: from its whole files, else whatever its files hold)
-            have = cues.anlz_merged({x: d for x, d in here.items() if cues.anlz_ok(d)} or
+            have = cues.anlz_merged({x: d for x, d in here.items() if cues.anlz_whole(d)} or
                                     {x: d for x, d in here.items() if d}) if here else None
         except Exception:
             have = None  # (no cue readable on the USB: the Mac's own cues stand)
@@ -792,7 +797,8 @@ def from_mac(usb, want, song, backups, whole=None, mac_db=None):
                     if x == "EXT" and "DAT" not in want[a] and part(d, b"PQT2"):
                         d = swap(d, b"PQT2")  # (the USB's .DAT and its grid stay: no second grid that disagrees)
                     if have is not None and x != "2EX":
-                        d = cues.anlz_apply(d, have, x == "EXT")
+                        d = cues.anlz_apply(d, have, x == "EXT", "EXT" not in parts.values()
+                                            and not os.path.isfile(usb + a[:-3] + "EXT"))
                 except Exception:
                     break
                 if not cues.anlz_ok(d) or cues.anlz_blank(d, x):

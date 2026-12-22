@@ -639,6 +639,11 @@ def anlz_cues(data, kinds=None):
     return old
 
 
+def dat_alone(files):
+    """Is the song's .DAT without an .EXT beside it (files: its analysis files' paths): anlz_apply's alone."""
+    return not any(f.upper().endswith(".EXT") for f in files)
+
+
 def anlz_merged(files):
     """One song's cues from its analysis files ({path: bytes}): the .EXT's, exactly, for each kind of list it has
     (a cue it no longer holds stays gone); the .DAT's only for a kind of list the .EXT lacks."""
@@ -727,12 +732,13 @@ def anlz_fits(v):
         return False
 
 
-def anlz_apply(data, cues, ext):
+def anlz_apply(data, cues, ext, alone=False):
     """The analysis file with its cue lists made from cues ({key: cue}); every other part byte for byte as it was.
     The lists go where rekordbox 7 keeps them (hot list before memory list, each where the file's first list of that
     part was): the .DAT holds hot cues A to C and every memory cue; the .EXT holds hot cues D to H in its old list,
     every hot cue and every memory cue in its new one, and an empty old memory list. Lists the file lacks are added
-    at its end; a cue left outside any list (anlz_ok) is dropped."""
+    at its end; a cue left outside any list (anlz_ok) is dropped. alone: a .DAT with no .EXT beside it keeps every
+    hot cue in its hot list (D to H would have no other place: lost)."""
     cues = {k: v for k, v in cues.items() if v and anlz_fits(v)}  # (a time it can't hold is left out, never packed)
     hot = sorted((k, v) for k, v in cues.items() if k.startswith("hot:"))
     mem = sorted(((k, v) for k, v in cues.items() if not k.startswith("hot:")), key=lambda kv: kv[1]["ms"])
@@ -740,7 +746,7 @@ def anlz_apply(data, cues, ext):
         made = {b"PCOB": pcob(1, [kv for kv in hot if letter(kv[0]) >= 3]) + pcob(0, []),
                 b"PCO2": pco2(1, hot) + pco2(0, mem)}
     else:
-        made = {b"PCOB": pcob(1, [kv for kv in hot if letter(kv[0]) < 3]) + pcob(0, mem)}
+        made = {b"PCOB": pcob(1, [kv for kv in hot if alone or letter(kv[0]) < 3]) + pcob(0, mem)}
     out, last = b"", 0
     for name, i, end in parts(data):
         if name in (b"PCOB", b"PCO2", b"PCPT", b"PCP2"):
@@ -773,6 +779,15 @@ def anlz_ok(data):
         return False
 
 
+def anlz_whole(data):
+    """anlz_ok, but a file whose memory cues are only laid out the old way (anlz_old) counts as whole: its cues are
+    all there to read, in their lists."""
+    try:
+        return _anlz_ok(data, old=True)
+    except (struct.error, IndexError):
+        return False
+
+
 def anlz_old(data):
     """Does the file hold memory cues laid out as The Crate wrote them before 2026-12-22: a memory list (PCOB kind 0)
     with cues and no last index (0xffffffff). rekordbox 7 never writes one so (it gives the list's count less one)
@@ -784,7 +799,7 @@ def anlz_old(data):
     return False
 
 
-def _anlz_ok(data):
+def _anlz_ok(data, old=False):
     if data[:4] != b"PMAI" or len(data) < 12 or struct.unpack(">I", data[8:12])[0] != len(data):
         return False
     end = struct.unpack(">I", data[4:8])[0]
@@ -798,7 +813,7 @@ def _anlz_ok(data):
             if anlz_entries(data, i, size, b"PCPT" if name == b"PCOB" else b"PCP2") != count:
                 return False
         end = i + size
-    return end == len(data) and not anlz_old(data)
+    return end == len(data) and (old or not anlz_old(data))
 
 
 def anlz_blank(data, part):
@@ -921,37 +936,46 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None
         return 0, sorted(f for files in bad.values() for f, d in files.items() if not anlz_ok(d))
     n, failed = 0, []
     for a, files in bad.items():
-        done = True
         try:
             have = anlz_merged(files)
         except Exception:
             failed += [f for f, d in files.items() if not anlz_ok(d)]
             continue
+        alone, made, lost = dat_alone(files), {}, []
         for f, d in files.items():
             if anlz_ok(d):
                 continue
             try:
-                new = anlz_apply(d, have, f.endswith(".EXT"))
+                new = anlz_apply(d, have, f.upper().endswith(".EXT"), alone)
             except Exception:
                 new = b""
             try:  # (whole, and every part but the cues exactly as it was: a waveform is never lost)
                 same = anlz_ok(new) and anlz_rest(new) == anlz_rest(d)
             except Exception:
                 same = False
-            if not same:
-                failed.append(f)
-                done = False
-                continue
-            try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+            if same:
+                made[f] = new
+            else:
+                lost.append(f)
+        try:  # (every cue the song holds still there once written: a song with one file it can't mend keeps both)
+            kept = not lost and anlz_merged({**files, **made}) == have
+        except Exception:
+            kept = False
+        if not kept:
+            failed += lost or sorted(made)
+            continue
+        try:  # changed since it was read (a cue set in rekordbox just now): theirs stays, read again next run
+            for f in made:
                 with open(f, "rb") as fh:
-                    if fh.read() != d:
+                    if fh.read() != files[f]:
                         raise OSError
-            except OSError:
-                done = False
-                if later is not None:
-                    later.append(a)
-                continue
-            was = mtime(f)
+        except OSError:
+            if later is not None:
+                later.append(a)
+            continue
+        done = True
+        for f in sorted(made, key=lambda f: not f.upper().endswith(".EXT")):  # (the .EXT first: it holds them all)
+            new, was = made[f], mtime(f)
             try:
                 with open(f + ".crate-tmp", "wb") as fh:
                     fh.write(new)
@@ -1024,7 +1048,7 @@ def anlz_write(usb, have, full, backups):
         for p in have[rel]["files"]:
             with open(p, "rb") as f:
                 data = f.read()
-            new = anlz_apply(data, cues, p.endswith(".EXT"))
+            new = anlz_apply(data, cues, p.endswith(".EXT"), dat_alone(have[rel]["files"]))
             if new != data:
                 tmp = p + ".crate-tmp"
                 with open(tmp, "wb") as f:
