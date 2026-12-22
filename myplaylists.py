@@ -37,6 +37,12 @@ def nfc(s):
     return unicodedata.normalize("NFC", str(s or ""))
 
 
+def gkey(s):
+    """A genre as a Smartlist's rule matches it on a song (_rule_ok): "house" is House, "Future-Bass" is not Future
+    Bass. Every check of a rule's genres goes by it, so what one lets through is what the rule picks."""
+    return nfc(s).casefold()
+
+
 def unbroken(s):
     """Half a character pair out (a broken emoji: it can't be saved)."""
     return re.sub(r"[\ud800-\udfff]", "", s)
@@ -590,8 +596,8 @@ def _rule_ok(r, s, ctx):
     if f == "added":
         hit = (ctx["now"] - float(s.get("mtime") or 0)) <= r["days"] * 86400
     elif f == "genre":
-        want = {x.casefold() for x in r["is"]}
-        hit = any(nfc(g).casefold() in want for g in s.get("genres") or [])
+        want = {gkey(x) for x in r["is"]}
+        hit = any(gkey(g) in want for g in s.get("genres") or [])
     elif f == "tag":  # (OR within a group, AND across groups: tags.matches)
         want = _wanted(r, ctx)
         if not want:
@@ -642,9 +648,9 @@ def _live(d, rules, v=None, me=None):
         v = v or load(d)
         g = genres.load(d)  # (your list, and the songs' own picks: the genres songs can have)
         had = (((find(v, me) if me else None) or {}).get("rules") or {}).get("rules") or []
-        here = {genres.norm(x) for x in [*g["list"], *(x for picks in g["songs"].values() for x in picks)]} | \
-               {genres.norm(x) for r in had if r.get("f") == "genre" for x in r.get("is") or []}
-        if any(genres.norm(x) not in here for x in named):
+        here = {gkey(x) for x in [*g["list"], *(x for picks in g["songs"].values() for x in picks)]} | \
+               {gkey(x) for r in had if r.get("f") == "genre" for x in r.get("is") or []}
+        if any(gkey(x) not in here for x in named):  # (as the rule matches: Future Bass renamed Future-Bass is gone)
             return "That genre is gone."
     tag_rules = [r for r in rules["rules"] if r["f"] == "tag"]
     if not tag_rules:
@@ -733,9 +739,11 @@ def goes_by_genre(d, names):
     v = load(d)
     if v.get("damaged"):
         return CANT_CHECK
-    want = {genres.norm(x): x for x in names if x}
-    hit = [(p["name"], want[x]) for p in v["lists"] for r in (p.get("rules") or {}).get("rules") or []
-           if r.get("f") == "genre" for x in map(genres.norm, r.get("is") or []) if x in want]
+    names = [x for x in names if x]  # (the name as your list goes by it, or as a rule matches it: either refuses)
+    by_norm, by_key = {genres.norm(x): x for x in names}, {gkey(x): x for x in names}
+    hit = [(p["name"], by_norm.get(genres.norm(x)) or by_key[gkey(x)]) for p in v["lists"]
+           for r in (p.get("rules") or {}).get("rules") or [] if r.get("f") == "genre" for x in r.get("is") or []
+           if genres.norm(x) in by_norm or gkey(x) in by_key]
     return refusal(list(dict.fromkeys(n for n, _ in hit)), hit[0][1]) if hit else ""
 
 
@@ -743,14 +751,13 @@ def genre_renamed(d, old, new):
     """A genre renamed (not merged): its new name in every Smartlist's rules, so each picks the songs it did. Saved
     before the genres are; returns what puts those rules back (each one not changed since), for a genres save that
     then fails: a rule never names a genre your songs don't have."""
-    import genres
     was, then = {}, {}
     with _edit(d) as v:
         for p in v["lists"]:
             for r in (p.get("rules") or {}).get("rules") or []:
-                if r.get("f") == "genre" and any(genres.norm(x) == genres.norm(old) for x in r.get("is") or []):
+                if r.get("f") == "genre" and any(gkey(x) == gkey(old) for x in r.get("is") or []):  # (as it matches)
                     was.setdefault(p["id"], json.loads(json.dumps(p["rules"])))
-                    r["is"] = list(dict.fromkeys(new if genres.norm(x) == genres.norm(old) else x for x in r["is"]))
+                    r["is"] = list(dict.fromkeys(new if gkey(x) == gkey(old) else x for x in r["is"]))
         then = {i: json.loads(json.dumps(find(v, i)["rules"])) for i in was}
 
     def undo():
