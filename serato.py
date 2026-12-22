@@ -41,6 +41,15 @@ text = lambda s: s.encode("utf-16-be")
 field = lambda name, data: struct.pack(">4sI", name.encode(), len(data)) + data
 
 
+def _folded(*a, **k):
+    """Sync history notes a merge's or a forget's own (safesync.folded): the sync's Undo leaves it as it is."""
+    try:
+        import safesync
+    except ImportError:
+        return
+    safesync.folded(*a, **k)
+
+
 def crate(paths):
     """A crate file listing these tracks (paths from the top of the drive)."""
     out = field("vrsn", text(HEAD)) + field("osrt", field("tvcn", text("key")) + field("brev", b"\x00"))
@@ -497,9 +506,13 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         if here and app and usbcopy.took(app, place.folder(usb), here):  # The Crate itself took this file off the
             keep = twins.stay(handed(), here)  # USB (a song you threw back), as Engine DJ and rekordbox do: one of
             if keep in at:  # the same song twice passes its places to the copy that stays (a line waits for it
-                return keep if keep in there else "path:" + p  # while it isn't on the USB yet);
+                if keep in there:  # while it isn't on the USB yet);
+                    _folded("serato", usb, gone=p, live=path(at[keep]))
+                return keep if keep in there else "path:" + p
             keep = follow(usbcopy.took_for(app, place.folder(usb), here))  # a spare copy taken off for a song that
             if keep:  # stays (tidy: the same song twice, or as another kind of file) is that song;
+                if keep in there and keep in at:
+                    _folded("serato", usb, gone=p, live=path(at[keep]))
                 return keep if keep in there else "path:" + p
             if any(r in there for r in by_name.get(p.rsplit("/", 1)[-1].lower(), [])):
                 return "path:" + p  # (a song of that name is on the USB, unproven: his line stays as it is)

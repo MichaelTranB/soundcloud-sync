@@ -673,7 +673,7 @@ def engine_place(job, songs, problems, clock, apart=()):
 def serato_place(job, songs, problems):
     """Serato: the "Serato BeatGrid" tag in the USB's copy of each song (MP3, AIFF, WAV), on a USB Serato has used,
     in the tag's spare room only (the file's size kept, and its time, so it isn't copied or swapped again)."""
-    import serato, layout, place
+    import serato, seratoswap, layout, place
     usb = job["usb"]
     if not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return None
@@ -697,8 +697,10 @@ def serato_place(job, songs, problems):
         for rel, e in grids.items():
             f = files[rel]
             st = os.stat(f)
+            was = seratoswap.seen(f) if os.environ.get(seratoswap.LOG) else None
             try:
                 serato.set_grid(f, e["bpm"], e["ms"] / 1000.0 - off[rel], same_size=True)
+                seratoswap.note(f, was)
             except serato.NoRoom:
                 # a copy Serato hasn't read yet has no tag to put it in (it would grow): it waits, quietly
                 (later if not serato.tagged(f) else full).append(rel)

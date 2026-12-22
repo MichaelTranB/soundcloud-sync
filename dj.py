@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, energy, engineseen, usbroles
+import autodecks, bartag, energy, engineseen, safesync, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -38,7 +38,10 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "comment": True,     # ...and when a gate won't open without a comment, posts commentText (else skips it)
             "commentAsked": False,  # the comment choice was shown once (index.html asks at the first run)
             "share": True,       # Soulseek: your music folder shared while The Crate is open (slskshare.py)
-            "shareSeen": False}  # ...and its "Keep The Crate open" notice was shown once (index.html)
+            "shareSeen": False,  # ...and its "Keep The Crate open" notice was shown once (index.html)
+            "askAdds": True,     # Send to decks shows "What will change" first, for songs added (safesync.py)...
+            "askCues": True,     # ...for cues changed (and a cue of yours another app would replace waits for Go)
+            "askLists": True}    # ...and for playlists changed; each one off: "Don't ask again"
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 BAR_STYLES = (*bartag.STYLES, "custom")  # "Bar number in cue names": (25.1), / 25.1, - 25.1, 25.1, your own
 CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
@@ -725,7 +728,19 @@ def run(dir, src, volumes="/Volumes", wait=False):
                 lock = decklock.acquire(path, exclusive=True, wait=0)
             except decklock.Busy:
                 return False
+    mark = None
     try:
+        if safesync.paused(dir):  # (after an Undo: the automatic syncs wait for your press, a day at most)
+            if not os.environ.get(usbroles.PRESS):
+                log(dir, "sync waits after your Undo: Send to decks syncs again")
+                if os.path.exists(again):
+                    os.remove(again)
+                return None
+            safesync.resume(dir)
+        try:  # (every sync's restore point: Sync history's Undo)
+            mark = safesync.begin(dir, volumes)
+        except Exception as e:
+            log(dir, f"SYNC HISTORY PROBLEM: {e!r}"[:300])
         first = True
         while os.path.exists(again):
             os.remove(again)
@@ -745,6 +760,10 @@ def run(dir, src, volumes="/Volumes", wait=False):
         except Exception as e:
             log(dir, f"REKORDBOX notice PROBLEM: {e!r}"[:300])
     finally:
+        try:
+            safesync.end(dir, mark, volumes)
+        except Exception as e:
+            log(dir, f"SYNC HISTORY PROBLEM: {e!r}"[:300])
         decklock.release(lock)
     return None
 
@@ -1029,6 +1048,10 @@ def _once(dir, src, volumes, usb, keep, stick):
     # Crate wrote is never taken for one you typed there
     if not keep:
         remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
+        try:  # (the playlists the decks have now: the next "What will change" counts from them)
+            safesync.lists_sent(dir, deck_lists if stick else lists, deck_mine if stick else mine)
+        except Exception as e:
+            log(dir, f"SYNC HISTORY PROBLEM: {e!r}"[:300])
     if shown:  # what each library shows now: a row showing something else next time was typed there
         after = names_seen(dir, src, songs, deck, stick)[0]
         rownames.remember(dir, after)
@@ -1629,6 +1652,21 @@ def rebase(dir, uid, mount, tag):
         return moved
 
 
+def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False,
+            only=None, since=None, mend=False, at=None):
+    """cues.py's job: the same one for a sync (cues) and for its dry run (plan's "What will change"); an Undo (at:
+    that run's, by its time) or Put them back (mend) as well."""
+    return {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"],
+            **({"undo": True, **({"only": only, "since": since} if only is not None else {}), **({"at": at} if at else {})}
+               if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
+                             **(mend if isinstance(mend, dict) else {})}
+               if mend else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {}}),
+            # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
+            # "Lexar 1" one day is still it)
+            **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
+               {"label": label(dir, stick)} if stick else {})}
+
+
 def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False, only=None,
          since=None, mend=False, at=None):  # (mend: True, or {"h", "skip", "take"} from its confirm)
     """Cue points in step (cues.py, through the private Python): hot cues, memory cues and loops set on the Prime 4,
@@ -1637,18 +1675,7 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     returned when it couldn't. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
         return "The DJ tools aren't set up on this Mac yet." if undo or mend else None
-    job = {"dir": dir, "src": src, "usb": stick, **({"undo": True, **({"only": only, "since": since} if only is not None else {}),
-                                                     **({"at": at} if at else {})}
-                                                    if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars,
-                                                                  "look": look or {},
-                                                                  **(mend if isinstance(mend, dict) else {})}
-                                                    if mend else {"rels": rels, "smart": smart,
-                                                                                   "keep": keep, "bars": bars,
-                                                                                   "look": look or {}}),
-           # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
-           # "Lexar 1" one day is still it)
-           **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
-              {"label": label(dir, stick)} if stick else {})}
+    job = cue_job(dir, src, stick, rels, undo, smart, keep, bars, look, follow, only, since, mend, at)
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
@@ -1804,12 +1831,89 @@ def adopt(dir, songs, there):
     return len(picks)
 
 
+def plan(dir, src, volumes):
+    """What Send to decks would change now, writing to no library (safesync's "What will change"): songs added to
+    the decks, cues changed, playlists changed, and each cue of yours another app's newer edit would replace."""
+    nfc = lambda r: unicodedata.normalize("NFC", r)  # noqa: E731
+    name = usbroles.main_name(dir, volumes)
+    stick = os.path.join(volumes, name) if name and os.path.isdir(os.path.join(volumes, name)) else ""
+    songs = library(dir, src)
+    off = removed.off_usb(dir) if stick else set()
+    deck = [s for s in songs if nfc(s["rel"]) not in off]
+    try:
+        was = json.load(open(os.path.join(dir, WRITTEN)))
+    except (OSError, ValueError):
+        was = {}
+    was = was if isinstance(was, dict) else {}
+    adds = set()
+    if "rekordbox" in was:  # (rekordbox on this Mac)
+        have = {nfc(r) for r in was["rekordbox"]}
+        adds |= {nfc(s["rel"]) for s in songs if nfc(s["rel"]) not in have}
+    lab = ""
+    if stick:
+        uid = usbroles.info(stick, volumes)["id"]
+        lab = usbroles.tag(dir, uid) or os.path.basename(stick)
+        keys = [f"{k}@{n}" for k in WRITTEN_KINDS for n in {lab, os.path.basename(stick)} if f"{k}@{n}" in was]
+        have = {nfc(r) for k in keys for r in was[k]}
+        adds |= {nfc(s["rel"]) for s in deck if nfc(s["rel"]) not in have}
+    try:
+        import myplaylists
+        mine = spelt_as(songs, myplaylists.deck(dir, songs, remember=False))
+    except Exception:
+        mine = None
+    lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
+    on = {nfc(s["rel"]) for s in deck}
+    mine = None if mine is None else [(i, n, [r for r in rels if nfc(r) in on]) for i, n, rels in mine]
+    out = {"adds": len(adds), "lists": safesync.lists_changed(dir, lists, mine), "cues": 0, "cueSongs": 0,
+           "yours": [], "usb": name if stick else ""}
+    o = options(dir)  # the cue runs the sync would make (once(): Main, then each kept USB plugged in), each dry
+    runs = [(stick, False)] if stick and (o["cues"] or o["smartCues"] != "off") else []
+    if not runs and smart_due(dir, src, songs, o["smartCues"], o["smartBars"], o["smartLook"], bool(stick)):
+        runs = [(stick, False)]
+    try:
+        runs += [(p, True) for n, p in usbroles.kept(dir, volumes) if p != stick and (o["cues"] or o["smartCues"] != "off")]
+    except Exception:
+        pass
+    for at, follow in runs if os.path.exists(PY) else ():
+        job = {**cue_job(dir, src, at, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
+                         bars=o["smartBars"], look=o["smartLook"], follow=follow), "preview": True}
+        try:
+            r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
+                               input=json.dumps(job), capture_output=True, text=True, timeout=300)
+            got = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+        except (subprocess.TimeoutExpired, ValueError, IndexError):
+            got = {}
+        out.update(cues=out["cues"] + got.get("cues", 0), cueSongs=out["cueSongs"] + got.get("songs", 0),
+                   yours=(out["yours"] + (got.get("yours") or []))[:200])
+    for y in out["yours"]:  # (each with the song's name as the page shows it)
+        y["song"] = os.path.splitext(os.path.basename(y["rel"]))[0]
+    return out
+
+
+def undo_sync(d, job, vol):
+    """Sync history's Undo, or its Redo (job: {"id", "redo"}), and its end for the page: done, what it left as
+    the sync made it (never "Sync undone." then), or what stopped it."""
+    try:
+        said, kept = (safesync.redo if job.get("redo") else safesync.undo)(d, str(job.get("id") or ""), vol)
+    except Exception as e:  # (never a page left saying it's running)
+        said, kept = f"{'Redo' if job.get('redo') else 'Undo'} stopped: {e}"[:200], 0
+    left = [] if said or job.get("redo") else safesync.left(d, str(job.get("id") or ""))
+    log(d, f"SYNC UNDO PROBLEM: {said}" if said else ("sync redone" if job.get("redo") else "sync undone")
+        + (f", {kept} change{'s' * (kept != 1)} made since kept" if kept else "")
+        + (f", except: {'; '.join(left)}" if left else ""))
+    safesync.undo_said(d, said, redo=bool(job.get("redo")), kept=kept, left=left)
+
+
 if __name__ == "__main__":
     d, s = sys.argv[1], sys.argv[2]
     if "--list" in sys.argv:
         json.dump(library(d, s), sys.stdout, ensure_ascii=False)
     elif "--cues-back" in sys.argv:
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes"))
+    elif "--plan" in sys.argv:  # (Send to decks' "What will change": saved for the page, sync-safe.json)
+        safesync.plan_put(d, plan(d, s, os.environ.get("VOLUMES") or "/Volumes"))
+    elif "--undo-sync" in sys.argv:  # (on stdin, {"id", "redo"}: Sync history's Undo, or its Redo)
+        undo_sync(d, json.load(sys.stdin), os.environ.get("VOLUMES") or "/Volumes")
     elif "--cue-mend" in sys.argv:  # (the Library page's Put them back, cuemend.py; on stdin {"h", "skip", "take"}:
         # the list its confirm showed, the songs unticked there, the ones a deck moved together ticked)
         job = {} if sys.stdin.isatty() else json.loads(sys.stdin.read() or "{}")

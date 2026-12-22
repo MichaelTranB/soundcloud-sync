@@ -18,6 +18,7 @@ import oneflight
 import searchname
 import download_status, file_convert
 import ejectall
+import safesync
 import signin_first
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2781,6 +2782,7 @@ def dj_state():
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "deckCues": deck_cues(), "cueMend": cue_mend(),
             "problem": dj_problem(log[-6:])}
+    out["safe"] = safe_state(out["options"])  # Send to decks' "What will change", Sync history (safesync.py)
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
     if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)
         out["problem"] = ""
@@ -4457,9 +4459,17 @@ def dj_post(path, body):
         return "bad request"
     if path == "/api/dj/cloud":  # The Crate cloud (cloud.py): connect this Mac with a code, on/off, send now, leave
         return cloud_post(body)
+    if path == "/api/dj/sync-plan":  # Send to decks pressed: what it will change, for the sheet
+        safe_plan()
+        return None
+    if path == "/api/dj/sync-answer":  # the sheet's Go, its "Don't ask again", the chip's Review
+        return safe_answer(body)
+    if path == "/api/dj/sync-undo":  # Sync history: Undo, or Redo
+        return safe_undo(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp"}:  # (not the decks'; "helper" is the free run's)
+        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp",
+                                    *safesync.ASK.values()}:  # (not the decks'; "helper" is the free run's; the sheet's asks)
             dj_run(0)
         return err  # (Main app only sets it: its grids go to the other apps at Match them, gridedit.CHECK "match")
     if path == "/api/dj/grid-match":  # Match them: the main app's beat grid into every other app, at the next run
@@ -5141,6 +5151,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"tags": tags.view(DIR)})
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
+        if path == "/m/api/safe":  # the cues of yours waiting, an Undo's pause, at home (the Mac page's)
+            return self.send(200, safe_state(dj.options(DIR)))
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -5190,6 +5202,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
             got, err = tags_do(body)
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
+        if self.path == "/m/api/safe":  # the cues of yours waiting, or the syncs paused after an Undo: Go, at home
+            err = safe_op(body)
+            return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR)))
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
@@ -5882,6 +5897,94 @@ def sync_fix_usb():
         if main:
             return
     dj_run(0, press=True)
+
+
+# Safe sync (safesync.py): Send to decks' "What will change" sheet, the cues of yours waiting, Sync history's Undo
+_safe = {"plan": None, "undo": None}
+
+
+def safe_plan():
+    """What Send to decks would change now (dj.py --plan: written to no library), worked out in the background for
+    the sheet; one at a time."""
+    t = _safe["plan"]
+    if t and t.is_alive():
+        return
+
+    def go():
+        try:
+            subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--plan"], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=420)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            dj.log(DIR, f"SYNC PLAN PROBLEM: {e!r}"[:300])
+    _safe["plan"] = threading.Thread(target=go, daemon=True)
+    _safe["plan"].start()
+
+
+def safe_answer(body):
+    """The sheet's Go (or the chip's Review then Go): the kinds you said "Don't ask again" for stop asking, the
+    cues of yours it listed go ahead (the newer edit wins), and the sync runs as your press."""
+    never = [k for k in body.get("never") or [] if k in safesync.ASK]
+    if never:
+        err = dj.set_options(DIR, {safesync.ASK[k]: False for k in never})
+        if err:
+            return err
+    sigs = [x for x in body.get("sigs") or [] if isinstance(x, str)][:2000]
+    if sigs:
+        safesync.approve(DIR, sigs)
+    if body.get("go"):
+        safesync.resume(DIR)
+        sync_fix_usb()
+    return None
+
+
+def safe_undo(body):
+    """Sync history's Undo (or Redo): every library back as it was before that sync, in the background (dj.py
+    --undo-sync); the page shows it running, then done or what stopped it."""
+    t = _safe["undo"]
+    if t and t.is_alive():
+        return "An Undo is already running"
+    sid = str(body.get("id") or "")
+    if not any(r["id"] == sid for r in safesync.history(DIR)):
+        return "That sync can't be undone any more"
+    open_ = safesync.apps_open()
+    if open_:
+        return f"Close {' and '.join(open_)} first"
+    redo = bool(body.get("redo"))
+    safesync.undo_said(DIR, "", running=True, redo=redo)
+    stop = "Redo stopped: " if redo else "Undo stopped: "
+
+    def go():
+        try:
+            r = subprocess.run([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--undo-sync"],
+                               input=json.dumps({"id": sid, "redo": redo}), capture_output=True,
+                               text=True, timeout=900)
+            if r.returncode:
+                safesync.undo_said(DIR, stop + ((r.stderr.strip().splitlines() or ["it failed"])[-1])[:160], redo=redo)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            safesync.undo_said(DIR, f"{stop}{e}"[:200], redo=redo)
+    _safe["undo"] = threading.Thread(target=go, daemon=True)
+    _safe["undo"].start()
+    return None
+
+
+def safe_op(body):
+    """The phone's: Go (the cues of yours waiting, or the syncs paused after an Undo), or Undo the rest."""
+    op = body.get("op")
+    if op == "go":
+        return safe_answer({"sigs": body.get("sigs"), "go": True})
+    if op == "rest":  # (an Undo that stopped partway: on from where it stopped)
+        rest = safesync.status(DIR).get("rest")
+        return safe_undo({"id": rest}) if rest else "Nothing left to undo"
+    return "bad request"
+
+
+def safe_state(options):
+    out = safesync.status(DIR, options)
+    out["planning"] = bool(_safe["plan"] and _safe["plan"].is_alive())
+    if out.get("undo") and out["undo"].get("running") and not (_safe["undo"] and _safe["undo"].is_alive()) \
+            and time.time() - out["undo"].get("at", 0) > 900:
+        out["undo"] = {**out["undo"], "running": False, "said": ("Redo" if out["undo"].get("redo") else "Undo") + " stopped: try again"}
+    return out
 
 
 _after = {"t": None}
