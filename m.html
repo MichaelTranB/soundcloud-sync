@@ -99,7 +99,9 @@
   .macRow { display: flex; align-items: center; padding-right: 12px; }
   #macWhy { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 99px; font-size: 13px; color: var(--dim); }
   #macWhy[hidden] { display: none; }
-  #notes, #asks, #joins { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks, #joins, #safe { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #safeList { margin: 4px 0; max-height: 50vh; overflow: auto; font-size: 13px; }
+  #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
@@ -202,6 +204,7 @@
   </div>
   <div id="asks"></div>
   <div id="joins"></div>
+  <div id="safe"></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
@@ -261,6 +264,8 @@
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
   <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button> <button id="acctMl">My playlists</button></p>
   <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Download for Mac</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+<dialog id="safeM" class="sheet" aria-label="What will change"><div class="top"><b>What will change</b><button data-close aria-label="Close">✕</button></div>
+  <div id="safeList"></div><p class="nudge"><button data-close type="button">Cancel</button><button id="safeGo" class="go grow">Go</button></p></dialog>
 <dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="scF"><input id="scIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud playlist link" aria-label="SoundCloud playlist link" required><button id="scGo">Add</button></form>
   <div class="dim" id="scSay" role="status" aria-live="polite"></div><div id="scRows"></div></dialog>
@@ -538,6 +543,30 @@ function joins(list) {
   $('#joins').innerHTML = (list || []).map(j => `<div class="note"><span class="grow">${esc(j.name)} asked to join · ${esc(j.email)}${j.existing ? ' · existing account' : ''}</span>
     <button data-join="approve" data-id="${esc(j.id)}">Approve</button><button data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('');
 }
+// What will change (safesync.py), at home: an automatic sync left cues of yours waiting (two apps changed the same
+// cue; the newer edit would replace the other): one line, Review lists them, Go lets them through and syncs. After
+// an Undo on the Mac, the automatic syncs wait: Sync now.
+let safeAt = null;
+async function safeNote(got) {
+  if (HOME !== 'the Mac' || !isOn) { $('#safe').innerHTML = ''; return; }
+  try { safeAt = got || await api('/m/api/safe', null, 8000); } catch (e) { return; }
+  const F = safeAt, n = new Set((F.held || []).map(x => x.rel)).size, U = F.undo || {};
+  $('#safe').innerHTML = U.running ? '<div class="note"><span class="grow">Undoing a sync on your Mac…</span></div>'
+    : F.paused ? '<div class="note"><span class="grow">Auto sync paused after your Undo</span><button data-safe="go">Sync now</button></div>'
+    : n ? `<div class="note"><span class="grow">Cues differ on ${many(n)} ${n === 1 ? 'song' : 'songs'}</span><button data-safe="review">Review</button></div>` : '';
+}
+const safeCue = k => /^hot:/.test(k) ? 'Hot cue ' + k.slice(4) : /^mem:/.test(k) ? 'Memory cue' : k;
+$('#safe').onclick = e => {
+  const b = e.target.closest('[data-safe]'); if (!b || !safeAt) return;
+  if (b.dataset.safe === 'go') return safeSend([]);
+  $('#safeList').innerHTML = (safeAt.held || []).map(x => `<div><b>${esc(x.song || x.rel.split('/').pop().replace(/\.[^.]+$/, ''))}</b><span class="dim">${esc(safeCue(x.key))} · ${esc((x.win || {}).app || '')}'s wins</span></div>`).join('');
+  $('#safeM').showModal();
+};
+async function safeSend(sigs) {
+  try { await safeNote(await api('/m/api/safe', {op: 'go', sigs})); toast('Sending to your decks.'); }
+  catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
+}
+$('#safeGo').onclick = () => { $('#safeM').close(); safeSend((safeAt.held || []).map(x => x.sig)); };
 $('#asks').onclick = async e => {
   const b = e.target.closest('[data-give]'); if (!b) return;
   try { const r = await api('/api/admin/give', {id: b.dataset.give, ask: true}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
@@ -1954,11 +1983,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { fl
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
   if (!isOn) await ping();
-  keepCues(); macCheck(); fill(); }, 30000);
+  keepCues(); macCheck(); fill(); safeNote(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
   skew = await kv('skew', 0);
-  await loadSongs(); refreshNet(); notes(); flush(); fill();
+  await loadSongs(); refreshNet(); notes(); flush(); fill(); safeNote();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }

@@ -2071,6 +2071,80 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
     return n
 
 
+def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
+    """Hot cues you set in Serato itself, on a USB Serato has used: {rel: (its "serato@<USB>", {pad: cue as Serato
+    holds it})} for the pads that changed since The Crate last gave that copy its cues (a copy is read only when
+    its file changed since it was last read; the rest of a big USB is read on the next runs). serato_take puts them
+    in the shared cues, so they reach rekordbox, Engine DJ and the USB's rekordbox like an edit made there."""
+    here = serato_name(usb) if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else None
+    if not here or FOLLOW:  # (a USB you keep up to date only follows: never taken for an edit)
+        return {}
+    import layout, place, serato
+    folder = place.folder(usb, dir)
+    read = state.setdefault("seratoRead", {}).setdefault(here, {})
+    there, out, start = layout.places(folder, rels), {}, time.time()
+    for rel in rels:
+        copy = os.path.join(folder, there.get(rel, rel))
+        try:
+            at = os.stat(copy).st_mtime_ns
+        except OSError:
+            continue
+        if read.get(rel) == at:
+            continue
+        if time.time() - start > budget:
+            break
+        try:
+            have = serato.cues(copy)
+        except Exception as e:
+            problems.append(f"Serato's cues on {rel} couldn't be read: {e}"[:300])
+            continue
+        read[rel] = at
+        if not have:
+            continue
+        song = songs.get(rel) or {}
+        pads = {f"hot:{LETTERS[i]}": v for i, v in have.items() if i < 8}
+        ours = set(smart_ours(song, "serato", rel, pads)) if song else set()
+        last = ((state["tracks"].get(rel) or {}).get(here)) or {}
+        kept = ((state.get("seratoKept") or {}).get(here) or {}).get(rel) or {}  # (left there by an Undo: ours)
+        mine = {i: v for i, v in have.items() if i < 8 and v and f"hot:{LETTERS[i]}" not in ours
+                and serato_moved(v, last.get(str(i)))
+                and (str(i) in last or str(i) not in kept or serato_moved(v, kept[str(i)]))}
+        if mine:
+            out[rel] = (here, mine)
+    for rel in [r for r in read if r not in set(rels)]:  # (a song gone from the USB: no longer noted)
+        read.pop(rel)
+    return out
+
+
+def serato_moved(cur, last):
+    """A pad set or moved or renamed in Serato since it was given (a colour alone: Serato's own palette, not an edit)."""
+    return last is None or abs(cur["ms"] - last["ms"]) > 1 or cur.get("name", "") != last.get("name", "")
+
+
+def serato_take(rel, t, truth, places, bases, got, lead):
+    """A song's Serato pads you changed (serato_in) into its shared cues: a pad whose cue no other app changed since
+    (else that one stands, as before) and that isn't a loop. Returns how many came in."""
+    name, mine = got
+    back, to, n = smart_back("serato", rel, lead), smart_clock("serato", rel, lead), 0
+    last = t.get(name) or {}
+    for i, cur in sorted(mine.items()):
+        key = f"hot:{LETTERS[i]}"
+        now = clean(truth.get(key))
+        if now and now.get("end"):
+            continue
+        given = dict(now, ms=to(now["ms"] / 1000)) if now else None
+        if given is not None and (str(i) not in last or serato_moved(given, last[str(i)])):
+            continue  # (changed elsewhere since this copy got it, or never given: both yours, the shared one stays)
+        if any((p.cues(rel) or {}).get(key) != bases.get(p.name, {}).get(key) for p in places
+               if p.cues(rel) is not None):
+            continue  # (changed in another app as well)
+        truth[key] = clean({"ms": int(round(back(cur["ms"]) * 1000)), "name": cur.get("name"),
+                            "color": cur.get("color")})
+        t.setdefault(name, {})[str(i)] = cur
+        n += 1
+    return n
+
+
 # ---- the state, the history, and the one-line summary ------------------------------------------------------------
 
 def load(path, empty):
@@ -2164,6 +2238,19 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
 # for an edit, so an older stick can't bring an old cue back. Its own bases are kept under its id (LABEL), apart
 # from any other stick with its name.
 FOLLOW, LABEL = False, ""
+GUARD = None  # (safesync.Guard: a cue of yours that a newer edit in another app would replace waits for your Go)
+
+
+def lost_edit(kind, key, v, ref, new, rel):
+    """True when a place's edit (v, changed from ref) doesn't survive in the merged cue new."""
+    want, ref = project(kind, key, new, rel) or {}, ref or {}
+    for f in set(v) | set(ref):
+        a, b = v.get(f), want.get(f)
+        if v.get(f) == ref.get(f) or a == b:
+            continue
+        if not (f in ("ms", "end") and isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) <= 2):
+            return True
+    return False
 
 
 FAILS = ("couldn't take the cues", "couldn't be read", "couldn't be put in",  # (a write that didn't happen)
@@ -2237,6 +2324,12 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
                     if v.get(f) != ref.get(f):
                         new[f] = v.get(f)
             new = clean(new)
+            if GUARD is not None and len(edits) > 1 and new != now:  # (two apps changed it: an edit of yours
+                win = sorted(edits, key=lambda e: e[:2])[-1]  # would be replaced, so it waits for your Go)
+                lost = [(e[2].name, e[3]) for e in edits if e is not win and lost_edit(e[2].kind, key, e[3], e[4],
+                                                                                        new, rel)]
+                if lost and not GUARD.check(rel, key, (win[2].name, win[3]), lost):
+                    continue
             if new != now:
                 truth[key] = now = new
                 winner = sorted(edits, key=lambda e: e[:2])[-1][2]
@@ -2624,12 +2717,17 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             return {"line": ", ".join(([f"smart cues on {n} song{'s' * (n != 1)}"] if n else []) + problems[:1]),
                     "in": {}, "out": {}, "unmapped": [], "waiting": len(waiting), "held": 0, "problems": problems,
                     "smart": smartcues.counts(data)}
+        sin = serato_in(dir, usb, rels, state, songs, problems)  # (hot cues you set in Serato: to every app)
         for rel in rels:
             t = state["tracks"].setdefault(rel, {"truth": {}})
             truth = t["truth"]
             song = songs.get(rel) or {}
             before = json.loads(json.dumps(truth))
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
+            if rel in sin and rel not in pads:
+                got = serato_take(rel, t, truth, places, bases, sin[rel], lead_of(dir, rel, songs))
+                if got:
+                    brought[sin[rel][0]] = brought.get(sin[rel][0], 0) + got
             for p in places:  # (an MP3 first kept in step with Engine: rekordbox's cue wins a slot both have, the
                 if p.kind == "engine" and rel in CLOCK and p.name not in t:  # old one kept for Undo; one only on
                     bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})  # Engine comes in)
@@ -2720,6 +2818,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             for h in held:
                 if isinstance(h, tuple):
                     waits.setdefault(h[0], set()).add(h[1])
+            for h in (GUARD.held if GUARD is not None else ()):  # (cues of yours waiting for your Go)
+                waits.setdefault(h[0], set()).add(h[1])
             off = {rel: drift(rel, [p for p in places if p.name in done or p.name not in writes],
                               state["tracks"].get(rel, {}).get("truth") or {}, writes, done,
                               waits.get(rel, set()) | set(holds.get(rel) or {}))
@@ -2833,7 +2933,7 @@ def line(brought, sent, waiting, problems, held=0):
     def by(counts):
         out = {}
         for name, n in counts.items():  # the USB's cue table and its analysis files are one place to you
-            label = PLACES[name.split("@")[0]]
+            label = PLACES.get(name.split("@")[0], "Serato")
             out[label] = max(out.get(label, 0), n) if label == "the USB" else out.get(label, 0) + n
         return out
     parts = [f"{n} cue{'s' * (n != 1)} brought in from {k}" for k, n in by(brought).items() if n]
@@ -3081,7 +3181,10 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 # but for a redo's new pad: it comes off, so its starting point stays for the next run, Codex)
                 if key.startswith("hot:") and key[4:] in LETTERS and (rel, key) not in added:
                     for name in [n for n in t if n.startswith("serato@") and isinstance(t[n], dict)]:
-                        t[name].pop(str(LETTERS.index(key[4:])), None)
+                        pad = str(LETTERS.index(key[4:]))
+                        gave = t[name].pop(pad, None)
+                        if gave:  # (and it's The Crate's, never taken for one set in Serato: serato_in)
+                            state.setdefault("seratoKept", {}).setdefault(name, {}).setdefault(rel, {})[pad] = gave
             t["truth"] = truth
         for (rel, key), v in lost.items():
             truth = state["tracks"].setdefault(rel, {"truth": {}}).setdefault("truth", {})
@@ -3124,6 +3227,36 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     return ", ".join([out] + problems[:1]), ok
 
 
+def preview(dir, src, usb, rels=None, mac_db=None, is_open=running):
+    """What a sync would do to the cues now, writing nothing (safesync's "What will change"): {"cues": cues to
+    change, "songs": on how many songs, "yours": [cues of yours a newer edit in another app would replace]}."""
+    import copy
+    import safesync
+    global GUARD
+    src, usb = nfc(src).rstrip("/"), (usb or "").rstrip("/")
+    rels = [nfc(r) for r in (rels if rels is not None else crate(src))]
+    tracks = load(os.path.join(dir, "cues-state.json"), {"tracks": {}}).get("tracks") or {}
+    was, GUARD = GUARD, safesync.Guard(plan=True)
+    places, closers, _ = gather(src, usb, rels, mac_db, is_open, [], dir=dir, budget=0)
+    n, songs = 0, 0
+    try:
+        for rel in rels:
+            t = tracks.get(rel) or {}
+            truth = copy.deepcopy(t.get("truth") or {})
+            bases = {p.name: copy.deepcopy(t.get(p.name) or {}) for p in places}
+            w, _ = merge(rel, places, truth, bases, [], set(), {})
+            keys = {k for ks in w.values() for k in ks}
+            n, songs = n + len(keys), songs + bool(keys)
+        return {"cues": n, "songs": songs, "yours": GUARD.found}
+    finally:
+        GUARD = was
+        for close in closers:
+            try:
+                close()
+            except Exception:
+                pass
+
+
 if __name__ == "__main__":
     job = json.load(sys.stdin)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -3132,12 +3265,20 @@ if __name__ == "__main__":
         job["usb"] = ""
         print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
     FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")  # (undo reads under the same label)
+    import safesync
+    if job.get("preview"):
+        json.dump(preview(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels")), sys.stdout)
+        sys.exit(0)
+    if not job.get("undo") and not FOLLOW:  # (a cue of yours a newer edit would replace: it waits for your Go)
+        GUARD = safesync.guard(job["dir"], ask=job.get("ask", True))
     if job.get("undo"):
         print(undo(job["dir"], job["src"], job.get("usb") or "", only=job.get("only"), since=job.get("since")))
     else:
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
                    look=job.get("look"))
+        if GUARD is not None:  # (for the page's chip: the cues of yours waiting on this USB, or on this Mac)
+            safesync.held_put(job["dir"], LABEL or os.path.basename(job.get("usb") or "") or "mac", GUARD)
         if job.get("usb"):  # (songs whose cues wait for rekordbox to close: waiting.py)
             import waiting
             waiting.put(job["dir"], "cues", got.get("heldSongs", 0))

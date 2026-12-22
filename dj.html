@@ -67,6 +67,27 @@
   .deckChip .dot { width: .5rem; height: .5rem; margin-right: .4rem; vertical-align: .05rem; }
   .deckChip .spin { width: .6rem; height: .6rem; margin-right: .4rem; }
   .deckChip.bad { color: var(--bad); border-color: var(--bad); }
+  /* What will change (safesync.py): the sheet before a sync, its chip when an automatic one left cues of yours waiting */
+  .safeChip { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; font-size: .8125rem; font-weight: 600; color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: .2rem .25rem .2rem .7rem; white-space: nowrap; }
+  .safeChip[hidden] { display: none; }
+  .safeChip > span { overflow: hidden; text-overflow: ellipsis; }
+  .safeChip button { padding: .2rem .7rem; font-size: .8125rem; }
+  .safeRows { list-style: none; margin: .5rem 0 0; padding: 0; }
+  .safeRows li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .45rem 0; border-bottom: 1px solid var(--line); font-size: .9375rem; }
+  .safeRows li.zero { color: var(--dim); }
+  .safeRows label { display: flex; align-items: center; gap: .35rem; font-size: .8125rem; font-weight: 400; color: var(--dim); white-space: nowrap; cursor: pointer; }
+  .safeMine { margin: .75rem 0 0; font-size: .875rem; }
+  .safeMine.ok { color: var(--ok); }
+  .safeMine ul { list-style: none; margin: .35rem 0 0; padding: 0; max-height: 14rem; overflow: auto; }
+  .safeMine li { display: flex; align-items: baseline; gap: .5rem; padding: .2rem 0; min-width: 0; }
+  .safeMine li b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .safeMine li small { flex: none; color: var(--dim); }
+  .safeBtns { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+  .safeBtns button { padding: .55rem 1.4rem; }
+  .safeSaid { margin: .25rem 0 .5rem; font-size: .875rem; color: var(--dim); }
+  .safeSaid.bad { color: var(--bad); }
+  .safeSaid .spin { width: .7rem; height: .7rem; margin-right: .4rem; }
+  .safeHist li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .optHd { font-size: 13px; color: var(--dim); margin: 18px 0 0; }
   .alert details { flex: 1 1 260px; }
   .alert summary { cursor: pointer; }
@@ -708,7 +729,7 @@
     <div class="acts">
       <button class="ghost bell" id="bell" aria-haspopup="dialog" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="n" id="bellN" hidden></span></button>
       <a class="ghost lib" href="/">&larr; The Crate</a>
-      <span class="runAt"><button class="ghost go" id="run" title="Sends new songs, cues, genres, tempo and key to rekordbox, Engine, Serato and your main USB now, then checks your USB. It also happens by itself a minute after each change.">Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span></span>
+      <span class="runAt"><button class="ghost go" id="run" title="Sends new songs, cues, genres, tempo and key to rekordbox, Engine, Serato and your main USB now, then checks your USB. It also happens by itself a minute after each change.">Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span><span class="safeChip" id="safeChip" role="status" hidden></span></span>
     </div>
   </header>
   <div class="ceTabs" role="tablist" aria-label="Library Manager">
@@ -802,6 +823,18 @@
     <div class="faqTop"><h2 id="optsHead">Options</h2><button class="ghost" id="optsClose" aria-label="Close">&times;</button></div>
     <p class="lead">How Library Manager works for you. Change any of them, any time.</p>
     <div id="optList"></div>
+  </dialog>
+
+  <dialog id="safeSheet" class="sheet" aria-labelledby="safeHead">
+    <div class="faqTop"><h2 id="safeHead">What will change</h2><button class="ghost" id="safeClose" aria-label="Close">&times;</button></div>
+    <ul class="safeRows" id="safeRows"></ul>
+    <div class="safeMine" id="safeMine"></div>
+    <div class="safeBtns"><button class="ghost" id="safeNo">Cancel</button><button id="safeGo">Go</button></div>
+  </dialog>
+  <dialog id="syncHist" class="sheet" aria-labelledby="syncHistHead">
+    <div class="faqTop"><h2 id="syncHistHead">Sync history</h2><button class="ghost" id="syncHistClose" aria-label="Close">&times;</button></div>
+    <p class="safeSaid" id="syncHistSay" role="status" hidden></p>
+    <ul class="songs safeHist" id="syncRows"></ul>
   </dialog>
 
   <dialog id="inbox" class="sheet" aria-labelledby="inboxHead">
@@ -2179,6 +2212,7 @@ function draw() {
   gridAlert(S.grids || {});
   nrgAlert(S.energyOld || {});
   deckAlert(S.deckCues);
+  drawSafe();
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
@@ -2665,6 +2699,102 @@ const TO_SAY = {
   aiff: ['AIFF', 'New FLACs become AIFF: the same sound. Undo is on the song.', 'New FLACs convert by themselves.'],
   keep: ['Left as they are', 'Every deck plays MP3, M4A, WAV and AIFF; older CDJs skip FLAC.', 'Your songs stay as they came.'] };
 async function setOpt(body, done, path) { if (await post(path || '/api/dj/options', body)) say(done); }
+// What will change (safesync.py): Send to decks first shows what the sync would change (dj.py --plan writes to no
+// library): one line per kind, each with its own "Don't ask again", and any cue of yours another app's newer edit
+// would replace. Go syncs (those cues too); Cancel sends nothing. With nothing you still want asked about, it
+// goes straight away as before. An automatic sync goes on by itself and leaves only cues of yours waiting: the
+// chip beside Send to decks, its Review opens this sheet.
+const SAFE_SAY = { adds: ['song added', 'songs added'], cues: ['cue changed', 'cues changed'], lists: ['playlist changed', 'playlists changed'] };
+const safe = { at: 0, force: false, never: new Set(), timer: null, undoWas: null };
+const cueName = k => /^hot:/.test(k) ? 'Hot cue ' + k.slice(4) : /^mem:/.test(k) ? 'Memory cue at ' + mmss(+k.slice(4) / 1000) : k;
+function mmss(s) { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function safePlan() { const F = S.safe || {}; return F.plan && F.plan.at >= safe.at - 2 ? F.plan : null; }
+function safeMine(P) {  // the cues of yours: from the plan just made, and any an automatic sync left waiting
+  const seen = new Set(), out = [];
+  for (const x of [...(P && P.yours || []), ...((S.safe || {}).held || [])]) if (x.sig && !seen.has(x.sig)) seen.add(x.sig), out.push(x);
+  return out;
+}
+function safeSong(x) { const s = (S.songs || []).find(s => s.file === x.rel); return s ? asName(s) : x.song || (x.rel || '').split('/').pop().replace(/\.[^.]+$/, ''); }
+function safeAsks() { const F = S.safe || {}, A = F.ask || {}; return A.adds || A.cues || A.lists || (F.held || []).length > 0; }
+function safeOpen(force) {  // Send to decks (force: the chip's Review, shown whatever the plan says)
+  safe.at = Date.now() / 1000; safe.force = !!force; safe.never.clear();
+  pressed = null; post('/api/dj/sync-plan', {});  // (only asks: no ✓ for it)
+  $('safeRows').dataset.s = $('safeMine').dataset.s = '';
+  drawSafe(); if (!$('safeSheet').open) $('safeSheet').showModal(); $('safeGo').focus();
+  clearInterval(safe.timer);  // (it's quick to get the plan: looked for every second and a half while open)
+  safe.timer = setInterval(() => { if (!$('safeSheet').open || safePlan()) return clearInterval(safe.timer); load(); }, 1500);
+}
+function safeGo() {
+  const mine = safeMine(safePlan()), never = [...safe.never];
+  if ($('safeSheet').open) $('safeSheet').close();
+  clearInterval(safe.timer); safe.never.clear();
+  ranAt = Date.now() / 1000; say('Sending to your decks and checking your USB.');
+  post('/api/dj/sync-answer', { go: true, never, sigs: mine.map(x => x.sig) });
+}
+function drawSafe() {
+  const F = S.safe || {}, A = F.ask || {}, P = safePlan(), dlg = $('safeSheet');
+  drawSafeChip(F); drawHist(F);
+  if (!dlg.open) return;
+  const mine = safeMine(P);
+  // nothing you still want asked about: it goes, as Send to decks always did
+  if (P && !safe.force && !mine.length && !['adds', 'cues', 'lists'].some(k => A[k] && P[k] > 0)) return safeGo();
+  const rows = $('safeRows'), late = !P && !F.planning && Date.now() / 1000 - safe.at > 8, rk = JSON.stringify([P && P.at, A, late]);
+  if (rows.dataset.s !== rk) {
+    rows.dataset.s = rk;
+    rows.replaceChildren(...(!P ? [el('li', { className: 'zero' }, el('span', {}, ...(late ? ['Couldn\'t check what will change.'] : [el('span', { className: 'spin' }), 'Checking what will change…'])))]
+      : ['adds', 'cues', 'lists'].map(k => {
+        const n = P[k] || 0, li = el('li', { className: n ? '' : 'zero' }, el('span', { textContent: num(n) + ' ' + SAFE_SAY[k][n === 1 ? 0 : 1] }));
+        if (A[k] && n) {
+          const c = el('input', { type: 'checkbox', checked: safe.never.has(k) });
+          c.onchange = () => c.checked ? safe.never.add(k) : safe.never.delete(k);
+          li.append(el('label', {}, c, 'Don\'t ask again'));
+        }
+        return li;
+      })));
+  }
+  const m = $('safeMine'), mk = JSON.stringify([!!P, mine.map(x => x.sig)]);
+  if (m.dataset.s === mk) return;
+  m.dataset.s = mk;
+  m.className = 'safeMine' + (P && !mine.length ? ' ok' : '');
+  const songs = new Set(mine.map(x => x.rel)).size;
+  m.replaceChildren(...(mine.length ? [el('b', { textContent: 'Your cues on ' + num(songs) + (songs === 1 ? ' song' : ' songs') + ': the newer edit wins' }),
+    el('ul', {}, ...mine.slice(0, 200).map(x => el('li', { title: x.rel },
+      el('b', { textContent: safeSong(x) }), el('small', { textContent: cueName(x.key) + ' · ' + ((x.win || {}).app || 'one app') + '\'s replaces ' +
+        [...new Set((x.lose || []).map(l => l.app))].join(' and ') + '\'s' }))))]
+    : P ? ['✓ Nothing of yours changes.'] : []));
+}
+function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs paused after it, or cues of yours waiting
+  const c = $('safeChip'), U = F.undo || {}, songs = new Set((F.held || []).map(x => x.rel)).size;
+  const [mark, said, btn, go] = U.running ? ['spin', U.redo ? 'Taking the Undo back…' : 'Undoing a sync…'] : F.paused ? ['', 'Auto sync paused after your Undo', 'Sync now', () => $('run').click()]
+    : songs ? ['', 'Cues differ on ' + num(songs) + (songs === 1 ? ' song' : ' songs'), 'Review', () => safeOpen(true)] : ['', ''];
+  c.hidden = !said;
+  if (c.dataset.s !== mark + said) c.dataset.s = mark + said, c.replaceChildren(...(mark ? [el('span', { className: 'spin' })] : []),
+    el('span', { textContent: said }), ...(btn ? [el('button', { className: 'mini', textContent: btn, onclick: go })] : []));
+  // an Undo's end, once: done, or what stopped it
+  if (safe.undoWas && !U.running && U.at >= safe.undoWas) say(''), toast(U.said || (U.redo ? 'Undo taken back.' : 'Sync undone. Auto sync waits until you press Send to decks.'), !!U.said);
+  safe.undoWas = U.running ? U.at || 1 : null;
+}
+function drawHist(F) {  // Sync history: each sync, newest first, with its own Undo (Redo on the one just undone)
+  const rows = F.rows || [], U = F.undo || {}, box = $('syncRows'), k = JSON.stringify([rows, U.running, U.said]);
+  if (box.dataset.s === k) return;
+  box.dataset.s = k;
+  const s = $('syncHistSay'), bad = !U.running && !!U.said && Date.now() / 1000 - (U.at || 0) < 3600;
+  s.hidden = !U.running && !bad; s.className = 'safeSaid' + (bad ? ' bad' : '');
+  s.replaceChildren(...(U.running ? [el('span', { className: 'spin' }), 'Putting your libraries back…'] : [bad ? U.said : '']));
+  const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  box.replaceChildren(...(rows.length ? rows.map(r => {
+    const what = (r.libs || []).join(', ') + ((r.sticks || []).length ? ' · ' + r.sticks.join(', ') : '');
+    const b = r.undone && !r.redo ? '' : el('button', { className: 'ghost mini', textContent: r.undone ? 'Redo' : 'Undo', disabled: !!U.running });
+    if (b) b.onclick = () => syncUndo(r);
+    return el('li', { title: what }, el('span', {}, el('b', { textContent: when(r.at) }), ' ', el('small', { textContent: (r.undone ? 'Undone · ' : '') + what })), b);
+  }) : [el('li', {}, el('small', { textContent: 'No syncs yet.' }))]));
+}
+async function syncUndo(r) {
+  const redo = !!r.undone;
+  if (!redo && !await askFirst({ title: 'Undo this sync?', yes: 'Undo', text: 'rekordbox, Engine DJ, Serato and your USB go back to how they were before it, with the syncs after it.',
+    note: 'Close your DJ apps first. Auto sync waits until you press Send to decks. Redo takes it back.' })) return;
+  if (await post('/api/dj/sync-undo', { id: r.id, redo })) say(redo ? 'Taking the Undo back.' : 'Putting your libraries back.');
+}
 // Your USBs (usbroles.py): Main gets every update; Backup ones are kept up to date too; Off ones are never written.
 const ROLE_SAY = { main: 'Main', keep: 'Keep up to date', off: 'Leave alone' };
 function usbOpts(box, line) {
@@ -2810,6 +2940,17 @@ function drawOpts() {
     };
     ma.append(b); });
   line('Main app', '', ma);
+  // What will change (safesync.py): which kinds Send to decks shows you first, and every sync with its Undo
+  const ak = el('span', { className: 'seg' }); ak.setAttribute('role', 'group'); ak.setAttribute('aria-label', 'Show what will change first');
+  const AS = (S.safe || {}).ask || {};
+  [['adds', 'askAdds', 'Songs'], ['cues', 'askCues', 'Cues'], ['lists', 'askLists', 'Playlists']].forEach(([k, opt, t]) => {
+    const b = el('button', { textContent: t }); b.setAttribute('aria-pressed', !!AS[k]);
+    b.onclick = () => setOpt({ [opt]: !AS[k] }, AS[k] ? t + ' go ahead without asking.' : 'Send to decks shows ' + t.toLowerCase() + ' first.');
+    ak.append(b); });
+  line('Show what will change first', '', ak);
+  const nh = ((S.safe || {}).rows || []).length, hb = el('button', { className: 'ghost mini', textContent: 'Open' });
+  hb.onclick = () => { $('opts').close(); $('syncHist').showModal(); };
+  line('Sync history', nh ? 'Your last ' + (nh === 1 ? 'sync' : num(nh) + ' syncs') + ', each with its Undo' : 'No syncs yet', hb);
   // Claude or Codex: which one does the clicking on The Crate's page (index.html asks once when both are installed)
   const hp = el('span', { className: 'seg' }); hp.setAttribute('role', 'group'); hp.setAttribute('aria-label', 'Helper');
   [['claude', 'Claude'], ['codex', 'Codex']].forEach(([v, t]) => {
@@ -3089,7 +3230,11 @@ $('optsClose').onclick = () => $('opts').close();
 $('opts').onclick = e => { if (e.target === $('opts')) $('opts').close(); };
 $('faqClose').onclick = () => $('faq').close();
 $('faq').onclick = e => { if (e.target === $('faq')) $('faq').close(); };
-$('run').onclick = () => { ranAt = Date.now() / 1000; say('Sending to your decks and checking your USB.'); post('/api/dj/run', {}); };  // (ranAt: its result shows once the check after it is in)
+// (ranAt: its result shows once the check after it is in; anything you still want asked about: What will change first)
+$('run').onclick = () => { if (safeAsks()) return safeOpen(false); ranAt = Date.now() / 1000; say('Sending to your decks and checking your USB.'); post('/api/dj/run', {}); };
+$('safeGo').onclick = safeGo;
+$('safeNo').onclick = $('safeClose').onclick = () => { $('safeSheet').close(); say('Nothing was sent.'); };
+$('syncHistClose').onclick = () => $('syncHist').close();
 async function addGenre() {
   const name = $('addName').value.trim(), words = $('addWords').value.trim(); if (!name) return;
   if (await post('/api/dj/list', { add: name, words })) {
