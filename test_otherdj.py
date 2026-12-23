@@ -160,6 +160,23 @@ class TraktorCues(Base):
         self.assertEqual(otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)["b.aiff"]["cues"],
                          {"hot:A": {"ms": 2000}})
 
+    def test_a_long_run_before_and_after_the_root_is_read_at_once(self):
+        head = '<?xml version="1.0" encoding="UTF-8"?>\n' + " " * 200000 + "<!-- p -->" * 50000 + "\n"
+        body = " " * 200000 + "<!-- b -->" * 50000  # (in the library itself: each was a fresh try at the end)
+        for odd in ("", "\r\n<?x a><?b?>\n"):  # (a PI that holds "<?": the parser finds the root's end)
+            with self.subTest(odd=odd):
+                tail = "\n" + " " * 200000 + "<!-- c -->" * 50000 + odd
+                put(self.nml, head + f'<NML VERSION="19"><COLLECTION ENTRIES="1">{body}{self.entry("b.aiff")}'
+                                     f'</COLLECTION>{body}</NML>' + tail)
+                t = time.monotonic()
+                self.assertEqual(otherdj._parse(self.nml)[1], (head, tail))
+                self.assertLess(time.monotonic() - t, 1)  # (the search from the front took minutes on this)
+                have = otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)
+                otherdj.write_cues("traktor", self.nml, {"b.aiff": {"hot:A": {"ms": 2000}}}, self.backups, self.lead,
+                                   have)
+                self.assertTrue(raw(self.nml).startswith((head + "<NML").encode()))
+                self.assertTrue(raw(self.nml).endswith(("</NML>" + tail).encode()))
+
     def test_a_file_that_declares_entities_is_never_read(self):
         bomb = ('<?xml version="1.0"?>\n<!DOCTYPE NML [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]>\n'
                 f'<NML VERSION="19"><COLLECTION ENTRIES="1">{self.entry("b.aiff")}</COLLECTION></NML>\n')
