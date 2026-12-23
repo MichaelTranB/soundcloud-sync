@@ -302,6 +302,16 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only). A grid moved later in any of them is adopted (newest wins); replaced grids go to `grid-history.json`.
   `tempo.py` ranks "you" first, so tempo, Engine rows and smart cues follow. MP3s via the measured clock. Tests:
   `test_gridedit.py` (scratch copies only). Not yet tried on a real deck.
+- **Traktor and VirtualDJ on this Mac (`otherdj.py`; options `traktor`, `vdj`, on):** only for an app installed in
+  /Applications or ~/Applications (`installed`; a test sees none unless it sets `CRATE_APPS`), its row and switch only
+  then (`status`, `otherDj`). Libraries: Traktor's newest `collection.nml`, VirtualDJ's `database.xml` and `MyLists`.
+  One way, The Crate to the app, only what's missing: songs, "The Crate" playlists (`ledger.py`'s known lists: his
+  edits stay), TEMPO/grid marker/key where it has none (never `LOCK="1"`). Cues both ways through `cues.py` (places
+  `traktor`, `vdj`; `other_take` imports through `GUARD`, must ask; `otherRead` marks a song read, so the first read
+  holds every difference for review). Clock: rekordbox's; an MP3 runs ahead by lead − 10 ms (`shift`, as Serato).
+  VirtualDJ takes hot cues only. Never while open (`running`, `safesync.apps_open`); backed up first
+  (`dj-backups/traktor-*`, `virtualdj-*`), tmp + fsync + os.replace; Sync history diffs each record (`diff`,
+  `revert`; parts `nml`, `vdjdb`, `vdjlists`). Not yet tried in either app. Tests: `test_otherdj.py`.
 - **Every song on the USB in the Cue Editor (`usbsongs.py` in the analyser's Python, `usbedit.py` its bridge,
   `/api/dj/usbsongs`; page id `usb:<path on the stick>`):** the picker lists the chosen USB's songs outside The
   Crate's folder too (filter: The Crate's / other songs on the USB / also in rekordbox here; search by title, artist,

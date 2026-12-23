@@ -24,7 +24,7 @@ Runs on the private Python (pyrekordbox, for rekordbox's locked libraries). From
 ({"dir", "src", "usb", "rels"?, "undo"?}), one line out."""
 import calendar, json, os, re, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
 
-import engineseen, layout, place
+import engineseen, layout, otherdj, place
 
 LETTERS = "ABCDEFGH"
 NOT_ENGINE = (".mp3", ".m4a", ".mp4", ".aac")  # their time starts differently in Engine and rekordbox
@@ -57,8 +57,11 @@ HOT = {k: "#" + v for k, v in HOT.items()}
 MENU = (49, 56, 60, 62, 1, 5, 9, 14, 18, 22, 26, 30, 32, 38, 42, 45)
 # Memory cue colours: rekordbox's Color 0-7 (the analysis files' color_id 1-8).
 MEMORY = ["#ffafaf", "#ff0000", "#ffc800", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#800080"]
-PLACES = {"mac": "rekordbox", "engine": "the Prime 4", "usbdb": "the USB", "usbanlz": "the USB"}
-RANK = {"usbdb": 0, "mac": 1, "engine": 2, "usbanlz": 3}  # who wins a tie in time (a deck's edit is the latest)
+PLACES = {"mac": "rekordbox", "engine": "the Prime 4", "usbdb": "the USB", "usbanlz": "the USB",
+          "traktor": "Traktor", "vdj": "VirtualDJ"}
+RANK = {"usbdb": 0, "mac": 1, "engine": 2, "usbanlz": 3, "traktor": 4, "vdj": 5}  # who wins a tie in time (a deck's
+#                                                                                  edit is the latest)
+OTHER = otherdj.KINDS  # Traktor and VirtualDJ on this Mac (otherdj.py): their cues come in only through the Guard
 
 
 def nfc(s):
@@ -125,6 +128,18 @@ def project(place, key, v, rel):
     hot = key.startswith("hot:")
     if place != "engine" and (v["ms"] < 0 or v["ms"] > MAX_MS):  # (Dec 20: before the song's start, or past what
         return None  # a USB file can hold: never written, so one bad cue can't stop a whole library's write)
+    if place == "traktor":  # (Traktor's collection keeps no cue colour; hot cues, memory cues and loops all)
+        v.pop("color", None)
+        if v.get("name") == otherdj.TRAKTOR_NO_NAME:  # (Traktor's word for no name: written, it reads back as
+            v.pop("name")  # none, and that would be taken for your name taken off)
+        return v
+    if place == "vdj":  # (VirtualDJ's hot cues, with name and colour; a hot loop goes as its start)
+        if not hot:
+            return None
+        v.pop("end", None)
+        if otherdj.VDJ_DEFAULT_NAME.fullmatch(v.get("name") or ""):  # ("Cue 3", "Hot Cue": VirtualDJ's own name
+            v.pop("name", None)  # for a pad, read back as none, so never written as yours: as Engine's "Cue 1")
+        return v
     if place == "engine":
         if apart(rel):
             return None
@@ -182,6 +197,8 @@ def same(place, key, rel, v, ref):
 
 def why_not(place, key, v, rel):
     """Plain words for a cue a place can't hold."""
+    if place in OTHER:
+        return ""  # (VirtualDJ's memory cues: The Crate keeps its hot cues only, quietly)
     if place == "engine" and apart(rel):
         return ""  # said once per song, not per cue
     if place == "engine" and "end" in v:
@@ -1990,7 +2007,7 @@ def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t):
             whole = False  # a place that can't be written now (rekordbox open) gets it next run: the edit stays
         if want is None and any(key in (t.get(name) or {}) for name in t
                                 if name not in ("truth", "alone") and not name.startswith("serato@")
-                                and name not in {p.name for p in there}):
+                                and name not in OTHER and name not in {p.name for p in there}):
             whole = False  # a place that isn't here now (the USB out) still has it
     return whole
 
@@ -2306,6 +2323,48 @@ def serato_take(rel, t, truth, places, bases, got, lead):
     return n, over, wait
 
 
+def other_take(rel, truth, places, bases, state):
+    """Traktor's and VirtualDJ's cues of a song read for the first time (state "otherRead": none yet for that app):
+    a cue that isn't the shared cue as that app keeps it comes in only on your Go (Guard, must: never seen to change,
+    as serato_take's first read), so the first run after the feature is added imports nothing. One held is neither
+    taken in nor written over (the place's skip) and waits; one that is the same is that app's starting point.
+    Later runs: merge() reads its edits as any app's. A memory cue a hair off the shared one (the app's rounding) is
+    known as it first. Returns {place name: how many came in}."""
+    import safesync
+    g = GUARD if GUARD is not None else safesync.Guard(ask=False)
+    seen, n = state.get("otherRead") or {}, {}
+    for p in places:
+        if p.kind not in OTHER or p.cues(rel) is None:
+            continue
+        cues = p.cues(rel)
+        for k in [k for k in cues if k.startswith("mem:") and k not in truth]:
+            tk = next((t for t in truth if t.startswith("mem:") and t not in cues and
+                       abs(int(t[4:]) - int(k[4:])) <= SAME_MS), None)
+            if tk:
+                cues[tk] = cues.pop(k)
+        if rel in seen.get(p.name, {}):
+            continue
+        skip = p.skip.setdefault(rel, set())
+        for key, v in sorted(cues.items()):
+            if key in skip:
+                continue
+            src = next((q for q in places if q.kind not in OTHER and (q.cues(rel) or {}).get(key) is not None), None)
+            ref = truth.get(key) or (src.cues(rel)[key] if src else None)  # (the shared cue: before it has one
+            # of its own, the one the other apps hold, so the question asked is the same each run)
+            want = project(p.kind, key, ref, rel) if ref else None
+            bases.setdefault(p.name, {})[key] = v
+            if v == want or same(p.kind, key, rel, v, want):
+                continue
+            if g.check(rel, key, (p.name, v), [(src.name if src else "mac", clean(ref))], must=True):
+                kept = want or {}
+                truth[key] = clean({**{f: x for f, x in (truth.get(key) or {}).items() if f not in kept}, **v})
+                n[p.name] = n.get(p.name, 0) + 1
+            else:
+                skip.add(key)
+                p.wait.setdefault(rel, set()).add(key)
+    return n
+
+
 # ---- the state, the history, and the one-line summary ------------------------------------------------------------
 
 def load(path, empty):
@@ -2394,7 +2453,33 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
             except Exception as e:
                 problems.append(f"the USB's rekordbox library couldn't be read: {e}")
                 unread.add("usb") if unread is not None else None
+    places += other_places(src, rels, dir, problems)
     return places, closers, waiting
+
+
+def other_places(src, rels, dir, problems):
+    """Traktor's and VirtualDJ's libraries on this Mac, read (OTHERS: the apps kept in step this run)."""
+    places, notes = [], None
+    for kind in OTHERS if dir and not FOLLOW else ():  # Traktor, VirtualDJ (dj.cue_job: installed, switched on)
+        try:
+            lib = otherdj.library(kind)
+            if not lib:
+                continue
+            if notes is None:  # (each MP3's lead as the smart cues note it, as Serato's cues are read)
+                try:
+                    import smartedit
+                    notes = smartedit.load(dir).get("songs") or {}
+                except Exception:
+                    notes = {}
+            lead = lambda r, notes=notes: lead_of(dir, r, notes)  # noqa: E731
+            have = otherdj.read_cues(kind, lib, src, rels if rels is not None else [], lead)
+            p = Place(kind, kind, have, not otherdj.running(kind))
+            p.lib, p.lead, p.wait = lib, lead, {}  # (wait: its cues held for your Go this run)
+            p.skip = {rel: set(h["reserved"]) for rel, h in have.items() if h.get("reserved")}  # (its own on a pad)
+            places.append(p)
+        except Exception as e:
+            problems.append(f"{PLACES[kind]} couldn't be read: {e}"[:300])
+    return places
 
 
 # A USB you keep up to date as well as your main one only follows (dj.cues: follow): what is on it is never taken
@@ -2404,6 +2489,7 @@ FOLLOW, LABEL = False, ""
 GUARD = None  # (safesync.Guard: a cue of yours that a newer edit in another app would replace waits for your Go)
 DRY = False  # a dry run (preview, safesync's "What will change"): the same run, every write left out
 WROTE = set()  # {(rel, key)}: the cues this run changed in some place (or, dry, would change)
+OTHERS = []  # the apps beside rekordbox to keep in step this run (dj.cue_job "other": Traktor, VirtualDJ)
 
 
 def lost_edit(kind, key, v, ref, new, rel):
@@ -2476,6 +2562,8 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
         now = truth.get(key)
         edits = []
         for p in there:
+            if key in getattr(p, "skip", {}).get(rel, ()):  # (a pad Traktor or VirtualDJ holds its own on, or a
+                continue  # cue of its waiting for your Go: neither taken in nor written over)
             v, base = p.cues(rel).get(key), bases.setdefault(p.name, {}).get(key)
             should = project(p.kind, key, now, rel) if now else None
             if v is not None and v != base and v != should and not (FOLLOW and p.kind != "mac") \
@@ -2487,8 +2575,8 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
             for _, _, p, v, ref in sorted(edits, key=lambda e: e[:2]):  # oldest first, so the newest has the last say
                 ref = ref or {}
                 if ref and not near(p.kind, rel, v["ms"], ref["ms"]):  # moved: a cue set again there, taken whole
-                    held = project(p.kind, key, ref, rel) or {}  # (never one place's time with another's name: You
-                    new = {**{f: x for f, x in new.items() if f not in held}, **v}  # Got Me's F, Dec 21; what the
+                    kept = project(p.kind, key, ref, rel) or {}  # (never one place's time with another's name: You
+                    new = {**{f: x for f, x in new.items() if f not in kept}, **v}  # Got Me's F, Dec 21; what the
                     continue  # place can't hold, as Engine a loop's end, stays)
                 for f in set(v) | set(ref):
                     if f in ("ms", "end") and near(p.kind, rel, v.get(f), ref.get(f)):
@@ -2509,7 +2597,8 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
         for p in there:
             want = project(p.kind, key, now, rel) if now else None
             v = p.cues(rel).get(key)
-            if want is None or (v is None and now is not None and hold.get(key) == now):
+            if want is None or (v is None and now is not None and hold.get(key) == now) \
+                    or key in getattr(p, "skip", {}).get(rel, ()):
                 continue
             if v != want and p.writable:
                 writes.setdefault(p.name, {})[key] = want
@@ -2533,9 +2622,10 @@ def drift(rel, places, truth, writes=None, done=None, skip=()):
         if have is None or not p.writable:
             continue
         have = {**have, **((writes or {}).get(p.name, {}).get(rel, {}) if done is None or p.name in done else {})}
+        mine = getattr(p, "skip", {}).get(rel, ())
         for key, v in sorted(truth.items()):
             want = project(p.kind, key, v, rel) if v else None
-            if want is not None and key not in skip and clean(have.get(key)) != clean(want):
+            if want is not None and key not in skip and key not in mine and clean(have.get(key)) != clean(want):
                 out.append((p.name, key, have.get(key), want))
     return out
 
@@ -2554,7 +2644,11 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
         w = writes.get(p.name)
         if not w:
             continue
-        if p.kind != "engine" and is_open():  # rekordbox opened since the start: its files wait for next run
+        if p.kind in OTHER and otherdj.running(p.kind):  # (opened since the start: its library waits, said)
+            problems.append(f"{PLACES[p.kind]} couldn't take the cues: {PLACES[p.kind]} is open on this Mac "
+                            "(they go next run)")
+            continue
+        if p.kind not in ("engine",) + OTHER and is_open():  # rekordbox opened since the start: its files wait
             continue
         if p.kind == "engine" and (deck_open or engine_running)():  # (opened since the start: the same, said)
             problems.append(f"{PLACES[p.kind]} couldn't take the cues: Engine DJ is open on this Mac (they go next run)")
@@ -2605,6 +2699,10 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
             elif p.kind == "usbanlz":
                 full = {rel: {k: v for k, v in {**p.have[rel]["cues"], **w[rel]}.items() if v is not None} for rel in w}
                 anlz_write(usb, p.have, full, backups)
+            elif p.kind in OTHER:  # (backed up, written whole and atomically: otherdj.write_cues)
+                for rel in otherdj.write_cues(p.kind, p.lib, w, backups, p.lead, p.have):
+                    w.pop(rel, None)
+                    problems.append(f"{rel}: its cues changed in {PLACES[p.kind]} while saving; read again next run")
             done.add(p.name)
             WROTE.update((rel, k) for rel, ks in w.items() for k in ks)
         except Exception as e:  # that place keeps what it had and is tried again next run
@@ -2671,7 +2769,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         up = [r for r in up if smartedit.upgrade(data["songs"].get(r) or {})]
         want = [r for r in want if not smartedit.redo_due(data["songs"].get(r) or {})]
         wanted = set(want)
-    if FOLLOW or not (usb or any(p.kind != "mac" for p in places)):  # (the USB away: the move waits for it, as cues of yours only
+    if FOLLOW or not (usb or any(p.kind not in ("mac",) + OTHER for p in places)):  # (the USB away: the move waits for it, as cues of yours only
         # there can't be seen, and a USB's nameless cue is known by its time alone)
         up = []
         want = [r for r in want if not smartedit.due(data["songs"].get(r) or {})]
@@ -2784,7 +2882,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     WROTE.clear()
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, unread=unread,
                                       **({"budget": 0} if DRY else {}))  # (a dry run times no MP3)
-    if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind != "mac" for p in places)):
+    if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind not in ("mac",) + OTHER for p in places)):
         refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
         # the same wait as smart_start's)
     try:
@@ -2948,6 +3046,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 _mend_took((mpre[rel], {}), truth, {}, rel, mwant[rel], mput[rel])
             before = json.loads(json.dumps(truth))
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
+            if rel not in pads:  # (Traktor's, VirtualDJ's cues read for the first time: each on your Go)
+                for name, got in other_take(rel, truth, places, bases, state).items():
+                    brought[name] = brought.get(name, 0) + got
             if rel in sin and rel not in pads:
                 got, s_over[rel], s_wait[rel] = serato_take(rel, t, truth, places, bases, sin[rel],
                                                             lead_of(dir, rel, songs))
@@ -3076,6 +3177,15 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                                  state["tracks"].get(rel, {}).get("truth", {}), more), want, refill,
                      order=set(redone) - set(pads))
         done |= {m[1] for m in marks if m[1].startswith("serato@")}
+        if not DRY:  # (Traktor's, VirtualDJ's cues of a song read: their edits come in as any app's from now on;
+            # one held for your Go keeps the song unread, so it's asked again)
+            for p in places:
+                if p.kind in OTHER:
+                    marked = state.setdefault("otherRead", {}).setdefault(p.name, {})
+                    for rel in rels:
+                        if rel in p.have and rel not in pads and not p.wait.get(rel) and \
+                                not any(h[0] == rel for h in (GUARD.held if GUARD is not None else ())):
+                            marked[rel] = 1
         try:  # every place here now holds the same cues: any that doesn't is said (and put right next run)
             waits = {}
             for h in held:
@@ -3605,6 +3715,7 @@ if __name__ == "__main__":
         job["usb"] = ""
         print("PROBLEM: the USB isn't the one this run started on any more, so its cues were left alone")
     FOLLOW, LABEL = bool(job.get("follow")), str(job.get("label") or "")  # (undo reads under the same label)
+    OTHERS[:] = [k for k in job.get("other") or () if k in OTHER]  # (Traktor, VirtualDJ: installed, switched on)
     import safesync
     if job.get("preview"):  # (the run sync() would make, with the same choices: dry)
         json.dump(preview(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"),

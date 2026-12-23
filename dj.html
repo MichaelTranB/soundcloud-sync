@@ -2437,6 +2437,14 @@ function draw() {
   deck('rekordbox', 'on this Mac', S.rekordbox ? S.lastRekordbox : '', S.rekordbox ? 'Ready' : 'Not installed');
   deck('rekordbox', stick, away ? '' : S.lastRekordboxUsb, away || 'Ready');
   deck('Serato', stick, away ? '' : S.lastSerato, away || 'Ready');
+  // Traktor, VirtualDJ (otherdj.py): a row only for one installed on this Mac; written only while it's closed
+  (S.otherDj || []).forEach(a => {
+    if (!a.on) { const b = el('button', { className: 'ghost mini', textContent: 'Switch on' });
+      b.onclick = () => setOpt({ [a.kind]: true }, a.name + ' is kept in step again.');
+      return deck(a.name, 'on this Mac', '', 'Switched off', '', el('span', {}, '  ', b)); }
+    deck(a.name, 'on this Mac', a.found && !a.open ? a.last : '', !a.found ? 'No library yet: open it once'
+      : a.open ? 'Open: goes once you close it' : 'Ready', a.found && !a.open ? '' : ' warn');
+  });
   // cue points in step (cues.py): the last run's line, and Undo while there is something it sent
   const cue = (S.fix || {}).lastCues || '', back = el('button', { className: 'ghost mini', textContent: 'Undo' });
   back.onclick = async () => { if (!await askFirst({ title: 'Put the last cue changes back?', text: 'The cues the last update sent to your decks go back to what they were before it.',
@@ -3085,6 +3093,8 @@ function drawOpts() {
     () => setOpt({ auto: !f.autoDetails }, f.autoDetails ? 'New songs are left as they are.' : 'New songs are filled in by themselves.', '/api/dj/details'));
   sw('Keep cues in step', 'A cue set on one deck reaches the others. Off: each deck keeps its own.', o.cues,
     () => setOpt({ cues: !o.cues }, o.cues ? 'Cues are left as they are on each deck.' : 'Cues are kept in step again.'));
+  (S.otherDj || []).forEach(a => sw('Keep ' + a.name + ' in step', 'Songs, playlists, cues, grids and keys. Only while it\'s closed.', a.on,
+    () => setOpt({ [a.kind]: !a.on }, a.on ? a.name + ' is left as it is.' : a.name + ' is kept in step again.')));
   line('Smart cues', 'Only songs with no cues of their own. Fix any in the Cue Editor.', smartSeg(o.smartCues || 'new'));
   barOpt(line, o);
   // smart cues learnt from songs you cued your way (cuelearn.py): Learn in the Cue Editor, or here for them all
