@@ -1,24 +1,29 @@
-// GET /get: the page to send a friend. Signed in (so Michael has let them in): one Download for Mac button (GET
-// /get/mac, the friends' disk image from the latest GitHub release) and four short steps with a picture each, worded
-// as macOS and The Crate word their buttons. Signed out: Sign in to download, which comes back here. The Terminal line
-// (get.sh, piped from main) stays under Other ways for anyone who'd rather paste it. On a phone (the account sheet
+// GET /get: the page to send a friend. Once a release has the disk image (released: asked of GitHub at most every 10
+// minutes): signed in (so Michael has let them in), one Download for Mac button (GET /get/mac, the friends' disk image
+// from the latest GitHub release) and four short steps with a picture each, worded as macOS and The Crate word their
+// buttons; signed out, Sign in to download, which comes back here; the Terminal line (get.sh, piped from main) under
+// Other ways. Before any release: the Terminal line for everyone, its Copy button and three steps (so the cloud can go
+// live before the first release, and Download for Mac never leads to a missing file). On a phone (the account sheet
 // links here): Open this page on your Mac, with Share link (the share sheet, else copied), and no download.
 // The disk image isn't signed with an Apple Developer ID yet, so macOS stops its first open ("The Crate" Not Opened)
 // until Open Anyway in Privacy & Security; with Developer ID and notarization (mac/sign.sh) step 2 and 3 go away.
 import {page} from './auth.js';
+import {DMG} from './release.js';
+
+export {DMG, released} from './release.js';
 
 export const LINE = 'curl -fsSL https://raw.githubusercontent.com/MichaelTranB/soundcloud-sync/main/get.sh | zsh';
-export const DMG = 'https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/TheCrate.dmg';
 const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security';  // (System Settings, Privacy & Security)
 
 const svg = inner => `<svg viewBox="0 0 96 60" aria-hidden="true"><rect x="1" y="1" width="94" height="58" rx="8" fill="#15151d" stroke="#282834"/>${inner}</svg>`;
 const T = 'font-family="-apple-system,sans-serif"';
+const DOTS = '<circle cx="15" cy="14" r="2" fill="#3a3a48"/><circle cx="21" cy="14" r="2" fill="#3a3a48"/><circle cx="27" cy="14" r="2" fill="#3a3a48"/>';  // (a window's three dots, grey)
 const ICON = (x, y) => `<rect x="${x}" y="${y}" width="16" height="16" rx="4" fill="#c8102e"/><path d="M${x + 4.5} ${y + 11.5}v-6.5l3.5-2 3.5 2v6.5l-3.5 2z" fill="none" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/>`;
 // (the disk image's window: The Crate dragged onto Applications; macOS's dialog, Done; Privacy & Security, Open
 // Anyway; The Crate's sign-in, Sign in with your browser)
 const PICS = [
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/>
-    <circle cx="15" cy="14" r="2" fill="#3a3a48"/><circle cx="21" cy="14" r="2" fill="#3a3a48"/><circle cx="27" cy="14" r="2" fill="#3a3a48"/>
+    ${DOTS}
     ${ICON(18, 24)}<path d="M40 32h14m-4-4 4 4-4 4" fill="none" stroke="#f0eef8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M60 26h6l2 2.5h10v13.5h-18z" fill="none" stroke="#a4a2b6" stroke-width="1.6" stroke-linejoin="round"/>`),
   svg(`<rect x="14" y="8" width="68" height="44" rx="6" fill="#0c0c12" stroke="#3a3a48"/>
@@ -43,28 +48,53 @@ const STEPS = [
   ['Sign in', 'In The Crate, click Sign in with your browser, then Connect this Mac.'],
 ];
 
+// (before any release: Spotlight with "Terminal" typed; Terminal with the line pasted; The Crate open in the browser)
+const PICS_LINE = [
+  svg(`<rect x="10" y="20" width="76" height="20" rx="6" fill="#0c0c12" stroke="#3a3a48"/>
+    <circle cx="20" cy="30" r="4" fill="none" stroke="#a4a2b6" stroke-width="1.6"/><path d="M23 33l3 3" stroke="#a4a2b6" stroke-width="1.6"/>
+    <text x="31" y="33.5" fill="#f0eef8" font-size="9" ${T}>Terminal</text>`),
+  svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/>
+    ${DOTS}
+    <text x="14" y="32" fill="#f0eef8" font-size="8" font-family="ui-monospace,Menlo,monospace">% curl … | zsh</text>
+    <rect x="58" y="38" width="24" height="10" rx="3" fill="#c8102e"/><text x="70" y="45.5" fill="#fff" font-size="7" text-anchor="middle" ${T}>⌘ V</text>`),
+  svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/><path d="M8 18h80" stroke="#3a3a48"/>
+    <rect x="16" y="24" width="20" height="20" rx="5" fill="#c8102e"/><path d="M21.5 38.5v-8l4.5-2.6 4.5 2.6v8l-4.5 2.6z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+    <rect x="42" y="27" width="34" height="4" rx="2" fill="#f0eef8"/><rect x="42" y="36" width="24" height="4" rx="2" fill="#a4a2b6"/>`),
+];
+const STEPS_LINE = [
+  ['Open Terminal', 'Press ⌘ Space, type Terminal, press Return.'],
+  ['Paste it', 'Press ⌘ V, then Return.'],
+  ['Wait for The Crate to open', '5 to 15 minutes, longer if Apple’s tools need to download. If a window asks, click Install, then Agree.'],
+];
+const steps = (st, pics) => `<ol class="st">${st.map(([b, s], i) => `<li>${pics[i]}<div><b>${b}</b><span>${s}</span></div></li>`).join('')}</ol>`;
+
 const OTHER = `<details class="more"><summary>Other ways</summary>
 <code class="cmd" id="line">${LINE}</code>
 <button id="copy" class="q" type="button">Copy</button>
 <p class="small">Paste it in Terminal (⌘ Space, type Terminal), then press Return.</p></details>`;
 
-/** The page: user is auth.who's answer (signed in: the Download for Mac button and the steps). */
-export function getPage(user) {
+/** The page: user is auth.who's answer (signed in: the Download for Mac button and the steps); rel: released's. */
+export function getPage(user, rel) {
   const signed = !!user;
   return page('Get The Crate on your Mac', `<style>
 .cmd{display:block;font:.8125rem/1.5 ui-monospace,Menlo,monospace;background:var(--card);border:1px solid var(--line);border-radius:10px;
 padding:.7rem .8rem;white-space:nowrap;overflow-x:auto;user-select:all;-webkit-user-select:all;color:var(--mut)}
 .btn.go{display:block;text-align:center;font-size:1.125rem;font-weight:700;padding:.9rem}
+#copy:not(.q){font-size:1.125rem;font-weight:700;padding:.9rem}
 ol.st{list-style:none;padding:0;margin:1.25rem 0 0;counter-reset:s}
 ol.st li{display:flex;gap:.9rem;align-items:center;padding:.75rem 0;border-top:1px solid var(--line);counter-increment:s}
 ol.st svg{width:7rem;height:auto;flex:none}ol.st b{display:block}ol.st b::before{content:counter(s) ". ";color:var(--acc)}
 ol.st span{color:var(--mut);font-size:.875rem}</style>
 <div id="notMac" hidden><p class="warn">Open this page on your Mac.</p><button id="share" type="button">Share link</button></div>
-${signed ? `<a class="btn go" id="dl" href="/get/mac">Download for Mac</a>
-<ol class="st">${STEPS.map(([b, s], i) => `<li>${PICS[i]}<div><b>${b}</b><span>${s}</span></div></li>`).join('')}</ol>`
-    : `<a class="btn go" id="dl" href="/signin?next=/get">Sign in to download</a>
-<p class="small">New here? <a href="/">Create account</a></p>`}
-${OTHER}
+${!rel ? `<code class="cmd" id="line">${LINE}</code>
+<button id="copy" type="button">Copy</button>
+${steps(STEPS_LINE, PICS_LINE)}
+${signed ? '' : '<p class="small">Have an account? <a href="/signin">Sign in</a></p>'}`
+    : signed ? `<a class="btn go" id="dl" href="/get/mac">Download for Mac</a>
+${steps(STEPS, PICS)}
+${OTHER}` : `<a class="btn go" id="dl" href="/signin?next=/get">Sign in to download</a>
+<p class="small">New here? <a href="/">Create account</a></p>
+${OTHER}`}
 <script>{const b=document.getElementById('copy'),c=document.getElementById('line'),t=c.textContent,u=navigator.userAgent;
 b.onclick=async()=>{let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch(e){}
 if(!ok){const r=document.createRange();r.selectNodeContents(c);const s=getSelection();s.removeAllRanges();s.addRange(r);
@@ -76,8 +106,9 @@ s.onclick=async()=>{if(navigator.share){try{await navigator.share({url:l})}catch
 let ok=false;try{await navigator.clipboard.writeText(l);ok=true}catch(e){}s.textContent=ok?'Copied ✓':l}}}</script>`);
 }
 
-/** GET /get/mac: signed in, on to the disk image (MAC_DMG overrides the release's); else Sign in, then back to /get. */
-export function getMac(user, env) {
-  const to = user ? (env.MAC_DMG || DMG) : '/signin?next=/get';
+/** GET /get/mac: signed in, on to the disk image (MAC_DMG overrides the release's); else Sign in, then back to /get;
+ * before any release (rel false), back to /get (its Terminal line), never to a missing file. */
+export function getMac(user, env, rel) {
+  const to = !rel ? '/get' : user ? (env.MAC_DMG || DMG) : '/signin?next=/get';
   return new Response(null, {status: 302, headers: {Location: to, 'Cache-Control': 'no-store'}});
 }

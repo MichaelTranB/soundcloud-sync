@@ -105,8 +105,8 @@
   #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
-  #histList { margin: 4px 0; } #histList div { display: flex; align-items: center; gap: 8px; padding: 5px 2px; font-size: 13px; border-top: 1px solid var(--line); }
-  #histList div:first-child { border-top: 0; } #histList small { font-size: 12px; } #histSay { margin: 2px 2px 6px; }
+  #histList { margin: .25rem 0; } #histList div { display: flex; align-items: center; gap: .5rem; padding: .3125rem .125rem; font-size: .8125rem; border-top: 1px solid var(--line); }
+  #histList div:first-child { border-top: 0; } #histList small { font-size: .75rem; } #histSay { margin: .125rem .125rem .375rem; } #histSay button { min-height: 2.125rem; padding: .25rem .625rem; margin-left: .375rem; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
            background: #222230; border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 14px; z-index: 5; }
   #toast.on { display: flex; }
@@ -117,7 +117,7 @@
   #adminOpen { line-height: 1; font-size: 13px; }
   #bell svg, #scOpen svg { width: 18px; height: 18px; }
   #mlOpen svg { width: 18px; height: 18px; } #mlOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
-  #scOpen, #histOpen { min-height: 34px; padding: 4px 10px; line-height: 0; } #histOpen svg { width: 18px; height: 18px; }
+  #scOpen, #histOpen { min-height: 2.125rem; padding: .25rem .625rem; line-height: 0; } #histOpen svg { width: 1.125rem; height: 1.125rem; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
   dialog.sheet { width: min(96vw, 560px); max-height: 86vh; overflow: auto; padding: 10px 12px; }
   dialog.sheet button { width: auto; margin: 0; min-height: 32px; padding: 3px 9px; font-size: 13px; }
@@ -550,32 +550,46 @@ function joins(list) {
 }
 // What will change (safesync.py), at home: an automatic sync left cues of yours waiting (two apps changed the same
 // cue; the newer edit would replace the other): one line, Review lists them, Go lets them through and syncs. After
-// an Undo on the Mac, the automatic syncs wait: Sync now.
-let safeAt = null, safeWas = null;
+// an Undo on the Mac, the automatic syncs wait: Sync now. Away from home, the Sync history the Mac last told the
+// cloud (cloud/src/safe.js), its Undo kept there for the Mac (wait, with Cancel) till it takes it; the Mac away: "needs
+// your Mac"; not taken in half an hour: too late, said once.
+let safeAt = null, safeWas = null, safeAsk = null, safeFrom = '';
 const safeWhen = t => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+const safeBusy = F => !!(F && ((F.undo || {}).running || F.wait));
+function safeNone() { safeAt = null; $('#safe').innerHTML = ''; $('#histOpen').hidden = true; }
 async function safeNote(got) {
-  if (HOME !== 'the Mac' || !isOn) { $('#safe').innerHTML = ''; $('#histOpen').hidden = true; return; }
-  try { safeAt = got || await api('/m/api/safe', null, 8000); } catch (e) { return; }
-  const F = safeAt, n = new Set((F.held || []).map(x => x.rel)).size, U = F.undo || {};
+  const away = HOME === 'the cloud';
+  if ((HOME !== 'the Mac' && !away) || !isOn) return safeNone();
+  // (away: asked at most every 5 minutes, unless its sheet is open or an Undo is waiting or going)
+  if (!got && away && safeFrom === HOME && Date.now() - (safeNote.at || 0) < 300000 && !$('#histM').open && !safeBusy(safeAt)) return;
+  try { safeAt = got || await api('/m/api/safe', null, 8000); }
+  catch (e) { if (away && e.status === 404) { safeFrom = HOME; safeNote.at = Date.now(); safeNone(); } return; }  // (404: a cloud from before it)
+  safeFrom = HOME; safeNote.at = Date.now();
+  const F = safeAt, n = new Set((F.held || []).map(x => x.rel)).size, U = F.undo || {}, W = F.wait;
+  if (safeAsk && F.took && F.took.n === safeAsk) { if (F.took.error) toast(F.took.error); safeAsk = null; }  // (why the Mac couldn't)
+  if (safeAsk && !W) safeAsk = null;  // (cancelled: on the Mac page, or another phone)
   // an Undo's end, once: done, what it left as the sync made it, or what stopped it
-  if (safeWas && !U.running && U.at >= safeWas) toast(U.said || (U.redo ? 'Undo taken back.'
+  if (safeWas && !U.running && !W && U.at >= safeWas) toast(U.said || (U.redo ? 'Undo taken back.'
     : ((U.left || []).length ? 'Undone, except: ' + U.left.join('; ') + '.' : 'Sync undone.')));
-  safeWas = U.running ? U.at || 1 : null;
+  safeWas = U.running ? U.at || 1 : W ? W.at || 1 : null;
   $('#safe').innerHTML = U.running ? '<div class="note"><span class="grow">Undoing a sync on your Mac…</span></div>'
+    : W ? `<div class="note"><span class="grow">${W.taken ? 'Your Mac is on it…' : 'Waiting for your Mac…'}</span>${W.taken ? '' : '<button data-safe="cancel">Cancel</button>'}</div>`
     : F.rest ? '<div class="note"><span class="grow">Undo stopped partway</span><button data-safe="rest">Undo the rest</button></div>'
     : F.paused ? '<div class="note"><span class="grow">Auto sync paused after your Undo</span><button data-safe="go">Sync now</button></div>'
     : n ? `<div class="note"><span class="grow">Cues differ on ${many(n)} ${n === 1 ? 'song' : 'songs'}</span><button data-safe="review">Review</button></div>` : '';
   $('#histOpen').hidden = !(F.rows || []).length;
-  $('#histSay').hidden = !U.running; $('#histSay').textContent = U.running ? 'Putting your libraries back…' : '';
+  const say = U.running ? 'Putting your libraries back…' : W ? (W.taken ? 'Your Mac is on it…' : 'Waiting for your Mac…') : '';
+  $('#histSay').hidden = !say;
+  $('#histSay').innerHTML = esc(say) + (W && !W.taken ? ' <button data-safe="cancel">Cancel</button>' : '');  // (in the sheet too)
   $('#histList').innerHTML = histRows(F);
-  clearTimeout(safeNote.t); if (U.running) safeNote.t = setTimeout(safeNote, 4000);  // (its end soon after, not in 30 s)
+  clearTimeout(safeNote.t); if (U.running && !away) safeNote.t = setTimeout(safeNote, 4000);  // (its end soon after, not in 30 s)
 }
 // Sync history (the Mac's): each sync, newest first, with its own Undo; Redo on the one just undone; Undo the rest
 // on one that stopped partway (only it, till it's done)
 const safeMb = (b, m = Math.round(b / 1e6)) => b < 1e6 ? Math.max(1, Math.round((b || 0) / 1e3)) + ' KB'
   : m >= 1000 ? Math.round(m / 100) / 10 + ' GB' : m + ' MB';  // (its restore point's size, as the Mac says it)
 function histRows(F) {
-  const off = (F.undo || {}).running ? ' disabled' : '';
+  const off = safeBusy(F) ? ' disabled' : '';
   return (F.rows || []).map(r => {
     const what = (r.libs || []).join(', ') + ((r.sticks || []).length ? ' · ' + r.sticks.join(', ') : '') + ' · ' + safeMb(r.size);
     const b = r.rest ? `<button data-h="rest"${off}>Undo the rest</button>`
@@ -583,35 +597,58 @@ function histRows(F) {
     return `<div><span class="grow one"><b>${esc(safeWhen(r.at))}</b> <small class="dim">${r.rest ? 'Stopped partway · ' : r.undone ? 'Undone · ' : ''}${esc(what)}</small></span>${b}</div>`;
   }).join('') || '<div class="dim">No syncs yet.</div>';
 }
+// (each button off from the tap till the reply: a double tap sends one; the reply's list replaces it. Away, a reply
+// lost on the way: read again, and what the cloud kept shown as it is, never "needs your Mac" for one it kept)
+async function safePost(b, body) {
+  if (b) b.disabled = true;
+  try { const F = await api('/m/api/safe', body); if (F.wait) safeAsk = F.wait.n; await safeNote(F); return F; }
+  catch (e) {
+    if (e.status) { toast(e.message); return; }
+    if (HOME === 'the cloud') {
+      safeNote.at = 0; await safeNote();
+      const F = safeNote.at ? safeAt : null, W = F && F.wait, done = !!(F && F.took && F.took.n === body.n);
+      if (F && body.op === 'cancel') { if (done) return; if (!(W && W.n === body.n)) return F; }  // (done: the Mac's, said)
+      else if (W && W.op === body.op && (W.id || '') === (body.id || '')) { safeAsk = W.n; return F; }
+    }
+    toast(body.op === 'cancel' ? "That didn't go through: try again." : 'That needs your Mac: try again at home.');
+  }
+  finally { if (b) b.disabled = false; }
+}
 async function histGo(b) {
   const h = b.dataset.h, redo = h === 'redo';
-  if (!h || !safeAt) return;
-  if (h === 'rest') return safeRest();
+  if (!h || !safeAt || b.disabled) return;
+  if (h === 'rest') return safeRest(b);
   if (!redo && !confirm('Undo this sync?\nWhat it changed in rekordbox, Engine DJ, Serato and your USB goes back, with the syncs after it. '
     + 'Anything you changed since stays.\nClose your DJ apps first. Redo takes it back.')) return;
-  try { await safeNote(await api('/m/api/safe', {op: 'undo', id: b.dataset.id, redo})); toast(redo ? 'Taking the Undo back.' : 'Putting your libraries back.'); }
-  catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
+  const F = await safePost(b, {op: 'undo', id: b.dataset.id, redo});
+  if (F) toast(F.relay ? 'Sent to your Mac.' : redo ? 'Taking the Undo back.' : 'Putting your libraries back.');
 }
 $('#histList').onclick = e => { const b = e.target.closest('[data-h]'); if (b && !b.disabled) histGo(b); };
+$('#histSay').onclick = e => { const b = e.target.closest('[data-safe="cancel"]'); if (b && !b.disabled) safeCancel(b); };
 $('#histOpen').onclick = () => { $('#histM').showModal(); safeNote(); };
 const safeCue = k => /^hot:/.test(k) ? 'Hot cue ' + k.slice(4) : /^mem:/.test(k) ? 'Memory cue' : k;
 $('#safe').onclick = e => {
   const b = e.target.closest('[data-safe]'); if (!b || !safeAt) return;
-  if (b.dataset.safe === 'go') return safeSend([]);
-  if (b.dataset.safe === 'rest') return safeRest();
+  if (b.disabled) return;
+  if (b.dataset.safe === 'go') return safeSend([], b);
+  if (b.dataset.safe === 'rest') return safeRest(b);
+  if (b.dataset.safe === 'cancel') return safeCancel(b);
   $('#safeList').innerHTML = (safeAt.held || []).map(x => `<div><b>${esc(x.song || x.rel.split('/').pop().replace(/\.[^.]+$/, ''))}</b><span class="dim">${esc(safeCue(x.key))} · ${esc((x.win || {}).app || '')}'s wins</span></div>`).join('');
   $('#safeM').showModal();
 };
-async function safeSend(sigs) {
-  try { await safeNote(await api('/m/api/safe', {op: 'go', sigs})); toast('Sending to your decks.'); }
-  catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
+async function safeSend(sigs, b) {
+  if (await safePost(b, {op: 'go', sigs})) toast('Sending to your decks.');
 }
-async function safeRest() {  // (syncs made since go back with it: named first, with Cancel)
+async function safeRest(b) {  // (syncs made since go back with it: named first, with Cancel)
   const later = (safeAt && safeAt.later) || [];
   if (later.length && !confirm(`Also undo ${many(later.length)} later ${later.length === 1 ? 'sync' : 'syncs'}?\n`
     + later.map(x => `${safeWhen(x.at)} · ${many(x.n)} ${x.n === 1 ? 'change' : 'changes'}`).join('\n'))) return;
-  try { await safeNote(await api('/m/api/safe', {op: 'rest'})); toast('Putting the rest back on your Mac.'); }
-  catch (e) { toast(e.status ? e.message : 'That needs your Mac: try again at home.'); }
+  const F = await safePost(b, {op: 'rest', id: safeAt.rest});
+  if (F) toast(F.relay ? 'Sent to your Mac.' : 'Putting the rest back on your Mac.');
+}
+async function safeCancel(b) {  // (the Undo waiting for the Mac: never run; once the Mac has taken it, it says so)
+  const W = safeAt && safeAt.wait;
+  if (W && await safePost(b, {op: 'cancel', n: W.n})) { safeAsk = null; toast('Cancelled.'); }
 }
 $('#safeGo').onclick = () => { $('#safeM').close(); safeSend((safeAt.held || []).map(x => x.sig)); };
 $('#asks').onclick = async e => {

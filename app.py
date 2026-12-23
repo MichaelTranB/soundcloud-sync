@@ -2782,7 +2782,7 @@ def dj_state():
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "deckCues": deck_cues(), "cueMend": cue_mend(),
             "problem": dj_problem(log[-6:])}
-    out["safe"] = safe_state(out["options"])  # Send to decks' "What will change", Sync history (safesync.py)
+    out["safe"] = safe_state(out["options"], True)  # Send to decks' "What will change", Sync history (safesync.py)
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
     if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)
         out["problem"] = ""
@@ -4466,6 +4466,8 @@ def dj_post(path, body):
         return safe_answer(body)
     if path == "/api/dj/sync-undo":  # Sync history: Undo, or Redo
         return safe_undo(body)
+    if path == "/api/dj/sync-cancel":  # the Undo from the phone waiting in the cloud: Cancel
+        return safe_cancel(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
         if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp",
@@ -5152,7 +5154,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/safe":  # the cues of yours waiting, an Undo's pause, at home (the Mac page's)
-            return self.send(200, safe_state(dj.options(DIR)))
+            return self.send(200, safe_state(dj.options(DIR), True))
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -5204,7 +5206,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
         if self.path == "/m/api/safe":  # Go (cues of yours waiting, syncs paused after an Undo), Undo, Redo, at home
             err = safe_op(body)
-            return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR)))
+            return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR), True))
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
@@ -5901,6 +5903,8 @@ def sync_fix_usb():
 
 # Safe sync (safesync.py): Send to decks' "What will change" sheet, the cues of yours waiting, Sync history's Undo
 _safe = {"plan": None, "undo": None}
+_safe_lock = threading.RLock()  # (single-flight: a double tap, or the Mac page, the phone and the cloud at once)
+SAFE_BUSY = "An Undo is already running"
 
 
 def safe_plan():
@@ -5939,10 +5943,21 @@ def safe_answer(body):
 
 def safe_undo(body):
     """Sync history's Undo (or Redo): every library back as it was before that sync, in the background (dj.py
-    --undo-sync); the page shows it running, then done or what stopped it."""
+    --undo-sync); the page shows it running, then done or what stopped it. One at a time: the check and the start
+    hold one lock, so a second press meanwhile gets "already running" and never rewrites the running one's line.
+    Its end goes up to the cloud soon after (the phone away from home sees it)."""
+    if not _safe_lock.acquire(blocking=False):
+        return SAFE_BUSY
+    try:
+        return _safe_undo(body)
+    finally:
+        _safe_lock.release()
+
+
+def _safe_undo(body):
     t = _safe["undo"]
     if t and t.is_alive():
-        return "An Undo is already running"
+        return SAFE_BUSY
     sid = str(body.get("id") or "")
     if not any(r["id"] == sid for r in safesync.history(DIR)):
         return "That sync can't be undone any more"
@@ -5962,6 +5977,7 @@ def safe_undo(body):
                 safesync.undo_said(DIR, stop + ((r.stderr.strip().splitlines() or ["it failed"])[-1])[:160], redo=redo)
         except (OSError, subprocess.TimeoutExpired) as e:
             safesync.undo_said(DIR, f"{stop}{e}"[:200], redo=redo)
+        _cloud_now.set()  # (the end, and the cues it put back, to the cloud now: not in up to 10 minutes)
     _safe["undo"] = threading.Thread(target=go, daemon=True)
     _safe["undo"].start()
     return None
@@ -5969,20 +5985,76 @@ def safe_undo(body):
 
 def safe_op(body):
     """The phone's: Go (the cues of yours waiting, or the syncs paused after an Undo), Sync history's Undo or Redo,
-    or Undo the rest."""
+    or Undo the rest (only for the sync it was pressed on); from the cloud too (cloud.py's _safe: pressed on the phone
+    away from home). One at a time. Cancel (the one from the phone waiting in the cloud) needs no turn."""
+    if body.get("op") == "cancel":
+        return safe_cancel(body)
+    if not _safe_lock.acquire(blocking=False):
+        return SAFE_BUSY if body.get("op") != "go" else "Already on it"
+    try:
+        return _safe_op(body)
+    finally:
+        _safe_lock.release()
+
+
+def _safe_op(body):
     op = body.get("op")
     if op == "go":
         return safe_answer({"sigs": body.get("sigs"), "go": True})
     if op == "undo":
         return safe_undo({"id": body.get("id"), "redo": bool(body.get("redo"))})
-    if op == "rest":  # (an Undo that stopped partway: on from where it stopped)
+    if op == "rest":  # (an Undo that stopped partway: on from where it stopped, only for the one it was pressed on)
         rest = safesync.status(DIR).get("rest")
-        return safe_undo({"id": rest}) if rest else "Nothing left to undo"
+        return safe_undo({"id": rest}) if rest and str(body.get("id") or "") == rest else "Nothing left to undo"
     return "bad request"
 
 
-def safe_state(options):
+def safe_cancel(body):
+    """Cancel for the Undo from the phone waiting in the cloud (the Mac page's, or the phone's at home): never run,
+    unless this Mac started it already. Outside the lock: a call to the cloud never holds up a press here."""
+    if not isinstance(body.get("n"), int) or isinstance(body.get("n"), bool):
+        return "bad request"
+    err = cloud.safe_cancel(DIR, body["n"])
+    if not err:
+        _safe_peek.update(wait=None, at=time.time(), gen=_safe_peek["gen"] + 1)
+    return err
+
+
+_safe_peek = {"at": 0.0, "wait": None, "t": None, "gen": 0}  # (gen: a Cancel since the look began, so it's not shown again)
+SAFE_PEEK_EVERY = 60  # seconds
+
+
+def safe_wait():
+    """The Undo from the phone waiting in the cloud for this Mac (cloud.safe_peek), as last seen, for the Mac page
+    with Cancel: looked up again in the background at most every minute while the cloud is on; gone once this Mac
+    has taken it (cloud.py notes it before it runs it)."""
+    p = _safe_peek
+    c = cloud.load(DIR)
+    if not (c.get("on") and cloud.token(DIR)):
+        p["wait"] = None
+        return None
+    if time.time() - p["at"] >= SAFE_PEEK_EVERY and not (p["t"] and p["t"].is_alive()):
+        p["at"] = time.time()
+
+        def go(gen=p["gen"]):
+            try:
+                w = cloud.safe_peek(DIR)
+            except cloud.CloudError:
+                return  # (the cloud not reached: the last one seen stays till it is)
+            if p["gen"] == gen:
+                p["wait"] = w
+        p["t"] = threading.Thread(target=go, daemon=True)
+        p["t"].start()
+    w, took = p["wait"], c.get("safeTook") if isinstance(c.get("safeTook"), dict) else {}
+    return w if w and took.get("n") != w["n"] else None
+
+
+def safe_state(options, peek=False):
+    """safesync.status for the Mac page and the phone at home: with planning, a stopped Undo said as stopped, and
+    (peek) the Undo from the phone waiting in the cloud (wait), which the cloud's own report never carries."""
     out = safesync.status(DIR, options)
+    if peek:
+        out["wait"] = safe_wait()
     out["planning"] = bool(_safe["plan"] and _safe["plan"].is_alive())
     if out.get("undo") and out["undo"].get("running") and not (_safe["undo"] and _safe["undo"].is_alive()) \
             and time.time() - out["undo"].get("at", 0) > 900:
@@ -6175,7 +6247,8 @@ _cloud_now = threading.Event()
 
 
 def cloud_once():
-    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import):
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import,
+                 safe=(safe_op, lambda: safe_state(dj.options(DIR)))):  # (Sync history for the phone away from home)
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 

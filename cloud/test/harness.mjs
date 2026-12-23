@@ -37,6 +37,14 @@ export async function start(vars = {}) {
         idp.form = Object.fromEntries(new URLSearchParams(await req.text()));
         return idp.claims ? Response.json({id_token: await idp.token(idp.claims)}) : new Response('no', {status: 400});
       }
+      if (u.pathname.endsWith('/TheCrate.dmg') && req.method === 'HEAD') {  // (release.js: idp.release true, a release
+        // has it: off to the file store; 'empty', a release without it: to its own link, a 404, as GitHub does)
+        idp.heads = (idp.heads || 0) + 1;
+        if (idp.release === 'empty' && u.pathname.includes('/latest/'))
+          return new Response(null, {status: 302, headers: {Location: '/MichaelTranB/soundcloud-sync/releases/download/v9/TheCrate.dmg'}});
+        return idp.release === true ? new Response(null, {status: 302, headers: {Location: 'https://release-assets.example/TheCrate.dmg'}})
+          : new Response('Not Found', {status: 404});
+      }
       return new Response('blocked in tests', {status: 599});
     },
   }));
