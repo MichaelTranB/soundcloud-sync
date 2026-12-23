@@ -679,6 +679,12 @@ class Fixes(Temp):
             return next(x for x in mp.load(self.d)["lists"] if x["id"] == p["id"])["items"]
 
         self.assertEqual([x.get("url") for x in reading(api, None)], [api, other])
+        with mp._edit(self.d) as v:  # (its first item's file is gone: the one on the way is kept)
+            x = next(x for x in v["lists"] if x["id"] == p["id"])
+            was, x["items"] = x["items"], [{"url": page, "rel": "gone.mp3"}, {"url": page}, {"url": other}]
+        self.assertEqual(reading(page, None), [{"url": page, "rel": "gone.mp3"}, {"url": page}, {"url": other}])
+        with mp._edit(self.d) as v:
+            next(x for x in v["lists"] if x["id"] == p["id"])["items"] = was
         with mp._edit(self.d) as v:  # (an older reading had already added its page link at the end)
             next(x for x in v["lists"] if x["id"] == p["id"])["items"].append({"url": page})
         self.assertEqual(reading(page, None), [{"url": page}, {"url": other}])

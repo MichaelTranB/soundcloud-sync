@@ -206,7 +206,7 @@ def follow(d, out):
 
 # Spotify writes "Song - X Remix" where SoundCloud writes "Song (X Remix)": only what follows the last dash, and
 # never a credit ("Song - feat. X Remix")
-DASHED = re.compile(r"(?<=\S)\s+[-\u2013\u2014]\s+(?!(?:feat|ft|featuring|with|prod)\b)((?:(?!\s[-\u2013\u2014]\s)[^()\[\]{}])*"
+DASHED = re.compile(r"(?<=\S)\s+[-\u2013\u2014]\s+(?!\s|(?:feat|ft|featuring|with|prod)\b)((?:(?!\s[-\u2013\u2014]\s)[^()\[\]{}])*"
                     r"\b(?:remix|flip|edit|bootleg|vip|rework|mashup|refix|mix|version|dub)\b(?:\s+\d{4})?)\s*$", re.I)
 
 
@@ -350,6 +350,9 @@ def have(d, out):
             continue
         ways = [(n, wanted(n)[0]) for n in readings(name)]
         who = artists(name)
+        # "Artist - Song - X Remix" as written could also be a label's "Artist - Song": what stands before the last
+        # dash (the artist or the song) must then be in the file too, or X's remix of another song would do
+        before = artists(split(name)[0] + " - x") if len(ways) > 1 else []
         for p in sorted(files):
             base = os.path.splitext(os.path.basename(p))[0]
             w = words(base)
@@ -361,6 +364,9 @@ def have(d, out):
             if p not in seen:
                 seen[p] = soulseek.inside(p)
             real, tag_artist, tag_title = seen[p]
+            inside = [w, words(tag_artist), words(tag_title)]
+            if before and not any(has(x, b) for x in inside for b in before):
+                continue  # (the same remixer, another song)
             if not any(same_title(n, base, tag_title) for n in fits):
                 continue  # another version (instrumental, live, VIP) or a longer title that only contains this one
             named = not who or any(has(w, x) or has(words(tag_artist), x) for x in who)

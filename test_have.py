@@ -137,9 +137,23 @@ class Have(unittest.TestCase):
 
     def test_a_remix_credited_after_the_dash_is_never_the_plain_song(self):
         self.song("Avicii - Levels.mp3", (200, "Avicii", "Levels"))
-        for v in ("feat. Etta Remix", "with Etta Remix", "Prod. Etta Version", "ft. Etta VIP"):
+        for v in ("feat. Etta Remix", "with Etta Remix", "Prod. Etta Version", "ft. Etta VIP",
+                  " feat. Etta Mix"):  # (two spaces too)
             self.only(f"Avicii - Levels - {v}", 200)
             self.assertEqual(freedl.have(self.d, self.music), [], v)
+
+    def test_the_same_remixers_remix_of_another_song_never_counts(self):
+        self.only("Avicii - Levels - Skrillex Remix", 200)
+        self.song("Avicii - Hey Brother - Skrillex Remix.mp3", (201, "Avicii", "Hey Brother - Skrillex Remix"))
+        self.song("Avicii - Hey Brother (Skrillex Remix).mp3", (201, "Avicii", "Hey Brother (Skrillex Remix)"))
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        p = self.song("Avicii - Levels (Skrillex Remix).mp3", (201, "Avicii", "Levels (Skrillex Remix)"))
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+
+    def test_a_labels_name_before_the_artist_still_finds_the_song(self):
+        self.only("Label - Fisher & Chris Lake - Losing It VIP", 200)
+        p = self.song("Fisher - Losing It VIP.mp3", (201, "Fisher", "Losing It VIP"))
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
 
     def test_another_song_inside_never_counts(self):
         # an MP3 copy left under the song's name after its Soulseek file was thrown back: the tags name another song
