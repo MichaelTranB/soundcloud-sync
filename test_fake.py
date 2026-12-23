@@ -205,6 +205,15 @@ class Passes(unittest.TestCase):
         self.assertIn("--format mp3 --min-bitrate 320 --strict-conditions", calls[0])
         self.assertEqual(logs, ["soulseek-pass.log"])
 
+    def test_a_search_by_name_stands_in_line_longer_than_a_sync(self):
+        """A song only one person had was given up on after 30 seconds in the line at their computer (Dec 23)."""
+        calls, _ = self.run_sh(env_more={"SLSK_ONLY": "/songs-asked-for"})
+        self.assertEqual(len(calls), 2)
+        for c in calls:
+            self.assertIn("--max-stale-time 300000 ", c)
+        for c in self.run_sh(env_more={"SLSK_ONLY": ""})[0]:  # a sync, with hundreds of songs
+            self.assertNotIn("--max-stale-time", c)
+
     def test_searches_stay_under_soulseeks_limit_across_passes(self):
         # Soulseek bars a name that searches too fast (~30 min): 34 searches per window, and a pass that searched
         # makes the next one wait out the window (SLSK_WINDOW, 220 s for real).
