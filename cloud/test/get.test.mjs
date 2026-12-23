@@ -1,18 +1,20 @@
-// The page to send a friend (src/get.js, GET /get): signed in (so let in), one Download for Mac button and four short
-// steps with a picture each; signed out, Sign in to download, which comes back here. The Terminal line sits under
-// Other ways. Every way in links to it (the front page, the invite page, Connect a Mac, the approve email, the phone's
-// Your account).
+// The page to send a friend (src/get.js, GET /get): once a release has the disk image (src/release.js), signed in (so
+// let in), one Download for Mac button and four short steps with a picture each; signed out, Sign in to download,
+// which comes back here; the Terminal line under Other ways. Before any release: the Terminal line for everyone, as it
+// was before the button. Every way in links to it (the front page, the invite page, Connect a Mac, the approve email,
+// the phone's Your account).
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
 import vm from 'node:vm';
 import {start, signIn} from './harness.mjs';
 import {LINE, DMG} from '../src/get.js';
+import {getIt} from '../src/release.js';
 import {safeNext} from '../src/auth.js';
 import {inText, inLink} from '../src/signup.js';
 
 let env;
-before(async () => { env = await start({INVITE_ONLY: '1', INVITES: 'jo@example.com'}); });
+before(async () => { env = await start({INVITE_ONLY: '1', INVITES: 'jo@example.com'}); env.idp.release = true; });
 after(() => env.stop());
 
 test('/get signed out: Sign in to download, back to /get; no download link', async () => {
@@ -60,6 +62,7 @@ test('/get/mac: signed in, on to the disk image; signed out, Sign in first', asy
   assert.equal(DMG, 'https://github.com/MichaelTranB/soundcloud-sync/releases/latest/download/TheCrate.dmg');  // (mac/release.sh's)
   assert.match(readFileSync(new URL('../../mac/release.sh', import.meta.url), 'utf8'), /TheCrate\.dmg/);
   const own = await start({MAC_DMG: 'https://example.com/own/TheCrate.dmg'});
+  own.idp.release = true;
   try {
     const c = await signIn(own, 'any@example.com');
     assert.equal((await c('/get/mac', {redirect: 'manual'})).headers.get('Location'), 'https://example.com/own/TheCrate.dmg');
@@ -151,8 +154,76 @@ test('every way in links to it', async () => {
   assert.equal(inText('https://crate.test', true), 'You\'re in on The Crate. Sign in with this email (the first time, you pick your password), then click Download for Mac:\n\nhttps://crate.test/signin?next=/get');
   assert.equal(inText('https://crate.test', false), 'You\'re in on The Crate. Sign in, then click Download for Mac:\n\nhttps://crate.test/signin?next=/get');
   const src = readFileSync(new URL('../src/auth.js', import.meta.url), 'utf8');
-  assert.match(src.slice(src.indexOf('export async function joinPage')), /No Crate on your Mac yet\? <a href="\/get">Download for Mac<\/a>/);
+  assert.ok(src.slice(src.indexOf('export async function joinPage')).includes('No Crate on your Mac yet? <a href="/get">${getIt(await released(env))}</a>'));
+  assert.equal(getIt(true), 'Download for Mac');
   const m = readFileSync(new URL('../../m.html', import.meta.url), 'utf8');  // (the phone's Your account, on the cloud)
   assert.match(m, /<button id="acctMac" type="button">Download for Mac<\/button>/);
   assert.match(m, /\$\('#acctMac'\)\.onclick = \(\) => \{ location\.href = API \+ '\/get'; \};/);
+});
+
+test('before any release: the Terminal line for everyone, its Copy and three steps; no Download for Mac anywhere', async () => {
+  const none = await start({INVITE_ONLY: '1', INVITES: 'jo@example.com'});  // (GitHub: 404, no release has the disk image)
+  try {
+    const out = await none.client()('/get');
+    assert.equal(out.status, 200);
+    assert.ok(out.data.includes(`<code class="cmd" id="line">${LINE}</code>\n<button id="copy" type="button">Copy</button>`));
+    const steps = out.data.match(/<li>[\s\S]*?<\/li>/g);
+    assert.equal(steps.length, 3);
+    for (const li of steps) assert.match(li, /<svg /);
+    assert.match(steps[0], /<b>Open Terminal<\/b><span>Press ⌘ Space, type Terminal, press Return\.<\/span>/);
+    assert.match(steps[1], /<b>Paste it<\/b><span>Press ⌘ V, then Return\.<\/span>/);
+    assert.match(steps[2], /<b>Wait for The Crate to open<\/b><span>5 to 15 minutes/);
+    assert.match(out.data, /<p class="small">Have an account\? <a href="\/signin">Sign in<\/a><\/p>/);
+    assert.doesNotMatch(out.data, /Download for Mac|\/get\/mac|Sign in to download|Other ways|class="btn go"|class="q"/);
+    assert.match(out.data, /<div id="notMac" hidden><p class="warn">Open this page on your Mac\.<\/p><button id="share" type="button">Share link<\/button><\/div>/);
+    const jo = await signIn(none, 'jo@example.com');
+    const r = await jo('/get');
+    assert.ok(r.data.includes(`<code class="cmd" id="line">${LINE}</code>\n<button id="copy" type="button">Copy</button>`));
+    assert.equal(r.data.match(/<li>/g).length, 3);
+    assert.doesNotMatch(r.data, /Download for Mac|\/get\/mac|Have an account/);
+    for (const c of [none.client(), jo]) {  // (never on to a disk image that isn't there: back to the line)
+      const m = await c('/get/mac', {redirect: 'manual'});
+      assert.equal(m.status, 302);
+      assert.equal(m.headers.get('Location'), '/get');
+    }
+    // every way in, worded as before the button
+    assert.match((await none.client()('/')).data, /<a href="\/get">Get The Crate on your Mac<\/a>/);
+    assert.match((await jo('/link')).data, /No Crate on it yet\? <a href="\/get">Get it<\/a>/);
+    const asked = await none.client()('/join/ask', {method: 'POST', form: {name: 'Sam', email: 'sam@example.com', password: 'their-pass-1'},
+      headers: {'CF-Connecting-IP': '203.0.113.10'}});
+    assert.match(asked.data, /and\s+get The Crate on your Mac\.<\/p><p><a href="\/signin\?next=\/get">Sign in<\/a>/);
+    assert.doesNotMatch(asked.data, /Download for Mac/);
+    assert.equal(inText('https://crate.test', false, false), 'You\'re in on The Crate. Sign in, then get The Crate on your Mac:\n\nhttps://crate.test/signin?next=/get');
+    assert.equal(inText('https://crate.test', true, false), 'You\'re in on The Crate. Sign in with this email (the first time, you pick your password), then get The Crate on your Mac:\n\nhttps://crate.test/signin?next=/get');
+    // asked of GitHub once (HEAD), then the answer kept: not on every page
+    assert.equal(none.idp.heads, 1);
+    assert.ok(none.idp.calls.includes(DMG));
+    none.idp.release = true;
+    assert.match((await none.client()('/get')).data, /<button id="copy" type="button">Copy<\/button>/);
+    assert.equal(none.idp.heads, 1);
+  } finally { await none.stop(); }
+});
+
+test('a release made without the disk image yet: still as before the button', async () => {
+  const empty = await start({INVITE_ONLY: '1', INVITES: 'jo@example.com'});
+  empty.idp.release = 'empty';
+  try {
+    const jo = await signIn(empty, 'jo@example.com');
+    assert.doesNotMatch((await jo('/get')).data, /Download for Mac/);
+    assert.equal((await jo('/get/mac', {redirect: 'manual'})).headers.get('Location'), '/get');
+    assert.equal(empty.idp.heads, 2);  // (the latest link, then the release's own: a 404)
+  } finally { await empty.stop(); }
+});
+
+test('a release made: Download for Mac once GitHub has the disk image', async () => {
+  const fresh = await start({INVITE_ONLY: '1', INVITES: 'jo@example.com'});
+  fresh.idp.release = true;
+  try {
+    const jo = await signIn(fresh, 'jo@example.com');
+    assert.match((await jo('/get')).data, /<a class="btn go" id="dl" href="\/get\/mac">Download for Mac<\/a>/);
+    assert.equal((await jo('/get/mac', {redirect: 'manual'})).headers.get('Location'), DMG);
+    assert.match((await jo('/link')).data, /No Crate on it yet\? <a href="\/get">Download for Mac<\/a>/);
+    assert.match((await fresh.client()('/')).data, /<a href="\/get">Download for Mac<\/a>/);
+    assert.equal(fresh.idp.heads, 1);
+  } finally { await fresh.stop(); }
 });

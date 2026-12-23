@@ -12,7 +12,7 @@ import * as signup from './signup.js';
 import * as password from './password.js';
 import * as sender from './sender.js';
 import * as safe from './safe.js';
-import {getPage, getMac} from './get.js';
+import {getPage, getMac, released} from './get.js';
 import {json, fail, cookie, esc} from './util.js';
 
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
@@ -44,8 +44,8 @@ async function route(req, env, ctx) {
   // the front page (ask to join) and sign-in
   if (path === '/' && m === 'GET') return signup.home(req, env);
   if (path === '/signin' && m === 'GET') return auth.signinPage(req, env);
-  if (path === '/get' && m === 'GET') return getPage(await auth.who(req, env));  // (the page to send a friend: The Crate on their Mac)
-  if (path === '/get/mac' && m === 'GET') return getMac(await auth.who(req, env), env);  // (Download for Mac: signed in only)
+  if (path === '/get' && m === 'GET') return getPage(await auth.who(req, env), await released(env));  // (the page to send a friend: The Crate on their Mac)
+  if (path === '/get/mac' && m === 'GET') return getMac(await auth.who(req, env), env, await released(env));  // (Download for Mac: signed in only)
   if (path === '/auth/apple/callback' && m === 'POST') return auth.oidcBack(req, env, 'apple');
   if (path === '/auth/device' && m === 'POST') return auth.deviceStart(req, env);
   if (path === '/auth/device/token' && m === 'POST') return auth.deviceToken(req, env);
@@ -101,7 +101,7 @@ async function route(req, env, ctx) {
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/m/api/sc') return scimport.add(req, env, user);
     if (path === '/m/api/sc/clear') return scimport.clear(req, env, user);
-    if (path === '/m/api/safe') return safe.ask(req, env, user);  // (its Undo, Redo, Undo the rest: kept for the Mac)
+    if (path === '/m/api/safe') return safe.ask(req, env, user);  // (its Undo, Redo, Undo the rest: kept for the Mac; Cancel)
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
     if (path === '/api/account/name') return profile.setName(req, env, user);
     if (path === '/api/account/password') return password.webSet(req, env, user);
@@ -135,6 +135,9 @@ async function mac(req, env, path, m) {
   if (m === 'GET' && path === '/api/mac/sc') return scimport.macAsks(env, user);
   if (m === 'POST' && path === '/api/mac/sc') return scimport.macReport(req, env, user);
   if (m === 'POST' && path === '/api/mac/safe') return safe.macReport(req, env, user);
+  if (m === 'GET' && path === '/api/mac/safe') return safe.macWait(env, user);  // (the Mac page: one waiting, with Cancel)
+  if (m === 'POST' && path === '/api/mac/safe/claim') return safe.macClaim(req, env, user);
+  if (m === 'POST' && path === '/api/mac/safe/cancel') return safe.macCancel(req, env, user);
   if (m === 'POST' && path === '/api/mac/ask') return ask(env, user);
   if (m === 'POST' && path === '/api/mac/admin/give') return admin.act(req, env, user, 'give');
   if (m === 'POST' && path === '/api/mac/admin/act') return admin.act(req, env, user);

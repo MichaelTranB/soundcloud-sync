@@ -1,5 +1,6 @@
 // Sync history away from home: the Mac tells its history (POST /api/mac/safe), the phone's Undo waits in the cloud,
-// one at a time, for that Mac (GET /api/mac/state's safe), which says it took it; "needs your Mac" while it's away.
+// one at a time, for that Mac (GET /api/mac/state's safe), which takes it just before it runs it (claim) and says so;
+// "needs your Mac" while it's away; Cancel (the phone, the Mac page) till it's taken; too late after half an hour.
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {start, signIn, connectMac} from './harness.mjs';
@@ -14,6 +15,10 @@ const STATE = {rows: [{id: 's2', at: T, libs: ['rekordbox', 'USB'], sticks: ['LE
   rest: null, later: [], undo: {at: T - 30, running: false, said: '', redo: false, kept: 2, left: []}};
 const report = (mac, body) => mac('/api/mac/safe', {method: 'POST', json: {mac: 'tag1', state: STATE, ...body}});
 const undo = (web, id = 's2', redo = false) => web('/m/api/safe', {method: 'POST', json: {op: 'undo', id, redo}});
+const claim = (mac, n, tag = 'tag1') => mac('/api/mac/safe/claim', {method: 'POST', json: {n, mac: tag}});
+const userId = async email => (await env.db.prepare('SELECT id FROM users WHERE email = ?').bind(email).first()).id;
+const older = async (email, key, s) => env.db.prepare(`UPDATE users SET safe_ask = json_set(safe_ask, '$.${key}',
+  json_extract(safe_ask, '$.${key}') - ?) WHERE id = ?`).bind(s, await userId(email)).run();
 
 test('the Mac tells its history, the phone asks once, the Mac takes it once and answers', async () => {
   const web = await signIn(env, 'safe1@example.com'), mac = await connectMac(env, web);
@@ -47,31 +52,70 @@ test('the Mac tells its history, the phone asks once, the Mac takes it once and 
 test('the Mac\'s reason it could not, back on the phone; the rest only while one stopped partway', async () => {
   const web = await signIn(env, 'safe2@example.com'), mac = await connectMac(env, web);
   await report(mac);
-  assert.equal((await web('/m/api/safe', {method: 'POST', json: {op: 'rest'}})).data.error, 'Nothing left to undo');
+  assert.equal((await web('/m/api/safe', {method: 'POST', json: {op: 'rest', id: 's2'}})).data.error, 'Nothing left to undo');
   assert.equal((await undo(web, 'gone')).data.error, 'That sync can\'t be undone any more');
   const n = (await undo(web)).data.wait.n;
   await report(mac, {took: {n, error: 'Close rekordbox first'}});
   assert.deepEqual((await web('/m/api/safe')).data.took, {n, error: 'Close rekordbox first'});
   await report(mac, {state: {...STATE, rows: [{...STATE.rows[0], rest: true}], rest: 's2', later: [{id: 's3', at: T, n: 4}]}});
-  const r = await web('/m/api/safe', {method: 'POST', json: {op: 'rest'}});
+  assert.equal((await web('/m/api/safe', {method: 'POST', json: {op: 'rest', id: 's1'}})).data.error, 'Nothing left to undo');
+  const r = await web('/m/api/safe', {method: 'POST', json: {op: 'rest', id: 's2'}});
   assert.equal(r.status, 200);
-  assert.deepEqual([r.data.wait.op, r.data.later], ['rest', [{id: 's3', at: T, n: 4}]]);
+  assert.deepEqual([r.data.wait.op, r.data.wait.id, r.data.later], ['rest', 's2', [{id: 's3', at: T, n: 4}]]);
+  assert.equal((await mac('/api/mac/state')).data.safe.id, 's2');  // (the Mac runs it only for the one it was pressed on)
 });
 
-test('a Mac away for half an hour: "needs your Mac"; an ask no Mac took in a day is let go', async () => {
+test('a Mac away for half an hour: "needs your Mac"; an ask no Mac took in half an hour: too late, told, pressed again', async () => {
   const web = await signIn(env, 'safe3@example.com'), mac = await connectMac(env, web);
   await report(mac);
-  const id = (await env.db.prepare('SELECT id FROM users WHERE email = ?').bind('safe3@example.com').first()).id;
+  const id = await userId('safe3@example.com');
   await env.db.prepare('UPDATE users SET safe_at = safe_at - 1801 WHERE id = ?').bind(id).run();
   const r = await undo(web);
   assert.equal(r.status, 409);
   assert.equal(r.data.error, 'That needs your Mac: open The Crate on it.');
   await report(mac);
-  assert.equal((await undo(web)).status, 200);
+  const n = (await undo(web)).data.wait.n;
   assert.equal((await undo(web)).status, 409);
-  await env.db.prepare(`UPDATE users SET safe_ask = json_set(safe_ask, '$.at', json_extract(safe_ask, '$.at') - 86401) WHERE id = ?`).bind(id).run();
+  await older('safe3@example.com', 'at', 1801);  // (pressed away from home; the Mac asleep since)
+  const seen = (await web('/m/api/safe')).data;
+  assert.equal(seen.wait, null);
+  assert.deepEqual(seen.took, {n, error: 'Too late: press it again'});
+  assert.ok((await mac('/api/mac/state')).data.safe.age > 1800);  // (the Mac turns it down itself: cloud.py)
+  assert.equal((await claim(mac, n)).data.ok, false);  // (and can't take it)
+  assert.equal((await mac('/api/mac/safe')).data.wait, null);
   assert.equal((await undo(web, 's1')).status, 200);
   assert.equal((await web('/m/api/safe')).data.wait.id, 's1');
+});
+
+test('Cancel: the phone or the Mac page, till the Mac takes it; then "started it already"; taken and never answered: stopped', async () => {
+  const web = await signIn(env, 'safe7@example.com'), mac = await connectMac(env, web);
+  await report(mac);
+  const cancel = n => web('/m/api/safe', {method: 'POST', json: {op: 'cancel', n}});
+  let n = (await undo(web)).data.wait.n;
+  const w = (await mac('/api/mac/safe')).data.wait;  // (the Mac page shows it waiting, with Cancel)
+  assert.deepEqual([w.n, w.op, w.id, w.taken, w.mac], [n, 'undo', 's2', false, 'tag1']);
+  const c = await cancel(n);
+  assert.equal(c.status, 200);
+  assert.equal(c.data.wait, null);
+  assert.equal((await mac('/api/mac/state')).data.safe, undefined);
+  assert.equal((await claim(mac, n)).data.ok, false);  // (cancelled: never run)
+  assert.equal((await cancel(n)).status, 200);  // (gone already: fine)
+  n = (await undo(web)).data.wait.n;
+  assert.equal((await mac('/api/mac/safe/cancel', {method: 'POST', json: {n}})).data.ok, true);  // (the Mac page's Cancel)
+  assert.equal((await web('/m/api/safe')).data.wait, null);
+  n = (await undo(web)).data.wait.n;
+  assert.equal((await claim(mac, n, 'tag2')).data.ok, true);
+  assert.equal((await claim(mac, n, 'tag9')).data.ok, false);  // (another Mac: no)
+  assert.equal((await claim(mac, n, 'tag2')).data.ok, true);  // (the same Mac again, after a lost reply: yes)
+  assert.equal((await web('/m/api/safe')).data.wait.taken, true);
+  const late = await cancel(n);
+  assert.equal(late.status, 409);
+  assert.equal(late.data.error, 'Your Mac has started it already.');
+  assert.equal((await mac('/api/mac/safe/cancel', {method: 'POST', json: {n}})).status, 409);
+  assert.equal((await undo(web, 's1')).status, 409);  // (one at a time)
+  await older('safe7@example.com', 'taken', 1801);  // (the Mac took it, then died before it answered)
+  assert.deepEqual((await web('/m/api/safe')).data.took, {n, error: 'That stopped: press it again'});
+  assert.equal((await undo(web, 's1')).status, 200);
 });
 
 test('two presses at once: one kept', async () => {
@@ -92,8 +136,15 @@ test('only the account\'s own; only its Mac reports and takes; bad bodies refuse
   assert.equal((await mac('/api/mac/state')).data.safe.n, n);
   assert.equal((await web('/api/mac/safe', {method: 'POST', json: {state: STATE}})).status, 401);
   assert.equal((await mac('/m/api/safe')).status, 401);
+  assert.equal((await claim(otherMac, n)).data.ok, false);  // (another account's Mac can't take it, nor cancel it)
+  assert.equal((await other('/m/api/safe', {method: 'POST', json: {op: 'cancel', n}})).status, 200);
+  assert.equal((await web('/m/api/safe')).data.wait.n, n);
+  for (const p of ['/api/mac/safe', '/api/mac/safe/claim', '/api/mac/safe/cancel'])
+    assert.equal((await web(p, {method: p === '/api/mac/safe' ? 'GET' : 'POST', json: p === '/api/mac/safe' ? undefined : {n}})).status, 401);
+  for (const p of ['/api/mac/safe/claim', '/api/mac/safe/cancel']) assert.equal((await mac(p, {method: 'POST', json: {n: 'x'}})).status, 400);
   assert.equal((await web('/m/api/safe', {method: 'POST', json: {op: 'undo', id: 's2'}, headers: {Origin: 'https://evil.test'}})).status, 403);
-  for (const json of [{op: 'go'}, {op: 'undo'}, {op: 'undo', id: 'x'.repeat(81)}, {op: 'undo', id: 7}, 'x'])
+  for (const json of [{op: 'go'}, {op: 'undo'}, {op: 'undo', id: 'x'.repeat(81)}, {op: 'undo', id: 7}, {op: 'rest'}, {op: 'cancel'},
+    {op: 'cancel', n: 'x'}, 'x'])
     assert.equal((await web('/m/api/safe', {method: 'POST', json})).status, 400);
   for (const json of [{}, {state: []}, {state: STATE, took: {n: 'x'}}, {state: STATE, took: 5}, 'x'])
     assert.equal((await mac('/api/mac/safe', {method: 'POST', json})).status, 400);

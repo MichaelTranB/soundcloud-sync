@@ -7,6 +7,7 @@ import {ASKED, isAdmin, meter, meterWords, openAsks} from './spend.js';
 import {cleanName, deviceLabel, deviceName, nameOf, NAME_MAX} from './profile.js';
 import {form as pwForm, signupLine, forgotLine, hasPw, PW_MIN, PW_MAX} from './password.js';
 import {ANSWERED} from './inbox.js';
+import {released, getIt} from './release.js';
 
 const WEB_DAYS = 30, MAC_DAYS = 365, LINK_MIN = 15, DEVICE_MIN = 10, CODE_MIN = 10;
 export const INVITE_DAYS = 14;
@@ -323,7 +324,7 @@ export async function joinPage(req, env) {
     <form method="post" action="/join">${hidden}
     <label>Your name<br><input name="name" maxlength="${NAME_MAX}" autocomplete="name" required></label><button>Join</button></form>
     <p class="small">Already have an account? <a href="/signin">Sign in</a>.</p>
-    <p class="small">No Crate on your Mac yet? <a href="/get">Download for Mac</a></p>`);
+    <p class="small">No Crate on your Mac yet? <a href="/get">${getIt(await released(env))}</a></p>`);
 }
 
 export async function joinUse(req, env) {
@@ -495,7 +496,7 @@ export async function linkPage(req, env, user, joins = null) {
       <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
-    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code. No Crate on it yet? <a href="/get">Download for Mac</a></p>
+    <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code. No Crate on it yet? <a href="/get">${getIt(await released(env))}</a></p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
     <button>Connect this Mac</button></form>

@@ -916,37 +916,81 @@ def _sc(dir, add=None):
 SAFE_EVERY = 900  # seconds: Sync history told again unchanged on every other run, so never 30 minutes old (safe.js:
 # after that, "That needs your Mac") while this Mac is on
 SAFE_OPS = ("undo", "rest")
+SAFE_LATE = 1800  # seconds: an ask pressed longer ago than this is turned down, never run (safe.js LATE: an Undo pressed
+# away from home must not run days later, when this Mac wakes)
+SAFE_TOO_LATE = "Too late: press it again"
+SAFE_STOPPED = "That stopped: press it again"
+
+
+def _no_paths(s):
+    """s with each file path cut to its last part (a dj.py error line can carry one): the cloud never learns where
+    files are on this Mac."""
+    s = re.sub(r"""(['"])(?:~/|/)[^'"]*?([^/'"]*)\1""", r"\1\2\1", str(s or ""))
+    return re.sub(r"(?<![\w:/~.])(?:~/|/)(?:[^\s/'\":]+/)+([^\s/'\":]*)", r"\1", s)
 
 
 def _safe_view(st):
     """What the phone's Sync history shows of safesync.status (safe_state): each sync, the one stopped partway, the
-    syncs after it, and the Undo running or just done."""
+    syncs after it, and the Undo running or just done (its words without file paths)."""
     u = st.get("undo") if isinstance(st.get("undo"), dict) else None
+    if u:
+        u = {k: u.get(k) for k in ("at", "running", "said", "redo", "kept", "left")}
+        u["said"], u["left"] = _no_paths(u["said"]), [_no_paths(x) for x in (u["left"] or [])]
     return {"rows": [{k: r.get(k) for k in ("id", "at", "libs", "sticks", "size", "undone", "redo", "rest")}
                      for r in (st.get("rows") or [])[:50]],
             "rest": st.get("rest"), "later": [{k: x.get(k) for k in ("id", "at", "n")} for x in (st.get("later") or [])[:50]],
-            **({"undo": {k: u.get(k) for k in ("at", "running", "said", "redo", "kept", "left")}} if u else {})}
+            **({"undo": u} if u else {})}
+
+
+def _safe_ask(got, me, took):
+    """got (an ask from the cloud) when it is one for this Mac not yet taken here, else None."""
+    if isinstance(got, dict) and isinstance(got.get("n"), int) and got.get("op") in SAFE_OPS \
+            and got.get("mac") in (None, "", me) and not (took and took.get("n") == got["n"]):
+        return got
+    return None
+
+
+def _safe_age(got):
+    """Seconds since the ask was pressed: the cloud's own count (age), else from when (at)."""
+    age = got.get("age")
+    return age if isinstance(age, (int, float)) else time.time() - float(got.get("at") or 0)
 
 
 def _safe(dir, got, safe):
     """Sync history away from home (cloud/src/safe.js): the Undo, Redo or Undo the rest pressed on the phone (one at a
-    time, kept by the cloud for this Mac: got, from /api/mac/state's safe) done here, once: an ask taken is noted before it
-    runs, so a report that didn't arrive never runs it twice; then this Mac's history for the phone, with its answer
-    to the last ask (an error, or none: started), sent only when it changed or every SAFE_EVERY. An ask meant for
-    another Mac of the account (its history on the phone) is left for it. safe: (op(body): an error or None, state())."""
+    time, kept by the cloud for this Mac: got, from /api/mac/state's safe) done here, once: older than SAFE_LATE, it is
+    turned down (Too late); else taken (claim: refused when it was cancelled meanwhile, then left alone) and noted as
+    stopped before it runs, so a report that didn't arrive never runs it twice and one that dies on the way says so;
+    then this Mac's history for the phone, with its answer to the last ask (an error, or none: started), sent only when
+    it changed or every SAFE_EVERY. An ask meant for another Mac of the account (its history on the phone) is left for
+    it. safe: (op(body): an error or None, state())."""
     if not safe:
         return
     op, state = safe
     c, me = load(dir), _mac_tag(dir)
     took = c.get("safeTook") if isinstance(c.get("safeTook"), dict) else None
-    if isinstance(got, dict) and isinstance(got.get("n"), int) and got.get("op") in SAFE_OPS \
-            and got.get("mac") in (None, "", me) and not (took and took.get("n") == got["n"]):
+    a = _safe_ask(got, me, took)
+    if a and _safe_age(a) > SAFE_LATE:
         with change(dir) as c:
-            c["safeTook"] = took = {"n": got["n"]}
-        err = op({"op": got["op"], "id": str(got.get("id") or "")[:80], "redo": got.get("redo") is True})
-        took = {"n": got["n"], **({"error": str(err)[:200]} if err else {})}
-        with change(dir) as c:
-            c["safeTook"] = took
+            c["safeTook"] = took = {"n": a["n"], "error": SAFE_TOO_LATE}
+    elif a:
+        try:
+            ok = (api(dir, "POST", "/api/mac/safe/claim", {"n": a["n"], "mac": me}, timeout=20) or {}).get("ok")
+        except CloudError as e:
+            if e.status != 404:
+                raise
+            ok = True  # (404: a cloud from before this: no Cancel there, so none to respect; run as before)
+        if ok:
+            with change(dir) as c:
+                c["safeTook"] = took = {"n": a["n"], "error": SAFE_STOPPED}
+            try:
+                err = op({"op": a["op"], "id": str(a.get("id") or "")[:80], "redo": a.get("redo") is True})
+            except Exception as e:  # (said on the phone, and kept here for the log)
+                _log(dir, f"CLOUD PROBLEM: Undo from the phone: {type(e).__name__}: {e}")
+                err = SAFE_STOPPED
+            took = {"n": a["n"], **({"error": str(err)[:200]} if err else {})}
+            with change(dir) as c:
+                c["safeTook"] = took
     view = _safe_view(state())
     sig = _sha(json.dumps([view, took], sort_keys=True, default=str).encode())
     c = load(dir)
@@ -960,6 +1004,26 @@ def _safe(dir, got, safe):
         return
     with change(dir) as c:
         c["safeSig"], c["safeAt"] = sig, time.time()
+
+
+def safe_peek(dir):
+    """The Mac page: the Undo from the phone waiting for this Mac, {n, op, id, redo} (shown with Cancel), or None (none,
+    another Mac's, taken already, or too late: the next run turns it down). A CloudError goes to the caller."""
+    w = (api(dir, "GET", "/api/mac/safe", timeout=10) or {}).get("wait")
+    c = load(dir)
+    a = _safe_ask(w, _mac_tag(dir), c.get("safeTook") if isinstance(c.get("safeTook"), dict) else None)
+    if not a or a.get("taken") or _safe_age(a) > SAFE_LATE:
+        return None
+    return {"n": a["n"], "op": a["op"], "id": str(a.get("id") or "")[:80], "redo": a.get("redo") is True}
+
+
+def safe_cancel(dir, n):
+    """The Mac page's Cancel for the ask n: None, or why not (the Mac started it already; the cloud not reached)."""
+    try:
+        api(dir, "POST", "/api/mac/safe/cancel", {"n": n}, timeout=20)
+    except CloudError as e:
+        return str(e)
+    return None
 
 
 GC_EVERY = 86400  # (the cloud's tidying, when no run here freed anything: once a day)
