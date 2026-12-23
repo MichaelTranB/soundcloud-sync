@@ -544,7 +544,7 @@ class Flow(unittest.TestCase):
     def test_presses_that_write_wait_and_say_where(self):
         self.held_at("check")
         no = {"error": "Finish Set it up first", "starter": "check"}
-        for path in app.STARTER_HOLDS:
+        for path in set(app.STARTER_HOLDS) - {"/api/usb/ok"}:  # (the USB's OK: just below, by its answer)
             self.assertEqual(app.starter_holds(path, {}), no, path)
         for path in ("/api/usb/ok", "/api/dj/usb-ok"):
             self.assertEqual(app.starter_holds(path, {"yes": True}), no)

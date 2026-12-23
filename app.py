@@ -562,8 +562,8 @@ def starter_restarted():
         dj.log(DIR, f"STARTER PROBLEM: {e!r}"[:300])
 
 
-STARTER_HOLDS = ("/api/copy", "/api/eject-all", "/api/usb", "/api/my-playlists", "/api/tags")  # (and every
-# /api/dj/ and /m/api/ press but these, so a new one waits too:)
+STARTER_HOLDS = ("/api/copy", "/api/eject-all", "/api/usb", "/api/usb/ok", "/api/my-playlists",
+                 "/api/tags")  # (and every /api/dj/ and /m/api/ press but these, so a new one waits too:)
 STARTER_FREE = ("/api/dj/sync-plan", "/api/dj/sync-answer", "/api/dj/sync-cancel", "/api/dj/rekordbox-later",
                 "/api/dj/show", "/api/dj/cloud", "/api/dj/owncloud", "/api/dj/recognise", "/api/dj/redo-count",
                 "/m/api/review", "/m/api/sc", "/m/api/sc/clear")  # (What will change; nothing for the decks or USB)
@@ -594,16 +594,10 @@ def starter_holds(path, body):
         no = starter_go_no()
         no = no and "Finish Set it up on your Mac first" if path.startswith("/m/api/") else no
         return no and {"error": no, "starter": (starter.load(DIR) or {}).get("stage")} or None
-    if path in ("/api/usb/ok", "/api/dj/usb-ok"):
-        if not body.get("yes"):  # (Not now: nothing written)
-            return None
-    elif path == "/api/dj/options":
-        if set(body) <= NOT_DECKS:
-            return None
-    elif path == "/m/api/safe":
-        if body.get("op") == "cancel":
-            return None
-    elif path in STARTER_FREE or path not in STARTER_HOLDS and not path.startswith(("/api/dj/", "/m/api/")):
+    nothing = (path in ("/api/usb/ok", "/api/dj/usb-ok") and not body.get("yes")  # (Not now: nothing written)
+               or path == "/api/dj/options" and set(body) <= NOT_DECKS  # (options that never reach the decks)
+               or path == "/m/api/safe" and body.get("op") == "cancel")
+    if nothing or path in STARTER_FREE or path not in STARTER_HOLDS and not path.startswith(("/api/dj/", "/m/api/")):
         return None
     if not starter.held(DIR):
         return None
