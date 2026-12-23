@@ -137,9 +137,85 @@ class Have(unittest.TestCase):
 
     def test_a_remix_credited_after_the_dash_is_never_the_plain_song(self):
         self.song("Avicii - Levels.mp3", (200, "Avicii", "Levels"))
-        for v in ("feat. Etta Remix", "with Etta Remix", "Prod. Etta Version", "ft. Etta VIP"):
+        for v in ("feat. Etta Remix", "with Etta Remix", "Prod. Etta Version", "ft. Etta VIP",
+                  " feat. Etta Mix"):  # (two spaces too)
             self.only(f"Avicii - Levels - {v}", 200)
             self.assertEqual(freedl.have(self.d, self.music), [], v)
+
+    def asked(self):
+        return [q["file"] for q in freedl.asking(self.d).values()]
+
+    def test_the_same_remixers_remix_of_another_song_is_asked_about_never_taken(self):
+        self.only("Avicii - Levels - Skrillex Remix", 200)
+        other = self.song("Avicii - Hey Brother - Skrillex Remix.mp3", (201, "Avicii", "Hey Brother - Skrillex Remix"))
+        self.song("Avicii - Hey Brother (Skrillex Remix).mp3", (201, "Avicii", "Hey Brother (Skrillex Remix)"))
+        self.assertEqual((freedl.have(self.d, self.music), self.asked()), ([], [other]))
+        p = self.song("Avicii - Levels (Skrillex Remix).mp3", (201, "Avicii", "Levels (Skrillex Remix)"))
+        self.assertEqual(([g[2] for g in freedl.have(self.d, self.music)], self.asked()), ([p], []))
+
+    def test_part_of_the_songs_name_is_another_song(self):
+        for name, other in (("Avicii - Stay With Me", "Avicii - Kiss Me"), ("Avicii - Stay", "Avicii - Stay The Night")):
+            self.only(f"{name} - Skrillex Remix", 200)
+            p = self.song(f"{other} - Skrillex Remix.mp3", (201, "", ""))
+            self.assertEqual((freedl.have(self.d, self.music), self.asked()), ([], [p]), name)
+            os.remove(p)
+
+    def test_a_no_to_the_other_song_is_never_asked_again_and_a_yes_counts(self):
+        self.only("Avicii - Levels - Skrillex Remix", 200)
+        p = self.song("Avicii - Hey Brother - Skrillex Remix.mp3", (201, "", ""))
+        for tap, got in ((False, []), (True, [p])):
+            freedl.have(self.d, self.music)
+            self.assertEqual(self.asked(), [p])
+            link = next(iter(freedl.asking(self.d)))
+            self.assertIsNone(freedl.answer(self.d, link, p, tap))
+            self.assertEqual(([g[2] for g in freedl.have(self.d, self.music)], self.asked()), (got, []))
+            freedl.save_json(self.d, freedl.ASK, {})
+
+    def test_words_after_the_remix_or_a_with_in_the_title_change_nothing(self):
+        for name, other in (("Avicii - Levels - Skrillex Remix (Free Download)", "Avicii - Hey Brother - Skrillex Remix"),
+                            ("Avicii - Levels - Extended", "Avicii - Hey Brother - Extended"),
+                            ("Avicii - Stay With Me - Extended Mix", "Avicii - Stay - Extended Mix"),
+                            ("Avicii - Black & White - Skrillex Remix", "Avicii - Black - Skrillex Remix"),
+                            ("Avicii - 24 Hours - Skrillex Remix", "Avicii - 48 Hours - Skrillex Remix")):
+            self.only(name, 200)
+            p = self.song(other + ".mp3", (201, "", ""))
+            self.assertEqual((freedl.have(self.d, self.music), self.asked()), ([], [p]), name)
+            os.remove(p)
+
+    def test_the_song_is_taken_however_its_file_is_named(self):
+        for name, file in (("Fisher - Losing It VIP", "Fisher, Chris Lake - Losing It VIP"),  # (another artist on it)
+                           ("Fisher - Losing It VIP", "02 Fisher - Losing It VIP"),
+                           ("Fisher & O'Flynn - Losing It VIP", "O'Flynn & Fisher - Losing It VIP"),
+                           ("Label - Fisher - Losing It VIP", "Label - Losing It VIP"),
+                           ("Label - Fisher - Losing It VIP", "02 - Fisher, Chris Lake - Losing It VIP"),
+                           ("Label - 50 Cent - In Da Club - Skrillex Remix", "50 Cent - In Da Club - Skrillex Remix"),
+                           ("Ti\u00ebsto - Tiesto - Adagio VIP", "Ti\u00ebsto - Adagio VIP"),
+                           ("Avicii - Levels (Original Mix) - Skrillex Remix", "Avicii - Levels (Skrillex Remix)"),
+                           ("Avicii - Don't You Worry - Skrillex Remix", "Avicii - Don\u2019t You Worry - Skrillex Remix")):
+            self.only(name, 200)
+            p = self.song(file + ".mp3", (201, "", ""))
+            self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p], name)
+            os.remove(p)
+
+    def test_a_length_a_little_off_is_asked_never_dropped(self):
+        self.only("Fisher - Losing It VIP", 200)
+        p = self.song("Fisher, Chris Lake - Losing It VIP.mp3", (205, "", ""))
+        self.assertEqual((freedl.have(self.d, self.music), self.asked()), ([], [p]))
+
+    def test_nothing_left_to_get_leaves_no_question(self):
+        self.only("Avicii - Levels - Skrillex Remix", 200)
+        p = self.song("Avicii - Hey Brother - Skrillex Remix.mp3", (201, "", ""))
+        freedl.save_json(self.d, freedl.ASK, {"no": [["https://soundcloud.com/x/y", p]]})
+        freedl.have(self.d, self.music)
+        self.assertEqual(self.asked(), [p])
+        open(os.path.join(self.d, "to-buy.tsv"), "w").close()
+        self.assertEqual((freedl.have(self.d, self.music), self.asked()), ([], []))
+        self.assertEqual(freedl.load_json(self.d, freedl.ASK)["no"], [["https://soundcloud.com/x/y", p]])  # (his No stays)
+
+    def test_a_labels_name_before_the_artist_still_finds_the_song(self):
+        self.only("Label - Fisher & Chris Lake - Losing It VIP", 200)
+        p = self.song("Fisher - Losing It VIP.mp3", (201, "Fisher", "Losing It VIP"))
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
 
     def test_another_song_inside_never_counts(self):
         # an MP3 copy left under the song's name after its Soulseek file was thrown back: the tags name another song

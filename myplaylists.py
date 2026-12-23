@@ -1003,7 +1003,7 @@ def fill(d, src, songs=None):
                     changed += 1
                     continue
                 seen.add(i.get("rel"))
-                if i.get("url"):
+                if i.get("url") and (not i.get("rel") or nfc(i["rel"]) in rels):  # (not one whose file is gone)
                     urls.add(i["url"])
                 out.append(i)
             p["items"] = out

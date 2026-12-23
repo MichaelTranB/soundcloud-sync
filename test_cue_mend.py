@@ -719,6 +719,23 @@ class Mend(unittest.TestCase):
         with open(path + ".bad") as f:
             self.assertEqual(f.read(), bad)
         self.assertEqual(cues.load(path, {})["hidden"], [RUN])
+        with open(path, "w") as f:  # (a second one: never over the first)
+            f.write("{cut off")
+        cuemend.hide(self.dir, RUN)
+        for name, had in ((".bad", bad), (".bad2", "{cut off")):
+            with open(path + name) as f:
+                self.assertEqual(f.read(), had)
+
+    def test_a_cue_mend_json_that_cant_be_opened_is_kept_whole_and_the_x_still_works(self):
+        path, had = self.path(cuemend.FILE), '{"hidden": ["2026-12-01 10:00:00"]}'
+        with open(path, "w") as f:
+            f.write(had)
+        os.chmod(path, 0)
+        cuemend.hide(self.dir, RUN)
+        self.assertEqual(cues.load(path, {})["hidden"], [RUN])
+        os.chmod(path + ".bad", 0o644)
+        with open(path + ".bad") as f:
+            self.assertEqual(f.read(), had)
 
     def test_with_no_copy_before_it_a_grid_moved_or_unread_or_no_copy_at_all_offers_nothing(self):
         was = {"dbi.mp3": self.dbi()}

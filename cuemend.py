@@ -733,7 +733,11 @@ def note(dir, **kv):
         path = os.path.join(dir, FILE)
         data = _mine(path)
         if data is None:  # (one that won't read: kept aside as cue-mend.json.bad, not lost under this)
-            os.replace(path, path + ".bad")
+            aside, n = path + ".bad", 1
+            while os.path.lexists(aside):  # (never over one kept aside before)
+                n += 1
+                aside = f"{path}.bad{n}"
+            os.replace(path, aside)
             data = {}
         for k, v in kv.items():
             if v is None:

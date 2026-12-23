@@ -187,6 +187,7 @@ rclone.conf.new
 .download-tracks.json.tmp
 smart-cues.json
 smart-cues.json.tmp
+cue-mend.json*
 marked-ok.json
 marked-ok.json.*.tmp
 marked-ok.lock
