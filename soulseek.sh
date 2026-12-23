@@ -95,6 +95,7 @@ get() {
     done ) >/dev/null 2>&1 &
   local watch=$!
   wait $pid
+  local rc=$?
   kill $watch 2>/dev/null
   grep -q 'SongJob: searching:' "$DIR/soulseek-pass.log" && date +%s >"$SEARCHED"
   cat "$DIR/soulseek-pass.log" >>"$DIR/soulseek-run.log"
@@ -111,7 +112,7 @@ get() {
   local got=$(( $(grep -c '\] SongJob: succeeded:' "$DIR/soulseek-pass.log") - back ))
   if [ -e "$TIMEUP" ]; then
     echo "stopped at its time limit after getting $(( got > 0 ? got : 0 )) of $n; the rest are looked for next sync"
-  elif grep -q -i 'unhandled exception' "$DIR/soulseek-pass.log"; then
+  elif (( rc > 128 )) || grep -q -i -E "$CRASHED" "$DIR/soulseek-pass.log"; then
     echo "FAILED (sockseek crashed after getting $(( got > 0 ? got : 0 )) of $n), see soulseek-run.log"
   elif grep -q 'Job List: ' "$DIR/soulseek-pass.log"; then
     echo "got $(( got > 0 ? got : 0 )) of $n$( [ "$back" -gt 0 ] && echo " ($back thrown back: not the playlist's song)")"
@@ -121,6 +122,9 @@ get() {
 }
 rows() { echo $(( $(wc -l < "$DIR/soulseek.csv") - 1 )); }
 LOOSE=(--desperate --artist-maybe-wrong)
+# How a sockseek that stopped by itself says so. Out of memory (or no room for one more thread) is one bare line
+# with no "Unhandled exception"; a crash that says nothing is seen by its exit status (over 128: killed by a signal).
+CRASHED='unhandled exception|^out of memory'
 pass() {
   # A pass that crashed is run once more with only the exact searches: a one-word title searched alone ("Sugar")
   # can bring back more results than sockseek can hold, and it then stops with nothing after that track searched.
@@ -165,8 +169,8 @@ if [ "$(rows)" -gt 0 ]; then
   say "Soulseek: ${RESULT}"
   # Only a crash that the second try didn't get past is a problem here; a peer that doesn't answer is normal (the
   # next one is tried).
-  case "$RESULT" in *FAILED*) grep -q -i 'unhandled exception' "$DIR/soulseek-run.log" &&
-    say "Soulseek PROBLEM, see soulseek-run.log: $(grep -i 'unhandled exception' "$DIR/soulseek-run.log" | tail -1)" ;; esac
+  case "$RESULT" in *FAILED*) grep -q -i -E "$CRASHED" "$DIR/soulseek-run.log" &&
+    say "Soulseek PROBLEM, see soulseek-run.log: $(grep -i -E "$CRASHED" "$DIR/soulseek-run.log" | tail -1)" ;; esac
 else
   say "Soulseek: nothing new to look for"
 fi
