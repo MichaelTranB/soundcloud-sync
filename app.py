@@ -456,7 +456,8 @@ def starter_alive():
 
 def starter_busy():
     """Something still writes to the decks or the USB (the sync Set it up started, from its press to its last copy)."""
-    return bool(keep_work()[0] or usb_copy() or _dj["timer"] or ejectall.busy(DIR))
+    return bool(keep_work()[0] or usb_copy() or _dj["timer"] or ejectall.busy(DIR)
+                or _tools["t"] and _tools["t"].is_alive())  # (the DJ tools its Try again sets up first)
 
 
 def starter_rows(rec):
@@ -511,20 +512,36 @@ def starter_sent(rec):
     return starter.update(DIR, stage="done", doneAt=now, error="", fix=""), []
 
 
-def starter_asking(rec):
-    """The OK Set it up's own USB waits for (usb_asking's shape), or None: Main's, when it's plugged in with things
-    on it and not allowed yet (usb_ask "ask", or "no" after Not now); with no Main known by its id, the page's own
-    question when it's about that USB (its name)."""
+def starter_usb(rec):
+    """Set it up's own USB when it's plugged in (usb_asking's shape: id, name, state), or None: Main, the one it
+    picked, by its id; with no Main known by its id yet, the page's own question when it's about that USB (its name).
+    Never another stick's, even one of the same name while Main is known and out."""
     try:
         main = usbroles.main_in(DIR)
         if main:
-            s = usb_ask.state(DIR, main)
-            return {"id": usbroles.which(DIR, main)[0], "name": os.path.basename(main), "state": s} \
-                if s in ("ask", "no") else None
+            return {"id": usbroles.which(DIR, main)[0], "name": os.path.basename(main), "state": usb_ask.state(DIR, main)}
+        if usbroles.main_id(usbroles.load(DIR)):  # (Main known by its id, not plugged in)
+            return None
     except (OSError, ValueError):
         return None
     ask, names = usb_asking(), {(rec.get("made") or {}).get("usb"), read("usb.txt")} - {"", None}
-    return ask if ask and ask.get("state") in ("ask", "no") and ask.get("name") in names else None
+    return ask if ask and ask.get("name") in names else None
+
+
+def starter_asking(rec):
+    """The OK Set it up's own USB waits for (starter_usb), or None: when it has things on it and isn't allowed yet
+    (usb_ask "ask", or "no" after Not now)."""
+    own = starter_usb(rec)
+    return own if own and own.get("state") in ("ask", "no") else None
+
+
+def starter_ok_for(rec, uid):
+    """True when this Go ahead (a stick's id; none: the one the page asks about) answers the OK Set it up's own send
+    waits for: at check with fix ok, for its own USB only. Another stick's yes stays held, so it sends nothing."""
+    if rec.get("stage") != "check" or rec.get("fix") != "ok":
+        return False
+    own = starter_asking(rec)
+    return bool(own and own.get("id")) and (uid or asked()[0] or (usb_asking() or {}).get("id")) == own["id"]
 
 
 def starter_view():
@@ -555,12 +572,14 @@ def starter_view():
     rows = starter_rows(rec) if stage == "done" else []
     out["undo"] = stage == "done" and bool(made) and not rec.get("kept") and \
         all(r["id"] in starter_own(made, rows) for r in rows)
-    if stage == "check" and rec.get("fix") == "ok":  # (the USB waits for its OK: Go ahead answers it here)
-        ask = starter_asking(rec) or usb_asking()
-        if ask and ask.get("state") in ("ask", "no"):  # (no: Not now was said before, so it's Allow)
-            out.update(fix="ok", okId=ask.get("id"), okLabel="Go ahead" if ask["state"] == "ask" else "Allow")
+    if stage == "check" and rec.get("fix") == "ok":  # (its own USB waits for its OK: Go ahead answers it here)
+        own = starter_usb(rec)  # (never another stick's question: its Go ahead would send that one)
+        if own and own.get("state") in ("ask", "no"):  # (no: Not now was said before, so it's Allow)
+            out.update(fix="ok", okId=own.get("id"), okLabel="Go ahead" if own["state"] == "ask" else "Allow")
         else:
-            out["error"] = "Your USB wasn't updated" if ask else "Plug your USB back in"
+            out["error"] = "Your USB wasn't updated" if own else "Plug your USB back in"
+    if stage == "check" and out.get("error") == TOOLS_SAY:  # (its button sets them up, then sends: not Try again)
+        out["goLabel"] = DOES["tools"]
     if stage in ("ask", "copying", "check"):
         found = starter.found()
         pick = rec.get("app") or (found[0] if found else dj.main_app(dj._saved(DIR)))
@@ -620,8 +639,8 @@ def starter_holds(path, body):
     if not starter.held(DIR):
         return None
     rec = starter.load(DIR) or {}
-    if path in ("/api/usb/ok", "/api/dj/usb-ok") and rec.get("stage") == "check" and rec.get("fix") == "ok":
-        return None  # (its own send waited for that OK: usb_answer sends it on)
+    if path in ("/api/usb/ok", "/api/dj/usb-ok") and starter_ok_for(rec, body.get("id")):
+        return None  # (its own send waited for its own USB's OK: usb_answer sends it on)
     phone = path.startswith("/m/api/")
     return {"error": "Finish Set it up on your Mac first" if phone else "Finish Set it up first",
             "starter": rec.get("stage")}
@@ -2381,6 +2400,30 @@ def dj_run(wait=0, press=False):
     _dj["timer"].start()
 
 
+_tools = {"t": None}  # the DJ tools being set up from the page (dj_tools): one at a time
+TOOLS_SAY = "The DJ tools aren't on this Mac"
+
+
+def dj_tools(after):
+    """The DJ tools set up in the background by the route install.sh and every sync take (dj-setup.sh: does nothing
+    when they're there; one at a time by its own lock), its lines in dj.log as a sync's are, then after(): the run
+    they were missing for. False when a setup from here is already under way."""
+    if _tools["t"] and _tools["t"].is_alive():
+        return False
+
+    def go():
+        try:
+            subprocess.Popen(["/bin/zsh", "-c", 'zsh "$1/dj-setup.sh" 2>&1 | sed "s/^/$(date "+%F %R")  /" >>"$1/dj.log"',
+                              "dj-setup", DIR], start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=3600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            dj.log(DIR, f"DJ SETUP PROBLEM: it stopped ({e!r})"[:300])
+        after()
+    _tools["t"] = threading.Thread(target=go, daemon=True)
+    _tools["t"].start()
+    return True
+
+
 def decks_due(pid, was=None):
     """Eject all USBs waits for a decks' update on its way (ejectall.busy()): PID, this app while the quiet minute
     runs, then the run itself until it ends; None: none. WAS: cleared only while it still names that run."""
@@ -2505,7 +2548,8 @@ def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "TRAKTOR": "Traktor: ", "VIRTUALDJ": "VirtualDJ: ", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
+            "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "',
+            "SETUP": "analyser is ready"}
     health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     ours = []  # (backup_name_now, asked once and only for a damaged-USB line)
     for i in range(len(lines) - 1, -1, -1):
@@ -2556,16 +2600,16 @@ def usb_asking():
 def usb_answer(yes, uid=None):
     """Your answer to "this USB has things on it: may The Crate add to it?" for the stick the page showed (uid; Main
     when none). A yes starts the copy. Returns an error line, or None."""
-    at = next((p for i, p in usb_mine() if i == uid), None) if uid else asked()[1]  # (no id: an older page's)
+    uid, at = (uid, next((p for i, p in usb_mine() if i == uid), None)) if uid else asked()[:2]  # (no id: an older page's)
     if not at or not os.path.isdir(at):
         return "That drive isn't plugged in."
+    on = bool(yes) and starter_ok_for(starter.load(DIR) or {}, uid)  # (before the answer: then it's allowed)
     try:
         usb_ask.answer(DIR, at, bool(yes))
     except OSError:
         return "Couldn't write on that drive. Is it locked or full?"
     if yes:  # (your yes: a press for that USB alone, so it goes on even with Syncs when plugged in off)
-        rec = starter.load(DIR) or {}
-        if rec.get("stage") == "check" and rec.get("fix") == "ok":  # (Set it up's send waited for it: it goes on)
+        if on:  # (Set it up's send waited for its own USB's OK: it goes on. Another stick's leaves it waiting)
             starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
         subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
                          env=pressed(usbroles.which(DIR, at)[0] or "-"))
@@ -3242,7 +3286,8 @@ def plains(out):
 # Its button: what one press does (problem_fix), never "go and look": "again" runs that step again (rekordbox, when
 # it is open, is asked to quit first: its libraries are written only while it is closed), "usb" copies to the USB
 # again, "copy" the last copy from another USB, "backup" backs up now, "repair" puts back the last good backup,
-# "signin" opens your own cloud's sign-in page, "fix" puts right what the health check found (health_fix).
+# "signin" opens your own cloud's sign-in page, "fix" puts right what the health check found (health_fix), "tools"
+# sets up the DJ tools (dj-setup.sh) and then runs the decks again (dj_tools).
 SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn't brought up to date", "decks", "again"),
         "REKORDBOX USB": ("rekordbox on your USB wasn't brought up to date", "decks", "again"),
         "REKORDBOX": ("rekordbox on this Mac wasn't brought up to date", "decks", "again"),
@@ -3263,9 +3308,11 @@ SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn'
         "TWINS": ("Joining the same song twice stopped", "songs", "again"),
         "USB": ("Your USB wasn't brought up to date", "decks", "usb"),
         "USB MP3": ("Songs on your USB didn't all become 320 MP3s", "songs", "again"),
-        "USB CUES": ("Some cue edits didn't reach your USB", "decks", "again")}
+        "USB CUES": ("Some cue edits didn't reach your USB", "decks", "again"),
+        "SETUP": ("The DJ tools didn't set up", "decks", "tools")}  # (dj-setup.sh's "DJ SETUP PROBLEM")
 DOES = {"again": "Try again", "usb": "Copy to the USB again", "copy": "Copy again", "backup": "Back up again",
-        "repair": "Put back the last good backup", "signin": "Sign in again", "fix": "Put it right"}
+        "repair": "Put back the last good backup", "signin": "Sign in again", "fix": "Put it right",
+        "tools": "Set up the DJ tools"}
 SONG = re.compile(r"([^/\n]+?)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\b", re.I)
 
 
@@ -3290,6 +3337,8 @@ def plain(line):
         say, do = "Your own cloud needs you to sign in again", "signin"
     elif kind == "BACKUP" and "no room" in rest:
         say = "This Mac had no room for the USB's backup"
+    elif kind == "REKORDBOX" and "DJ tools aren't on this Mac" in rest:  # (Try again can't bring them: set up)
+        say, do = TOOLS_SAY, "tools"
     quits = do == "again" and kind.startswith("REKORDBOX") and rb_running()  # (problem_fix asks it to quit first)
     return {"say": say + (f": \u201c{name}\u201d" if name and kind != "BACKUP" else ""), "go": go, "do": do,
             "label": "Quit rekordbox and try again" if quits else DOES[do]} | ({"stick": stick} if stick else {})
@@ -3372,6 +3421,9 @@ def problem_fix(body):
             dj_post("/api/dj/rekordbox-quit", {})
         else:
             dj_run(0, press=main_press())  # (your press, for Main alone)
+    elif do == "tools":  # (then the decks again, your press for Main alone)
+        press = main_press()
+        dj_tools(lambda: dj_run(0, press=press))
     elif do == "usb":  # (a press for Main alone)
         subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL, start_new_session=True, env=pressed(main_press()))
@@ -6376,8 +6428,12 @@ def safe_answer(body):
         safesync.approve(DIR, sigs)
     if body.get("go"):
         safesync.resume(DIR)
-        if (starter.load(DIR) or {}).get("stage") == "check":  # (Set it up's first sync: its done line follows it)
+        rec = starter.load(DIR) or {}
+        if rec.get("stage") == "check":  # (Set it up's first sync: its done line follows it)
             starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
+            if rec.get("error") == TOOLS_SAY:  # (its Set up the DJ tools: they set up first, then the send)
+                dj_tools(sync_fix_usb)
+                return None
         sync_fix_usb()
     return None
 
@@ -6777,6 +6833,8 @@ def keep_work():
     if _starter["t"] and _starter["t"].is_alive():  # (Set it up: the songs coming in, then their check)
         work.append("Checking your songs" if (starter.load(DIR) or {}).get("step") == "safe"
                     else far(starter.PROGRESS, "Bringing in your songs") or "Bringing in your songs")
+    if _tools["t"] and _tools["t"].is_alive():
+        work.append("Setting up the DJ tools")
     if learn["busy"]:
         g = learn.get("progress") or {}
         work.append("Learning your cues" + (f" · {g['done']:,} of {g['total']:,}" if g.get("total") else ""))

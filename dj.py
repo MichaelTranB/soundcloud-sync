@@ -138,7 +138,8 @@ def set_options(dir, body):
 SAID = []  # every line this run logged, a repeat too (once() reads its own for how the USB's part went)
 # What a pass's own lines say didn't go through, in plain words for Set it up's line (the first one counts). The
 # lines only telling you something (ANALYSER, TEMPO, ENERGY, SYNC HISTORY, LEARN, TAG...) are not on it
-MISSED = (("REKORDBOX USB PROBLEM", "rekordbox on your USB couldn't be updated"),
+MISSED = (("DJ tools aren't on this Mac", "The DJ tools aren't on this Mac"),  # (its Try again sets them up first)
+          ("REKORDBOX USB PROBLEM", "rekordbox on your USB couldn't be updated"),
           ("ENGINE PROBLEM", "Engine DJ couldn't be updated"), ("SERATO PROBLEM", "Serato couldn't be updated"),
           ("REKORDBOX PROBLEM", "rekordbox couldn't be updated"), ("USB PROBLEM", "Your USB couldn't be updated"),
           *((n.upper() + " PROBLEM", n + " couldn't be updated") for n in otherdj.NAMES.values()),

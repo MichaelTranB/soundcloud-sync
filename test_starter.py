@@ -71,10 +71,12 @@ class Flow(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0)
             return run(args, *a, **k)
 
-        def fake_popen(args, *a, **k):  # usb.sh never starts
+        def fake_popen(args, *a, **k):  # usb.sh never starts, nor the DJ tools' setup (a big download)
             if any(str(x).endswith("usb.sh") for x in args):
                 self.started.append(list(args))
                 return mock.Mock()
+            if any("dj-setup" in str(x) for x in args):
+                self.fail("the DJ tools' setup started")
             return popen(args, *a, **k)
         for p in (mock.patch.dict(os.environ, {"HOME": self.home, "VOLUMES": self.vols, "CRATE_APPS": self.apps}),
                   mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "OUT", self.out),
@@ -599,7 +601,7 @@ class Flow(unittest.TestCase):
     def test_a_usb_that_waits_for_its_ok_asks_on_the_line(self):
         self.held_at("sending", sentAt=time.time() - 20, made={"usb": "DJUSB"})
         starter.ran(self.dir, time.time() - 10, "Your USB needs your OK", fix="ok")
-        asking = {"state": "ask", "id": "AAAA-1111"}
+        asking = {"state": "ask", "id": "AAAA-1111", "name": "DJUSB"}
         v = self.view(asking=asking)
         self.assertEqual((v["stage"], v["held"], v["error"], v["fix"], v["okId"], v["okLabel"]),
                          ("check", "sheet", "Your USB needs your OK", "ok", "AAAA-1111", "Go ahead"))
@@ -613,6 +615,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.post("/api/dj/put", {})["code"], 409)
         stick, said = os.path.join(self.vols, "DJUSB"), []
         with mock.patch.object(app, "asked", lambda: ("AAAA-1111", stick, "ask")), \
+                mock.patch.object(app.usb_ask, "state", lambda d, at: "ask"), \
                 mock.patch.object(app.usb_ask, "answer", lambda d, at, yes: said.append((at, yes))), \
                 mock.patch.object(app.usbroles, "which", lambda *a, **k: ("AAAA-1111", None)), \
                 mock.patch.object(app, "state", lambda: {}):
@@ -628,11 +631,98 @@ class Flow(unittest.TestCase):
         v = self.view(asking={"state": "ask", "id": "AAAA-1111", "name": "DJUSB"})
         self.assertEqual((v["stage"], v["error"], v["fix"], v["okId"], v["okLabel"]),
                          ("check", "Your USB needs your OK", "ok", "AAAA-1111", "Go ahead"))
-        self.assertIsNone(app.starter_holds("/api/usb/ok", {"yes": True, "id": "AAAA-1111"}))
-        self.assertIsNone(app.starter_holds("/api/dj/usb-ok", {"yes": True}))
+        with mock.patch.object(app, "usb_asking", lambda: {"state": "ask", "id": "AAAA-1111", "name": "DJUSB"}):
+            self.assertIsNone(app.starter_holds("/api/usb/ok", {"yes": True, "id": "AAAA-1111"}))
+            self.assertIsNone(app.starter_holds("/api/dj/usb-ok", {"yes": True}))
+            self.assertIsNotNone(app.starter_holds("/api/usb/ok", {"yes": True, "id": "BBBB-2222"}))  # (not its USB)
         self.held_at("sending", sentAt=time.time() - 20, made={"usb": "DJUSB"})
         v = self.view(asking={"state": "ask", "id": "BBBB-2222", "name": "OTHER"})  # (another USB's question)
         self.assertEqual((v["stage"], v["error"], v.get("fix")), ("check", "Your decks didn't get the songs", None))
+
+    def two_sticks(self):
+        """Set it up's own USB (DJUSB, Main, AAAA-1111) and one you keep up to date (SPARE, BBBB-2222), each with
+        things on it; its send at check, waiting for Main's OK. Returns each answer given, by stick."""
+        main, spare = os.path.join(self.vols, "DJUSB"), os.path.join(self.vols, "SPARE")
+        os.makedirs(spare)
+        self.ids, self.ask_of, self.main_out, said = {main: "AAAA-1111", spare: "BBBB-2222"}, {main: "ask", spare: "ask"}, False, []
+        for p in (mock.patch.object(app.usbroles, "main_in", lambda d, vol=None: "" if self.main_out else main),
+                  mock.patch.object(app.usbroles, "which", lambda d, at, vol=None: (self.ids.get(at, ""), None)),
+                  mock.patch.object(app.usbroles, "kept", lambda d, vol=None: [("SPARE", spare)]),
+                  mock.patch.object(app.usb_ask, "state", lambda d, at: self.ask_of[at]),
+                  mock.patch.object(app.usb_ask, "what", lambda d, o, at: {"name": os.path.basename(at), "state": "ask"}),
+                  mock.patch.object(app.usb_ask, "answer", lambda d, at, yes: said.append((os.path.basename(at), yes))),
+                  mock.patch.object(app, "state", lambda: {})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.held_at("check", error="Your USB needs your OK", fix="ok", made={"usb": "DJUSB"})
+        return said
+
+    def test_another_usbs_go_ahead_waits_while_its_own_usb_is_asked(self):
+        said = self.two_sticks()
+        for body in ({"yes": True, "id": "BBBB-2222"}, {"yes": True}):  # (SPARE's card; an older page's, no id)
+            self.ask_of[os.path.join(self.vols, "DJUSB")] = "ask" if body.get("id") else "no"  # (no id: SPARE asked)
+            for path in ("/api/usb/ok", "/api/dj/usb-ok"):
+                got = self.post(path, body)
+                self.assertEqual((got["code"], got["reply"].get("starter")), (409, "check"), (path, body))
+        self.assertEqual((said, self.started, self.rec()["stage"], self.rec()["fix"]), ([], [], "check", "ok"))
+        self.assertIsNone(app.usb_answer(True, "BBBB-2222"))  # (past the hold, as another route might: answered)
+        self.assertEqual((said, len(self.started), self.rec()["stage"]), ([("SPARE", True)], 1, "check"))  # (still waits)
+        self.ask_of[os.path.join(self.vols, "DJUSB")] = "ask"
+        self.assertIsNone(app.starter_holds("/api/dj/usb-ok", {"yes": True, "id": "AAAA-1111"}))  # (its own, either page)
+        self.assertEqual(self.post("/api/usb/ok", {"yes": True, "id": "AAAA-1111"})["code"], 200)
+        self.assertEqual((said[-1], len(self.started), self.rec()["stage"]), (("DJUSB", True), 2, "sending"))
+
+    def test_its_sheet_never_shows_another_usbs_question(self):
+        self.two_sticks()
+        v = app.starter_view()
+        self.assertEqual((v.get("fix"), v.get("okId"), v.get("okLabel")), ("ok", "AAAA-1111", "Go ahead"))
+        self.main_out = True  # (Main pulled out: SPARE's question is the page's now)
+        for spare in ("ask", "ok"):  # (waiting for its own OK, or allowed already)
+            self.ask_of[os.path.join(self.vols, "SPARE")] = spare
+            v = app.starter_view()
+            self.assertEqual((v["error"], v.get("fix"), v.get("okId")), ("Plug your USB back in", None, None), spare)
+            self.assertIsNotNone(app.starter_holds("/api/usb/ok", {"yes": True}))
+        with mock.patch.object(app.usbroles, "load", lambda d: {"sticks": {"AAAA-1111": {"role": "main"}}}), \
+                mock.patch.object(app, "usb_asking", lambda: {"state": "ask", "id": "BBBB-2222", "name": "DJUSB"}):
+            v = app.starter_view()  # (Main known and out; another stick plugged in under its name)
+            self.assertEqual((v["error"], v.get("okId")), ("Plug your USB back in", None))
+            self.assertIsNotNone(app.starter_holds("/api/usb/ok", {"yes": True}))
+        self.main_out = False
+        self.assertEqual(app.starter_view().get("okId"), "AAAA-1111")
+
+    # ---- the DJ tools missing: plain words and the one button that sets them up, then the run they were missing for ----
+    def test_missing_dj_tools_say_so_and_set_them_up(self):
+        line = "2026-12-22 10:00  REKORDBOX PROBLEM: The Crate's DJ tools aren't on this Mac, so rekordbox wasn't updated"
+        self.assertEqual(app.plain(line), {"say": "The DJ tools aren't on this Mac", "go": "decks", "do": "tools",
+                                           "label": "Set up the DJ tools"})
+        setup = "2026-12-22 10:05  DJ SETUP PROBLEM: the download didn't come through (check the internet)."
+        self.assertEqual((app.plain(setup)["say"], app.plain(setup)["label"]), ("The DJ tools didn't set up", "Set up the DJ tools"))
+        self.assertEqual(app.dj_problem([setup]), setup)
+        self.assertEqual(app.dj_problem([setup, "2026-12-22 10:09  The DJ library's analyser is ready."]), "")
+        ran, runs = [], []
+        popen = mock.Mock(side_effect=lambda args, **k: ran.append(args) or mock.Mock(wait=lambda timeout=None: 0))
+        with mock.patch.object(app, "dj_state", lambda: {"problem": line}), mock.patch.object(app, "_tools", {"t": None}), \
+                mock.patch.object(app.subprocess, "Popen", popen), mock.patch.object(app, "main_press", lambda: "AAAA-1111"), \
+                mock.patch.object(app, "dj_run", lambda w, press=False: runs.append((w, press))):
+            self.assertIsNone(app.problem_fix({"line": line}))
+            app._tools["t"].join(5)
+        self.assertEqual(len(ran), 1)
+        self.assertTrue(ran[0][2].startswith('zsh "$1/dj-setup.sh"') and ran[0][-1] == self.dir)  # (never run here)
+        self.assertEqual(runs, [(0, "AAAA-1111")])  # (then the decks, for Main)
+
+    def test_its_try_again_sets_up_the_dj_tools_first(self):
+        self.held_at("check", error=app.TOOLS_SAY)
+        with mock.patch.object(app, "starter_busy", lambda: False):
+            self.assertEqual((app.starter_view()["error"], app.starter_view().get("goLabel")),
+                             (app.TOOLS_SAY, "Set up the DJ tools"))  # (its button says the whole fix)
+        after, alive = [], mock.Mock(is_alive=lambda: True)
+        with mock.patch.object(app, "dj_tools", lambda then: after.append(then)), \
+                mock.patch.object(app, "sync_fix_usb", lambda: self.fail("sent before the tools")):
+            self.assertIsNone(app.safe_answer({"go": True}))
+            self.assertEqual((after, self.rec()["stage"]), ([app.sync_fix_usb], "sending"))  # (the send once they're in)
+        with mock.patch.object(app, "_tools", {"t": alive}):
+            self.assertTrue(app.starter_busy())  # (so its send waits for them, the line saying so)
+            self.assertIn("Setting up the DJ tools", app.keep_work()[1])
 
     def test_a_usb_ok_outside_its_send_still_waits(self):
         self.held_at("check")
@@ -1045,7 +1135,7 @@ class Sent(Folders):
             self.assertIsNone(dj.set_options(self.dir, {"mainApp": "rekordbox"}))
             got = self.send(real=("rekordbox",))
         self.assertIn("REKORDBOX PROBLEM: The Crate's DJ tools aren't on this Mac", self.log())
-        self.assertEqual((got["why"], got["fix"]), ("rekordbox couldn't be updated", ""))
+        self.assertEqual((got["why"], got["fix"]), (app.TOOLS_SAY, ""))  # (its Try again sets them up first)
         self.assertFalse(self.went(got))
 
     def test_a_usb_pulled_out_is_not(self):

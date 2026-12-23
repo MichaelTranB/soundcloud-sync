@@ -3609,7 +3609,7 @@ function stPaint() {
     btn(r.okLabel || 'Go ahead', e => { e.currentTarget.disabled = true;
       post('/api/dj/usb-ok', { yes: true, id: r.okId || undefined }).then(() => stFetch()).then(stWatch, () => {}); }), x);
   else if (g === 'check') line.replaceChildren(w(r.error || (n.copied ? num(n.copied) + ' song' + (n.copied === 1 ? '' : 's') + ' in' : 'Your songs are in')),
-    btn(r.error ? 'Try again' : 'Send to decks', () => safeOpen(false)), x);  // (a send that didn't get through: again)
+    btn(r.goLabel || (r.error ? 'Try again' : 'Send to decks'), () => safeOpen(false)), x);  // (a send that didn't get through: again)
   else if (g === 'sending' && r.wait) line.replaceChildren(ws('Close ' + r.wait.join(' and ') + ' to finish'),
     ...(r.wait.includes('rekordbox') ? [btn('Quit rekordbox', async e => {
       const b = e.currentTarget;

@@ -2018,7 +2018,7 @@ function stPaint() {
     el('button', { textContent: st.okLabel || 'Go ahead', onclick: e => { busyBtn(e.currentTarget, true, st.okLabel || 'Go ahead');
       call('/api/usb/ok', { yes: true, id: st.okId || undefined }).then(() => stLoad().then(stWatch)).catch(err => stSay(err.message, 'bad')); } }));
   else if (g === 'check') stSay(st.error || (got || 'Your songs are in') + icloud, st.error ? 'bad' : '',
-    el('button', { textContent: st.error ? 'Try again' : 'Send to decks', onclick: () => { location.href = '/dj#starter'; } }));
+    el('button', { textContent: st.goLabel || (st.error ? 'Try again' : 'Send to decks'), onclick: () => { location.href = '/dj#starter'; } }));
   else if (g === 'sending' && wait.length) stSay('Close ' + wait.join(' and ') + ' to finish', 'run',  // (it waits for them)
     ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: async e => {
       const b = e.currentTarget;
