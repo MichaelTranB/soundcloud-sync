@@ -1320,10 +1320,10 @@ async function mendAsk() {
   const title = () => { const n = new Set(rows.filter(r => r.cb.checked).map(r => r.x.rel)).size, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
     if (h) h.textContent = 'Put the cues back on ' + num(n) + (n === 1 ? ' song?' : ' songs?'); if (ok) ok.disabled = !n; };
   const song = (x, group) => {
-    const d = el('details'), mine = !!x.yours && group !== 'his', cb = el('input', { type: 'checkbox', checked: !group, onchange: title });
+    const d = el('details'), mine = !!x.yours && group !== 'his', k = x.back.filter(b => b.kind !== 'kept').length, cb = el('input', { type: 'checkbox', checked: !group, onchange: title });
     cb.setAttribute('aria-label', x.name);
     d.append(el('summary', {}, el('span', { textContent: x.name, title: x.name }),
-      el('small', { className: mine ? 'yours' : '', textContent: mine ? 'Your cues as you set them on ' + x.yours : num(x.back.length) + (x.back.length === 1 ? ' cue' : ' cues') })));
+      el('small', { className: mine ? 'yours' : '', textContent: mine ? 'Your cues as you set them on ' + x.yours : num(k) + (k === 1 ? ' cue' : ' cues') })));
     d.ontoggle = () => { if (!d.open || d.children.length > 1) return;
       const crate = x.fill.length || x.order ? [el('li', {}, el('span', { textContent: 'The Crate\'s own cues back in order'
         + (x.fill.length ? ', and ' + num(x.fill.length) + ' more in empty pads' : '') }))] : [];

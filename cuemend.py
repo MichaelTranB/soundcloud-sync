@@ -333,8 +333,10 @@ def _by_copies(rel, was, off, libs, at):
     song's cues before it), as the Engine libraries The Crate itself kept show it (libs: _copies()): the last one before
     that save must hold just was. Returns (the save, gone): the save {"was": {key: ms before}, "left": {key: ms as it
     left it}, "n": cues it moved, "save": [the copies before and after it, the move in samples], "rate"}, None when it
-    wasn't that save (a fine-tune of a cue or two, a grid moved, a cue taken off, another library); gone: no copy from
-    before it is kept any more, and nothing showed it wasn't one."""
+    wasn't that save (a fine-tune of a cue or two, a grid moved, a cue taken off, another library); gone: no copy kept
+    holds the song as it was just before it (none from before it, or the one before it from before The Crate last set
+    the song: Dec 22, Levity's Paper Planes, its copy from Dec 15 before its cues were named), and nothing showed it
+    wasn't one: the run's own record says (_by_history)."""
     first, after, before = int(round(off * 1000)), None, None
     for t, path in libs:
         if t > at:
@@ -354,17 +356,19 @@ def _by_copies(rel, was, off, libs, at):
         return None, True
     (before, was_at), rate = before, after[1][1]
     a, b = _pads(after[1][2]), _pads(before[2])
-    if not a or not b or len(b) < 2 or set(b) - set(a) or before[1] != rate or before[3] != after[1][3]:
+    ms = lambda pos, r=rate: max(cues.eng_ms(pos, r, off), first)  # (as The Crate reads it: never before the start)
+    name = lambda i, label: "" if label == f"Cue {i + 1}" else label or ""  # (a pad with none: Engine's "Cue 2")
+    keys = {i: f"hot:{cues.LETTERS[i]}" for i in b or ()}
+    if not b or any(not was.get(k) or name(i, b[i][0]) != name(i, was[k].get("name"))
+                    or abs(ms(b[i][1], before[1]) - was[k]["ms"]) > 1 for i, k in keys.items()):
+        return None, True  # (that copy isn't the song as the run found it, named or timed otherwise: its record says)
+    if not a or len(b) < 2 or set(b) - set(a) or before[1] != rate or before[3] != after[1][3]:
         return None, False  # (a cue the save took off, the song read at another rate, its grid moved: not a plain move)
     ds = [a[i][1] - b[i][1] for i in b]
     d = sorted(ds)[len(ds) // 2]
     if any(a[i][0] != b[i][0] for i in b) or any(abs(x - d) > 1 for x in ds) \
-            or not cues.SAME_MS < abs(d) / rate * 1000 <= SHIFT_MAX:
-        return None, False
-    ms = lambda pos: max(cues.eng_ms(pos, rate, off), first)  # (as The Crate reads it: never before the song's start)
-    keys = {i: f"hot:{cues.LETTERS[i]}" for i in b}
-    if any(not was.get(k) or abs(ms(b[i][1]) - was[k]["ms"]) > 1 for i, k in keys.items()):
-        return None, False  # (the song before the run wasn't that copy: not The Crate's own to go back to)
+            or not cues.SAME_MS < abs(d) / rate * 1000 <= SHIFT_MAX or abs(d / rate * 1000 - first) <= cues.SAME_MS:
+        return None, False  # (nor one later by just the MP3's start: a re-save, the run's own plan puts it back)
     return {"was": {k: was[k]["ms"] for k in keys.values()}, "left": {k: ms(a[i][1]) for i, k in keys.items()},
             "n": len(b), "save": [was_at, after[2], d], "rate": rate}, False
 
@@ -624,10 +628,16 @@ def plan(dir, smart=True, fresh=False):
         deck = [x for x in deck if x["rel"] not in hide]
         rels, dk = {x["rel"] for x in deck}, {x["rel"]: x for x in deck}
         his = {x["rel"] for x in got if any(b["kind"] == "kept" for b in x["back"])}  # (a cue he set on a deck)
-        his_rows = [{**x, "fix": {**x["fix"], **dk[x["rel"]]["fix"]}, "back": x["back"] + dk[x["rel"]]["back"]}
-                    if x["rel"] in dk else x for x in got if x["rel"] in his]
+
+        def his_row(x):  # (only the cues a deck's own save moved go back: no older copy, no Cue Editor edit, none off)
+            d = dk.get(x["rel"]) or {"fix": {}, "back": []}
+            moved = {b["key"] for b in x["back"] if b["kind"] == "shift"}
+            fix = {**{k: v for k, v in x["fix"].items() if k in moved and v}, **d["fix"]}
+            back = [b for b in x["back"] if b["key"] in fix or b["kind"] == "kept"] + d["back"]
+            return {**x, "fix": fix, "back": back, "fill": [], "order": False}
+        his_rows = [r for r in (his_row(x) for x in got if x["rel"] in his) if r["fix"]]
         got, deck = [x for x in got if x["rel"] not in his], [x for x in deck if x["rel"] not in his]
-        n = len({x["rel"] for x in got} | rels | his)
+        n = len({x["rel"] for x in got + deck + his_rows})
         if n and (best is None or n >= best["n"]):
             best = {"run": run["time"], "date": _day(run["time"]), "usb": run.get("usb", ""),
                     "n": n, "songs": got, "deck": deck, "his": his_rows}
@@ -671,8 +681,9 @@ def _keep_proofs(dir, new):
     try:
         with _lock(dir):
             path = os.path.join(dir, FILE)
-            data = _load(path, {}) or {}
-            data = data if isinstance(data, dict) else {}
+            data = _mine(path)
+            if data is None:
+                return  # (a cue-mend.json that won't read: left as it is, never written over from here)
             had = data.get("deck_proof") if isinstance(data.get("deck_proof"), dict) else {}
             got = {t: dict(v) for t, v in had.items() if isinstance(v, dict)}
             for t, v in new.items():
@@ -705,11 +716,25 @@ def _lock(dir):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def _mine(path):
+    """cue-mend.json as a dict ({} when there is none yet), None when it is there but won't read as one."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def note(dir, **kv):
     with _lock(dir):
         path = os.path.join(dir, FILE)
-        data = _load(path, {}) or {}
-        data = data if isinstance(data, dict) else {}
+        data = _mine(path)
+        if data is None:  # (one that won't read: kept aside as cue-mend.json.bad, not lost under this)
+            os.replace(path, path + ".bad")
+            data = {}
         for k, v in kv.items():
             if v is None:
                 data.pop(k, None)

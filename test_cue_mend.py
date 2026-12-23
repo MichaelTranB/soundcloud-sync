@@ -215,6 +215,43 @@ class Mend(unittest.TestCase):
         self.assertEqual(self.mend(take=["bones.mp3"]), ("Cues put back on 1 song", True))
         self.assertEqual(self.truth("bones.mp3"), {**now, **before})  # (A to C back; the deck's D and his E stay)
 
+    def ygm(self, resaved=True):
+        """You Got Me (Dec 21): an older A, an older F's time under his F's name, his Cue Editor take-out of G that
+        lost, B set by hand on the deck at a new spot, and (resaved) C saved 51 ms later (its MP3's start)."""
+        mine = {"hot:A": {"ms": 18, "name": "1.1Bars", "color": "#28e214"},
+                "hot:B": {"ms": 15447, "name": "Build-up 1 (10.1)", "color": RED},
+                "hot:C": {"ms": 29161, "name": "Drop 1 (18.1)", "color": RED},
+                "hot:F": {"ms": 97732, "name": "Drop 2 (58.1)", "color": RED},
+                "hot:G": {"ms": 96241, "name": "Drop 2 (57.1)", "color": RED}}
+        was_a, was_f = {"ms": 240, "name": "1.1Bars"}, {"ms": 58100, "name": "Drop 2 (35.1)", "color": RED}
+        self.seed({"ygm.mp3": mine})
+        set_on = {"time": "2026-12-20 00:26:17", "usb": "", "truth": {}, "changes": [
+            {"rel": "ygm.mp3", "key": "hot:A", "place": MAC, "old": was_a, "new": mine["hot:A"]},
+            {"rel": "ygm.mp3", "key": "hot:F", "place": MAC, "old": was_f, "new": mine["hot:F"]}]}
+        now = {"hot:A": {**was_a, "ms": 235}, "hot:B": {"ms": 29269, "color": "#ef8130"},
+               "hot:C": {**mine["hot:C"], "ms": 29212 if resaved else 29161, "color": DECK_RED if resaved else RED},
+               "hot:F": {**mine["hot:F"], "ms": 58100}, "hot:G": mine["hot:G"]}
+        self.hurt({"ygm.mp3": now}, lost=[("ygm.mp3", "hot:G", None)], more=[set_on])
+        return mine, now
+
+    def test_ticked_a_his_song_gets_back_only_what_the_decks_resave_moved(self):
+        """Ticked, only C goes back: the older A, the mixed F, the G his take-out lost on and his B stay as they are;
+        none is taken off. The row counts the one cue it changes."""
+        mine, now = self.ygm()
+        p = cuemend.plan(self.dir, smart=False)
+        self.assertEqual((p["n"], p["songs"], p["deck"]), (1, [], []))
+        song = p["his"][0]
+        self.assertEqual((song["fix"], song["fill"], song["order"]), ({"hot:C": mine["hot:C"]}, [], False))
+        self.assertEqual({b["key"]: b["kind"] for b in song["back"]}, {"hot:C": "shift", "hot:B": "kept"})
+        self.assertEqual(self.mend(h=cuemend.digest(p), take=["ygm.mp3"]), ("Cues put back on 1 song", True))
+        self.assertEqual(self.truth("ygm.mp3"), {**now, "hot:C": mine["hot:C"]})
+        for pl in (self.mac, self.deck):
+            self.assertEqual(set(pl.cues("ygm.mp3")), set(now), pl.name)  # (G on each library still)
+
+    def test_a_his_song_with_no_cue_a_decks_resave_moved_is_not_offered(self):
+        self.ygm(resaved=False)
+        self.assertIsNone(cuemend.plan(self.dir, smart=False))
+
     def test_a_cue_with_no_part_changed_is_nothing_to_put_back(self):
         self.assertEqual(cuemend.judge("bones.mp3", "hot:A", {"ms": 1000, "name": "x", "color": ""},
                                        {"ms": 1000, "name": "x"}, (), None, {}), (None, None))
@@ -639,6 +676,49 @@ class Mend(unittest.TestCase):
         p = cuemend.plan(self.dir, smart=False)
         self.assertEqual(([x["rel"] for x in p["deck"]], p["deck"][0]["fix"]), (["dbi.mp3"], was["dbi.mp3"]))
         self.assertEqual({b["what"] for b in p["deck"][0]["back"]}, {"27 ms later"})
+
+    def test_a_copy_from_before_the_crate_last_set_the_song_leaves_it_to_the_runs_record(self):
+        """Paper Planes (Dec 22): the one copy kept from before the save is older than The Crate's last cues on the
+        song (Dec 15: its cues not named yet, or elsewhere): not the song as the run found it, so the run's own record
+        shows the save. A copy that is the song as the run found it, but under another grid: never."""
+        was = {"dbi.mp3": self.dbi()}
+        self.deck_run(was, before=False, grid=self.plain())
+        stale = self.path("dj-backups/LEXAR-m-20261215-223900.db")
+        for pads in ({k[4:]: (f"Cue {cues.letter(k) + 1}", self.pos(v["ms"])) for k, v in was["dbi.mp3"].items()},
+                     {k[4:]: (v["name"], self.pos(v["ms"] - 4000)) for k, v in was["dbi.mp3"].items()}):
+            self.copy("20261215-223900", {"dbi.mp3": pads})
+            p = cuemend.plan(self.dir, smart=False, fresh=True)
+            self.assertEqual([(x["rel"], x["fix"]) for x in p["deck"]], [("dbi.mp3", was["dbi.mp3"])])
+            self.assertEqual(p["deck"][0]["back"][0]["what"], "27 ms later")
+            cuemend.note(self.dir, deck_proof=None)
+            os.remove(stale)
+        self.copy("20261220-014500", self.saved(was)[1])  # (as the run found it, its grid another)
+        self.assertIsNone(cuemend.plan(self.dir, smart=False, fresh=True))
+
+    def test_every_cue_later_by_just_its_mp3s_start_between_two_copies_is_the_main_lists(self):
+        """A re-save of every cue 51 ms later (the MP3's start) with both copies kept: the run's own list puts it
+        back; no deck save is kept for it, so none is offered once the run is pruned."""
+        four = {f"hot:{c}": {"ms": 10000 * (i + 1), "name": c, "color": RED} for i, c in enumerate("ABCD")}
+        self.deck_run({"dbi.mp3": self.dbi(), "pp.mp3": four}, by={"pp.mp3": round(51 * self.RATE / 1000)})
+        p = cuemend.plan(self.dir, smart=False)
+        self.assertEqual(([x["rel"] for x in p["deck"]], [x["rel"] for x in p["songs"]]), (["dbi.mp3"], ["pp.mp3"]))
+        self.assertEqual(sorted(cues.load(self.path(cuemend.FILE), {})["deck_proof"][RUN]), ["dbi.mp3"])
+
+    def test_a_cue_mend_json_that_wont_read_is_never_written_over(self):
+        """plan() runs on every look at the page: a cue-mend.json cut off mid-write stays as it is (what he hid or
+        left out kept for a fix by hand); the next gray X keeps it aside as cue-mend.json.bad."""
+        was = {"dbi.mp3": self.dbi()}
+        self.deck_run(was)
+        path, bad = self.path(cuemend.FILE), '{"hidden": ["2026-12-01 10:00:00"], "left": {"2026-12-0'
+        with open(path, "w") as f:
+            f.write(bad)
+        self.assertEqual(cuemend.plan(self.dir, smart=False)["deck"][0]["fix"], was["dbi.mp3"])
+        with open(path) as f:
+            self.assertEqual(f.read(), bad)
+        cuemend.hide(self.dir, RUN)
+        with open(path + ".bad") as f:
+            self.assertEqual(f.read(), bad)
+        self.assertEqual(cues.load(path, {})["hidden"], [RUN])
 
     def test_with_no_copy_before_it_a_grid_moved_or_unread_or_no_copy_at_all_offers_nothing(self):
         was = {"dbi.mp3": self.dbi()}
