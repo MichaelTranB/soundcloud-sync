@@ -252,6 +252,62 @@ class BareLinks(Base):
         scimport.read(self.d)
         self.assertEqual(self.rels(), ["Artist E - Fifth Song.mp3"])
 
+    OLD = "https://soundcloud.com/artist-e/fifth-song-old-link"
+
+    def test_an_old_link_kept_never_stands_in_for_a_song_still_to_get(self):
+        """The artist changed the track's link: the names kept still have the old one (they're never forgotten)."""
+        self.write("archive.txt", "")
+        self.write("sc-names.json", json.dumps({self.OLD: {"id": "5", "title": "Fifth Song", "uploader": "Artist E", "secs": 190}}))
+        self.dumped(self.item, "Late Night", [entry(self.E, "5")])
+        self.assertEqual(scimport.read(self.d)[0], [self.E])  # its own link, as SoundCloud lists it now
+        self.dumped(self.item, "Late Night", [entry(self.API, "5")])
+        self.assertEqual(scimport.read(self.d)[0], [self.API])  # by its id: SoundCloud says which link is right
+
+    def test_of_two_links_kept_the_got_one_is_used(self):
+        self.write("soulseek.tsv", f"{self.E}\tArtist E - Fifth Song\t{os.path.join(self.music, 'Artist E - Fifth Song.mp3')}\n")
+        rec = {"id": "5", "title": "Fifth Song", "uploader": "Artist E", "secs": 190}
+        for names in ({self.OLD: rec, self.E: rec}, {self.E: rec, self.OLD: rec}):
+            self.write("sc-names.json", json.dumps(names))
+            self.dumped(self.item, "Late Night", [entry(self.API, "5")])
+            self.assertEqual(scimport.read(self.d), ([], []))
+            self.assertEqual([t["url"] for t in scimport.load(self.d)["imports"][0]["tracks"]], [self.E])
+
+    def test_a_damaged_names_file_only_means_asking(self):
+        for text in ("", "{", "[1]", '{"x": 1}', '{"x": {"id": null}}'):
+            self.write("sc-names.json", text)
+            self.dumped(self.item, "Late Night", [entry(self.API, "5")])
+            self.assertEqual(scimport.read(self.d, now=900000)[0] or [self.API], [self.API], text)
+            self.assertEqual(len(scimport.load(self.d)["imports"][0]["tracks"]), 1, text)
+
+    def test_it_keeps_its_place_in_the_set(self):
+        self.song("Artist A - First Song.mp3", 200)
+        self.song("Artist B - Second Song.mp3", 210)
+        self.write("archive.txt", "soundcloud 1\nsoundcloud 5\nsoundcloud 2\n")
+        self.write("sc-names.json", json.dumps({
+            A: {"id": "1", "title": "First Song", "uploader": "Artist A", "secs": 200},
+            self.E: {"id": "5", "title": "Fifth Song", "uploader": "Artist E", "secs": 190},
+            B: {"id": "2", "title": "Second Song", "uploader": "Artist B", "secs": 210}}))
+        self.dumped(self.item, "Late Night", [entry(B, "2"), entry(self.API, "5"), entry(A, "1")])
+        scimport.read(self.d)
+        self.assertEqual(self.rels(), ["Artist B - Second Song.mp3", "Artist E - Fifth Song.mp3", "Artist A - First Song.mp3"])
+
+    def test_one_soundcloud_wont_show_never_holds_up_a_new_song(self):
+        """sync.sh's own lines: yt-dlp ends with an error over the refused one; the new song's details still count."""
+        with open(os.path.join(HERE, "sync.sh"), encoding="utf-8") as f:
+            sh = f.read()
+        step = sh[sh.index('  : >"$DIR/.import-more"'):sh.index('  python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/.import-buy.tsv"')]
+        self.dumped(self.item, "Late Night", [entry(self.API, "5"), entry(D, "4")])
+        self.write("answer", json.dumps(meta(D, "4", "Artist D", "Fourth Song", 180)) + "\n")
+        os.makedirs(os.path.join(self.d, "bin"))
+        for name, body in (("yt-dlp", f'cat "{self.d}/answer" >> "{self.d}/.import-more"\nexit 1\n'),
+                           ("python3", f'shift\nexec "{sys.executable}" "{HERE}/scimport.py" "$@"\n')):
+            self.write(f"bin/{name}", "#!/bin/sh\n" + body)
+            os.chmod(os.path.join(self.d, "bin", name), 0o755)
+        r = subprocess.run(["/bin/zsh", "-c", "AUTH=()\n" + step], capture_output=True, text=True, timeout=60,
+                           env={"DIR": self.d, "PATH": os.path.join(self.d, "bin") + ":/usr/bin:/bin", "HOME": self.d})
+        self.assertEqual(r.stderr, "")
+        self.assertIn(D, self.text(".import-listing"), self.text("last-run.log"))
+
 
 class Lists(Base):
     def test_name_clash_with_a_copied_list(self):

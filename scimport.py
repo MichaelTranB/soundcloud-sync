@@ -189,9 +189,15 @@ def read(d, now=None):
             named = scnames.load(d)
         except Exception:
             named = {}
+        by_id = {str(m["id"]): u for u, m in known.items() if m.get("id")}
         # (SoundCloud lists some tracks by their id alone, without the page link. The page link of one got already is
-        # on neither list above, only with the names kept of every track seen: scnames.py)
-        by_id = {str(m["id"]): u for rec in (named, known) for u, m in rec.items() if isinstance(m, dict) and m.get("id")}
+        # on neither list above, only with the names kept of every track seen: scnames.py. Those are never forgotten,
+        # so only for such a track, and only for a song got: an artist's old link is never asked about or got)
+        kept = {}
+        for u, m in named.items():
+            if isinstance(m, dict) and m.get("id") and (u in have or str(m["id"]) in have):
+                if u in have or str(m["id"]) not in kept:
+                    kept[str(m["id"])] = u
         synced = (clean_url(_read(d, "playlist.txt").strip()) or "").lower()
         gone = set()
         for i in v["imports"]:
@@ -226,7 +232,8 @@ def read(d, now=None):
                 url = e.get("url") or e.get("webpage_url") or ""
                 if not re.match(r"^https://([a-z0-9-]+\.)?soundcloud\.com/\S", url, re.I):
                     continue
-                url = by_id.get(str(e.get("id") or "")) or url  # (an API link: the track's own page link)
+                tid = str(e.get("id") or "")
+                url = by_id.get(tid) or (kept.get(tid) if BARE.match(url) else "") or url  # (the track's own page link)
                 if url in seen:
                     continue
                 seen.add(url)

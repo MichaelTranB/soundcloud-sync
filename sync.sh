@@ -151,9 +151,10 @@ if [ -n "$DL" ]; then
   done <"$DIR/.import-urls"
   : >"$DIR/.import-more"
   python3 "$DIR/scimport.py" read "$DIR" 2>>"$DIR/last-run.log"
-  [ -s "$DIR/.import-ask" ] && yt-dlp "${AUTH[@]}" --skip-download --ignore-errors --ignore-no-formats-error \
+  # (yt-dlp ends with an error when SoundCloud won't show one of them: the others' details are read all the same)
+  [ -s "$DIR/.import-ask" ] && { yt-dlp "${AUTH[@]}" --skip-download --ignore-errors --ignore-no-formats-error \
     --extractor-args "soundcloud:formats=none" --sleep-requests 1 --print-to-file pre_process:"%()j" "$DIR/.import-more" \
-    -a "$DIR/.import-ask" >>"$DIR/last-run.log" 2>&1 && python3 "$DIR/scimport.py" read "$DIR" 2>>"$DIR/last-run.log"
+    -a "$DIR/.import-ask" >>"$DIR/last-run.log" 2>&1; python3 "$DIR/scimport.py" read "$DIR" 2>>"$DIR/last-run.log"; }
   python3 "$DIR/tobuy.py" "$DIR/.archive-have" "$DIR/.import-buy.tsv" <"$DIR/.import-listing" 2>>"$DIR/last-run.log" &&
     python3 "$DIR/scimport.py" tobuy "$DIR" 2>>"$DIR/last-run.log"
 fi
