@@ -159,6 +159,24 @@ class PlugIn(Twins):
         with open(os.path.join(self.dir, "ejectall.py"), "w") as f:
             f.write(how)
 
+    def test_set_it_up_holds_the_plug_in_until_go(self):  # (starter.held: its songs aren't checked yet)
+        self.unplug("Lexar 1")
+        for f in ("starter.py", "friend.py", "otherdj.py", "place.py"):
+            shutil.copy(os.path.join(HERE, f), os.path.join(self.dir, f))
+        at = lambda stage: open(os.path.join(self.dir, "starter.json"), "w").write(json.dumps({"stage": stage}))
+        for stage, said in (("copying", "sync waits while Set it up brings in your songs"),
+                            ("check", "sync waits for Set it up: press Go on What will change")):
+            at(stage)
+            self.run_sh()
+            self.assertEqual(self.reached(), [])
+            self.assertFalse(os.path.exists(os.path.join(self.dir, "dj-ran")))
+            self.assertIn(f'USB "Lexar": {said}', self.usb_log())
+        self.run_sh(**{usbroles.PRESS: "1"})  # (your press: Go on What will change)
+        self.assertEqual(self.reached(), [self.a])
+        at("done")
+        self.run_sh()
+        self.assertEqual(self.reached(), [self.a, self.a])
+
     def test_an_eject_that_cant_answer_still_stops_the_copy(self):
         self.unplug("Lexar 1")
         self.ejecting_now()

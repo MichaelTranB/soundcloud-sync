@@ -19,7 +19,7 @@ Its advanced options stay behind More (more) until the user opens it; nothing is
   starter.json  {"stage": "off" | "ask" | "copying" | "check" | "sending" | "done" | "undoing", "more": bool,
                  "made": what Set it up changed, for Undo; "n": how the copy went; "error": the last problem}
 """
-import glob, json, os, shutil, subprocess, threading
+import glob, hashlib, json, os, shutil, stat, subprocess, sys, threading
 
 import friend, otherdj
 
@@ -40,6 +40,7 @@ DATA = {"rekordbox": ("Library/Pioneer/rekordbox",), "engine": ("Music/Engine Li
 SKIP = friend.SKIP | {"pioneerdj", "rekordbox", "serato", "traktor", "virtualdj", "native instruments", "garageband",
                       "logic", "audio music apps", "ableton", "samples", "sampler", "thrown back", "dj-backups"}
 MIN = 512 * 1024  # smaller than any song: a sample, a jingle or a loop
+DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)  # (an iCloud song not on this Mac: reading it downloads it)
 LOCK = threading.Lock()
 
 
@@ -97,6 +98,29 @@ def note(d, **kw):
         save(d, rec)
 
 
+def held(d):
+    """Set it up holds the syncs (dj.py run, usb.sh): "busy" while its songs come in or go back (each sync waits,
+    even your press), "sheet" from then until Go on What will change (only the automatic ones wait: a plug-in, an
+    app closing, a restart), else ""."""
+    rec = load(d) or {}
+    st = rec.get("stage")
+    if st in ("copying", "undoing"):
+        return "busy"
+    return "sheet" if st == "check" or st == "ask" and (rec.get("made") or {}).get("copied") else ""  # (ask: one that stopped)
+
+
+def waits(d, press=""):
+    """The log line of a sync Set it up holds (held()), or "" when it goes; press: this run is your press."""
+    rec, h = load(d) or {}, held(d)
+    if h == "busy":
+        return "sync waits while Set it up " + ("takes its songs back" if rec.get("stage") == "undoing"
+                                                else "brings in your songs")
+    if h and not press:
+        return "sync waits for Set it up: " + ("press Go on What will change" if rec.get("stage") == "check"
+                                               else "press Set it up again")
+    return ""
+
+
 def on(rec):
     """Starter mode is showing: a new install that hasn't opened More."""
     return bool(rec) and rec.get("stage", "off") != "off" and not rec.get("more")
@@ -141,42 +165,88 @@ def tell(d, done, of):
     os.replace(os.path.join(d, PROGRESS + ".tmp"), os.path.join(d, PROGRESS))
 
 
-def bring(d, folder, music):
+def same(a, b):
+    """Two files with the very same song in them (size, then content)."""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        sums = []
+        for p in (a, b):
+            h = hashlib.sha1()
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            sums.append(h.digest())
+        return sums[0] == sums[1]
+    except OSError:
+        return False
+
+
+def cloud(st):
+    """Only in iCloud (not downloaded): left there, never downloaded by the copy."""
+    return bool(getattr(st, "st_flags", 0) & DATALESS)
+
+
+def bring(d, folder, music, kept=()):
     """Copies folder's songs into the music folder, flat, as a copy from another USB does (friend.copy): a song the
-    music folder already has (the same name, any kind of file) isn't copied again; one you threw away, or said
-    never to get, stays away. A clone where the disk allows it (no room taken), else a copy that leaves room on the
-    disk. Returns {copied, had, thrown, full, failed}; what it copied is noted as it goes (note(), for Undo)."""
+    music folder already has (the same name with the same song in it, or another kind of file of it) isn't copied
+    again; one with the same name and another song in it ("01 Intro.mp3" of two albums) comes in under its folder's
+    name too. One you threw away, or said never to get, stays away; one only in iCloud stays there (counted). A
+    clone where the disk allows it, else a copy; either leaves room on the disk. kept: what an earlier Set it up
+    that stopped partway copied in (still Undo's). Returns {copied, had, thrown, cloud, full, failed, of}; what it
+    copied is noted as it goes (note(), for Undo)."""
     import ignore
     todo = list(each(folder, music))
     os.makedirs(music, exist_ok=True)
-    have = {friend.one(f) for f in os.listdir(music) if not f.startswith(".") and f.lower().endswith(friend.AUDIO)}
+    have = {friend.one(f): f for f in sorted(os.listdir(music))
+            if not f.startswith(".") and f.lower().endswith(friend.AUDIO)}
     thrown = {(r[0], r[1]) for r in friend.rows(d, friend.THROWN)}
     never = ignore.Ignored(d)
-    n = dict(copied=0, had=0, thrown=0, full=0, failed=0, of=len(todo))
-    made, dev = [], os.stat(music).st_dev
+    n = dict(copied=0, had=0, thrown=0, cloud=0, full=0, failed=0, of=len(todo))
+    made, dev = list(kept or ()), os.stat(music).st_dev
+    ours = set(made)  # (an earlier Set it up's: still copied in, by this one)
     try:
         for i, p in enumerate(todo):
             if i % 10 == 0:
                 tell(d, i, len(todo))
             name = os.path.basename(p)
-            dest = os.path.join(music, name)
             try:
                 st = os.stat(p)
             except OSError:
                 n["failed"] += 1
                 continue
-            if friend.one(name) in have or os.path.exists(dest):
+            if cloud(st):
+                n["cloud"] += 1
+                continue
+            stem, ext = os.path.splitext(name)
+            k, there = 1, have.get(friend.one(name))
+            while there and k < 50:  # (the same name: the same song, another kind of file of it, or another song)
+                if os.path.splitext(there)[1].lower() != ext.lower() or same(p, os.path.join(music, there)):
+                    break
+                k += 1
+                name = f"{stem} ({os.path.basename(os.path.dirname(p))}){ext}" if k == 2 else \
+                    f"{stem} ({os.path.basename(os.path.dirname(p))} {k - 1}){ext}"
+                there = have.get(friend.one(name))
+            if there:
+                n["copied" if there in ours else "had"] += 1
+                continue
+            dest = os.path.join(music, name)
+            if os.path.exists(dest):
                 n["had"] += 1
                 continue
-            if (dest, str(st.st_size)) in thrown or never.has(name=os.path.splitext(name)[0]):
+            if (dest, str(st.st_size)) in thrown or never.has(name=stem):
                 n["thrown"] += 1
                 continue
             part = dest + ".part"  # (the safety check waits for a file still being written: safety.BUSY)
             try:
-                cloned = st.st_dev == dev and subprocess.run(["/bin/cp", "-c", p, part], stdin=subprocess.DEVNULL,
-                                                             capture_output=True).returncode == 0
+                here, free = st.st_dev == dev, shutil.disk_usage(music).free
+                if free < (0 if here else st.st_size) + friend.SPARE:  # (a clone takes no room: until it's changed)
+                    n["full"] = len(todo) - i
+                    break
+                cloned = here and subprocess.run(["/bin/cp", "-c", p, part], stdin=subprocess.DEVNULL,
+                                                 capture_output=True).returncode == 0
                 if not cloned:
-                    if shutil.disk_usage(music).free < st.st_size + friend.SPARE:
+                    if free < st.st_size + friend.SPARE:
                         n["full"] = len(todo) - i
                         break
                     shutil.copyfile(p, part)
@@ -190,7 +260,7 @@ def bring(d, folder, music):
                     pass
                 n["failed"] += 1
                 continue
-            have.add(friend.one(name))
+            have[friend.one(name)] = name
             made.append(name)
             n["copied"] += 1
             if len(made) % 25 == 0:
@@ -223,3 +293,11 @@ def take_back(music, names):
         except OSError:
             pass
     return k
+
+
+if __name__ == "__main__":  # usb.sh: python3 starter.py held DIR (exit 3: this plug-in run waits for Set it up)
+    if sys.argv[1:2] == ["held"]:
+        said = waits(sys.argv[2], os.environ.get("CRATE_PRESS", ""))  # (usbroles.PRESS)
+        if said:
+            print(said)
+        sys.exit(3 if said else 0)

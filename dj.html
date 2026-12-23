@@ -3564,7 +3564,7 @@ async function stFetch(body) {
 function stPaint() {
   const r = stR || {}, g = r.stage, line = $('starter'), on = !!g && g !== 'off' && !r.more;
   document.body.classList.toggle('starter-on', on); $('moreOpts').hidden = !on;
-  const show = !!g && !r.hide && (stRun(g) || g === 'done' || g === 'ask' && r.undone), key = JSON.stringify([g, r.error, r.undo, r.progress, r.keep, show]);
+  const show = !!g && !r.hide && (stRun(g) || g === 'done' || g === 'ask' && r.undone), key = JSON.stringify([g, r.error, r.undo, r.progress, r.keep, r.wait, show]);
   line.hidden = !show;
   if (!show || line.dataset.k === key) return;
   line.dataset.k = key;
@@ -3577,6 +3577,8 @@ function stPaint() {
   if (g === 'copying') line.replaceChildren(spin(), w((r.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs') + far), ...keep);
   else if (g === 'check') line.replaceChildren(w(r.error || (n.copied ? num(n.copied) + ' song' + (n.copied === 1 ? '' : 's') + ' in' : 'Your songs are in')),
     btn('Send to decks', () => safeOpen(false)));
+  else if (g === 'sending' && r.wait) line.replaceChildren(spin(), w('Close ' + r.wait.join(' and ') + ' to finish'),
+    ...(r.wait.includes('rekordbox') ? [btn('Quit rekordbox', e => { e.currentTarget.disabled = true; post('/api/dj/rekordbox-quit', {}).catch(() => {}); })] : []));
   else if (g === 'sending') line.replaceChildren(spin(), w('Sending to your decks'), ...keep);
   else if (g === 'undoing') line.replaceChildren(spin(), w('Undoing'));
   else if (g === 'ask') { line.replaceChildren(w('✓ Undone')); setTimeout(() => { line.hidden = true; }, 8000); }

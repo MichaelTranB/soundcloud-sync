@@ -1970,15 +1970,18 @@ function stPaint() {
   $('stGo').hidden = !asking;
   const n = st.n || {}, got = n.copied ? n.copied.toLocaleString() + ' song' + (n.copied === 1 ? '' : 's') + ' in' : '';
   const far = st.progress && st.progress[1] ? ' · ' + st.progress[0].toLocaleString() + ' of ' + st.progress[1].toLocaleString() : '';
+  const icloud = n.cloud ? ' · ' + n.cloud.toLocaleString() + ' still in iCloud' : '', wait = st.wait || [];
   if (asking) stSay(st.error || (st.undone ? '✓ Undone' : ''), st.error ? 'bad' : st.undone ? 'ok' : '');
   else if (g === 'copying') stSay(st.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs' + far, 'run');
-  else if (g === 'check') stSay(st.error || got || 'Your songs are in', st.error ? 'bad' : '',
+  else if (g === 'check') stSay(st.error || (got || 'Your songs are in') + icloud, st.error ? 'bad' : '',
     el('button', { textContent: 'Send to decks', onclick: () => { location.href = '/dj#starter'; } }));
+  else if (g === 'sending' && wait.length) stSay('Close ' + wait.join(' and ') + ' to finish', 'run',  // (it waits for them)
+    ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: e => { busyBtn(e.currentTarget, true, 'Quit rekordbox'); call('/api/dj/rekordbox-quit', {}).catch(() => {}); } })] : []));
   else if (g === 'sending') stSay('Sending to your decks', 'run');
   else if (g === 'undoing') stSay('Undoing', 'run');
-  else if (g === 'done') stSay(st.error || '✓ All set' + (got ? ' · ' + got : ''), st.error ? 'bad' : 'ok',
+  else if (g === 'done') stSay(st.error || '✓ All set' + (got ? ' · ' + got : '') + icloud, st.error ? 'bad' : 'ok',
     ...(st.undo ? [el('button', { className: 'act', textContent: 'Undo', onclick: e => stCall({ undo: true }, e.currentTarget, 'Undo').then(stWatch).catch(() => {}) })] : []));
-  $('stX').hidden = !['ask', 'check', 'done'].includes(g);
+  $('stX').hidden = !['ask', 'done'].includes(g);  // (check: its songs wait for Send to decks)
   if (g === 'check' && stSaw) { stSaw = false; location.href = '/dj#starter'; }  // (pressed here: on to the sheet)
 }
 function stWatch() {  // while it works: how it's going, every second and a half
@@ -1988,7 +1991,7 @@ function stWatch() {  // while it works: how it's going, every second and a half
 $('stGo').onclick = e => {
   const music = $('stMusic').title;
   stCall({ go: { app: $('stApp').value, usb: $('stUsb').value, music } }, e.currentTarget, 'Set it up')
-    .then(() => { stSaw = true; stWatch(); }).catch(() => {});
+    .then(() => { stSaw = true; stWatch(); }).catch(e => { if (e.reply && e.reply.stage) stLoad().then(stWatch); });  // (another tab's is on)
 };
 $('stPick').onclick = e => stCall({ pick: true, from: $('stMusic').title }, e.currentTarget, 'Change').catch(() => {});
 $('moreOpts').onclick = () => stCall({ more: true }).catch(() => {});

@@ -47,6 +47,10 @@ ejecting() {
   echo "$(date '+%F %R')  USB \"$NAME\": not copied, Eject all USBs is ejecting it" >> "$DIR/usb.log"
 }
 ejecting && exit 0
+# Set it up (starter.py held): while its songs come in nothing is copied, and until Go on What will change only your
+# press copies (exit 3: held; its line goes in usb.log). It can't tell (an update replacing it): it goes on.
+[ -f "$DIR/starter.json" ] && [ -f "$DIR/starter.py" ] && SAID="$(python3 "$DIR/starter.py" held "$DIR" 2>>"$DIR/dj.log")"
+[ $? = 3 ] && { echo "$(date '+%F %R')  USB \"$NAME\": ${SAID:-sync waits for Set it up}" >> "$DIR/usb.log"; exit 0; }
 # Only your main USB or one you keep up to date, by its id: another stick that happens to have its name is left
 # alone (said in dj.log, and the page asks what it is). Its id is kept here: before anything on it is changed (after
 # the backup, which can wait minutes) it is checked again, so a stick swapped in under the same name meanwhile is left

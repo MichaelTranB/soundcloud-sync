@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, energy, engineseen, otherdj, safesync, usbroles
+import autodecks, bartag, energy, engineseen, otherdj, safesync, starter, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -732,6 +732,12 @@ def run(dir, src, volumes="/Volumes", wait=False):
                 return False
     mark = None
     try:
+        said = starter.waits(dir, os.environ.get(usbroles.PRESS, ""))  # (Set it up: until Go on What will change)
+        if said:
+            log(dir, said)
+            if os.path.exists(again):
+                os.remove(again)
+            return None
         if safesync.paused(dir):  # (after an Undo: the automatic syncs wait for your press, a day at most)
             if not os.environ.get(usbroles.PRESS):
                 log(dir, "sync waits after your Undo: Send to decks syncs again")

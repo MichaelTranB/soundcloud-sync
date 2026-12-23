@@ -436,18 +436,22 @@ def tour_state():
 
 # Starter mode (starter.py): a new install's three questions and its one Set it up button
 
-_starter = {"t": None}  # the copy-in running now (one at a time)
+_starter = {"t": None, "lock": threading.Lock()}  # the Set it up running now (one at a time: its start holds lock)
 
 
 def starter_old():
     """This install already works (it never sees Starter mode): a playlist, the Library Manager used, a USB or a DJ
-    app picked, or a sync made."""
+    app picked, a sync made, or songs in the music folder."""
     return any(tour_facts()) or bool(read("usb.txt")) or dj._saved(DIR).get("mainApp") in dj.MAIN_APPS \
-        or os.path.exists(os.path.join(DIR, safesync.HISTORY))
+        or os.path.exists(os.path.join(DIR, safesync.HISTORY)) or starter.has_songs(OUT, OUT)
 
 
 def starter_rec():
     return starter.state(DIR, starter_old)
+
+
+def starter_alive():
+    return bool(_starter["t"] and _starter["t"].is_alive())
 
 
 def starter_busy():
@@ -455,29 +459,43 @@ def starter_busy():
     return bool(keep_work()[0] or usb_copy() or _dj["timer"] or ejectall.busy(DIR))
 
 
+def starter_rows(rec):
+    """The syncs since Set it up began, oldest first, not undone: its own, and any after it."""
+    at = float(rec.get("startAt") or 0) - 2
+    return [r for r in safesync.history(DIR) if not r.get("undone") and float(r.get("at") or 0) >= at]
+
+
 def starter_view():
-    """GET /api/starter: where Set it up is, and while asking, the answers to pick from (each picked for you)."""
+    """GET /api/starter: where Set it up is, and while asking, the answers to pick from (each picked for you).
+    Sending ends when its sync has: done once Sync history has it (or nothing new needed one); while a DJ app it had
+    to leave alone is still open, it says so (wait); with neither, back to the sheet's step (its songs never got
+    there)."""
     rec = starter_rec()
-    stage = rec.get("stage")
-    if stage == "copying" and not (_starter["t"] and _starter["t"].is_alive()):
+    stage, wait = rec.get("stage"), []
+    if stage == "copying" and not starter_alive():
         rec = starter.update(DIR, stage="ask", error="Setting up stopped partway. Press Set it up again.")
         stage = "ask"
     if stage == "sending" and time.time() - float(rec.get("sentAt") or 0) > 3 and not starter_busy():
-        sync = next((r["id"] for r in reversed(safesync.history(DIR))
-                     if float(r.get("at") or 0) >= float(rec.get("sentAt") or 0) - 2), "")
-        if sync:
-            starter.note(DIR, sync=sync)
-        rec = starter.update(DIR, stage="done", doneAt=time.time())
-        stage = "done"
+        wait = sorted(apps_left() & apps_open())
+        if not wait:
+            rows = starter_rows(rec)
+            if rows:
+                starter.note(DIR, sync=rows[0]["id"])
+            if rows or not (rec.get("made") or {}).get("copied"):
+                rec = starter.update(DIR, stage="done", doneAt=time.time(), error="")
+            else:
+                rec = starter.update(DIR, stage="check", error="Your decks didn't get the songs. Press Send to decks again.")
+            stage = rec["stage"]
     out = {k: rec.get(k) for k in ("stage", "more", "hide", "error", "n", "step")}
     out["undone"] = stage == "ask" and time.time() - float(rec.get("undoneAt") or 0) < 60  # (Undo's done line)
+    if wait:
+        out["wait"] = wait
     if stage == "copying":
         out["progress"] = progress(starter.PROGRESS)
     if stage in ("copying", "sending"):
         out["keep"] = keep_now()  # (the Library Manager has no line of its own for it)
-    rows = [r for r in safesync.history(DIR) if not r.get("undone")]
     made = rec.get("made") or {}
-    out["undo"] = stage == "done" and bool(made) and (not made.get("sync") or bool(rows) and rows[-1]["id"] == made["sync"])
+    out["undo"] = stage == "done" and bool(made) and all(r["id"] == made.get("sync") for r in starter_rows(rec))
     if stage in ("ask", "copying", "check"):
         found = starter.found()
         pick = rec.get("app") or (found[0] if found else dj.main_app(dj._saved(DIR)))
@@ -506,7 +524,7 @@ def starter_post(body):
     if "more" in body:
         return 200, starter.update(DIR, more=bool(body["more"]))
     if body.get("close"):
-        if rec.get("stage") in ("copying", "sending", "undoing"):
+        if rec.get("stage") in ("copying", "check", "sending", "undoing"):  # (check: its songs wait for your Go)
             return 400, {"error": "Wait for it to finish"}
         if rec.get("stage") == "ask":  # (not now: every option shows, as for an install that already works)
             starter.update(DIR, stage="off", more=True)
@@ -523,8 +541,6 @@ def starter_post(body):
     go = body.get("go")
     if not isinstance(go, dict):
         return 400, {"error": "bad request"}
-    if rec.get("stage") not in ("ask",):
-        return 400, {"error": "It's already set up" if rec.get("stage") in ("done", "off") else "Already on it"}
     app, usb, music = str(go.get("app") or ""), str(go.get("usb") or ""), os.path.expanduser(str(go.get("music") or ""))
     if app not in starter.NAMES:
         return 400, {"error": "Pick your DJ app"}
@@ -535,25 +551,25 @@ def starter_post(body):
     vol = os.path.realpath(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)) if usb else ""
     if vol and (os.path.realpath(music) + os.sep).startswith(vol + os.sep):
         return 400, {"error": "Pick a music folder that isn't on that USB"}
-    if not starter.has_songs(music, OUT):
+    if not starter.has_songs(music, OUT):  # (stops at its first song)
         return 400, {"error": "No songs in that folder"}
-    if _starter["t"] and _starter["t"].is_alive():
-        return 400, {"error": "Already on it"}
-    was = dj._saved(DIR).get("mainApp")
-    made = {"app": app, "appWas": was, "usb": usb, "usbWas": read("usb.txt"), "copied": []}
-    starter.update(DIR, stage="copying", step="copy", error="", app=app, music=music, made=made, n=None, hide=False,
-                   undoneAt=None)
-    if app in dj.MAIN_APPS and was not in dj.MAIN_APPS:  # (Main app, as Options sets it: never over one you picked)
-        err = dj.set_options(DIR, {"mainApp": app})
-        if err:
-            starter.update(DIR, stage="ask", error=err)
-            return 400, {"error": err}
-        starter.note(DIR, appSet=True)
-    if usb and usb != made["usbWas"]:
-        choose_usb(usb, start=False)  # (its copy waits for the sync: the songs aren't in yet)
-        starter.note(DIR, usbSet=True)
-    _starter["t"] = threading.Thread(target=starter_copy, args=(music,), daemon=True)
-    _starter["t"].start()
+    with _starter["lock"]:  # (a second Set it up, another tab's, meanwhile: told this one is on)
+        rec = starter_rec()
+        if rec.get("stage") != "ask" or starter_alive():
+            busy = rec.get("stage") not in ("done", "off")
+            return 409, {**({"stage": rec.get("stage")} if busy else {}),
+                         "error": "Already setting up" if busy else "It's already set up"}
+        old = rec.get("made") or {}  # (one that stopped partway: what it did stays Undo's, where unchanged since)
+        was, usb_was = dj._saved(DIR).get("mainApp"), read("usb.txt")
+        made = {"app": app, "appWas": was, "usb": usb, "usbWas": usb_was, "copied": list(old.get("copied") or [])}
+        if old.get("appSet") and was == old.get("app"):
+            made.update(appWas=old.get("appWas"), appSet=True)
+        if old.get("usbSet") and usb_was == old.get("usb"):
+            made.update(usbWas=old.get("usbWas"), usbSet=True, usb=usb or old.get("usb"))
+        starter.update(DIR, stage="copying", step="copy", error="", app=app, music=music, made=made, n=None, hide=False,
+                       undoneAt=None, startAt=old and float(rec.get("startAt") or 0) or time.time())
+        _starter["t"] = threading.Thread(target=starter_copy, args=(app, usb, music), daemon=True)
+        _starter["t"].start()
     return 200, starter_view()
 
 
@@ -572,11 +588,36 @@ def choose_usb(name, start=True):
         subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True)
 
 
-def starter_copy(music):
-    """Set it up, in the background: the songs copied in, then the safety check on them; then the Library Manager's
-    "What will change" sheet (stage check) before anything reaches your decks or USB."""
+def starter_app_back():
+    """The Main app Set it up picked taken out of Options again."""
+    opts = dj._saved(DIR)
+    opts.pop("mainApp", None)
+    with open(os.path.join(DIR, dj.OPTS + ".tmp"), "w") as f:
+        json.dump(opts, f, indent=1)
+    os.replace(os.path.join(DIR, dj.OPTS + ".tmp"), os.path.join(DIR, dj.OPTS))
+
+
+def starter_copy(app, usb, music):
+    """Set it up, in the background: the folder looked through, the DJ app made Options' Main app (never over one you
+    picked) and the USB chosen (its copy waits), the songs copied in, then the safety check on them; then the
+    Library Manager's "What will change" sheet (stage check) before anything reaches your decks or USB. What a Set it
+    up that stopped partway copied in stays Undo's (made.copied)."""
     try:
-        n = starter.bring(DIR, music, OUT)
+        made = (starter.load(DIR) or {}).get("made") or {}
+        saved = dj._saved(DIR).get("mainApp")
+        if app in dj.MAIN_APPS and (saved not in dj.MAIN_APPS or made.get("appSet")):
+            err = dj.set_options(DIR, {"mainApp": app}) if saved != app else ""
+            if err:
+                starter.update(DIR, stage="ask", step="", error=err)
+                return
+            starter.note(DIR, appSet=True)
+        elif made.get("appSet"):  # (picked again as an app that isn't a Main app choice: Options as before)
+            starter_app_back()
+            starter.note(DIR, appSet=False)
+        if usb and usb != read("usb.txt"):
+            choose_usb(usb, start=False)  # (its copy waits for the sync: the songs aren't in yet)
+            starter.note(DIR, usbSet=True)
+        n = starter.bring(DIR, music, OUT, kept=made.get("copied"))
         starter.update(DIR, step="safe", n=n)
         if n["copied"]:
             with open(os.path.join(DIR, "safety.log"), "a") as err:
@@ -592,15 +633,19 @@ def starter_copy(music):
 def starter_undo(rec):
     """The done line's Undo: the first sync taken back (Sync history's own Undo: it refuses while a DJ app is open),
     then the songs it copied in go to the Trash, and the DJ app and USB go back to what they were, where you
-    haven't changed them since. The songs already on the USB stay there (a USB is never erased)."""
+    haven't changed them since. Never while a sync after it is still in Sync history (it may have put those songs on
+    your decks or USB too), or one runs. The songs already on the USB stay there (a USB is never erased)."""
     made = rec.get("made") or {}
     if rec.get("stage") != "done" or not made:
         return 400, {"error": "Nothing to undo"}
-    rows = [r for r in safesync.history(DIR) if not r.get("undone")]
     sync = made.get("sync") or ""
-    if sync and any(r["id"] == sync for r in rows):
-        if rows[-1]["id"] != sync:
-            return 400, {"error": "Newer syncs came after it: undo them in Sync history"}
+    newer = "Newer syncs came after it: undo them in Sync history"
+    rows = starter_rows(rec)
+    if any(r["id"] != sync for r in rows):
+        return 400, {"error": newer}
+    if starter_busy():
+        return 400, {"error": "Wait for the sync to finish"}
+    if rows:
         err = safe_undo({"id": sync})
         if err:
             return 400, {"error": err}
@@ -608,22 +653,18 @@ def starter_undo(rec):
 
     def back():
         t = _safe["undo"]
-        if sync and t:
+        if rows and t:
             t.join()
-        said = (safesync.load(DIR).get("undoing") or {}).get("said") if sync else ""
-        if said:
-            starter.update(DIR, stage="done", error=said)
+        said = (safesync.load(DIR).get("undoing") or {}).get("said") if rows else ""
+        if said or starter_rows(rec):  # (it stopped, or a sync ran meanwhile: your songs stay)
+            starter.update(DIR, stage="done", error=said or newer)
             return
         starter.take_back(OUT, made.get("copied"))
         if made.get("appSet") and dj._saved(DIR).get("mainApp") == made.get("app"):
-            opts = dj._saved(DIR)
-            opts.pop("mainApp", None)
-            with open(os.path.join(DIR, dj.OPTS + ".tmp"), "w") as f:
-                json.dump(opts, f, indent=1)
-            os.replace(os.path.join(DIR, dj.OPTS + ".tmp"), os.path.join(DIR, dj.OPTS))
+            starter_app_back()
         if made.get("usbSet") and read("usb.txt") == made.get("usb"):
             choose_usb(made.get("usbWas") or "", start=False)
-        starter.update(DIR, stage="ask", made=None, n=None, error="", undoneAt=time.time())
+        starter.update(DIR, stage="ask", made=None, n=None, error="", undoneAt=time.time(), startAt=None)
     threading.Thread(target=back, daemon=True).start()
     return 200, starter_view()
 
@@ -2197,6 +2238,21 @@ def apps_open():
     return out
 
 
+def apps_left():
+    """The DJ apps the last sync had to leave alone because they were open (dj.log's latest line for each), and Engine
+    DJ while a press waits for it to close (autodecks.hold): each is written once it's closed (rekordbox_closes)."""
+    log = dj.read(DIR, "dj.log").splitlines()[-40:]
+    waits = lambda *words: "rekordbox is open" in ([l for l in log if any(w in l for w in words)] or [""])[-1]
+    out = ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM") or waits('rekordbox on "', "REKORDBOX USB PROBLEM")
+           else set()) | ({"Engine DJ"} if autodecks.held(DIR) else set())
+    try:  # (Traktor or VirtualDJ left alone last run because it was open)
+        out |= {n for n in (otherdj.NAMES[k] for k in otherdj.active(DIR))
+                if f"{n} is open" in ([l for l in log if n in l] or [""])[-1]}
+    except Exception:
+        pass
+    return out
+
+
 def rekordbox_closes():
     """rekordbox's library can only be written while rekordbox is closed (rekordbox.py), and a genre you change
     in rekordbox is read back at the next run. So when rekordbox closes, the decks' libraries are brought in step
@@ -2204,16 +2260,7 @@ def rekordbox_closes():
     Also at start, when the last run had to leave rekordbox alone and it's closed now, or a press waits for Engine DJ
     to close (autodecks.hold: that run writes it). While rekordbox is open with the USB in, its analysis files are
     kept whole every minute (usb_mend)."""
-    log = dj.read(DIR, "dj.log").splitlines()[-40:]
-    waits = lambda *words: "rekordbox is open" in ([l for l in log if any(w in l for w in words)] or [""])[-1]
-    was = apps_open() | ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM")
-                         or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set()) | \
-        ({"Engine DJ"} if autodecks.held(DIR) else set())
-    try:  # (Traktor or VirtualDJ left alone last run because it was open: written once it's closed)
-        was |= {n for n in (otherdj.NAMES[k] for k in otherdj.active(DIR))
-                if f"{n} is open" in ([l for l in log if n in l] or [""])[-1]}
-    except Exception:
-        pass
+    was = apps_open() | apps_left()
     seen = {}
     while True:
         now = apps_open()
@@ -6131,7 +6178,11 @@ def safe_plan():
 
 def safe_answer(body):
     """The sheet's Go (or the chip's Review then Go): the kinds you said "Don't ask again" for stop asking, the
-    cues of yours it listed go ahead (the newer edit wins), and the sync runs as your press."""
+    cues of yours it listed go ahead (the newer edit wins), and the sync runs as your press. Never while Set it up
+    brings its songs in or takes them back (starter.held)."""
+    if body.get("go") and starter.held(DIR) == "busy":
+        return "Your songs are still coming in" if (starter.load(DIR) or {}).get("stage") == "copying" \
+            else "Undo is still running"
     never = [k for k in body.get("never") or [] if k in safesync.ASK]
     if never:
         err = dj.set_options(DIR, {safesync.ASK[k]: False for k in never})

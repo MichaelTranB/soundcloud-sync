@@ -5,7 +5,7 @@ The safety check, the USB's role and the sync itself are stood in for; nothing r
 
     python3 -m unittest test_starter
 """
-import json, os, shutil, subprocess, tempfile, threading, time, unittest
+import json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 import app, dj, starter
@@ -61,7 +61,7 @@ class Flow(unittest.TestCase):
         put(os.path.join(self.music, "Deep", "Artist - Two.flac"))
         put(os.path.join(self.music, "jingle.mp3"), b"\0" * 1024)  # (too small for a song)
         put(os.path.join(self.music, "Samples", "kick.wav"))  # (an app's own sounds)
-        self.safety, self.roles, self.started = [], [], []
+        self.safety, self.roles, self.started, self.open, self.left = [], [], [], [], []
         run, popen = subprocess.run, subprocess.Popen
 
         def fake_run(args, *a, **k):  # the safety check stood in for; /bin/cp's clone stays real
@@ -80,7 +80,9 @@ class Flow(unittest.TestCase):
                   mock.patch.object(app, "volumes", lambda: sorted(os.listdir(self.vols))),
                   mock.patch.object(app, "usb_roles", lambda fresh=False: {}),
                   mock.patch.object(app, "keep_now", lambda *a, **k: ""),
-                  mock.patch.object(app, "_starter", {"t": None}),
+                  mock.patch.object(app, "_starter", {"t": None, "lock": threading.Lock()}),
+                  mock.patch.object(app, "apps_open", lambda: set(self.open)),  # (never this Mac's own apps)
+                  mock.patch.object(app, "apps_left", lambda: set(self.left)),
                   mock.patch.object(app.usbroles, "set_role", lambda d, at, role: self.roles.append((at, role))),
                   mock.patch.object(app.usbroles, "no_main", lambda d: self.roles.append(("", "none"))),
                   mock.patch.object(app.subprocess, "run", fake_run),
@@ -124,11 +126,11 @@ class Flow(unittest.TestCase):
         self.assertEqual(app.starter_view()["stage"], "off")
 
     def test_set_it_up_copies_the_songs_in_and_waits_for_the_sheet(self):
+        app.starter_view()
         put(os.path.join(self.out, "ARTIST - one.mp3"))  # (already in: never twice)
         put(os.path.join(self.music, "Thrown.mp3"))
         with open(os.path.join(self.dir, "usb-thrown.tsv"), "w") as f:
             f.write(f"{os.path.join(self.out, 'Thrown.mp3')}\t{len(SONG)}\n")
-        app.starter_view()
         code, reply = self.go()
         self.assertEqual((code, reply["stage"]), (200, "copying"))
         rec = self.rec()
@@ -186,7 +188,7 @@ class Flow(unittest.TestCase):
         with mock.patch.object(app, "starter_busy", lambda: True):
             self.assertEqual(app.starter_view()["stage"], "sending")  # (still writing)
         starter.update(self.dir, sentAt=time.time() - 20)
-        row = {"id": "20261222-101010", "at": time.time() - 18}
+        row = {"id": "20261222-101010", "at": time.time()}
         with mock.patch.object(app, "starter_busy", lambda: False), \
                 mock.patch.object(app.safesync, "history", lambda d: [row]):
             v = app.starter_view()
@@ -232,10 +234,14 @@ class Flow(unittest.TestCase):
         self.go()
         starter.note(self.dir, sync="20261222-101010")
         starter.update(self.dir, stage="done")
-        rows = [{"id": "20261222-101010", "at": 1}, {"id": "20261222-111111", "at": 2}]
+        rows = [{"id": "20261222-101010", "at": time.time()}, {"id": "20261222-111111", "at": time.time() + 1}]
         undone = []
+
+        def undo(body):  # (Sync history's Undo: that row undone)
+            undone.append(body["id"])
+            rows[0]["undone"] = True
         with mock.patch.object(app.safesync, "history", lambda d: rows), \
-                mock.patch.object(app, "safe_undo", lambda b: undone.append(b["id"])), \
+                mock.patch.object(app, "safe_undo", undo), \
                 mock.patch.object(app, "_safe", {"plan": None, "undo": None}):
             code, reply = app.starter_post({"undo": True})
             self.assertEqual(code, 400)
@@ -257,8 +263,9 @@ class Flow(unittest.TestCase):
         v = app.starter_post({"close": True})[1]
         self.assertEqual((v["stage"], v["hide"]), ("done", True))  # (the card goes, the extras stay behind More)
         self.assertTrue(starter.on(self.rec()))
-        starter.update(self.dir, stage="sending")
-        self.assertEqual(app.starter_post({"close": True})[0], 400)
+        for stage in ("sending", "check"):  # (check: its songs wait for your Go)
+            starter.update(self.dir, stage=stage)
+            self.assertEqual(app.starter_post({"close": True})[0], 400)
 
     def test_the_keep_open_line_says_songs_are_coming_in(self):
         hold = threading.Event()
@@ -276,6 +283,277 @@ class Flow(unittest.TestCase):
         v = app.starter_view()
         self.assertEqual(v["stage"], "ask")
         self.assertIn("Set it up again", v["error"])
+
+    def test_done_needs_its_sync_in_sync_history(self):
+        app.starter_view()
+        self.go()
+        with mock.patch.object(app, "sync_fix_usb", lambda: None):
+            app.safe_answer({"go": True})
+        starter.update(self.dir, sentAt=time.time() - 20)
+        rows = []
+        with mock.patch.object(app, "starter_busy", lambda: False), \
+                mock.patch.object(app.safesync, "history", lambda d: rows):
+            self.open[:], self.left[:] = ["rekordbox", "Serato DJ Pro"], ["rekordbox"]
+            v = app.starter_view()
+            self.assertEqual((v["stage"], v["wait"]), ("sending", ["rekordbox"]))  # (left alone: it was open)
+            self.open[:] = []
+            v = app.starter_view()  # (closed, and no sync wrote anything: back to its step)
+            self.assertEqual(v["stage"], "check")
+            self.assertIn("Send to decks again", v["error"])
+            rows.append({"id": "20261222-090000", "at": float(self.rec()["startAt"]) - 60})  # (one before it: not it)
+            starter.update(self.dir, stage="sending", sentAt=time.time() - 20)
+            self.assertEqual(app.starter_view()["stage"], "check")
+            starter.update(self.dir, stage="sending", sentAt=time.time() - 20)
+            rows.append({"id": "20261222-101010", "at": time.time()})
+            v = app.starter_view()
+        self.assertEqual((v["stage"], v["undo"], v.get("wait")), ("done", True, None))
+        self.assertEqual(self.rec()["made"]["sync"], "20261222-101010")
+
+    def test_undo_never_takes_songs_a_newer_sync_sent(self):
+        app.starter_view()
+        self.go()
+        starter.note(self.dir, sync="20261222-101010")
+        starter.update(self.dir, stage="done")
+        rows = [{"id": "20261222-101010", "at": time.time()}]
+        undone = []
+
+        def undo(body):  # (Sync history's Undo, while a sync of something else runs meanwhile)
+            undone.append(body["id"])
+            rows[0]["undone"] = True
+            rows.append({"id": "20261222-111111", "at": time.time() + 1})
+        with mock.patch.object(app.safesync, "history", lambda d: rows), mock.patch.object(app, "safe_undo", undo), \
+                mock.patch.object(app, "_safe", {"plan": None, "undo": None}):
+            self.assertEqual(app.starter_post({"undo": True})[0], 200)
+            self.wait("done")
+        self.assertIn("Newer syncs", self.rec()["error"])
+        self.assertEqual(sorted(os.listdir(self.out)), ["Artist - One.mp3", "Artist - Two.flac"])  # (kept)
+        self.assertEqual(dj._saved(self.dir).get("mainApp"), "rekordbox")
+
+    def test_two_set_it_ups_at_once_start_one(self):
+        app.starter_view()
+        real = starter.has_songs
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        both = threading.Barrier(2)
+
+        def has_songs(folder, music):  # (both get past the quick checks before either claims it)
+            if folder == self.music:
+                both.wait(5)
+            return real(folder, music)
+        got = {}
+
+        def tab(name, app_id, usb):
+            got[name] = app.starter_post({"go": {"app": app_id, "usb": usb, "music": self.music}})
+        bring = starter.bring
+        with mock.patch.object(app.starter, "has_songs", has_songs), \
+                mock.patch.object(app.starter, "bring", lambda *a, **k: (hold.wait(10), bring(*a, **k))[1]):
+            ts = [threading.Thread(target=tab, args=("a", "rekordbox", "DJUSB")),
+                  threading.Thread(target=tab, args=("b", "serato", ""))]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(10)
+            codes = sorted(c for c, _ in got.values())
+            self.assertEqual(codes, [200, 409])
+            won = "a" if got["a"][0] == 200 else "b"
+            lost = got["b" if won == "a" else "a"][1]
+            self.assertEqual((lost["error"], lost["stage"]), ("Already setting up", "copying"))
+            hold.set()
+            app._starter["t"].join(10)
+        made = self.rec()["made"]
+        self.assertEqual(made["app"], "rekordbox" if won == "a" else "serato")
+        self.assertIsNone(made["appWas"])  # (the Main app before it: none, never the other tab's pick)
+        self.assertEqual(made["usbWas"], "")
+        self.assertFalse([f for f in os.listdir(self.out) if f.endswith(".part")])
+        self.assertEqual(self.rec()["stage"], "check")
+        code, reply = app.starter_post({"go": {"app": "engine", "usb": "", "music": self.music}})
+        self.assertEqual(code, 409)  # (and once it's past asking: not again)
+
+    def test_a_second_go_after_one_stopped_keeps_what_the_first_did(self):
+        app.starter_view()
+        put(os.path.join(self.out, "Artist - One.mp3"))
+        dj.set_options(self.dir, {"mainApp": "rekordbox"})
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("DJUSB\n")
+        t0 = time.time() - 600
+        starter.update(self.dir, stage="ask", startAt=t0, made={
+            "app": "rekordbox", "appWas": None, "appSet": True, "usb": "DJUSB", "usbWas": "", "usbSet": True,
+            "copied": ["Artist - One.mp3"]})
+        self.assertEqual(self.go()[0], 200)
+        rec = self.rec()
+        self.assertEqual(sorted(rec["made"]["copied"]), ["Artist - One.mp3", "Artist - Two.flac"])
+        self.assertEqual({k: rec["made"].get(k) for k in ("appSet", "appWas", "usbSet", "usbWas")},
+                         {"appSet": True, "appWas": None, "usbSet": True, "usbWas": ""})
+        self.assertEqual((rec["startAt"], rec["n"]["copied"], rec["n"]["had"]), (t0, 2, 0))
+        starter.update(self.dir, stage="done")
+        app.starter_post({"undo": True})
+        self.wait("ask")
+        self.assertEqual(os.listdir(self.out), [])  # (both attempts' songs: Undo's)
+        self.assertEqual((dj._saved(self.dir).get("mainApp"), app.read("usb.txt")), (None, ""))
+
+    def test_an_old_install_with_only_songs_never_sees_it(self):
+        put(os.path.join(self.out, "Old - Song.mp3"))
+        self.assertEqual(app.starter_view()["stage"], "off")
+
+    def test_go_on_the_sheet_waits_while_songs_come_in(self):
+        starter.save(self.dir, {"stage": "copying", "more": False})
+        with mock.patch.object(app, "sync_fix_usb", lambda: self.fail("synced")):
+            self.assertIn("still coming in", app.safe_answer({"go": True}))
+
+class Bring(unittest.TestCase):
+    """starter.bring on its own: a temp music folder and a temp folder of yours."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.d, self.out, self.src = (os.path.join(self.tmp, x) for x in ("app", "out", "src"))
+        os.makedirs(self.d)
+
+    def test_the_same_name_with_another_song_in_it_comes_in_too(self):
+        put(os.path.join(self.src, "A", "01 Intro.mp3"))
+        put(os.path.join(self.src, "B", "01 Intro.mp3"), b"\1" * len(SONG))
+        put(os.path.join(self.src, "C", "01 Intro.mp3"))  # (the same song as A's)
+        n = starter.bring(self.d, self.src, self.out)
+        self.assertEqual(sorted(os.listdir(self.out)), ["01 Intro (B).mp3", "01 Intro.mp3"])
+        self.assertEqual((n["copied"], n["had"]), (2, 1))
+        with open(os.path.join(self.out, "01 Intro (B).mp3"), "rb") as f:
+            self.assertEqual(f.read(1), b"\1")
+        n = starter.bring(self.d, self.src, self.out, kept=["01 Intro.mp3", "01 Intro (B).mp3"])
+        self.assertEqual((n["copied"], n["had"], len(os.listdir(self.out))), (3, 0, 2))  # (again: nothing twice)
+
+    def test_a_song_only_in_icloud_stays_there(self):
+        put(os.path.join(self.src, "Here.mp3"))
+        put(os.path.join(self.src, "Cloud.mp3"))
+        real = os.stat
+        with mock.patch.object(starter, "cloud", lambda st: st.st_ino == real(os.path.join(self.src, "Cloud.mp3")).st_ino):
+            n = starter.bring(self.d, self.src, self.out)
+        self.assertEqual((n["copied"], n["cloud"], os.listdir(self.out)), (1, 1, ["Here.mp3"]))
+        self.assertEqual(starter.DATALESS, 0x40000000)  # (macOS: SF_DATALESS)
+
+    def test_a_clone_still_leaves_room(self):
+        put(os.path.join(self.src, "A.mp3"))
+        put(os.path.join(self.src, "B.mp3"))
+        run = subprocess.run
+        free = [0]
+        usage = lambda p: mock.Mock(free=free[0])
+        clones = []
+
+        def cp(args, *a, **k):
+            if args[:2] == ["/bin/cp", "-c"]:
+                clones.append(args[2])
+                if clone_ok[0]:
+                    shutil.copyfile(args[2], args[3])
+                return subprocess.CompletedProcess(args, 0 if clone_ok[0] else 1)
+            return run(args, *a, **k)
+        clone_ok = [True]
+        with mock.patch.object(starter.shutil, "disk_usage", usage), mock.patch.object(starter.subprocess, "run", cp):
+            free[0] = starter.friend.SPARE - 1  # (even a clone needs the room left)
+            n = starter.bring(self.d, self.src, self.out)
+            self.assertEqual((n["copied"], n["full"], clones), (0, 2, []))
+            free[0] = starter.friend.SPARE + 1  # (a clone takes none of it)
+            n = starter.bring(self.d, self.src, self.out)
+            self.assertEqual((n["copied"], n["full"]), (2, 0))
+        put(os.path.join(self.src, "C.mp3"))
+        clone_ok[0] = False
+        with mock.patch.object(starter.shutil, "disk_usage", usage), mock.patch.object(starter.subprocess, "run", cp):
+            n = starter.bring(self.d, self.src, self.out)  # (no clone here: a copy needs its own size too)
+        self.assertEqual((n["full"], sorted(os.listdir(self.out))), (1, ["A.mp3", "B.mp3"]))
+
+
+class Hold(unittest.TestCase):
+    """Every sync waits while Set it up brings its songs in (and takes them back), and the automatic ones (a USB
+    plugged in, an app closing, a restart, a song's file changing) until Go on What will change: dj.py run and
+    usb.sh, where each of them ends up (rekordbox_closes, get_ready, main's mac_due and follow call dj_run; follow
+    and a plug-in start usb.sh, test_usb_autosync)."""
+
+    def setUp(self):
+        self.d, self.m, self.v, self.home = (os.path.realpath(tempfile.mkdtemp()) for _ in range(4))
+        for p in (self.d, self.m, self.v, self.home):
+            self.addCleanup(shutil.rmtree, p, True)
+        env = {"HOME": self.home, "VOLUMES": self.v, "REKORDBOX_DB": os.path.join(self.m, "none", "master.db"),
+               "REKORDBOX_APP": os.path.join(self.m, "none", "rekordbox.app")}
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop(dj.usbroles.PRESS, None)
+
+    def at(self, stage, **kw):
+        starter.save(self.d, {"stage": stage, "more": False, **kw})
+
+    def run_dj(self, press=""):
+        ran = []
+        with mock.patch.object(dj, "once", lambda *a, **k: ran.append(1)), \
+                mock.patch.object(dj.waiting, "told", lambda *a, **k: None), mock.patch.object(dj, "rb_open", lambda: False), \
+                mock.patch.object(dj.safesync, "begin", lambda *a, **k: None), \
+                mock.patch.dict(os.environ, {dj.usbroles.PRESS: press} if press else {}):
+            dj.run(self.d, self.m, self.v)
+        self.assertFalse(os.path.exists(os.path.join(self.d, ".dj-again")))  # (never a loop)
+        return bool(ran)
+
+    def test_what_waits_and_when(self):
+        made = {"copied": ["A.mp3"]}
+        for stage, kw, auto, press in (("copying", {}, False, False), ("undoing", {}, False, False),
+                                       ("check", {}, False, True), ("ask", {"made": made}, False, True),
+                                       ("ask", {}, True, True), ("sending", {}, True, True), ("done", {}, True, True),
+                                       ("off", {}, True, True)):
+            self.at(stage, **kw)
+            self.assertEqual((self.run_dj(), self.run_dj("1")), (auto, press), (stage, kw))
+        self.at("check")
+        self.run_dj()
+        self.assertIn("sync waits for Set it up: press Go on What will change", dj.read(self.d, "dj.log"))
+        os.remove(os.path.join(self.d, starter.FILE))
+        self.assertTrue(self.run_dj())  # (no Set it up at all)
+
+    def test_the_apps_own_run_is_held_for_real(self):
+        """dj_run (an app closing, a restart, a changed song) as it starts autodecks.py, then dj.py, for real."""
+        got = []
+
+        def popen(args, *a, **k):
+            got.append((list(args), k.get("env")))
+            return mock.Mock(pid=os.getpid(), wait=lambda: 0)
+        here = os.path.dirname(os.path.abspath(__file__))
+        with mock.patch.object(app, "DIR", self.d), mock.patch.object(app, "OUT", self.m), \
+                mock.patch.object(app.subprocess, "Popen", popen), mock.patch.object(app, "_dj", {"timer": None}):
+            for press in (False, True):
+                app.dj_run(0, press=press)
+                end = time.time() + 5
+                while len(got) < 1 + press and time.time() < end:
+                    time.sleep(.02)
+        self.assertEqual(len(got), 2)
+        for (args, env), stage in zip(got, ("check", "copying")):  # (a press: only while the songs come in)
+            self.at(stage)
+            self.assertEqual(args[1:], [os.path.join(self.d, "autodecks.py"), "run", self.d, self.m])
+            e = dict(env or os.environ)
+            rc = subprocess.run([sys.executable, os.path.join(here, "autodecks.py"), *args[2:]], env=e, timeout=60,
+                                stdin=subprocess.DEVNULL, capture_output=True).returncode
+            self.assertEqual(rc, 0)
+        log = dj.read(self.d, "dj.log")
+        self.assertIn("sync waits for Set it up: press Go on What will change", log)
+        self.assertIn("sync waits while Set it up brings in your songs", log)
+        self.assertFalse(os.path.exists(os.path.join(self.d, dj.safesync.HISTORY)))  # (no sync made)
+
+    def test_follow_ends_in_one_of_them(self):
+        os.makedirs(os.path.join(self.v, "DJUSB"))
+        with open(os.path.join(self.d, "usb.txt"), "w") as f:
+            f.write("DJUSB\n")
+        got, runs = [], []
+        with mock.patch.object(app, "DIR", self.d), mock.patch.object(app.subprocess, "Popen", lambda a, *x, **k: got.append(a)), \
+                mock.patch.object(app, "dj_run", lambda *a, **k: runs.append(a)):
+            app.follow()
+            os.remove(os.path.join(self.d, "usb.txt"))
+            app.follow()
+        self.assertEqual((got, runs), ([[os.path.join(self.d, "usb.sh")]], [(5,)]))
+
+    def test_its_command_line_says_the_same(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        self.at("check")
+        cmd = [sys.executable, os.path.join(here, "starter.py"), "held", self.d]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, "sync waits for Set it up: press Go on What will change"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env={**os.environ, dj.usbroles.PRESS: "1"})
+        self.assertEqual(r.returncode, 0)
+        self.at("done")
+        self.assertEqual(subprocess.run(cmd, capture_output=True, timeout=30).returncode, 0)
 
 
 if __name__ == "__main__":
