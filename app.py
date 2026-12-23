@@ -6,7 +6,7 @@ in the browser cannot press the buttons.
 """
 import contextlib, fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, unicodedata, urllib.parse
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour, whatsnew
-import aiff, club, covers, decklock, details, dj, friend, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
+import aiff, club, covers, decklock, details, dj, friend, otherdj, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
 import slskshare
@@ -1994,6 +1994,11 @@ def apps_open():
                 out.add(a)
         except OSError:
             pass
+    try:  # Traktor, VirtualDJ: the ones The Crate keeps in step (otherdj.py)
+        mine = {otherdj.NAMES[k] for k in otherdj.active(DIR)}
+        out |= {n for n in otherdj.open_now() if n in mine} if mine else set()
+    except Exception:
+        pass
     return out
 
 
@@ -2009,6 +2014,11 @@ def rekordbox_closes():
     was = apps_open() | ({"rekordbox"} if waits("rekordbox: ", "REKORDBOX PROBLEM")
                          or waits('rekordbox on "', "REKORDBOX USB PROBLEM") else set()) | \
         ({"Engine DJ"} if autodecks.held(DIR) else set())
+    try:  # (Traktor or VirtualDJ left alone last run because it was open: written once it's closed)
+        was |= {n for n in (otherdj.NAMES[k] for k in otherdj.active(DIR))
+                if f"{n} is open" in ([l for l in log if n in l] or [""])[-1]}
+    except Exception:
+        pass
     seen = {}
     while True:
         now = apps_open()
@@ -2075,7 +2085,7 @@ def usb_mend(seen):
 def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
-            "SERATO": "Serato on", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
+            "SERATO": "Serato on", "TRAKTOR": "Traktor: ", "VIRTUALDJ": "VirtualDJ: ", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
             "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "'}
     health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     ours = []  # (backup_name_now, asked once and only for a damaged-USB line)
@@ -2776,6 +2786,7 @@ def dj_state():
             "lastRekordbox": last("rekordbox: ") or last("REKORDBOX PROBLEM"),
             "lastRekordboxUsb": last('rekordbox on "', "REKORDBOX USB PROBLEM"),
             "lastSerato": last("Serato on", "SERATO PROBLEM"),
+            "otherDj": [dict(a, last=last(a["name"] + ": ", a["name"].upper() + " PROBLEM")) for a in otherdj.status(DIR)],
             # another USB with songs on it: the page asks what's on each (/api/dj/usbs) only when this list changes
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
@@ -2814,6 +2825,8 @@ SAYS = {"HEALTH": ("", "health", "fix"), "ENGINE": ("Engine DJ on your USB wasn'
         "REKORDBOX USB": ("rekordbox on your USB wasn't brought up to date", "decks", "again"),
         "REKORDBOX": ("rekordbox on this Mac wasn't brought up to date", "decks", "again"),
         "SERATO": ("Serato on your USB wasn't brought up to date", "decks", "again"),
+        "TRAKTOR": ("Traktor wasn't brought up to date", "decks", "again"),
+        "VIRTUALDJ": ("VirtualDJ wasn't brought up to date", "decks", "again"),
         "ANALYSER": ("Tempo and key stopped partway", "decks", "again"),
         "TEMPO": ("Tempo stopped partway", "decks", "again"),
         "ANALYSIS": ("Some waveforms on your USB couldn't be mended", "decks", "again"),

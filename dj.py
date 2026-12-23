@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, energy, engineseen, safesync, usbroles
+import autodecks, bartag, energy, engineseen, otherdj, safesync, usbroles
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -41,7 +41,9 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "shareSeen": False,  # ...and its "Keep The Crate open" notice was shown once (index.html)
             "askAdds": True,     # Send to decks shows "What will change" first, for songs added (safesync.py)...
             "askCues": True,     # ...for cues changed (and a cue of yours another app would replace waits for Go)
-            "askLists": True}    # ...and for playlists changed; each one off: "Don't ask again"
+            "askLists": True,    # ...and for playlists changed; each one off: "Don't ask again"
+            "traktor": True,     # Traktor's collection kept in step, once it's installed on this Mac (otherdj.py)
+            "vdj": True}         # ...and VirtualDJ's database
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 BAR_STYLES = (*bartag.STYLES, "custom")  # "Bar number in cue names": (25.1), / 25.1, - 25.1, 25.1, your own
 CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
@@ -1033,12 +1035,21 @@ def _once(dir, src, volumes, usb, keep, stick):
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
     wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left, mine) or wrote
+    for kind in otherdj.active(dir) if not keep else ():  # Traktor, VirtualDJ on this Mac: installed, switched on
+        try:  # (songs, playlists, a grid, BPM or key where it has none; backed up, never while it's open)
+            said = otherdj.write_library(kind, otherdj.library(kind), dir, src, songs, lists, mine,
+                                         os.path.join(dir, "dj-backups"))
+            up = otherdj.NAMES[kind].upper() + " PROBLEM"
+            if said or any(up in l for l in read(dir, "dj.log").splitlines()[-6:]):  # (one that stood: put right)
+                log(dir, f"{otherdj.NAMES[kind]}: {said or 'up to date'}")
+        except Exception as e:  # never silent: the page shows the last lines of dj.log
+            log(dir, f"{otherdj.NAMES[kind].upper()} PROBLEM: {e}"[:300])
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
         rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb, deck_mine)
         grid_check(dir, src, songs, stick, usb, follow=keep)  # every app on the USB on the same beat (the page's chip)
     o = options(dir)  # (each yours to switch off on the page)
-    if (stick and (o["cues"] or o["smartCues"] != "off")) or smart_due(dir, src, songs, o["smartCues"], o["smartBars"],
-                                                                                 o["smartLook"], bool(stick)):
+    if (stick and (o["cues"] or o["smartCues"] != "off")) or (o["cues"] and not keep and otherdj.active(dir)) or \
+            smart_due(dir, src, songs, o["smartCues"], o["smartBars"], o["smartLook"], bool(stick)):
         if stick and o["smartCues"] != "off":  # (before smart cues are worked out again once: your cues taught first)
             relearn(dir, src, songs)
         cues(dir, src, stick, usb, [s["rel"] for s in songs], smart=o["smartCues"], keep=o["cues"],
@@ -1655,8 +1666,10 @@ def rebase(dir, uid, mount, tag):
 def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars=True, look=None, follow=False,
             only=None, since=None, mend=False, at=None):
     """cues.py's job: the same one for a sync (cues) and for its dry run (plan's "What will change"); an Undo (at:
-    that run's, by its time) or Put them back (mend) as well."""
-    return {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"],
+    that run's, by its time) or Put them back (mend) as well. other: Traktor, VirtualDJ (installed, switched on),
+    never on a kept stick's run."""
+    other = [] if follow and stick else otherdj.active(dir)
+    return {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"], **({"other": other} if other else {}),
             **({"undo": True, **({"only": only, "since": since} if only is not None else {}), **({"at": at} if at else {})}
                if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
                              **(mend if isinstance(mend, dict) else {})}
@@ -1862,12 +1875,24 @@ def plan(dir, src, volumes):
     except Exception:
         mine = None
     lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
+    other_lists = 0
+    for kind in otherdj.active(dir):  # (Traktor, VirtualDJ on this Mac: what their run would add, dry)
+        try:
+            got = otherdj.write_library(kind, otherdj.library(kind), dir, src, songs, playlists(
+                songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir)) if off else lists,
+                mine, os.path.join(dir, "dj-backups"), dry=True)
+            adds |= {nfc(r) for r in got["adds"]}
+            other_lists += got["lists"]
+        except Exception:
+            pass
     on = {nfc(s["rel"]) for s in deck}
     mine = None if mine is None else [(i, n, [r for r in rels if nfc(r) in on]) for i, n, rels in mine]
-    out = {"adds": len(adds), "lists": safesync.lists_changed(dir, lists, mine), "cues": 0, "cueSongs": 0,
-           "yours": [], "usb": name if stick else ""}
+    out = {"adds": len(adds), "lists": safesync.lists_changed(dir, lists, mine) + other_lists, "cues": 0,
+           "cueSongs": 0, "yours": [], "usb": name if stick else ""}
     o = options(dir)  # the cue runs the sync would make (once(): Main, then each kept USB plugged in), each dry
     runs = [(stick, False)] if stick and (o["cues"] or o["smartCues"] != "off") else []
+    if not runs and o["cues"] and otherdj.active(dir):  # (Traktor's, VirtualDJ's cues, with no USB in)
+        runs = [(stick, False)]
     if not runs and smart_due(dir, src, songs, o["smartCues"], o["smartBars"], o["smartLook"], bool(stick)):
         runs = [(stick, False)]
     try:

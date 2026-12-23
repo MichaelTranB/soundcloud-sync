@@ -860,6 +860,8 @@ class Banner(unittest.TestCase):
                  "REKORDBOX USB PROBLEM: 2 songs left the USB (/Volumes/X/SoundCloud Sync/a (b).mp3)": ("decks", "again"),
                  "REKORDBOX PROBLEM: OperationalError disk I/O error": ("decks", "again"),
                  "SERATO PROBLEM: PermissionError [Errno 13]": ("decks", "again"),
+                 "TRAKTOR PROBLEM: PermissionError [Errno 13]": ("decks", "again"),
+                 "VIRTUALDJ PROBLEM: VirtualDJ opened partway": ("decks", "again"),
                  "USB CUES PROBLEM: Song (Mix).mp3: rekordbox on the USB is open": ("decks", "again"),
                  "SMART CUES LEARN PROBLEM: CalledProcessError": ("decks", "again"),
                  'BACKUP PROBLEM: "Lexar" looks damaged (exportLibrary.db)': ("backup", "repair"),

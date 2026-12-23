@@ -117,7 +117,8 @@ class Guard:
 def app(place):
     """A cue place's name (cues.py: "mac", "engine@USB", "usbdb@USB"...) as the page says it."""
     kind = place.split("@")[0]
-    return {"mac": "rekordbox", "engine": "Engine DJ", "serato": "Serato"}.get(kind, "USB")
+    return {"mac": "rekordbox", "engine": "Engine DJ", "serato": "Serato", "traktor": "Traktor",
+            "vdj": "VirtualDJ"}.get(kind, "USB")
 
 
 def _ms(v):
@@ -254,7 +255,7 @@ PLAIN = b"SQLite format 3\x00"
 WHERE = {"usb": "PIONEER/rekordbox/exportLibrary.db", "pdb": "PIONEER/rekordbox/export.pdb",
          "engine": "Engine Library/Database2/m.db"}
 LIBS = {"mac": "rekordbox", "xml": "rekordbox", "usb": "USB", "pdb": "USB", "engine": "Engine DJ",
-        "tags": "Serato", "crates": "Serato"}
+        "tags": "Serato", "crates": "Serato", "nml": "Traktor", "vdjdb": "VirtualDJ", "vdjlists": "VirtualDJ"}
 # The private Python reads rekordbox's locked libraries and Serato's tags; the app's own can't (dj.py runs these)
 PY = os.environ.get("CRATE_PY") or next(
     (p for p in map(os.path.expanduser, ("~/.local/share/crate-dj/python/bin/python3",
@@ -1464,6 +1465,23 @@ def _end(dir, mark, volumes):
                 items.append({"f": f, "b": ref, "a": a})
         to = (folds.get(("serato", uid)) or {}).get("to")
         put(dict({"kind": "crates", "stick": uid, "name": n}, **({"to": to} if to else {})), items)
+    for kind, pre in (("nml", "traktor-"), ("vdjdb", "virtualdj-")):  # Traktor's, VirtualDJ's library (otherdj.py):
+        # its first copy this sync is how it was before, record by record against how it is now
+        b = next((os.path.join(folder, f) for f in new if f.startswith(pre) and os.path.isdir(os.path.join(folder, f))),
+                 None)
+        live = _load(os.path.join(b, ".from"), {}).get("path") if b else None
+        if not live or not os.path.isfile(live):
+            continue
+        try:
+            import otherdj
+            put({"kind": kind, "stick": "", "name": "", "file": live},
+                otherdj.diff(kind, os.path.join(b, os.path.basename(live)), live))
+            if kind == "vdjdb":
+                lists = otherdj.mylists(live)
+                put({"kind": "vdjlists", "stick": "", "name": "", "file": lists},
+                    otherdj.diff("vdjlists", os.path.join(b, "lists"), lists))
+        except Exception:  # (one this can't read: its copy stays in dj-backups, the rest of the sync still goes back)
+            pass
     if not parts:
         shutil.rmtree(nxt, ignore_errors=True)
         return None
@@ -1551,7 +1569,9 @@ def apps_open():
     except (OSError, subprocess.SubprocessError):
         return []
     running = {os.path.basename(line.strip()) for line in ps.splitlines()}
-    return list(dict.fromkeys("Serato DJ" if a.startswith("Serato") else a for a in APPS if a in running))
+    import otherdj  # (Traktor, VirtualDJ: their libraries are files of their own, never written while they're open)
+    return list(dict.fromkeys(["Serato DJ" if a.startswith("Serato") else a for a in APPS if a in running] +
+                              otherdj.open_in(running)))
 
 
 def _base(x, where):
@@ -1670,6 +1690,9 @@ def _revert(dir, at, x, where, out, seq, note=None):
             done, kept = _tags_revert(base, items, out, done)
         except Exception as e:
             raise Partway(e, part(done), 0) from e
+    elif kind in ("nml", "vdjdb", "vdjlists"):  # Traktor's, VirtualDJ's (otherdj.py: backed up, never while open)
+        import otherdj
+        done, kept = otherdj.revert(kind, x["file"], items, os.path.join(dir, "dj-backups"))
     elif kind in ("anlz", "crates", "file"):
         done, kept = [], 0
         root = (os.path.join(base, x["base"]) if base else x["base"]) if kind == "anlz" else \
@@ -1842,7 +1865,7 @@ def left(dir, sid):
 
 PART = {"mac": "rekordbox", "xml": "rekordbox", "usb": "rekordbox", "pdb": "the library for older decks",
         "engine": "Engine DJ", "tags": "Serato", "crates": "Serato", "anlz": "rekordbox's cue files",
-        "records": "The Crate"}
+        "records": "The Crate", "nml": "Traktor", "vdjdb": "VirtualDJ", "vdjlists": "VirtualDJ"}
 REST = "An Undo stopped partway: press Undo the rest first"
 
 
