@@ -24,6 +24,7 @@ import glob, hashlib, json, os, shutil, stat, subprocess, sys, threading
 import friend, otherdj
 
 FILE = "starter.json"
+RAN = ".starter-ran"  # when a deck run last went round while Set it up sent its songs (ran())
 PROGRESS = ".starter-progress"  # "done<TAB>of<TAB>pid" while songs are copied in (app.py progress(): keep-open line)
 STAGES = ("off", "ask", "copying", "check", "sending", "done", "undoing")
 APPS = (("rekordbox", "rekordbox"), ("engine", "Engine DJ"), ("serato", "Serato"), ("traktor", "Traktor"),
@@ -66,7 +67,7 @@ def load(d):
 
 
 def save(d, rec):
-    tmp = os.path.join(d, FILE + ".tmp")
+    tmp = os.path.join(d, f"{FILE}.{os.getpid()}.{threading.get_ident()}.tmp")  # (each writer its own: never one's half)
     with open(tmp, "w") as f:
         json.dump(rec, f, indent=1)
     os.replace(tmp, os.path.join(d, FILE))
@@ -99,9 +100,9 @@ def note(d, **kw):
 
 
 def held(d):
-    """Set it up holds the syncs (dj.py run, usb.sh): "busy" while its songs come in or go back (each sync waits,
-    even your press), "sheet" from then until Go on What will change (only the automatic ones wait: a plug-in, an
-    app closing, a restart), else ""."""
+    """Set it up holds the syncs (dj.py run, usb.sh, and the presses that write to your decks or USB): "busy" while
+    its songs come in or go back, "sheet" from then until Go on What will change (or Keep the songs, or Undo), else
+    "". Each held stage shows its card with the button that ends it (app.starter_view). Never makes the file."""
     rec = load(d) or {}
     st = rec.get("stage")
     if st in ("copying", "undoing"):
@@ -110,15 +111,36 @@ def held(d):
 
 
 def waits(d, press=""):
-    """The log line of a sync Set it up holds (held()), or "" when it goes; press: this run is your press."""
+    """The log line of a sync Set it up holds (held()), or "" when it goes. Every run waits, your press too: only Go
+    on What will change sends its songs (it moves the stage on to sending first)."""
     rec, h = load(d) or {}, held(d)
     if h == "busy":
         return "sync waits while Set it up " + ("takes its songs back" if rec.get("stage") == "undoing"
                                                 else "brings in your songs")
-    if h and not press:
+    if h:
         return "sync waits for Set it up: " + ("press Go on What will change" if rec.get("stage") == "check"
-                                               else "press Set it up again")
+                                               else "press Try again, Keep the songs or Undo")
     return ""
+
+
+def ran(d, at):
+    """A deck run went all the way round (dj.run) while Set it up sends: at, when its last pass began. With nothing
+    in Sync history (nothing needed changing: no USB, no library yet) it is still done (app.starter_view). Its own
+    file, so a run never writes over starter.json."""
+    if (load(d) or {}).get("stage") != "sending":
+        return
+    tmp = os.path.join(d, RAN + ".tmp")
+    with open(tmp, "w") as f:
+        f.write(str(at))
+    os.replace(tmp, os.path.join(d, RAN))
+
+
+def ran_at(d):
+    try:
+        with open(os.path.join(d, RAN)) as f:
+            return float(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
 
 
 def on(rec):

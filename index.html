@@ -402,6 +402,12 @@
 .starter .help { margin: .875rem 0 0; }
 .starter button.x { background: none; border: 0; color: var(--dim); padding: .125rem .375rem; font-size: 1.25rem; font-weight: 400; line-height: 1; flex: none; }
 .starter button.x:hover { color: var(--text); }
+dialog.stAsk { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: .875rem; padding: 1.25rem 1.375rem; width: min(26.25rem, calc(100vw - 2rem)); }
+dialog.stAsk::backdrop { background: rgba(0, 0, 0, .65); }
+dialog.stAsk h3 { margin: 0 0 .5rem; font-size: 1rem; }
+dialog.stAsk p { margin: .375rem 0; font-size: .875rem; color: var(--dim); }
+dialog.stAsk .btns { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-top: .875rem; }
+dialog.stAsk .btns button { flex: none; padding: .5rem 1rem; font-size: .875rem; white-space: nowrap; }
 body.starter-on .adv, body.starter-card #start, body.starter-card #startShow, body.starter-ask #usbField { display: none !important; }
 .no-dl .cols, .no-dl .setup { grid-template-columns: 1fr; }
 </style>
@@ -736,7 +742,7 @@ function paintAsk(u) {
   if (key === askWas) return;  // unchanged: leave the buttons be (a tap mid-redraw would be lost)
   askWas = key; box.hidden = !u || u.state === 'ok'; box.textContent = '';
   if (box.hidden) return;
-  const answer = yes => call('/api/usb/ok', { yes, id: u && u.id }).catch(e => say('usbNote', e.message, true));
+  const answer = yes => call('/api/usb/ok', { yes, id: u && u.id }).catch(e => stHeld(e) || say('usbNote', e.message, true));
   if (u.state === 'no') {
     const go = el('button', { textContent: 'Allow' }); go.onclick = () => answer(true);
     return box.append(el('span', { className: 'badge', textContent: 'Paused' }), el('h2', { textContent: '"' + u.name + '" is left alone' }),
@@ -1913,7 +1919,7 @@ $('copy').onclick = () => {
   $('usbProg').hidden = false; $('usbProg').classList.remove('done'); $('usbBar').max = 1; $('usbBar').value = 0;
   $('usbIcon').replaceChildren(el('span', { className: 'spin' })); $('usbPct').textContent = ''; say('usbNote', 'Starting the copy…');
   call('/api/copy', {}).catch(e => { copyAsked = 0; $('copy').disabled = false; $('copy').setAttribute('aria-busy', false); $('copy').replaceChildren('Copy Now');
-    $('usbProg').hidden = true; say('usbNote', e.message, true); });
+    $('usbProg').hidden = true; if (!stHeld(e)) say('usbNote', e.message, true); });
 };
 $('update').onclick = () => { updateAsked = true; $('update').disabled = true;
   call('/api/update', {}).catch(e => { updateAsked = false; $('update').disabled = false; say('urlNote', e.message, true); }); };
@@ -1952,11 +1958,43 @@ function stUsbs() {  // the USBs plugged in now, with Later first (a pick of you
   sel.replaceChildren(el('option', { value: '', textContent: 'Later' }), ...vols.map(n => el('option', { value: n, textContent: n })));
   sel.value = vols.includes(was) ? was : vols.includes(st.usb) ? st.usb : '';
 }
+// One small confirm (as Sync history's): Cancel, other (optional) and yes. Resolves 'yes', 'other' or false.
+function stAsk({ title, text, yes, other }) {
+  return new Promise(done => {
+    const back = document.activeElement, dlg = el('dialog', { className: 'stAsk' }), shown = Date.now();
+    dlg.setAttribute('aria-labelledby', 'stAskH');
+    const b = (t, r, c) => el('button', { className: c || '', textContent: t, onclick: () => { if (Date.now() - shown > 200) close(r); } });
+    const no = b('Cancel', false, 'ghost');
+    dlg.append(el('h3', { id: 'stAskH', textContent: title }), el('p', { textContent: text }),
+      el('div', { className: 'btns' }, no, ...(other ? [b(other, 'other', 'ghost')] : []), b(yes, 'yes')));
+    const close = r => { if (dlg.open) dlg.close(); dlg.remove(); if (back && back.isConnected && back.focus) back.focus(); done(r); };
+    dlg.oncancel = e => { e.preventDefault(); close(false); };
+    document.body.append(dlg); dlg.showModal(); no.focus();
+  });
+}
+// Set it up holds the syncs until you answer (Go on What will change, or here): never lifted by itself. The X and
+// More ask first: Keep the songs (they go to your decks with the next sync) or Undo.
+async function stLeave(more) {
+  const n = (st && st.n) || {}, got = n.copied ? n.copied.toLocaleString() + ' song' + (n.copied === 1 ? ' is' : 's are') + ' in. ' : '';
+  const a = await stAsk({ title: 'Keep the songs?', text: got + 'They go to your decks with the next sync.', yes: 'Keep the songs', other: 'Undo' });
+  const m = more ? { more: true } : {};
+  if (a === 'yes') return stCall({ keep: true, ...m }).catch(() => {});
+  if (a === 'other') return stCall({ undo: true, ...m }).then(stWatch).catch(() => {});
+}
+// A press Set it up holds ("Finish Set it up first"): its one button opens where it waits. True when it was one.
+function stHeld(e) {
+  const g = e && e.reply && e.reply.starter;
+  if (!g) return false;
+  toast(e.message, true, g === 'check' ? () => { location.href = '/dj#starter'; } : () => {
+    stLoad().then(() => { $('starter').scrollIntoView({ block: 'center', behavior: 'smooth' }); });
+  }, g === 'check' ? 'Send to decks' : 'Open Set it up');
+  return true;
+}
 function stPaint() {
   if (!st) return;
   document.body.classList.toggle('starter-on', stOn());
   $('moreOpts').hidden = !stOn();
-  const show = st.stage && st.stage !== 'off' && !st.hide, g = st.stage;
+  const show = st.stage && st.stage !== 'off' && !st.hide || !!st.held, g = st.stage;  // (held: its card always shows)
   $('starter').hidden = !show; document.body.classList.toggle('starter-card', !!show);
   document.body.classList.toggle('starter-ask', !!show && g === 'ask');  // (its USB question is the card's while it asks)
   if (!show) return;
@@ -1969,7 +2007,7 @@ function stPaint() {
   const asking = g === 'ask';
   $('stQs').hidden = !['ask', 'copying'].includes(g);
   for (const id of ['stApp', 'stUsb', 'stPick']) $(id).disabled = !asking;
-  $('stGo').hidden = !asking;
+  $('stGo').hidden = !asking; if (!$('stGo').disabled) $('stGo').textContent = stGoLabel();
   const n = st.n || {}, got = n.copied ? n.copied.toLocaleString() + ' song' + (n.copied === 1 ? '' : 's') + ' in' : '';
   const far = st.progress && st.progress[1] ? ' · ' + st.progress[0].toLocaleString() + ' of ' + st.progress[1].toLocaleString() : '';
   const icloud = n.cloud ? ' · ' + n.cloud.toLocaleString() + ' still in iCloud' : '', wait = st.wait || [];
@@ -1978,27 +2016,36 @@ function stPaint() {
   else if (g === 'check') stSay(st.error || (got || 'Your songs are in') + icloud, st.error ? 'bad' : '',
     el('button', { textContent: 'Send to decks', onclick: () => { location.href = '/dj#starter'; } }));
   else if (g === 'sending' && wait.length) stSay('Close ' + wait.join(' and ') + ' to finish', 'run',  // (it waits for them)
-    ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: e => { busyBtn(e.currentTarget, true, 'Quit rekordbox'); call('/api/dj/rekordbox-quit', {}).catch(() => {}); } })] : []));
+    ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: async e => {
+      const b = e.currentTarget;
+      if (await stAsk({ title: 'Quit rekordbox?', text: 'rekordbox will close. Unsaved changes in rekordbox may be lost.', yes: 'Quit rekordbox' }) !== 'yes') return;
+      busyBtn(b, true, 'Quit rekordbox'); call('/api/dj/rekordbox-quit', {}).catch(() => {}); } })] : []));
   else if (g === 'sending') stSay('Sending to your decks', 'run');
+  else if (g === 'undoing' && st.stuck) stSay(st.error, 'bad',  // (the app restarted mid-way: it goes on from there)
+    el('button', { textContent: 'Finish undo', onclick: e => stCall({ undo: true }, e.currentTarget, 'Finish undo').then(stWatch).catch(() => {}) }));
   else if (g === 'undoing') stSay('Undoing', 'run');
   else if (g === 'done') stSay(st.error || '✓ All set' + (got ? ' · ' + got : '') + icloud, st.error ? 'bad' : 'ok',
     ...(st.undo ? [el('button', { className: 'act', textContent: 'Undo', onclick: e => stCall({ undo: true }, e.currentTarget, 'Undo').then(stWatch).catch(() => {}) })] : []));
-  $('stX').hidden = !['ask', 'done'].includes(g);  // (check: its songs wait for Send to decks)
+  $('stX').hidden = !['ask', 'check', 'done'].includes(g);  // (check, or one that stopped partway: Keep the songs or Undo)
   if (g === 'check' && stSaw) { stSaw = false; location.href = '/dj#starter'; }  // (pressed here: on to the sheet)
 }
 function stWatch() {  // while it works: how it's going, every second and a half
   clearInterval(stPoll);
-  stPoll = setInterval(() => { if (!st || !['copying', 'sending', 'undoing'].includes(st.stage)) return clearInterval(stPoll); stLoad(); }, 1500);
+  stPoll = setInterval(() => { if (!st || !['copying', 'sending', 'undoing'].includes(st.stage) || st.stuck) return clearInterval(stPoll); stLoad(); }, 1500);
 }
+const stGoLabel = () => st && st.stage === 'ask' && st.held ? 'Try again' : 'Set it up';  // (one that stopped partway)
 $('stGo').onclick = e => {
   const music = $('stMusic').title;
-  stCall({ go: { app: $('stApp').value, usb: $('stUsb').value, music } }, e.currentTarget, 'Set it up')
+  stCall({ go: { app: $('stApp').value, usb: $('stUsb').value, music } }, e.currentTarget, stGoLabel())
     .then(() => { stSaw = true; stWatch(); }).catch(e => { if (e.reply && e.reply.stage) stLoad().then(stWatch); });  // (another tab's is on)
 };
 $('stPick').onclick = e => stCall({ pick: true, from: $('stMusic').title }, e.currentTarget, 'Change').catch(() => {});
-$('moreOpts').onclick = () => stCall({ more: true }).catch(() => {});
-$('stX').onclick = () => stCall({ close: true }).catch(() => {});
-stLoad().then(() => { if (st && ['copying', 'sending', 'undoing'].includes(st.stage)) stWatch(); });
+$('moreOpts').onclick = () => st && st.held === 'sheet' ? stLeave(true) : stCall({ more: true }).catch(() => {});
+$('stX').onclick = () => st && st.held === 'sheet' ? stLeave(false) : stCall({ close: true }).catch(() => {});
+stLoad().then(() => {
+  if (st && ['copying', 'sending', 'undoing'].includes(st.stage)) stWatch();
+  if (location.hash === '#starter') { history.replaceState(null, '', location.pathname); if (!$('starter').hidden) $('starter').scrollIntoView({ block: 'center' }); }
+});
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };

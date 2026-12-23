@@ -749,9 +749,16 @@ def run(dir, src, volumes="/Volumes", wait=False):
             mark = safesync.begin(dir, volumes)
         except Exception as e:
             log(dir, f"SYNC HISTORY PROBLEM: {e!r}"[:300])
-        first = True
+        first, began = True, 0.0
         while os.path.exists(again):
+            if not first:  # (Set it up may hold the syncs since the last pass: each pass asks again)
+                said = starter.waits(dir, os.environ.get(usbroles.PRESS, ""))
+                if said:
+                    log(dir, said)
+                    os.remove(again)
+                    break
             os.remove(again)
+            began = time.time()
             if first and os.environ.get("CRATE_USB"):  # usb.sh's run for its one stick
                 once(dir, src, volumes)
             else:  # the whole update: a run asked for meanwhile (the note) may be anyone's, so it always goes to all
@@ -762,6 +769,11 @@ def run(dir, src, volumes="/Volumes", wait=False):
                     for name, _ in usbroles.kept(dir, volumes):  # then each USB you keep up to date that's plugged in
                         once(dir, src, volumes, usb=name, keep=True)
             first = False
+        else:  # (all the way round: Set it up's send is done even when nothing needed changing)
+            try:
+                starter.ran(dir, began)
+            except OSError as e:
+                log(dir, f"SET IT UP PROBLEM: {e!r}"[:300])
         try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
             usb = usbroles.main_name(dir, volumes)
             waiting.told(dir, rb_open(), plugged=bool(usb and os.path.isdir(os.path.join(volumes, usb))))

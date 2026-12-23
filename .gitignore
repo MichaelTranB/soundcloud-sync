@@ -327,5 +327,8 @@ smartlists-on-decks.json
 smartlists-on-decks.json.*.tmp
 starter.json
 starter.json.tmp
+starter.json.*.tmp
 .starter-progress
 .starter-progress.tmp
+.starter-ran
+.starter-ran.tmp

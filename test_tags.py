@@ -948,7 +948,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("p.smart && p.state === 'error' && window.crateSmart && el('button', { className: 'mlFix', textContent: 'Edit rules', onclick: () => mineSmart(p) })", mine)
         self.assertIn("e => { throw smartFix(e); }", mine)  # (Delete playlist)
         self.assertIn("crateTags.hook({ songs: () => (S && S.songs) || [], fix: smartFix });", page)  # (tag and group delete)
-        self.assertIn("toast(why, true, (smartFix(e) || {}).fix)", page)  # (a genre taken off or merged)
+        self.assertIn("toast(why, true, (stHeld(e) || smartFix(e) || {}).fix)", page)  # (a genre taken off or merged; Set it up)
         menu = read("songmenu.js")
         self.assertIn("e.fix && mk('button', { type: 'button', className: 'fix', textContent: e.fix.label", menu)
         css = page[page.index(".mineList .mlFix {"):].split("\n")[0] + page[page.index(".toast button.tFix"):].split("\n")[0] + \

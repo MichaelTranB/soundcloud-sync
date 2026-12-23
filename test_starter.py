@@ -5,7 +5,7 @@ The safety check, the USB's role and the sync itself are stood in for; nothing r
 
     python3 -m unittest test_starter
 """
-import json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+import io, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 import app, dj, starter
@@ -263,9 +263,12 @@ class Flow(unittest.TestCase):
         v = app.starter_post({"close": True})[1]
         self.assertEqual((v["stage"], v["hide"]), ("done", True))  # (the card goes, the extras stay behind More)
         self.assertTrue(starter.on(self.rec()))
-        for stage in ("sending", "check"):  # (check: its songs wait for your Go)
-            starter.update(self.dir, stage=stage)
-            self.assertEqual(app.starter_post({"close": True})[0], 400)
+        starter.update(self.dir, stage="sending")
+        self.assertEqual(app.starter_post({"close": True})[0], 400)
+        starter.update(self.dir, stage="check", more=False)  # (its songs wait for your answer: Keep the songs or Undo)
+        self.assertEqual(app.starter_post({"close": True}), (409, {"error": "Keep the songs or Undo", "starter": "check"}))
+        self.assertEqual(app.starter_post({"more": True})[0], 409)  # (More asks the same first: never lifted by itself)
+        self.assertFalse(self.rec()["more"])
 
     def test_the_keep_open_line_says_songs_are_coming_in(self):
         hold = threading.Event()
@@ -281,8 +284,7 @@ class Flow(unittest.TestCase):
         app.starter_view()
         starter.update(self.dir, stage="copying")
         v = app.starter_view()
-        self.assertEqual(v["stage"], "ask")
-        self.assertIn("Set it up again", v["error"])
+        self.assertEqual((v["stage"], v["error"]), ("ask", "Setting up stopped partway"))
 
     def test_done_needs_its_sync_in_sync_history(self):
         app.starter_view()
@@ -298,8 +300,7 @@ class Flow(unittest.TestCase):
             self.assertEqual((v["stage"], v["wait"]), ("sending", ["rekordbox"]))  # (left alone: it was open)
             self.open[:] = []
             v = app.starter_view()  # (closed, and no sync wrote anything: back to its step)
-            self.assertEqual(v["stage"], "check")
-            self.assertIn("Send to decks again", v["error"])
+            self.assertEqual((v["stage"], v["error"]), ("check", "Your decks didn't get the songs"))
             rows.append({"id": "20261222-090000", "at": float(self.rec()["startAt"]) - 60})  # (one before it: not it)
             starter.update(self.dir, stage="sending", sentAt=time.time() - 20)
             self.assertEqual(app.starter_view()["stage"], "check")
@@ -400,6 +401,176 @@ class Flow(unittest.TestCase):
         with mock.patch.object(app, "sync_fix_usb", lambda: self.fail("synced")):
             self.assertIn("still coming in", app.safe_answer({"go": True}))
 
+    # ---- a hold always ends: each held stage shows the button that ends it, after a restart too (no thread) ----
+    def held_at(self, stage, **kw):
+        """Set it up part way through with one song copied in, as the app finds it after a restart."""
+        put(os.path.join(self.out, "Artist - One.mp3"))
+        made = {"app": "rekordbox", "appWas": None, "usb": "", "usbWas": "", "copied": ["Artist - One.mp3"],
+                **kw.pop("made", {})}
+        starter.save(self.dir, {"stage": stage, "more": False, "startAt": time.time() - 600, "made": made, **kw})
+        app._starter["t"] = None  # (the app started again: the thread that did it is gone)
+
+    def runs(self, press=""):
+        """Whether a deck run goes now (dj.py run, for real, with its passes stood in for)."""
+        ran = []
+        with mock.patch.object(dj, "once", lambda *a, **k: ran.append(1)), \
+                mock.patch.object(dj.waiting, "told", lambda *a, **k: None), mock.patch.object(dj, "rb_open", lambda: False), \
+                mock.patch.object(dj.safesync, "begin", lambda *a, **k: None), \
+                mock.patch.dict(os.environ, {dj.usbroles.PRESS: press} if press else {}):
+            dj.run(self.dir, self.out, self.vols)
+        return bool(ran)
+
+    def test_a_restart_while_songs_come_in_asks_try_again(self):
+        self.held_at("copying")
+        v = app.starter_view()
+        self.assertEqual((v["stage"], v["held"], v["error"]), ("ask", "sheet", "Setting up stopped partway"))
+        self.assertEqual(self.rec()["made"]["copied"], ["Artist - One.mp3"])  # (still Undo's)
+        self.assertFalse(self.runs() or self.runs("1"))  # (every sync waits, your press too)
+        self.assertEqual(app.safe_answer({"go": True}), "Finish Set it up first")
+        self.assertEqual(self.go()[0], 200)  # (Try again)
+        self.assertEqual(self.rec()["stage"], "check")
+
+    def test_the_app_starting_mid_copy_asks_before_any_page_opens(self):
+        self.held_at("copying")
+        app.starter_restarted()
+        self.assertEqual((self.rec()["stage"], self.rec()["error"], starter.held(self.dir)),
+                         ("ask", "Setting up stopped partway", "sheet"))
+        os.remove(os.path.join(self.dir, starter.FILE))
+        app.starter_restarted()
+        self.assertIsNone(starter.load(self.dir))
+
+    def test_a_restart_mid_undo_shows_finish_undo(self):
+        self.held_at("undoing", made={"sync": "20261222-101010"})
+        rows = [{"id": "20261222-101010", "at": time.time() - 300}]
+        undone = []
+
+        def undo(body):
+            undone.append(body["id"])
+            rows[0]["undone"] = True
+        with mock.patch.object(app.safesync, "history", lambda d: rows), mock.patch.object(app, "safe_undo", undo), \
+                mock.patch.object(app, "_safe", {"plan": None, "undo": None}):
+            v = app.starter_view()
+            self.assertEqual((v["stage"], v["held"], v.get("stuck"), v["error"]), ("undoing", "busy", True, "Undo stopped partway"))
+            self.assertEqual(app.starter_post({"close": True}), (400, {"error": "Press Finish undo"}))
+            self.assertEqual(app.safe_answer({"go": True}), "Press Finish undo")
+            self.assertFalse(self.runs("1"))
+            self.assertEqual(app.starter_post({"undo": True})[0], 200)  # (Finish undo)
+            self.wait("ask")
+        self.assertEqual(undone, ["20261222-101010"])
+        self.assertEqual(os.listdir(self.out), [])
+        self.assertEqual(starter.held(self.dir), "")
+        self.assertTrue(self.runs())
+
+    def test_finish_undo_goes_on_from_where_it_got_to(self):
+        """Each step can run twice: the sync already undone, one song already in the Trash, the app put back."""
+        self.held_at("undoing", made={"sync": "20261222-101010", "appSet": True, "usbSet": True, "usb": "DJUSB",
+                                      "copied": ["Artist - One.mp3", "Artist - Two.flac"]})
+        rows = [{"id": "20261222-101010", "at": time.time() - 300, "undone": True}]
+        with open(os.path.join(self.dir, dj.OPTS), "w") as f:  # (what Set it up picked, still as it left them)
+            json.dump({"mainApp": "rekordbox"}, f)
+        with open(os.path.join(self.dir, "usb.txt"), "w") as f:
+            f.write("DJUSB\n")
+        with mock.patch.object(app.safesync, "history", lambda d: rows), \
+                mock.patch.object(app, "safe_undo", lambda body: self.fail("undone twice")):
+            self.assertEqual(app.starter_post({"undo": True})[0], 200)
+            self.wait("ask")
+        self.assertEqual(os.listdir(os.path.join(self.home, ".Trash")), ["Artist - One.mp3"])
+        self.assertEqual((dj._saved(self.dir).get("mainApp"), app.read("usb.txt"), self.roles), (None, "", [("", "none")]))
+        self.assertEqual(app.starter_post({"undo": True}), (400, {"error": "Nothing to undo"}))
+
+    def test_an_undo_that_fails_stays_on_finish_undo(self):
+        self.held_at("check")
+        with mock.patch.object(app.starter, "take_back", mock.Mock(side_effect=OSError("disk"))):
+            self.assertEqual(app.starter_post({"undo": True})[0], 200)
+            app._starter["t"].join(10)
+        v = app.starter_view()
+        self.assertEqual((v["stage"], v.get("stuck"), v["error"]), ("undoing", True, "Undo stopped partway"))
+        self.assertEqual(app.starter_post({"undo": True})[0], 200)
+        self.wait("ask")
+
+    def test_a_restart_mid_send_goes_back_to_send_to_decks(self):
+        self.held_at("sending", sentAt=time.time() - 60)
+        with mock.patch.object(app, "starter_busy", lambda: False):
+            v = app.starter_view()
+        self.assertEqual((v["stage"], v["held"], v["error"]), ("check", "sheet", "Your decks didn't get the songs"))
+
+    def test_nothing_to_send_still_ends(self):
+        """USB Later and no library yet: the run goes all the way round, Sync history gets no row, and it is done."""
+        self.held_at("sending", sentAt=time.time() - 20)
+        self.assertTrue(self.runs("1"))
+        with mock.patch.object(app, "starter_busy", lambda: False):
+            v = app.starter_view()
+        self.assertEqual((v["stage"], v["held"], v["error"]), ("done", "", ""))
+        self.held_at("sending", sentAt=time.time() + 5)  # (a run from before Go: not it)
+        with mock.patch.object(app, "starter_busy", lambda: False):
+            self.assertEqual(app.starter_view()["stage"], "sending")
+
+    def test_keep_the_songs_ends_it_and_syncs_go_again(self):
+        for stage in ("check", "ask"):
+            self.held_at(stage)
+            self.assertFalse(self.runs("1"))
+            code, v = app.starter_post({"keep": True})
+            self.assertEqual((code, v["stage"], v["hide"], v["held"], v["undo"]), (200, "done", True, "", False))
+            self.assertTrue(self.runs())  # (they go to your decks with the next sync)
+            self.assertEqual(os.listdir(self.out), ["Artist - One.mp3"])
+        self.held_at("check")
+        self.assertTrue(app.starter_post({"keep": True, "more": True})[1]["more"])  # (More's Keep the songs)
+        self.held_at("copying")
+        app._starter["t"] = threading.Thread(target=threading.Event().wait, args=(5,), daemon=True)
+        app._starter["t"].start()
+        self.assertEqual(app.starter_post({"keep": True}), (400, {"error": "Wait for it to finish"}))
+        starter.save(self.dir, {"stage": "done", "more": False})
+        self.assertEqual(app.starter_post({"keep": True}), (400, {"error": "Nothing to keep"}))
+
+    def test_mores_undo_takes_it_back_and_shows_every_option(self):
+        self.held_at("check")
+        code, v = app.starter_post({"undo": True, "more": True})
+        self.assertEqual((code, v["more"]), (200, True))
+        self.wait("ask")
+        self.assertEqual(os.listdir(self.out), [])
+
+    def post(self, path, body):  # (a page's press, as the app takes it)
+        raw = json.dumps(body).encode()
+        h = app.Handler.__new__(app.Handler)
+        h.path = path
+        h.headers = {"Host": f"localhost:{app.PORT}", "Origin": f"http://localhost:{app.PORT}", "Content-Length": str(len(raw))}
+        h.rfile = io.BytesIO(raw)
+        got = {}
+        h.send = lambda code, reply, kind="application/json": got.update(code=code, reply=reply)
+        h.do_POST()
+        return got
+
+    def test_presses_that_write_wait_and_say_where(self):
+        self.held_at("check")
+        no = {"error": "Finish Set it up first", "starter": "check"}
+        for path in app.STARTER_HOLDS:
+            self.assertEqual(app.starter_holds(path, {}), no, path)
+        for path in ("/api/usb/ok", "/api/dj/usb-ok"):
+            self.assertEqual(app.starter_holds(path, {"yes": True}), no)
+            self.assertIsNone(app.starter_holds(path, {"yes": False}))  # (Not now: nothing written)
+        self.assertIsNone(app.starter_holds("/api/dj/sync-answer", {"go": True}))  # (only Go passes)
+        self.assertIsNone(app.starter_holds("/api/starter", {"keep": True}))
+        self.assertEqual(self.post("/api/copy", {}), {"code": 409, "reply": no})  # (Copy Now)
+        self.assertEqual(self.post("/api/dj/put", {}), {"code": 409, "reply": no})  # (Put back)
+        self.assertEqual(self.started, [])  # (usb.sh never started)
+        self.held_at("ask")
+        self.assertEqual(self.post("/api/dj/sync-answer", {"go": True})["reply"],
+                         {"error": "Finish Set it up first", "starter": "ask"})
+        for stage in ("sending", "done"):
+            starter.update(self.dir, stage=stage)
+            self.assertIsNone(app.starter_holds("/api/copy", {}), stage)
+
+    def test_an_install_without_it_is_never_held(self):
+        """Every install from before Starter mode: no starter.json, and none is made."""
+        self.assertIsNone(starter.load(self.dir))
+        for path in (*app.STARTER_HOLDS, "/api/usb/ok", "/api/dj/sync-answer"):
+            self.assertIsNone(app.starter_holds(path, {"yes": True, "go": True}))
+        self.assertEqual((starter.held(self.dir), starter.waits(self.dir), starter.waits(self.dir, "1"), app.starter_go_no()),
+                         ("", "", "", ""))
+        self.assertTrue(self.runs() and self.runs("1"))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, starter.FILE)))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, starter.RAN)))
+
 class Bring(unittest.TestCase):
     """starter.bring on its own: a temp music folder and a temp folder of yours."""
 
@@ -493,7 +664,7 @@ class Hold(unittest.TestCase):
     def test_what_waits_and_when(self):
         made = {"copied": ["A.mp3"]}
         for stage, kw, auto, press in (("copying", {}, False, False), ("undoing", {}, False, False),
-                                       ("check", {}, False, True), ("ask", {"made": made}, False, True),
+                                       ("check", {}, False, False), ("ask", {"made": made}, False, False),
                                        ("ask", {}, True, True), ("sending", {}, True, True), ("done", {}, True, True),
                                        ("off", {}, True, True)):
             self.at(stage, **kw)
@@ -520,7 +691,7 @@ class Hold(unittest.TestCase):
                 while len(got) < 1 + press and time.time() < end:
                     time.sleep(.02)
         self.assertEqual(len(got), 2)
-        for (args, env), stage in zip(got, ("check", "copying")):  # (a press: only while the songs come in)
+        for (args, env), stage in zip(got, ("copying", "check")):  # (a press waits too: only Go sends)
             self.at(stage)
             self.assertEqual(args[1:], [os.path.join(self.d, "autodecks.py"), "run", self.d, self.m])
             e = dict(env or os.environ)
@@ -531,6 +702,30 @@ class Hold(unittest.TestCase):
         self.assertIn("sync waits for Set it up: press Go on What will change", log)
         self.assertIn("sync waits while Set it up brings in your songs", log)
         self.assertFalse(os.path.exists(os.path.join(self.d, dj.safesync.HISTORY)))  # (no sync made)
+
+    def test_each_pass_asks_again(self):
+        """A run asked for again meanwhile (.dj-again) goes round once more, but not once Set it up holds the syncs."""
+        self.at("sending", sentAt=time.time() - 5)
+        ran = []
+
+        def once(*a, **k):  # (the first pass: Set it up went back to its sheet, and another run was asked for)
+            ran.append(1)
+            if len(ran) == 1:
+                self.at("check")
+                open(os.path.join(self.d, ".dj-again"), "w").close()
+        with mock.patch.object(dj, "once", once), mock.patch.object(dj.waiting, "told", lambda *a, **k: None), \
+                mock.patch.object(dj, "rb_open", lambda: False), mock.patch.object(dj.safesync, "begin", lambda *a, **k: None):
+            dj.run(self.d, self.m, self.v)
+        self.assertEqual(len(ran), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.d, ".dj-again")))
+        self.assertIn("sync waits for Set it up: press Go on What will change", dj.read(self.d, "dj.log"))
+        self.assertEqual(starter.ran_at(self.d), 0.0)  # (it never went all the way round)
+        self.at("sending", sentAt=time.time() - 5)
+        self.assertTrue(self.run_dj())
+        self.assertGreater(starter.ran_at(self.d), time.time() - 5)
+        self.at("done")
+        self.run_dj()
+        self.assertGreater(starter.ran_at(self.d), 0)  # (only while it sends: never written at done)
 
     def test_follow_ends_in_one_of_them(self):
         os.makedirs(os.path.join(self.v, "DJUSB"))
@@ -551,9 +746,24 @@ class Hold(unittest.TestCase):
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         self.assertEqual((r.returncode, r.stdout.strip()), (3, "sync waits for Set it up: press Go on What will change"))
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env={**os.environ, dj.usbroles.PRESS: "1"})
-        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.returncode, 3)  # (your press too)
         self.at("done")
         self.assertEqual(subprocess.run(cmd, capture_output=True, timeout=30).returncode, 0)
+
+
+
+class Pages(unittest.TestCase):
+    """The buttons that end a hold are on both pages, and the ones that lift it ask first."""
+
+    def test_each_held_stage_has_its_button(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        for page in ("index.html", "dj.html"):
+            with open(os.path.join(here, page)) as f:
+                s = f.read()
+            for words in ("'Keep the songs?'", "'Keep the songs'", "other: 'Undo'", "'Finish undo'", "'Try again'",
+                          "'rekordbox will close. Unsaved changes in rekordbox may be lost.'", "'Open Set it up'",
+                          "held === 'sheet' ? stLeave(true)", "held === 'sheet' ? stLeave(false)"):
+                self.assertIn(words, s, (page, words))
 
 
 if __name__ == "__main__":

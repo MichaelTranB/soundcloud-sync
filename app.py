@@ -467,13 +467,15 @@ def starter_rows(rec):
 
 def starter_view():
     """GET /api/starter: where Set it up is, and while asking, the answers to pick from (each picked for you).
-    Sending ends when its sync has: done once Sync history has it (or nothing new needed one); while a DJ app it had
-    to leave alone is still open, it says so (wait); with neither, back to the sheet's step (its songs never got
-    there)."""
+    Sending ends when its sync has: done once Sync history has it, or once a deck run went all the way round with
+    nothing to change (no USB, no library yet: starter.ran); while a DJ app it had to leave alone is still open, it
+    says so (wait); with none of them, back to the sheet's step (its songs never got there). A stage whose work
+    stopped (the app restarted, or it failed) shows the button that ends it: Try again (copying: ask, what it copied
+    kept) or Finish undo (undoing: stuck)."""
     rec = starter_rec()
     stage, wait = rec.get("stage"), []
-    if stage == "copying" and not starter_alive():
-        rec = starter.update(DIR, stage="ask", error="Setting up stopped partway. Press Set it up again.")
+    if stage == "copying" and not starter_alive():  # (what it copied stays Undo's: made.copied)
+        rec = starter.update(DIR, stage="ask", step="", error="Setting up stopped partway")
         stage = "ask"
     if stage == "sending" and time.time() - float(rec.get("sentAt") or 0) > 3 and not starter_busy():
         wait = sorted(apps_left() & apps_open())
@@ -481,12 +483,16 @@ def starter_view():
             rows = starter_rows(rec)
             if rows:
                 starter.note(DIR, sync=rows[0]["id"])
-            if rows or not (rec.get("made") or {}).get("copied"):
+            ran = starter.ran_at(DIR) >= float(rec.get("sentAt") or 0)  # (it ran: nothing needed changing)
+            if rows or ran or not (rec.get("made") or {}).get("copied"):
                 rec = starter.update(DIR, stage="done", doneAt=time.time(), error="")
             else:
-                rec = starter.update(DIR, stage="check", error="Your decks didn't get the songs. Press Send to decks again.")
+                rec = starter.update(DIR, stage="check", error="Your decks didn't get the songs")
             stage = rec["stage"]
     out = {k: rec.get(k) for k in ("stage", "more", "hide", "error", "n", "step")}
+    out["held"] = starter.held(DIR)  # (its card shows, with the button that ends it, even after More)
+    if stage == "undoing" and not starter_alive():
+        out.update(stuck=True, error=rec.get("error") or "Undo stopped partway")
     out["undone"] = stage == "ask" and time.time() - float(rec.get("undoneAt") or 0) < 60  # (Undo's done line)
     if wait:
         out["wait"] = wait
@@ -495,7 +501,8 @@ def starter_view():
     if stage in ("copying", "sending"):
         out["keep"] = keep_now()  # (the Library Manager has no line of its own for it)
     made = rec.get("made") or {}
-    out["undo"] = stage == "done" and bool(made) and all(r["id"] == made.get("sync") for r in starter_rows(rec))
+    out["undo"] = stage == "done" and bool(made) and not rec.get("kept") and \
+        all(r["id"] == made.get("sync") for r in starter_rows(rec))
     if stage in ("ask", "copying", "check"):
         found = starter.found()
         pick = rec.get("app") or (found[0] if found else dj.main_app(dj._saved(DIR)))
@@ -503,6 +510,46 @@ def starter_view():
         out.update(apps=[{"id": k, "name": n, "found": k in found} for k, n in starter.APPS], app=pick,
                    usbs=volumes(), usb=read("usb.txt"), music=music, musicName=music.replace(os.path.expanduser("~"), "~", 1))
     return out
+
+
+def starter_restarted():
+    """The app starting: Set it up's songs coming in when it stopped now ask Try again (its card, before any page
+    opens), so no sync waits on a copy that isn't running. An install without Set it up gets no starter.json."""
+    try:
+        if (starter.load(DIR) or {}).get("stage") == "copying":
+            starter.update(DIR, stage="ask", step="", error="Setting up stopped partway")
+    except OSError as e:
+        dj.log(DIR, f"STARTER PROBLEM: {e!r}"[:300])
+
+
+STARTER_HOLDS = ("/api/copy", "/api/dj/put", "/api/dj/run", "/api/dj/health-fix", "/api/dj/problem-fix",
+                 "/api/dj/rekordbox-quit")  # (and a USB's Go ahead: starter_holds)
+
+
+def starter_go_no():
+    """Why Go on What will change waits for Set it up, or "": it goes at check (its own songs), and with no hold."""
+    held, stage = starter.held(DIR), (starter.load(DIR) or {}).get("stage")
+    if held == "busy":
+        return "Your songs are still coming in" if stage == "copying" else \
+            "Undo is still running" if starter_alive() else "Press Finish undo"
+    if held and stage != "check":  # (one that stopped partway: Try again, Keep the songs or Undo)
+        return "Finish Set it up first"
+    return ""
+
+
+def starter_holds(path, body):
+    """A press that writes to your decks or USB while Set it up holds the syncs: refused in plain words, with the
+    stage so the page's one button opens it (the sheet at check, else the card). Only Go on What will change passes
+    (safe_answer). None when it may go: always for an install with no starter.json (load never makes one)."""
+    yes = isinstance(body, dict) and body.get("yes")
+    if path == "/api/dj/sync-answer" and isinstance(body, dict) and body.get("go"):  # (the sheet's Go: safe_answer)
+        no = starter_go_no()
+        return no and {"error": no, "starter": (starter.load(DIR) or {}).get("stage")} or None
+    if path not in STARTER_HOLDS and not (path in ("/api/usb/ok", "/api/dj/usb-ok") and yes):
+        return None
+    if not starter.held(DIR):
+        return None
+    return {"error": "Finish Set it up first", "starter": (starter.load(DIR) or {}).get("stage")}
 
 
 def pick_folder(start):
@@ -519,14 +566,34 @@ def pick_folder(start):
 
 
 def starter_post(body):
-    """POST /api/starter: {more}, {pick}, {go: {app, usb, music}}, {undo}, {close}. Returns (code, reply)."""
+    """POST /api/starter: {more}, {pick}, {go: {app, usb, music}}, {undo}, {keep}, {close}. Returns (code, reply).
+    While Set it up holds the syncs, More and the X never lift the hold by themselves (never on a timer either):
+    the page asks first, Keep the songs ({keep}: they go to your decks and USB with the next sync) or Undo."""
     rec = starter_rec()
+    stage, h = rec.get("stage"), starter.held(DIR)
+    more = {"more": True} if body.get("more") else {}
+    if body.get("keep"):  # (Set it up ends here: its card goes, the extras stay behind More, syncs go as usual)
+        if h != "sheet":
+            return 400, {"error": "Wait for it to finish" if h else "Nothing to keep"}
+        starter.update(DIR, stage="done", hide=True, kept=True, error="", step="", doneAt=time.time(), **more)
+        return 200, starter_view()
+    if body.get("undo"):
+        code, reply = starter_undo(rec)
+        if code == 200 and more:
+            starter.update(DIR, more=True)
+            reply = starter_view()
+        return code, reply
     if "more" in body:
+        if body["more"] and h:  # (the card would go with its songs still held: Keep the songs or Undo first)
+            return 409, {"error": "Finish Set it up first", "starter": stage}
         return 200, starter.update(DIR, more=bool(body["more"]))
     if body.get("close"):
-        if rec.get("stage") in ("copying", "check", "sending", "undoing"):  # (check: its songs wait for your Go)
-            return 400, {"error": "Wait for it to finish"}
-        if rec.get("stage") == "ask":  # (not now: every option shows, as for an install that already works)
+        if h == "busy" or stage == "sending":
+            stuck = stage == "undoing" and not starter_alive()
+            return 400, {"error": "Press Finish undo" if stuck else "Wait for it to finish"}
+        if h:  # (check, or one that stopped partway: its songs wait for your answer)
+            return 409, {"error": "Keep the songs or Undo", "starter": stage}
+        if stage == "ask":  # (not now: every option shows, as for an install that already works)
             starter.update(DIR, stage="off", more=True)
         else:  # (set up: the card goes, the extras stay behind More)
             starter.update(DIR, hide=True)
@@ -536,8 +603,6 @@ def starter_post(body):
         if got and os.path.isdir(got):
             starter.update(DIR, music=got)
         return 200, starter_view()
-    if body.get("undo"):
-        return starter_undo(rec)
     go = body.get("go")
     if not isinstance(go, dict):
         return 400, {"error": "bad request"}
@@ -627,45 +692,58 @@ def starter_copy(app, usb, music):
         starter.update(DIR, stage="check", step="", error=full)
     except Exception as e:  # (said on the page, and in dj.log)
         dj.log(DIR, f"STARTER PROBLEM: setting up stopped ({e!r})"[:300])
-        starter.update(DIR, stage="ask", step="", error="Setting up stopped. Press Set it up again.")
+        starter.update(DIR, stage="ask", step="", error="Setting up stopped partway")
 
 
 def starter_undo(rec):
-    """The done line's Undo: the first sync taken back (Sync history's own Undo: it refuses while a DJ app is open),
-    then the songs it copied in go to the Trash, and the DJ app and USB go back to what they were, where you
-    haven't changed them since. Never while a sync after it is still in Sync history (it may have put those songs on
-    your decks or USB too), or one runs. The songs already on the USB stay there (a USB is never erased)."""
-    made = rec.get("made") or {}
-    if rec.get("stage") != "done" or not made:
+    """Undo: the first sync taken back (Sync history's own Undo: it refuses while a DJ app is open), then the songs
+    it copied in go to the Trash, and the DJ app and USB go back to what they were, where you haven't changed them
+    since. From done, or before anything was sent (check, or one that stopped partway). Finish undo: one that
+    stopped partway (the app restarted, or it failed) goes on from where it got to; each step can run twice. Never
+    while a sync after it is still in Sync history (it may have put those songs on your decks or USB too), or one
+    runs. The songs already on the USB stay there (a USB is never erased)."""
+    made, stage = rec.get("made") or {}, rec.get("stage")
+    if not made or stage not in ("done", "check", "undoing") and not (stage == "ask" and made.get("copied")):
         return 400, {"error": "Nothing to undo"}
     sync = made.get("sync") or ""
     newer = "Newer syncs came after it: undo them in Sync history"
-    rows = starter_rows(rec)
-    if any(r["id"] != sync for r in rows):
-        return 400, {"error": newer}
-    if starter_busy():
-        return 400, {"error": "Wait for the sync to finish"}
-    if rows:
-        err = safe_undo({"id": sync})
-        if err:
-            return 400, {"error": err}
-    starter.update(DIR, stage="undoing", error="")
+    with _starter["lock"]:  # (one at a time: a second press, another tab's, meanwhile is told)
+        if starter_alive():
+            return 409, {"error": "Undo is still running" if stage == "undoing" else "Wait for it to finish"}
+        rows = starter_rows(rec)
+        if any(r["id"] != sync for r in rows):
+            return 400, {"error": newer}
+        if starter_busy():
+            return 400, {"error": "Wait for the sync to finish"}
+        if rows:  # (its sync not undone yet: Finish undo asks Sync history again)
+            err = safe_undo({"id": sync})
+            if err:
+                if stage == "undoing":
+                    starter.update(DIR, error=err)
+                return 400, {"error": err}
+        starter.update(DIR, stage="undoing", error="")
 
-    def back():
-        t = _safe["undo"]
-        if rows and t:
-            t.join()
-        said = (safesync.load(DIR).get("undoing") or {}).get("said") if rows else ""
-        if said or starter_rows(rec):  # (it stopped, or a sync ran meanwhile: your songs stay)
-            starter.update(DIR, stage="done", error=said or newer)
-            return
-        starter.take_back(OUT, made.get("copied"))
-        if made.get("appSet") and dj._saved(DIR).get("mainApp") == made.get("app"):
-            starter_app_back()
-        if made.get("usbSet") and read("usb.txt") == made.get("usb"):
-            choose_usb(made.get("usbWas") or "", start=False)
-        starter.update(DIR, stage="ask", made=None, n=None, error="", undoneAt=time.time(), startAt=None)
-    threading.Thread(target=back, daemon=True).start()
+        def back():
+            try:
+                t = _safe["undo"]
+                if rows and t:
+                    t.join()
+                said = (safesync.load(DIR).get("undoing") or {}).get("said") if rows else ""
+                if said or starter_rows(rec):  # (it stopped, or a sync ran meanwhile: your songs stay)
+                    starter.update(DIR, stage="done", error=said or newer)
+                    return
+                starter.take_back(OUT, made.get("copied"))  # (a song already gone is skipped)
+                if made.get("appSet") and dj._saved(DIR).get("mainApp") == made.get("app"):
+                    starter_app_back()
+                if made.get("usbSet") and read("usb.txt") == made.get("usb"):
+                    choose_usb(made.get("usbWas") or "", start=False)
+                starter.update(DIR, stage="ask", made=None, n=None, error="", undoneAt=time.time(), startAt=None,
+                               kept=None)
+            except Exception as e:  # (it stays held: Finish undo on the card goes on from here)
+                dj.log(DIR, f"STARTER PROBLEM: undo stopped ({e!r})"[:300])
+                starter.update(DIR, error="Undo stopped partway")
+        _starter["t"] = threading.Thread(target=back, daemon=True)
+        _starter["t"].start()
     return 200, starter_view()
 
 
@@ -5118,6 +5196,7 @@ def get_ready():
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)  # the port is open from here: pages get the loading screen
     SHARE.clear_stale()  # (the port is ours: this is The Crate, so a slskd its earlier run left is ended now)
+    starter_restarted()
     threading.Thread(target=watch_downloads, daemon=True).start()
     threading.Thread(target=rekordbox_closes, daemon=True).start()
     try:  # changes that waited for your main USB, and it's plugged in now, or the Mac's own libraries never had: now
@@ -5540,6 +5619,9 @@ class Handler(BaseHTTPRequestHandler):
             except (file_convert.Problem, OSError) as e:
                 return self.send(400, {"error": str(e) if isinstance(e, file_convert.Problem) else "Could not open Finder."})
             return self.send(200, {})
+        no = starter_holds(self.path, body)  # (Set it up holds the syncs: only Go on What will change sends)
+        if no:
+            return self.send(409, no)
         if self.path.startswith("/m/api/"):  # The Crate on the iPhone (phone.py)
             return self.phone_post(body)
         if self.path == "/api/my-playlists":  # your own playlists (my_lists_do)
@@ -6179,10 +6261,10 @@ def safe_plan():
 def safe_answer(body):
     """The sheet's Go (or the chip's Review then Go): the kinds you said "Don't ask again" for stop asking, the
     cues of yours it listed go ahead (the newer edit wins), and the sync runs as your press. Never while Set it up
-    brings its songs in or takes them back (starter.held)."""
-    if body.get("go") and starter.held(DIR) == "busy":
-        return "Your songs are still coming in" if (starter.load(DIR) or {}).get("stage") == "copying" \
-            else "Undo is still running"
+    brings its songs in or takes them back, or after one stopped partway (starter.held)."""
+    no = body.get("go") and starter_go_no()
+    if no:
+        return no
     never = [k for k in body.get("never") or [] if k in safesync.ASK]
     if never:
         err = dj.set_options(DIR, {safesync.ASK[k]: False for k in never})
