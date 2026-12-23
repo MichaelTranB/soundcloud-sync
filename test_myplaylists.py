@@ -679,6 +679,9 @@ class Fixes(Temp):
             return next(x for x in mp.load(self.d)["lists"] if x["id"] == p["id"])["items"]
 
         self.assertEqual([x.get("url") for x in reading(api, None)], [api, other])
+        with mp._edit(self.d) as v:  # (an older reading had already added its page link at the end)
+            next(x for x in v["lists"] if x["id"] == p["id"])["items"].append({"url": page})
+        self.assertEqual(reading(page, None), [{"url": page}, {"url": other}])
         self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])
         self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])  # (once)
 

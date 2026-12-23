@@ -997,12 +997,14 @@ def fill(d, src, songs=None):
                     if got and nfc(got) in rels:
                         i["rel"] = nfc(got)
                         changed += 1
-            out = []
-            for i in p["items"]:  # (two items that turned out to be one song: once)
-                if i.get("rel") and i["rel"] in seen:
+            out, urls = [], set()
+            for i in p["items"]:  # (two items that turned out to be one song: once, here or still on the way)
+                if i["rel"] in seen if i.get("rel") else i.get("url") in urls:
                     changed += 1
                     continue
                 seen.add(i.get("rel"))
+                if i.get("url"):
+                    urls.add(i["url"])
                 out.append(i)
             p["items"] = out
     return changed
