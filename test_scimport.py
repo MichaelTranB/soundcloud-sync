@@ -208,6 +208,51 @@ class Bring(Base):
         self.assertEqual(d["rel"], "")
 
 
+class BareLinks(Base):
+    """SoundCloud lists some of a playlist's tracks by their id alone (an API link, no page link)."""
+    API = "https://api-v2.soundcloud.com/tracks/5"
+    E = "https://soundcloud.com/artist-e/fifth-song"
+
+    def setUp(self):
+        super().setUp()
+        self.item, _ = scimport.add(self.d, SET)
+        self.song("Artist E - Fifth Song.mp3", 190)
+        self.write("archive.txt", "soundcloud 5\n")
+
+    def rels(self):
+        scimport.settle(self.d, self.music, [])
+        return [t["rel"] for t in scimport.load(self.d)["imports"][0]["tracks"]]
+
+    def test_one_got_already_is_known_by_the_names_kept(self):
+        self.write("sc-names.json", json.dumps({self.E: {"id": "5", "title": "Fifth Song", "uploader": "Artist E", "secs": 190}}))
+        self.dumped(self.item, "Late Night", [entry(self.API, "5")])
+        ask, buy = scimport.read(self.d)
+        self.assertEqual((ask, buy), ([], []))  # nothing to ask, nothing got a second time
+        self.assertEqual(self.rels(), ["Artist E - Fifth Song.mp3"])
+        self.assertEqual(scimport.status(self.d)[0]["state"], "done")
+
+    def test_one_never_named_is_asked_about_then_matched(self):
+        self.dumped(self.item, "Late Night", [entry(self.API, "5")])
+        ask, buy = scimport.read(self.d)
+        self.assertEqual((ask, buy), ([self.API], []))
+        self.write(".import-more", json.dumps(meta(self.E, "5", "Artist E", "Fifth Song", 190)) + "\n")
+        ask, buy = scimport.read(self.d)  # (sync.sh reads again with the answers)
+        self.assertEqual((ask, buy), ([], []))
+        self.assertEqual(self.rels(), ["Artist E - Fifth Song.mp3"])
+
+    def test_one_soundcloud_wont_show_is_asked_once_a_day(self):
+        self.dumped(self.item, "Late Night", [entry(self.API, "5")])
+        self.assertEqual(scimport.read(self.d, now=900000)[0], [self.API])
+        self.assertEqual(scimport.read(self.d, now=901000)[0], [])
+        self.assertEqual(scimport.read(self.d, now=900000 + scimport.ASK_AGAIN)[0], [self.API])
+
+    def test_the_same_track_both_ways_is_one(self):
+        self.write("sc-names.json", json.dumps({self.E: {"id": "5", "title": "Fifth Song", "uploader": "Artist E", "secs": 190}}))
+        self.dumped(self.item, "Late Night", [entry(self.API, "5"), entry(self.E, "5")])
+        scimport.read(self.d)
+        self.assertEqual(self.rels(), ["Artist E - Fifth Song.mp3"])
+
+
 class Lists(Base):
     def test_name_clash_with_a_copied_list(self):
         item, _ = scimport.add(self.d, SET)

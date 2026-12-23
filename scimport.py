@@ -30,6 +30,7 @@ MAX = 50  # playlists kept at once
 ASK_MAX = 300  # tracks asked about per sync
 ASK_AGAIN = 86400  # a track SoundCloud wouldn't show is asked again after a day
 LINK = re.compile(r"^https://(on\.|m\.|www\.)?soundcloud\.com/[^\s]+$", re.I)
+BARE = re.compile(r"^https://api[a-z0-9-]*\.soundcloud\.com/", re.I)  # a track by its id, not its page link
 _mine = threading.Lock()
 
 
@@ -183,7 +184,14 @@ def read(d, now=None):
     with _edit(d) as v:
         v["meta"].update(more)
         known = {**v["meta"], **listing}
-        by_id = {m["id"]: u for u, m in known.items() if m.get("id")}
+        try:
+            import scnames
+            named = scnames.load(d)
+        except Exception:
+            named = {}
+        # (SoundCloud lists some tracks by their id alone, without the page link. The page link of one got already is
+        # on neither list above, only with the names kept of every track seen: scnames.py)
+        by_id = {str(m["id"]): u for rec in (named, known) for u, m in rec.items() if isinstance(m, dict) and m.get("id")}
         synced = (clean_url(_read(d, "playlist.txt").strip()) or "").lower()
         gone = set()
         for i in v["imports"]:
@@ -230,8 +238,8 @@ def read(d, now=None):
         ask, out = [], {}
         for i in v["imports"]:
             for t in i.get("tracks") or []:
-                if t["url"] in have or t["id"] in have:
-                    continue
+                if (t["url"] in have or t["id"] in have) and not BARE.match(t["url"]):
+                    continue  # (one still without its page link is asked about even when it's here: no match without)
                 m = known.get(t["url"])
                 if m and m.get("title"):
                     out.setdefault(t["url"], m)
