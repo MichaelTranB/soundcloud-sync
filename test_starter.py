@@ -84,6 +84,7 @@ class Flow(unittest.TestCase):
                   mock.patch.object(app, "usb_roles", lambda fresh=False: {}),
                   mock.patch.object(app, "keep_now", lambda *a, **k: ""),
                   mock.patch.object(app, "_starter", {"t": None, "lock": threading.RLock()}),
+                  mock.patch.object(app, "_tools", {"t": None, "sent": 0.0}),
                   mock.patch.object(app, "apps_open", lambda: set(self.open)),  # (never this Mac's own apps)
                   mock.patch.object(app, "apps_left", lambda: set(self.left)),
                   mock.patch.object(app.usbroles, "set_role", lambda d, at, role: self.roles.append((at, role))),
@@ -699,16 +700,62 @@ class Flow(unittest.TestCase):
         self.assertEqual((app.plain(setup)["say"], app.plain(setup)["label"]), ("The DJ tools didn't set up", "Set up the DJ tools"))
         self.assertEqual(app.dj_problem([setup]), setup)
         self.assertEqual(app.dj_problem([setup, "2026-12-22 10:09  The DJ library's analyser is ready."]), "")
-        ran, runs = [], []
-        popen = mock.Mock(side_effect=lambda args, **k: ran.append(args) or mock.Mock(wait=lambda timeout=None: 0))
-        with mock.patch.object(app, "dj_state", lambda: {"problem": line}), mock.patch.object(app, "_tools", {"t": None}), \
-                mock.patch.object(app.subprocess, "Popen", popen), mock.patch.object(app, "main_press", lambda: "AAAA-1111"), \
+        ran, runs, py = [], [], os.path.join(self.home, "tools", "python3")
+
+        def setup(args, **k):  # (stands in for dj-setup.sh: the tools in place, or not when it failed)
+            ran.append(args)
+            if len(ran) == 1:
+                put(py)
+            return mock.Mock(wait=lambda timeout=None: 0)
+        with mock.patch.object(app, "dj_state", lambda: {"problem": line}), mock.patch.object(dj, "PY", py), \
+                mock.patch.object(app.subprocess, "Popen", setup), mock.patch.object(app, "main_press", lambda: "AAAA-1111"), \
                 mock.patch.object(app, "dj_run", lambda w, press=False: runs.append((w, press))):
             self.assertIsNone(app.problem_fix({"line": line}))
             app._tools["t"].join(5)
-        self.assertEqual(len(ran), 1)
-        self.assertTrue(ran[0][2].startswith('zsh "$1/dj-setup.sh"') and ran[0][-1] == self.dir)  # (never run here)
-        self.assertEqual(runs, [(0, "AAAA-1111")])  # (then the decks, for Main)
+            self.assertEqual(len(ran), 1)
+            self.assertTrue(ran[0][2].startswith('zsh "$1/dj-setup.sh"') and ran[0][-1] == self.dir)  # (never run here)
+            self.assertEqual(runs, [(0, "AAAA-1111")])  # (then the decks, for Main)
+            os.remove(py)
+            self.assertIsNone(app.problem_fix({"line": line}))  # (a setup that ended without them)
+            app._tools["t"].join(5)
+        self.assertEqual((len(ran), runs), (2, [(0, "AAAA-1111")]))  # (no run: it would say the same again)
+        said = app.plain(app.dj_problem(dj.read(self.dir, "dj.log").splitlines()))
+        self.assertEqual((said["say"], said["label"]), (app.TOOLS_FAILED, "Set up the DJ tools"))
+        self.assertEqual(app.TOOLS_FAILED, app.SAYS["SETUP"][0])
+
+    def test_one_dj_tools_setup_for_two_presses_at_once(self):
+        go, ran = threading.Event(), []
+
+        def setup(args, **k):
+            ran.append(args)
+            return mock.Mock(wait=lambda timeout=None: go.wait(5))
+        with mock.patch.object(app.subprocess, "Popen", setup), mock.patch.object(dj, "PY", self.home):
+            started, both = [], threading.Barrier(8)
+
+            def press():
+                both.wait()
+                started.append(app.dj_tools(lambda: None))
+            ts = [threading.Thread(target=press) for _ in range(8)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+            go.set()
+            app._tools["t"].join(5)
+        self.assertEqual((started.count(True), len(ran)), (1, 1))
+
+    def test_a_dj_tools_setup_already_under_way_is_waited_for(self):
+        tools, py, after = os.path.join(self.home, "dj"), os.path.join(self.home, "dj", "python3"), []
+        os.makedirs(os.path.join(tools, ".setting-up"))  # (a sync's dj-setup.sh has its lock: this one exits at once)
+        with mock.patch.dict(os.environ, {"CRATE_DJ_HOME": tools}), mock.patch.object(dj, "PY", py), \
+                mock.patch.object(app.subprocess, "Popen", lambda args, **k: mock.Mock(wait=lambda timeout=None: 0)):
+            app.dj_tools(lambda: after.append("sent"), lambda: after.append("failed"))
+            time.sleep(.3)
+            self.assertEqual((app._tools["t"].is_alive(), after), (True, []))  # (still that one's setup)
+            put(py)
+            os.rmdir(os.path.join(tools, ".setting-up"))
+            app._tools["t"].join(5)
+        self.assertEqual(after, ["sent"])
 
     def test_its_try_again_sets_up_the_dj_tools_first(self):
         self.held_at("check", error=app.TOOLS_SAY)
@@ -716,13 +763,54 @@ class Flow(unittest.TestCase):
             self.assertEqual((app.starter_view()["error"], app.starter_view().get("goLabel")),
                              (app.TOOLS_SAY, "Set up the DJ tools"))  # (its button says the whole fix)
         after, alive = [], mock.Mock(is_alive=lambda: True)
-        with mock.patch.object(app, "dj_tools", lambda then: after.append(then)), \
+        with mock.patch.object(app, "dj_tools", lambda then, failed=None: after.append((then, failed))), \
                 mock.patch.object(app, "sync_fix_usb", lambda: self.fail("sent before the tools")):
             self.assertIsNone(app.safe_answer({"go": True}))
-            self.assertEqual((after, self.rec()["stage"]), ([app.sync_fix_usb], "sending"))  # (the send once they're in)
+            self.assertEqual((after, self.rec()["stage"]), ([(app.starter_send, app.starter_no_tools)], "sending"))
         with mock.patch.object(app, "_tools", {"t": alive}):
             self.assertTrue(app.starter_busy())  # (so its send waits for them, the line saying so)
             self.assertIn("Setting up the DJ tools", app.keep_work()[1])
+
+    def test_its_send_after_the_dj_tools_is_judged_from_its_start(self):
+        self.held_at("check", error=app.TOOLS_SAY, sentAt=time.time() - 300)
+        starter.ran(self.dir, time.time() - 250, app.TOOLS_SAY)  # (the first send's run: tools missing)
+        py, sent, copying = os.path.join(self.home, "tools", "python3"), [], [""]
+
+        def setup(args, **k):
+            put(py)
+            return mock.Mock(wait=lambda timeout=None: 0)
+        with mock.patch.object(app.subprocess, "Popen", setup), mock.patch.object(dj, "PY", py), \
+                mock.patch.object(app, "sync_fix_usb", lambda: sent.append(1)), \
+                mock.patch.object(app, "usb_copy", lambda: copying[0]):
+            self.assertIsNone(app.safe_answer({"go": True}))
+            self.assertIsNone(app.safe_answer({"go": True}))  # (Go again meanwhile: one send, after the tools)
+            app._tools["t"].join(5)
+            self.assertEqual(sent, [1])
+            self.assertGreater(self.rec()["sentAt"], time.time() - 5)  # (from the send's start, not the press)
+            starter.update(self.dir, sentAt=time.time() - 180)  # (a long setup, its press long ago)
+            v = app.starter_view()  # (polled before usb.sh marks its copy)
+            self.assertEqual((v["stage"], v.get("error")), ("sending", ""))
+            copying[0] = "1 copy 3"
+            self.assertEqual(app.starter_view()["stage"], "sending")  # (the copy shows: it counts from here)
+            copying[0] = ""
+            self.assertEqual((app.starter_view()["stage"], self.rec()["error"]),
+                             ("check", "Your decks didn't get the songs"))  # (over, and no run said how)
+            app._tools["sent"] = time.time() - app.STARTER_GRACE - 1
+            self.assertFalse(app.starter_busy())  # (a send that never shows stops counting)
+
+    def test_its_dj_tools_that_didnt_set_up_say_so_with_the_button(self):
+        self.held_at("check", error=app.TOOLS_SAY)
+        with mock.patch.object(app.subprocess, "Popen", lambda args, **k: mock.Mock(wait=lambda timeout=None: 0)), \
+                mock.patch.object(dj, "PY", os.path.join(self.home, "none")), \
+                mock.patch.object(app, "sync_fix_usb", lambda: self.fail("sent with no tools")):
+            self.assertIsNone(app.safe_answer({"go": True}))
+            app._tools["t"].join(5)
+        v = self.view()
+        self.assertEqual((v["stage"], v["error"], v["goLabel"], v["held"]),
+                         ("check", app.TOOLS_FAILED, "Set up the DJ tools", "sheet"))
+        with mock.patch.object(app, "dj_tools", lambda then, failed=None: True):
+            app.safe_answer({"go": True})
+        self.assertEqual(self.rec()["stage"], "sending")  # (its button sets them up again)
 
     def test_a_usb_ok_outside_its_send_still_waits(self):
         self.held_at("check")

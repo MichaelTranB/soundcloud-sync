@@ -455,9 +455,13 @@ def starter_alive():
 
 
 def starter_busy():
-    """Something still writes to the decks or the USB (the sync Set it up started, from its press to its last copy)."""
-    return bool(keep_work()[0] or usb_copy() or _dj["timer"] or ejectall.busy(DIR)
-                or _tools["t"] and _tools["t"].is_alive())  # (the DJ tools its Try again sets up first)
+    """Something still writes to the decks or the USB (the sync Set it up started, from its press to its last copy).
+    After its DJ tools set up, their send counts from its start until it shows (at most STARTER_GRACE)."""
+    shows = keep_work()[0] or usb_copy() or _dj["timer"] or ejectall.busy(DIR)
+    if shows:
+        _tools["sent"] = 0.0
+    return bool(shows or _tools["t"] and _tools["t"].is_alive()  # (the DJ tools its Try again sets up first)
+                or time.time() - _tools.get("sent", 0.0) < STARTER_GRACE)
 
 
 def starter_rows(rec):
@@ -578,7 +582,7 @@ def starter_view():
             out.update(fix="ok", okId=own.get("id"), okLabel="Go ahead" if own["state"] == "ask" else "Allow")
         else:
             out["error"] = "Your USB wasn't updated" if own else "Plug your USB back in"
-    if stage == "check" and out.get("error") == TOOLS_SAY:  # (its button sets them up, then sends: not Try again)
+    if stage == "check" and out.get("error") in (TOOLS_SAY, TOOLS_FAILED):  # (its button sets them up, then sends)
         out["goLabel"] = DOES["tools"]
     if stage in ("ask", "copying", "check"):
         found = starter.found()
@@ -2400,28 +2404,65 @@ def dj_run(wait=0, press=False):
     _dj["timer"].start()
 
 
-_tools = {"t": None}  # the DJ tools being set up from the page (dj_tools): one at a time
+_tools = {"t": None, "sent": 0.0}  # the DJ tools being set up from the page (dj_tools), one at a time; sent: when
+# Set it up's send after them began (starter_send), till it shows
+_tools_lock = threading.RLock()  # (its check and start as one: two presses at once start one setup)
 TOOLS_SAY = "The DJ tools aren't on this Mac"
+TOOLS_FAILED = "The DJ tools didn't set up"  # (the SETUP line's words: its button sets them up again)
 
 
-def dj_tools(after):
-    """The DJ tools set up in the background by the route install.sh and every sync take (dj-setup.sh: does nothing
-    when they're there; one at a time by its own lock), its lines in dj.log as a sync's are, then after(): the run
-    they were missing for. False when a setup from here is already under way."""
-    if _tools["t"] and _tools["t"].is_alive():
+def tools_setting_up():
+    """True while another dj-setup.sh holds its lock (a sync's, the installer's): it left the setup to that one.
+    Younger than an hour, as dj-setup.sh itself counts it."""
+    lock = os.path.join(os.environ.get("CRATE_DJ_HOME") or os.path.expanduser("~/.local/share/crate-dj"), ".setting-up")
+    try:
+        return os.path.isdir(lock) and time.time() - os.path.getmtime(lock) < 3600
+    except OSError:
         return False
 
-    def go():
-        try:
-            subprocess.Popen(["/bin/zsh", "-c", 'zsh "$1/dj-setup.sh" 2>&1 | sed "s/^/$(date "+%F %R")  /" >>"$1/dj.log"',
-                              "dj-setup", DIR], start_new_session=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=3600)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            dj.log(DIR, f"DJ SETUP PROBLEM: it stopped ({e!r})"[:300])
-        after()
-    _tools["t"] = threading.Thread(target=go, daemon=True)
-    _tools["t"].start()
+
+def dj_tools(after, failed=None):
+    """The DJ tools set up in the background by the route install.sh and every sync take (dj-setup.sh: does nothing
+    when they're there; one at a time by its own lock, so a setup already under way is waited for), its lines in
+    dj.log as a sync's are, then after() once they're really there: the run they were missing for. Not there: the
+    SETUP line (its button sets them up again) and failed(). False when a setup from here is already under way."""
+    with _tools_lock:
+        if _tools["t"] and _tools["t"].is_alive():
+            return False
+
+        def go():
+            try:
+                subprocess.Popen(["/bin/zsh", "-c", 'zsh "$1/dj-setup.sh" 2>&1 | sed "s/^/$(date "+%F %R")  /" >>"$1/dj.log"',
+                                  "dj-setup", DIR], start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=3600)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                dj.log(DIR, f"DJ SETUP PROBLEM: it stopped ({e!r})"[:300])
+            while tools_setting_up():
+                time.sleep(1)
+            if os.path.exists(dj.PY):
+                return after()
+            dj.log(DIR, "DJ SETUP PROBLEM: the DJ tools still aren't on this Mac")
+            if failed:
+                failed()
+        _tools["t"] = threading.Thread(target=go, daemon=True)
+        _tools["t"].start()
     return True
+
+
+def starter_send():
+    """Set it up's send once its DJ tools are there (dj_tools' after): judged from now, not from its press minutes
+    ago, and busy until it shows (starter_busy: usb.sh's first steps). Nothing when Set it up moved on meanwhile."""
+    if (starter.load(DIR) or {}).get("stage") != "sending":
+        return
+    _tools["sent"] = time.time()
+    starter.update(DIR, sentAt=time.time())
+    sync_fix_usb()
+
+
+def starter_no_tools():
+    """Set it up's DJ tools didn't set up: back to the sheet's step with that line and its button (no send)."""
+    if (starter.load(DIR) or {}).get("stage") == "sending":
+        starter.update(DIR, stage="check", error=TOOLS_FAILED, fix="")
 
 
 def decks_due(pid, was=None):
@@ -6428,11 +6469,14 @@ def safe_answer(body):
         safesync.approve(DIR, sigs)
     if body.get("go"):
         safesync.resume(DIR)
-        rec = starter.load(DIR) or {}
-        if rec.get("stage") == "check":  # (Set it up's first sync: its done line follows it)
-            starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
-            if rec.get("error") == TOOLS_SAY:  # (its Set up the DJ tools: they set up first, then the send)
-                dj_tools(sync_fix_usb)
+        with _tools_lock:  # (a second Go meanwhile finds its DJ tools setting up: their send follows them)
+            rec = starter.load(DIR) or {}
+            if rec.get("stage") == "check":  # (Set it up's first sync: its done line follows it)
+                starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
+                if rec.get("error") in (TOOLS_SAY, TOOLS_FAILED):  # (its Set up the DJ tools: they set up first)
+                    dj_tools(starter_send, starter_no_tools)
+                    return None
+            elif rec.get("stage") == "sending" and _tools["t"] and _tools["t"].is_alive():
                 return None
         sync_fix_usb()
     return None
