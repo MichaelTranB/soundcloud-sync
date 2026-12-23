@@ -325,3 +325,7 @@ tags.json.damaged-*
 .decks-due
 smartlists-on-decks.json
 smartlists-on-decks.json.*.tmp
+starter.json
+starter.json.tmp
+.starter-progress
+.starter-progress.tmp

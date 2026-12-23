@@ -98,6 +98,10 @@
   .nudge { display: flex; gap: 8px; }
   #macLine { padding: 6px 12px; }
   .macRow { display: flex; align-items: center; padding-right: 12px; }
+  /* No Mac yet (Starter mode on the phone): the one step, and its one button */
+  #macFirst { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); }
+  #macFirst[hidden] { display: none; }
+  #macFirst b { flex: 1 1 12rem; min-width: 0; font-size: 1rem; }
   #macWhy { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 99px; font-size: 13px; color: var(--dim); }
   #macWhy[hidden] { display: none; }
   #notes, #asks, #joins, #safe { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -208,6 +212,7 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="safe"></div>
+  <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Download for Mac</button></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
@@ -671,6 +676,8 @@ function macLine(me) {
   macBusy = !away && (!!(m && m.sending && m.n < m.N) || n > 0);
   el.textContent = n > 0 ? (away ? `${many(n)} ${n === 1 ? 'song waits' : 'songs wait'} on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
     : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
+  const first = !m && !songs.length && !n;  // (no Mac yet: one step, not a line about a Mac it hasn't got)
+  $('#macFirst').hidden = !first; if (first) el.textContent = '';
   el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0);
   if (m && m.n !== macN) { if (macN >= 0) { listAt = 0; freshList(); } macN = m.n; }
 }
@@ -794,7 +801,7 @@ async function signOut() {
 }
 $('#acctOut').onclick = signOut;
 $('#acctPhone').onclick = () => { location.href = '/link'; };
-$('#acctMac').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: Download for Mac and its steps)
+$('#acctMac').onclick = $('#macGet').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: Download for Mac and its steps)
 // Signed out: email and password right here (a Home Screen app keeps its own sign-in apart from Safari's, so it signs
 // in by itself, no page to leave to). The password goes to the cloud only.
 function signedOut() {

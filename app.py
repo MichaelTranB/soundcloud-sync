@@ -19,6 +19,7 @@ import searchname
 import download_status, file_convert
 import ejectall
 import safesync
+import starter
 import signin_first
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -431,6 +432,200 @@ def tour_facts():
 
 def tour_state():
     return tour.state(DIR, *tour_facts())
+
+
+# Starter mode (starter.py): a new install's three questions and its one Set it up button
+
+_starter = {"t": None}  # the copy-in running now (one at a time)
+
+
+def starter_old():
+    """This install already works (it never sees Starter mode): a playlist, the Library Manager used, a USB or a DJ
+    app picked, or a sync made."""
+    return any(tour_facts()) or bool(read("usb.txt")) or dj._saved(DIR).get("mainApp") in dj.MAIN_APPS \
+        or os.path.exists(os.path.join(DIR, safesync.HISTORY))
+
+
+def starter_rec():
+    return starter.state(DIR, starter_old)
+
+
+def starter_busy():
+    """Something still writes to the decks or the USB (the sync Set it up started, from its press to its last copy)."""
+    return bool(keep_work()[0] or usb_copy() or _dj["timer"] or ejectall.busy(DIR))
+
+
+def starter_view():
+    """GET /api/starter: where Set it up is, and while asking, the answers to pick from (each picked for you)."""
+    rec = starter_rec()
+    stage = rec.get("stage")
+    if stage == "copying" and not (_starter["t"] and _starter["t"].is_alive()):
+        rec = starter.update(DIR, stage="ask", error="Setting up stopped partway. Press Set it up again.")
+        stage = "ask"
+    if stage == "sending" and time.time() - float(rec.get("sentAt") or 0) > 3 and not starter_busy():
+        sync = next((r["id"] for r in reversed(safesync.history(DIR))
+                     if float(r.get("at") or 0) >= float(rec.get("sentAt") or 0) - 2), "")
+        if sync:
+            starter.note(DIR, sync=sync)
+        rec = starter.update(DIR, stage="done", doneAt=time.time())
+        stage = "done"
+    out = {k: rec.get(k) for k in ("stage", "more", "hide", "error", "n", "step")}
+    out["undone"] = stage == "ask" and time.time() - float(rec.get("undoneAt") or 0) < 60  # (Undo's done line)
+    if stage == "copying":
+        out["progress"] = progress(starter.PROGRESS)
+    if stage in ("copying", "sending"):
+        out["keep"] = keep_now()  # (the Library Manager has no line of its own for it)
+    rows = [r for r in safesync.history(DIR) if not r.get("undone")]
+    made = rec.get("made") or {}
+    out["undo"] = stage == "done" and bool(made) and (not made.get("sync") or bool(rows) and rows[-1]["id"] == made["sync"])
+    if stage in ("ask", "copying", "check"):
+        found = starter.found()
+        pick = rec.get("app") or (found[0] if found else dj.main_app(dj._saved(DIR)))
+        music = rec.get("music") or starter.music_default(OUT)
+        out.update(apps=[{"id": k, "name": n, "found": k in found} for k, n in starter.APPS], app=pick,
+                   usbs=volumes(), usb=read("usb.txt"), music=music, musicName=music.replace(os.path.expanduser("~"), "~", 1))
+    return out
+
+
+def pick_folder(start):
+    """The Mac's own folder picker, opened at start: the folder chosen, or "" when closed (and never in a test)."""
+    if "unittest" in sys.modules:
+        return ""
+    script = ('POSIX path of (choose folder with prompt "Where is your music?" default location (POSIX file %s))'
+              % json.dumps(start if os.path.isdir(start) else os.path.expanduser("~/Music")))
+    try:
+        r = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip().rstrip("/") if r.returncode == 0 else ""
+
+
+def starter_post(body):
+    """POST /api/starter: {more}, {pick}, {go: {app, usb, music}}, {undo}, {close}. Returns (code, reply)."""
+    rec = starter_rec()
+    if "more" in body:
+        return 200, starter.update(DIR, more=bool(body["more"]))
+    if body.get("close"):
+        if rec.get("stage") in ("copying", "sending", "undoing"):
+            return 400, {"error": "Wait for it to finish"}
+        if rec.get("stage") == "ask":  # (not now: every option shows, as for an install that already works)
+            starter.update(DIR, stage="off", more=True)
+        else:  # (set up: the card goes, the extras stay behind More)
+            starter.update(DIR, hide=True)
+        return 200, starter_view()
+    if body.get("pick"):
+        got = pick_folder(str(body.get("from") or "") or starter.music_default(OUT))
+        if got and os.path.isdir(got):
+            starter.update(DIR, music=got)
+        return 200, starter_view()
+    if body.get("undo"):
+        return starter_undo(rec)
+    go = body.get("go")
+    if not isinstance(go, dict):
+        return 400, {"error": "bad request"}
+    if rec.get("stage") not in ("ask",):
+        return 400, {"error": "It's already set up" if rec.get("stage") in ("done", "off") else "Already on it"}
+    app, usb, music = str(go.get("app") or ""), str(go.get("usb") or ""), os.path.expanduser(str(go.get("music") or ""))
+    if app not in starter.NAMES:
+        return 400, {"error": "Pick your DJ app"}
+    if usb and usb not in volumes():
+        return 400, {"error": "That USB isn't plugged in any more"}
+    if not os.path.isabs(music) or not os.path.isdir(music):
+        return 400, {"error": "That music folder isn't there"}
+    vol = os.path.realpath(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)) if usb else ""
+    if vol and (os.path.realpath(music) + os.sep).startswith(vol + os.sep):
+        return 400, {"error": "Pick a music folder that isn't on that USB"}
+    if not starter.has_songs(music, OUT):
+        return 400, {"error": "No songs in that folder"}
+    if _starter["t"] and _starter["t"].is_alive():
+        return 400, {"error": "Already on it"}
+    was = dj._saved(DIR).get("mainApp")
+    made = {"app": app, "appWas": was, "usb": usb, "usbWas": read("usb.txt"), "copied": []}
+    starter.update(DIR, stage="copying", step="copy", error="", app=app, music=music, made=made, n=None, hide=False,
+                   undoneAt=None)
+    if app in dj.MAIN_APPS and was not in dj.MAIN_APPS:  # (Main app, as Options sets it: never over one you picked)
+        err = dj.set_options(DIR, {"mainApp": app})
+        if err:
+            starter.update(DIR, stage="ask", error=err)
+            return 400, {"error": err}
+        starter.note(DIR, appSet=True)
+    if usb and usb != made["usbWas"]:
+        choose_usb(usb, start=False)  # (its copy waits for the sync: the songs aren't in yet)
+        starter.note(DIR, usbSet=True)
+    _starter["t"] = threading.Thread(target=starter_copy, args=(music,), daemon=True)
+    _starter["t"].start()
+    return 200, starter_view()
+
+
+def choose_usb(name, start=True):
+    """The USB picked (the USB field, Set it up): your main one, known by the stick itself from now on (usbroles.py);
+    "" for none. start: its copy starts now."""
+    with open(os.path.join(DIR, "usb.txt"), "w") as f:
+        f.write(name + "\n")
+    try:
+        usbroles.set_role(DIR, os.path.join(os.environ.get("VOLUMES") or "/Volumes", name), "main") if name \
+            else usbroles.no_main(DIR)
+    except (OSError, ValueError) as e:
+        dj.log(DIR, f"USB PROBLEM: couldn't note your main USB ({e!r})"[:300])
+    usb_roles(fresh=True)
+    if name and start:
+        subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True)
+
+
+def starter_copy(music):
+    """Set it up, in the background: the songs copied in, then the safety check on them; then the Library Manager's
+    "What will change" sheet (stage check) before anything reaches your decks or USB."""
+    try:
+        n = starter.bring(DIR, music, OUT)
+        starter.update(DIR, step="safe", n=n)
+        if n["copied"]:
+            with open(os.path.join(DIR, "safety.log"), "a") as err:
+                subprocess.run([sys.executable, os.path.join(DIR, "safety.py"), "check", DIR, OUT],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, timeout=7200)
+        full = n.get("full") and f"Your Mac is full: {n['full']:,} songs didn't fit" or ""
+        starter.update(DIR, stage="check", step="", error=full)
+    except Exception as e:  # (said on the page, and in dj.log)
+        dj.log(DIR, f"STARTER PROBLEM: setting up stopped ({e!r})"[:300])
+        starter.update(DIR, stage="ask", step="", error="Setting up stopped. Press Set it up again.")
+
+
+def starter_undo(rec):
+    """The done line's Undo: the first sync taken back (Sync history's own Undo: it refuses while a DJ app is open),
+    then the songs it copied in go to the Trash, and the DJ app and USB go back to what they were, where you
+    haven't changed them since. The songs already on the USB stay there (a USB is never erased)."""
+    made = rec.get("made") or {}
+    if rec.get("stage") != "done" or not made:
+        return 400, {"error": "Nothing to undo"}
+    rows = [r for r in safesync.history(DIR) if not r.get("undone")]
+    sync = made.get("sync") or ""
+    if sync and any(r["id"] == sync for r in rows):
+        if rows[-1]["id"] != sync:
+            return 400, {"error": "Newer syncs came after it: undo them in Sync history"}
+        err = safe_undo({"id": sync})
+        if err:
+            return 400, {"error": err}
+    starter.update(DIR, stage="undoing", error="")
+
+    def back():
+        t = _safe["undo"]
+        if sync and t:
+            t.join()
+        said = (safesync.load(DIR).get("undoing") or {}).get("said") if sync else ""
+        if said:
+            starter.update(DIR, stage="done", error=said)
+            return
+        starter.take_back(OUT, made.get("copied"))
+        if made.get("appSet") and dj._saved(DIR).get("mainApp") == made.get("app"):
+            opts = dj._saved(DIR)
+            opts.pop("mainApp", None)
+            with open(os.path.join(DIR, dj.OPTS + ".tmp"), "w") as f:
+                json.dump(opts, f, indent=1)
+            os.replace(os.path.join(DIR, dj.OPTS + ".tmp"), os.path.join(DIR, dj.OPTS))
+        if made.get("usbSet") and read("usb.txt") == made.get("usb"):
+            choose_usb(made.get("usbWas") or "", start=False)
+        starter.update(DIR, stage="ask", made=None, n=None, error="", undoneAt=time.time())
+    threading.Thread(target=back, daemon=True).start()
+    return 200, starter_view()
 
 
 def volumes():
@@ -4980,6 +5175,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, searchname.status(DIR))
         if self.path == "/api/tour":  # who has seen the guided tour (tour.py)
             return self.send(200, tour_state())
+        if self.path == "/api/starter":  # Starter mode: a new install's three questions (starter.py)
+            return self.send(200, starter_view())
         if self.path == "/api/whatsnew":  # "The Crate updated" and what's new, once per version (whatsnew.py)
             return self.send(200, whatsnew.state(DIR, DIR, VERSION))
         if self.path in ("/review.js", "/songmenu.js", "/cueeditor.js", "/cueplaylist.js", "/rbwait.js", "/fetching.js", "/keys.js", "/mylists.js", "/tags.js", "/smartlists.js", "/mixnext.js"):  # Check new downloads; the ⋯ menu beside
@@ -5321,6 +5518,10 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body, dict) and body.get("version") == VERSION:
                 whatsnew.mark(DIR, DIR, VERSION)
             return self.send(200, {"ok": True})
+        if self.path == "/api/starter":  # Set it up, More, Undo, the folder picker, the X (starter.py)
+            if not isinstance(body, dict):
+                return self.send(400, {"error": "bad request"})
+            return self.send(*starter_post(body))
         if self.path == "/api/tour":  # the tour on one page was finished or skipped
             if not isinstance(body, dict) or not tour.mark(DIR, str(body.get("page", "")), *tour_facts()):
                 return self.send(400, {"error": "bad request"})
@@ -5438,16 +5639,7 @@ class Handler(BaseHTTPRequestHandler):
             name = str(body.get("name", ""))
             if name and name not in volumes():
                 return self.send(400, {"error": "That drive isn't plugged in."})
-            with open(os.path.join(DIR, "usb.txt"), "w") as f:
-                f.write(name + "\n")
-            try:  # the USB you chose is your main one, known by the stick itself from now on (usbroles.py)
-                usbroles.set_role(DIR, os.path.join(os.environ.get("VOLUMES") or "/Volumes", name), "main") if name \
-                    else usbroles.no_main(DIR)
-            except (OSError, ValueError) as e:
-                dj.log(DIR, f"USB PROBLEM: couldn't note your main USB ({e!r})"[:300])
-            usb_roles(fresh=True)
-            if name:
-                subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True)
+            choose_usb(name)
         elif self.path == "/api/usb/ok":  # your answer to "this USB has things on it: may The Crate add to it?"
             bad = usb_answer(body.get("yes"), body.get("id"))
             if bad:
@@ -5950,6 +6142,8 @@ def safe_answer(body):
         safesync.approve(DIR, sigs)
     if body.get("go"):
         safesync.resume(DIR)
+        if (starter.load(DIR) or {}).get("stage") == "check":  # (Set it up's first sync: its done line follows it)
+            starter.update(DIR, stage="sending", sentAt=time.time())
         sync_fix_usb()
     return None
 
@@ -6346,6 +6540,9 @@ def keep_work():
         + (f" · {bk['done']:,} of {bk['of']:,}" if bk["of"] else "")) if bk else far(
         ".usb-mp3-progress", "Making MP3s for your USB")
     learn, work = learn_state(), []
+    if _starter["t"] and _starter["t"].is_alive():  # (Set it up: the songs coming in, then their check)
+        work.append("Checking your songs" if (starter.load(DIR) or {}).get("step") == "safe"
+                    else far(starter.PROGRESS, "Bringing in your songs") or "Bringing in your songs")
     if learn["busy"]:
         g = learn.get("progress") or {}
         work.append("Learning your cues" + (f" · {g['done']:,} of {g['total']:,}" if g.get("total") else ""))

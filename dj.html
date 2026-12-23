@@ -492,6 +492,16 @@
   .smartBar .smSay button.x { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; cursor: pointer; }
   .smartBar button.q { margin-left: 0; }
   .smartBar + .help { margin-top: -4px; }
+  /* Starter mode (starter.py): Set it up's last steps, one line; More shows every option. */
+  .starterLine { display: flex; align-items: center; gap: .5rem .75rem; flex-wrap: wrap; margin: 1.25rem 0 0; padding: .625rem 1rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); font-size: .9375rem; }
+  .starterLine .w { flex: 1 1 10rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .starterLine.ok .w { color: var(--ok); font-weight: 700; } .starterLine.bad .w { color: var(--warn); }
+  .starterLine .k { color: var(--dim); font-size: .8125rem; }
+  .starterLine .spin { flex: none; margin: 0; }
+  .starterLine button { flex: none; padding: .375rem .875rem; font-size: .875rem; }
+  .starterLine button.x { background: none; border: 0; color: var(--dim); padding: .125rem .375rem; font-size: 1.25rem; font-weight: 400; line-height: 1; }
+  .starterLine button.x:hover { color: var(--text); }
+  body.starter-on #optsOpen, body.starter-on #moreUsb { display: none !important; }
   details.fold { margin: 0 0 40px; }
   details.fold > summary { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; padding: 12px 18px; border: 1px solid var(--line); border-radius: 14px; cursor: pointer; list-style: none; color: var(--dim); font-size: 14.5px; }
   details.fold > summary::-webkit-details-marker { display: none; }
@@ -751,6 +761,7 @@
         <a id="faqLink" href="/faq">FAQ</a>
         <button id="optsOpen" aria-haspopup="dialog">Options</button>
         <button id="adminOpen" aria-haspopup="dialog" hidden>Admin</button>
+        <button id="moreOpts" hidden>More</button>
       </nav>
     </div>
     <div class="acts">
@@ -759,6 +770,7 @@
       <span class="runAt"><button class="ghost go" id="run" title="Sends new songs, cues, genres, tempo and key to rekordbox, Engine, Serato and your main USB now, then checks your USB. It also happens by itself a minute after each change.">Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span><span class="safeChip" id="safeChip" role="status" hidden></span></span>
     </div>
   </header>
+  <div class="starterLine" id="starter" role="status" aria-live="polite" hidden></div>
   <div class="ceTabs" role="tablist" aria-label="Library Manager">
     <button id="tabLib" role="tab" aria-selected="true">Library</button>
     <button id="tabCues" role="tab" aria-selected="false" tabindex="-1">Cue Editor</button>
@@ -3539,7 +3551,45 @@ $('pRb').onclick = async () => {
 $('recKey').onkeydown = e => { if (e.key === 'Enter') saveKey(); };
 $('addName').onkeydown = $('addWords').onkeydown = e => { if (e.key === 'Enter') addGenre(); };
 document.addEventListener('visibilitychange', load);
-const firstLoad = load(true); if (window.crateLoading) crateLoading.until(firstLoad, 'Preparing your decks…');
+// Starter mode (starter.py): Set it up ends here, on the What will change sheet (#starter: the main page sent you),
+// then one line while it sends, then done with its Undo. More shows every option.
+let stR = null, stTimer = 0;
+const stHash = location.hash === '#starter', stRun = g => ['copying', 'check', 'sending', 'undoing'].includes(g);
+async function stFetch(body) {
+  const r = await fetch('/api/starter', body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+  stR = j; stPaint(); return j;
+}
+function stPaint() {
+  const r = stR || {}, g = r.stage, line = $('starter'), on = !!g && g !== 'off' && !r.more;
+  document.body.classList.toggle('starter-on', on); $('moreOpts').hidden = !on;
+  const show = !!g && !r.hide && (stRun(g) || g === 'done' || g === 'ask' && r.undone), key = JSON.stringify([g, r.error, r.undo, r.progress, r.keep, show]);
+  line.hidden = !show;
+  if (!show || line.dataset.k === key) return;
+  line.dataset.k = key;
+  const n = r.n || {}, far = r.progress && r.progress[1] ? ' · ' + num(r.progress[0]) + ' of ' + num(r.progress[1]) : '';
+  const w = t => el('span', { className: 'w', textContent: t, title: t }), spin = () => el('span', { className: 'spin' });
+  const keep = r.keep ? [el('span', { className: 'k', textContent: r.keep.replace(/^.*? · /, '') })] : [];
+  line.className = 'starterLine' + (r.error && g !== 'ask' ? ' bad' : g === 'done' || g === 'ask' ? ' ok' : '');
+  const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
+  const x = btn('×', () => stFetch({ close: true }).catch(e => say(e.message, true)), 'x'); x.ariaLabel = 'Close';
+  if (g === 'copying') line.replaceChildren(spin(), w((r.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs') + far), ...keep);
+  else if (g === 'check') line.replaceChildren(w(r.error || (n.copied ? num(n.copied) + ' song' + (n.copied === 1 ? '' : 's') + ' in' : 'Your songs are in')),
+    btn('Send to decks', () => safeOpen(false)));
+  else if (g === 'sending') line.replaceChildren(spin(), w('Sending to your decks'), ...keep);
+  else if (g === 'undoing') line.replaceChildren(spin(), w('Undoing'));
+  else if (g === 'ask') { line.replaceChildren(w('✓ Undone')); setTimeout(() => { line.hidden = true; }, 8000); }
+  else line.replaceChildren(w(r.error || '✓ All set'), ...(r.undo ? [btn('Undo', e => { e.currentTarget.disabled = true; stFetch({ undo: true }).then(stWatch, err => say(err.message, true)); }, 'ghost')] : []), x);
+}
+function stWatch() {  // while it works: how it's going, every three seconds
+  clearInterval(stTimer);
+  stTimer = setInterval(() => { if (!stR || !stRun(stR.stage)) return clearInterval(stTimer); stFetch().catch(() => {}); }, 3000);
+}
+const stLoad = () => stFetch().then(stWatch, () => {});
+$('moreOpts').onclick = () => stFetch({ more: true }).catch(e => say(e.message, true));
+const firstLoad = load(true);
+Promise.all([firstLoad, stLoad()]).then(() => { if (stHash && stR && stR.stage === 'check' && !$('safeSheet').open) safeOpen(false); }); if (window.crateLoading) crateLoading.until(firstLoad, 'Preparing your decks…');
 firstLoad.then(() => { if (fixUsb) $('backup').scrollIntoView({ block: 'center' }); history.replaceState(null, '', location.pathname); }); setInterval(load, 4000);
 
 // ---- My playlists (myplaylists.py through mylists.js): make, rename, delete, reorder; add and take songs out --------
