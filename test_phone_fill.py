@@ -447,7 +447,7 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
               "const say = me => { macLine(me); return $('#macLine').hidden ? '' : $('#macLine').textContent; };\n"
               "const out = [say({mac: {n: 120, N: 2400, sending: true, ago: 5}}), say({mac: {n: 130, N: 2400, sending: true, ago: 5}}), fresh,\n"
               "  say({mac: {n: 130, N: 2400, sending: true, ago: 4000}}), say({mac: {n: 2400, N: 2400, sending: false, ago: 9000}}), say({mac: {n: 2400, N: 2400, sending: true, ago: 9000}}),\n"
-              "  say({mac: null}), (songs = [{f: 'a'}], say({mac: null})), say({}), (HOME = 'the Mac', say({mac: {n: 1, N: 2, sending: true, ago: 1}}))];\n"
+              "  say({mac: null}), $('#macFirst').hidden, (songs = [{f: 'a'}], say({mac: null})), $('#macFirst').hidden, say({}), (HOME = 'the Mac', say({mac: {n: 1, N: 2, sending: true, ago: 1}}))];\n"
               # (chosen songs with no sound in the cloud yet: how many, and to keep the Mac on, or open it, with a "?")
               "HOME = 'the cloud'; coming = 57;\n"
               "out.push(say({mac: {n: 224, N: 224, sending: false, ago: 30}}), macBusy, $('#macWhy').hidden, say({mac: {n: 55, N: 224, sending: true, ago: 4000}}),\n"
@@ -457,7 +457,7 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
         self.assertEqual(json.loads(r.stdout), [
             "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 1,
             "Open The Crate on your Mac to send your songs", "", "",  # (all up: the phone works with the Mac off)
-            "Open The Crate on your Mac to send your songs", "", "", "",
+            "", False, "", True, "", "",  # (no Mac and no songs yet: the Download for Mac card, not the line)
             "57 still coming from your Mac — keep the Mac on", True, False, "57 songs wait on your Mac: open The Crate there",
             "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "1 song waits on your Mac: open The Crate there", "", True], r.stderr)
 

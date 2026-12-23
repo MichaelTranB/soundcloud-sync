@@ -869,7 +869,9 @@ class Banner(unittest.TestCase):
                  "BACKUP PROBLEM: no room on this Mac": ("backup", "backup"),
                  "COPY PROBLEM from Friend: OSError": ("other", "copy"), "USB PROBLEM: copy stopped": ("decks", "usb"),
                  "USB MP3 PROBLEM: a.flac: no room": ("songs", "again"), "MP3 PROBLEM: couldn't get LAME": ("songs", "again"),
-                 "NAMES PROBLEM: ValueError": ("songs", "again"), "A PROBLEM nobody named": ("decks", "again")}
+                 "NAMES PROBLEM: ValueError": ("songs", "again"), "A PROBLEM nobody named": ("decks", "again"),
+                 "REKORDBOX PROBLEM: The Crate's DJ tools aren't on this Mac, so rekordbox wasn't updated": ("decks", "tools"),
+                 "DJ SETUP PROBLEM: the download didn't come through (check the internet)": ("decks", "tools")}
         for kind in app.SAYS:  # (every kind the page knows is in the list above)
             self.assertTrue(any(l.startswith(kind + " PROBLEM") or (" " + kind + " PROBLEM") in " " + l for l in lines)
                             or kind in ("HEALTH", "AIFF", "MP3", "DETAILS", "TWINS", "ANALYSER", "TEMPO", "ANALYSIS",
@@ -893,6 +895,8 @@ class Banner(unittest.TestCase):
         with mock.patch.object(app, "rb_running", lambda: True):
             self.assertEqual(app.plain("2026-12-15 10:00 REKORDBOX PROBLEM: x")["label"], "Quit rekordbox and try again")
             self.assertEqual(app.plain("2026-12-15 10:00 ENGINE PROBLEM: x")["label"], "Try again")
+            self.assertEqual(app.plain("2026-12-15 10:00 REKORDBOX PROBLEM: The Crate's DJ tools aren't on this Mac")["label"],
+                             "Set up the DJ tools")  # (no quitting it for that: the tools are what's missing)
             self.assertEqual(app.labels_now({"clear": "a", "get": "b"})["clear"], "Quit rekordbox and take them out")
 
     def test_the_health_banner_never_shows_log_text_whatever_the_check_found(self):

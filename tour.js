@@ -35,6 +35,7 @@
   const STEPS = {
     home: [
       { title: 'Welcome to The Crate', app: 'Your songs, ready for your decks, USB and phone.\nPick your USB\nOpen the {Library Manager}: tempo, key, genres and cues\nEverything else is optional', text: 'Your SoundCloud playlist as real files, on your Mac and your DJ USB.\nPaste a playlist link\nPick your USB\nPress {!Sync Now}. Everything else is optional, under {More}' },
+      { target: () => q('#starter'), title: 'Set it up', text: 'Three questions, then one button.\nYour DJ app, your USB and where your music is\n{!Set it up} shows what will change before anything is sent\n{More} shows every option' },
       { target: () => q('#start'), title: 'Your checklist', text: 'Your first steps. Each one ticks itself when it\'s done.\n{Hide} puts the list away\n{Setup} under the title brings it back' },
       { dl: 1, target: field('#url'), title: 'Add a playlist', text: 'Paste a SoundCloud, Spotify or Apple Music link, then press {Add}.\nSpotify Liked Songs work too: copy them, paste them here\nTap a saved playlist to sync it' },
       { dl: 1, target: () => { const e = q('#profile'); return e && e.closest('details'); }, title: 'Or find yours on SoundCloud',

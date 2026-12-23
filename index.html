@@ -380,6 +380,35 @@
   #downloadTracks small { display: block; color: var(--dim); font-size: .8rem; white-space: normal; }
 /* A paid edition (later) (app.py no_dl) shows only what works there: no playlists, downloads or sign-ins. */
 .no-dl .dl-only, :root:not(.no-dl) .app-only { display: none !important; }
+/* Starter mode (starter.py): a new install's three questions and its one Set it up. Until More, the extras stay away. */
+.starter { background: var(--panel); border: 1px solid var(--line); border-radius: 1rem; padding: 1.25rem 1.5rem; margin-top: var(--stack); }
+.starter[hidden], .starter [hidden] { display: none !important; }
+.starter h2 { display: flex; align-items: center; gap: .625rem; font-size: 1.25rem; margin: 0; }
+.starter h2 > span:first-child { flex: 1; min-width: 0; }
+.starter .qs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .75rem 1rem; margin-top: .875rem; }
+.starter .qs > div { display: flex; flex-direction: column; gap: .375rem; min-width: 0; }
+.starter .qs label, .starter .qs .ql { margin: 0; font-size: .8125rem; font-weight: 600; color: var(--dim); }
+.starter select { flex: none; width: 100%; padding: .625rem .75rem; font-size: .9375rem; }
+.starter .pick { display: flex; align-items: center; gap: .5rem; min-width: 0; background: #09090e; border: 1px solid var(--line); border-radius: .625rem; padding: .3125rem .3125rem .3125rem .75rem; }
+.starter .pick > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9375rem; }
+.starter .pick button { padding: .3125rem .75rem; font-size: .8125rem; flex: none; }
+.starter .go { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-top: 1rem; }
+.starter .go > button#stGo { padding: .75rem 1.5rem; flex: none; }
+.starter .line { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem .5rem; min-width: 0; flex: 1 1 12rem; font-size: .9375rem; color: var(--dim); }
+.starter .line > span { min-width: 0; }  /* (narrow: its button wraps whole to the next row) */
+.starter .line.ok { color: var(--ok); font-weight: 700; } .starter .line.bad { color: var(--warn); }
+.starter .line .spin { flex: none; margin: 0 .5rem 0 0; }
+.starter .line button { flex: none; padding: .3125rem .75rem; font-size: .8125rem; }
+.starter .help { margin: .875rem 0 0; }
+.starter button.x { background: none; border: 0; color: var(--dim); padding: .125rem .375rem; font-size: 1.25rem; font-weight: 400; line-height: 1; flex: none; }
+.starter button.x:hover { color: var(--text); }
+dialog.stAsk { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: .875rem; padding: 1.25rem 1.375rem; width: min(26.25rem, calc(100vw - 2rem)); }
+dialog.stAsk::backdrop { background: rgba(0, 0, 0, .65); }
+dialog.stAsk h3 { margin: 0 0 .5rem; font-size: 1rem; }
+dialog.stAsk p { margin: .375rem 0; font-size: .875rem; color: var(--dim); }
+dialog.stAsk .btns { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-top: .875rem; }
+dialog.stAsk .btns button { flex: none; padding: .5rem 1rem; font-size: .875rem; white-space: nowrap; }
+body.starter-on .adv, body.starter-card #start, body.starter-card #startShow, body.starter-ask #usbField, body.starter-okfix #usbAsk { display: none !important; }
 .no-dl .cols, .no-dl .setup { grid-template-columns: 1fr; }
 </style>
 <meta name="crate-loading">
@@ -398,6 +427,7 @@
         <button id="faqOpen" aria-haspopup="dialog">How it works</button>
         <button id="tourOpen">Take the tour</button>
         <a id="faqLink" href="/faq">FAQ</a>
+        <button id="moreOpts" hidden>More</button>
       </nav>
     </div>
     <div class="acts">
@@ -470,6 +500,21 @@
       <button class="q" id="fdaWhy" data-help="hFda" aria-expanded="false" aria-label="Why Full Disk Access?">?</button></div>
     <div class="help" id="hFda" hidden><p>So The Crate can read your browser’s SoundCloud sign-in. It only reads it.</p></div>
   </section>
+  <section class="starter" id="starter" aria-labelledby="starterHead" hidden>
+    <h2 id="starterHead"><span>Set up The Crate</span><button class="q" data-help="hStarter" aria-expanded="false" aria-label="What Set it up does">?</button><button class="x" id="stX" aria-label="Close">×</button></h2>
+    <div class="help" id="hStarter" hidden>
+      <p>Copies the songs in your music folder into The Crate. The folder itself isn't changed.</p>
+      <p>Before anything goes to your DJ app or USB, it shows what will change.</p>
+      <p><b>Undo:</b> takes it back. Songs already on your USB stay there.</p>
+    </div>
+    <div class="qs" id="stQs">
+      <div><label for="stApp">DJ app</label><select id="stApp"></select></div>
+      <div><label for="stUsb">USB</label><select id="stUsb"></select></div>
+      <div><span class="ql" id="stMusicLab">Your music</span>
+        <div class="pick"><span id="stMusic"></span><button class="ghost" id="stPick" aria-describedby="stMusicLab">Change</button></div></div>
+    </div>
+    <div class="go"><button id="stGo">Set it up</button><div class="line" id="stLine" role="status" aria-live="polite"></div></div>
+  </section>
   <section class="start" id="start" aria-labelledby="startHead" hidden>
     <h2 id="startHead"><span>Get started <em id="startCount"></em></span><button class="ghost" id="startHide">Hide</button></h2>
     <div id="steps"></div>
@@ -500,14 +545,14 @@
       <div class="note" id="urlNote"></div>
       <div class="lists" id="saved"></div>
       <div class="note" id="likedNote" hidden></div>
-      <details id="likedOpts" hidden><summary>Liked Songs options</summary>
+      <details class="adv" id="likedOpts" hidden><summary>Liked Songs options</summary>
         <div class="opts">
           <label>Folder <input id="loFolder" placeholder="None: with your playlist songs" spellcheck="false" autocomplete="off"></label>
           <label>Order <select id="loOrder"><option value="edm">EDM first, then the rest</option><option value="newest">Newest first, any kind</option></select></label>
           <label>Keep free on your Mac <input id="loFloor" type="number" min="1" max="500" step="1"> GB</label>
         </div>
       </details>
-      <details><summary>Or find them on your profile</summary>
+      <details class="adv"><summary>Or find them on your profile</summary>
       <div class="row" style="margin-top:10px">
         <span class="pre"><span>soundcloud.com/</span><input id="profile" placeholder="yourname" spellcheck="false" autocapitalize="off" autocomplete="off"></span>
         <select id="browser" aria-label="Browser you are signed in to SoundCloud with" style="flex:0 0 118px">
@@ -520,7 +565,7 @@
       <div class="lists" id="lists"></div>
       </details>
     </div>
-    <div class="field dl-only" id="scField">
+    <div class="field dl-only adv" id="scField">
       <div class="lab"><label for="scUrl"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9"/><path d="M18 13v8M14 17h8"/></svg>SoundCloud to USB</label>
         <button class="q" data-help="hSc" aria-expanded="false" aria-label="How SoundCloud to USB works">?</button></div>
       <div class="help" id="hSc" hidden>
@@ -534,7 +579,7 @@
       <div class="lists" id="scMine"></div>
       <ul id="scList"></ul>
     </div>
-    <div class="field">
+    <div class="field" id="usbField">
       <div class="lab"><label for="usb"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="7" r="1"/><circle cx="4" cy="20" r="1"/><path d="M4.7 19.3 19 5M21 3l-3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5M10 14l5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/></svg>USB drive</label>
         <button class="q" data-help="hUsb" aria-expanded="false" aria-label="How the USB copy works">?</button></div>
       <div class="help" id="hUsb" hidden>
@@ -545,12 +590,12 @@
       <div class="row"><select id="usb"></select><button class="act" id="copy" title="Copies new songs to your USB and updates its DJ lists now. Only adds.">Copy Now</button></div>
       <div class="usbprog" id="usbProg" hidden><span id="usbIcon"></span><progress id="usbBar" max="1" value="0"></progress><span id="usbPct"></span></div>
       <div class="note" id="usbNote" role="status" aria-live="polite"></div>
-      <div class="ejrow"><label class="note"><input type="checkbox" id="eject"> Eject when done</label><button class="act sm" id="ejectAll">Eject all USBs</button></div>
+      <div class="ejrow adv"><label class="note"><input type="checkbox" id="eject"> Eject when done</label><button class="act sm" id="ejectAll">Eject all USBs</button></div>
       <div class="ejask" id="ejectAsk" hidden><span id="ejectAskSay">rekordbox is open. Quit it and eject?</span><button class="sm" id="ejectQuit">Quit and eject</button><button class="act sm" id="ejectSkip">Eject the others</button></div>
       <ul class="ejlist" id="ejectList" role="status" aria-live="polite" hidden></ul>
     </div>
   </section>
-  <details class="fold dl-only" id="moreSetup">
+  <details class="fold dl-only adv" id="moreSetup">
     <summary><b>More</b><span id="moreSum">USB to SoundCloud · Auto sync</span></summary>
     <section class="setup more">
     <div class="field">
@@ -697,7 +742,7 @@ function paintAsk(u) {
   if (key === askWas) return;  // unchanged: leave the buttons be (a tap mid-redraw would be lost)
   askWas = key; box.hidden = !u || u.state === 'ok'; box.textContent = '';
   if (box.hidden) return;
-  const answer = yes => call('/api/usb/ok', { yes, id: u && u.id }).catch(e => say('usbNote', e.message, true));
+  const answer = yes => call('/api/usb/ok', { yes, id: u && u.id }).catch(e => stHeld(e) || say('usbNote', e.message, true));
   if (u.state === 'no') {
     const go = el('button', { textContent: 'Allow' }); go.onclick = () => answer(true);
     return box.append(el('span', { className: 'badge', textContent: 'Paused' }), el('h2', { textContent: '"' + u.name + '" is left alone' }),
@@ -846,6 +891,7 @@ function render(s) {
   for (const [k, v] of Object.entries(s.custom || {})) searchMemo.set(k, { ...searchMemo.get(k), ...v });
   paintDownloads(s);
   paintSetup(s); last = s; draw(); paintStart(s); paintHelper(); scplLine(s);
+  if (st && st.apps && !$('starter').hidden) stUsbs();
   adoptOldPick(s);  // (an old browser pick saved once, whichever tab is open)
 }
 
@@ -1873,7 +1919,7 @@ $('copy').onclick = () => {
   $('usbProg').hidden = false; $('usbProg').classList.remove('done'); $('usbBar').max = 1; $('usbBar').value = 0;
   $('usbIcon').replaceChildren(el('span', { className: 'spin' })); $('usbPct').textContent = ''; say('usbNote', 'Starting the copy…');
   call('/api/copy', {}).catch(e => { copyAsked = 0; $('copy').disabled = false; $('copy').setAttribute('aria-busy', false); $('copy').replaceChildren('Copy Now');
-    $('usbProg').hidden = true; say('usbNote', e.message, true); });
+    $('usbProg').hidden = true; if (!stHeld(e)) say('usbNote', e.message, true); });
 };
 $('update').onclick = () => { updateAsked = true; $('update').disabled = true;
   call('/api/update', {}).catch(e => { updateAsked = false; $('update').disabled = false; say('urlNote', e.message, true); }); };
@@ -1885,6 +1931,125 @@ function problemFix(p) {
   if (/Full Disk Access/.test(p)) return [el('button', { className: 'fix', textContent: 'Open the setting', onclick: () => openStep('fda') })];
   return [el('button', { className: 'fix', textContent: /no internet/.test(p) ? 'Try now' : 'Sync now', onclick: () => $('sync').click() })];
 }
+
+// Starter mode (starter.py): a new install answers three questions, then Set it up does the rest. More shows
+// every option. Existing installs never see it (the app decides once, as the tour does).
+let st = null, stSaw = false, stPoll = 0;
+const stOn = () => !!st && !!st.stage && st.stage !== 'off' && !st.more;
+async function stLoad() {
+  try { const r = await fetch('/api/starter'); if (r.ok) { st = await r.json(); stPaint(); } } catch (e) {}
+}
+function stCall(body, btn, label) {
+  if (btn) busyBtn(btn, true, label);
+  return call('/api/starter', body).then(j => { st = j.stage ? j : st; stPaint(); return j; })
+    .catch(e => { stSay(e.message, 'bad'); throw e; }).finally(() => { if (btn) busyBtn(btn, false, label); });
+}
+function stSay(text, cls, ...kids) {
+  const l = $('stLine'); l.className = 'line' + (cls ? ' ' + cls : '');
+  const t = text ? el('span', { textContent: text, title: text }) : null, sp = cls === 'run' ? el('span', { className: 'spin' }) : null;
+  if (t && sp) t.prepend(sp);  // (the spinner wraps with its words)
+  l.replaceChildren(...(t ? [t] : sp ? [sp] : []), ...kids);
+}
+function stUsbs() {  // the USBs plugged in now, with Later first (a pick of yours stays while they change)
+  const sel = $('stUsb'), was = sel.value, vols = (last && last.volumes) || st.usbs || [];
+  const key = JSON.stringify(vols);
+  if (sel.dataset.k === key) return;
+  sel.dataset.k = key;
+  sel.replaceChildren(el('option', { value: '', textContent: 'Later' }), ...vols.map(n => el('option', { value: n, textContent: n })));
+  sel.value = vols.includes(was) ? was : vols.includes(st.usb) ? st.usb : '';
+}
+// One small confirm (as Sync history's): Cancel, other (optional) and yes. Resolves 'yes', 'other' or false.
+function stAsk({ title, text, yes, other }) {
+  return new Promise(done => {
+    const back = document.activeElement, dlg = el('dialog', { className: 'stAsk' }), shown = Date.now();
+    dlg.setAttribute('aria-labelledby', 'stAskH');
+    const b = (t, r, c) => el('button', { className: c || '', textContent: t, onclick: () => { if (Date.now() - shown > 200) close(r); } });
+    const no = b('Cancel', false, 'ghost');
+    dlg.append(el('h3', { id: 'stAskH', textContent: title }), el('p', { textContent: text }),
+      el('div', { className: 'btns' }, no, ...(other ? [b(other, 'other', 'ghost')] : []), b(yes, 'yes')));
+    const close = r => { if (dlg.open) dlg.close(); dlg.remove(); if (back && back.isConnected && back.focus) back.focus(); done(r); };
+    dlg.oncancel = e => { e.preventDefault(); close(false); };
+    document.body.append(dlg); dlg.showModal(); no.focus();
+  });
+}
+// Set it up holds the syncs until you answer (Go on What will change, or here): never lifted by itself. The X and
+// More ask first: Keep the songs (they go to your decks with the next sync) or Undo.
+async function stLeave(more) {
+  const n = (st && st.n) || {}, got = n.copied ? n.copied.toLocaleString() + ' song' + (n.copied === 1 ? ' is' : 's are') + ' in. ' : '';
+  const a = await stAsk({ title: 'Keep the songs?', text: got + 'They go to your decks with the next sync.', yes: 'Keep the songs', other: 'Undo' });
+  const m = more ? { more: true } : {};
+  if (a === 'yes') return stCall({ keep: true, ...m }).catch(() => {});
+  if (a === 'other') return stCall({ undo: true, ...m }).then(stWatch).catch(() => {});
+}
+// A press Set it up holds ("Finish Set it up first"): its one button opens where it waits. True when it was one.
+function stHeld(e) {
+  const g = e && e.reply && e.reply.starter;
+  if (!g) return false;
+  toast(e.message, true, g === 'check' ? () => { location.href = '/dj#starter'; } : () => {
+    stLoad().then(() => { $('starter').scrollIntoView({ block: 'center', behavior: 'smooth' }); });
+  }, g === 'check' ? 'Send to decks' : 'Open Set it up');
+  return true;
+}
+function stPaint() {
+  if (!st) return;
+  document.body.classList.toggle('starter-on', stOn());
+  $('moreOpts').hidden = !stOn();
+  const show = st.stage && st.stage !== 'off' && !st.hide || !!st.held, g = st.stage;  // (held: its card always shows)
+  $('starter').hidden = !show; document.body.classList.toggle('starter-card', !!show);
+  document.body.classList.toggle('starter-ask', !!show && g === 'ask');  // (its USB question is the card's while it asks)
+  document.body.classList.toggle('starter-okfix', !!show && g === 'check' && st.fix === 'ok');  // (and its OK, when the send waits for it)
+  if (!show) return;
+  if (st.apps && !$('stApp').options.length) {
+    $('stApp').replaceChildren(...st.apps.map(a => el('option', { value: a.id, textContent: a.name })));
+    $('stApp').value = st.app;
+  }
+  if (st.apps) stUsbs();
+  if (st.music !== undefined) { $('stMusic').textContent = st.musicName || 'Pick a folder'; $('stMusic').title = st.music || ''; }
+  const asking = g === 'ask';
+  $('stQs').hidden = !['ask', 'copying'].includes(g);
+  for (const id of ['stApp', 'stUsb', 'stPick']) $(id).disabled = !asking;
+  $('stGo').hidden = !asking; if (!$('stGo').disabled) $('stGo').textContent = stGoLabel();
+  const n = st.n || {}, got = n.copied ? n.copied.toLocaleString() + ' song' + (n.copied === 1 ? '' : 's') + ' in' : '';
+  const far = st.progress && st.progress[1] ? ' · ' + st.progress[0].toLocaleString() + ' of ' + st.progress[1].toLocaleString() : '';
+  const icloud = n.cloud ? ' · ' + n.cloud.toLocaleString() + ' still in iCloud' : '', wait = st.wait || [];
+  if (asking) stSay(st.error || (st.undone ? '✓ Undone' : ''), st.error ? 'bad' : st.undone ? 'ok' : '');
+  else if (g === 'copying') stSay(st.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs' + far, 'run');
+  else if (g === 'check' && st.fix === 'ok') stSay(st.error || 'Your USB needs your OK', 'bad',  // (the send waited for it)
+    el('button', { textContent: st.okLabel || 'Go ahead', onclick: e => { busyBtn(e.currentTarget, true, st.okLabel || 'Go ahead');
+      call('/api/usb/ok', { yes: true, id: st.okId || undefined }).then(() => stLoad().then(stWatch)).catch(err => stSay(err.message, 'bad')); } }));
+  else if (g === 'check') stSay(st.error || (got || 'Your songs are in') + icloud, st.error ? 'bad' : '',
+    el('button', { textContent: st.goLabel || (st.error ? 'Try again' : 'Send to decks'), onclick: () => { location.href = '/dj#starter'; } }));
+  else if (g === 'sending' && wait.length) stSay('Close ' + wait.join(' and ') + ' to finish', 'run',  // (it waits for them)
+    ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: async e => {
+      const b = e.currentTarget;
+      if (await stAsk({ title: 'Quit rekordbox?', text: 'rekordbox will close. Unsaved changes in rekordbox may be lost.', yes: 'Quit rekordbox' }) !== 'yes') return;
+      busyBtn(b, true, 'Quit rekordbox'); call('/api/dj/rekordbox-quit', {}).catch(() => {}); } })] : []));
+  else if (g === 'sending') stSay('Sending to your decks', 'run');
+  else if (g === 'undoing' && st.stuck) stSay(st.error, 'bad',  // (the app restarted mid-way: it goes on from there)
+    el('button', { textContent: 'Finish undo', onclick: e => stCall({ undo: true }, e.currentTarget, 'Finish undo').then(stWatch).catch(() => {}) }));
+  else if (g === 'undoing') stSay('Undoing', 'run');
+  else if (g === 'done') stSay(st.error || '✓ All set' + (got ? ' · ' + got : '') + icloud, st.error ? 'bad' : 'ok',
+    ...(st.undo ? [el('button', { className: 'act', textContent: 'Undo', onclick: e => stCall({ undo: true }, e.currentTarget, 'Undo').then(stWatch).catch(() => {}) })] : []));
+  $('stX').hidden = !['ask', 'check', 'done'].includes(g);  // (check, or one that stopped partway: Keep the songs or Undo)
+  if (g === 'check' && stSaw) { stSaw = false; location.href = '/dj#starter'; }  // (pressed here: on to the sheet)
+}
+function stWatch() {  // while it works: how it's going, every second and a half
+  clearInterval(stPoll);
+  stPoll = setInterval(() => { if (!st || !['copying', 'sending', 'undoing'].includes(st.stage) || st.stuck) return clearInterval(stPoll); stLoad(); }, 1500);
+}
+const stGoLabel = () => st && st.stage === 'ask' && st.held ? 'Try again' : 'Set it up';  // (one that stopped partway)
+$('stGo').onclick = e => {
+  const music = $('stMusic').title;
+  stCall({ go: { app: $('stApp').value, usb: $('stUsb').value, music } }, e.currentTarget, stGoLabel())
+    .then(() => { stSaw = true; stWatch(); }).catch(e => { if (e.reply && e.reply.stage) stLoad().then(stWatch); });  // (another tab's is on)
+};
+$('stPick').onclick = e => stCall({ pick: true, from: $('stMusic').title }, e.currentTarget, 'Change').catch(() => {});
+$('moreOpts').onclick = () => st && st.held === 'sheet' ? stLeave(true) : stCall({ more: true }).catch(() => {});
+$('stX').onclick = () => st && st.held === 'sheet' ? stLeave(false) : stCall({ close: true }).catch(() => {});
+stLoad().then(() => {
+  if (st && ['copying', 'sending', 'undoing'].includes(st.stage)) stWatch();
+  if (location.hash === '#starter') { history.replaceState(null, '', location.pathname); if (!$('starter').hidden) $('starter').scrollIntoView({ block: 'center' }); }
+});
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };
