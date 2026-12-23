@@ -17,12 +17,13 @@ const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security';  // (
 
 const svg = inner => `<svg viewBox="0 0 96 60" aria-hidden="true"><rect x="1" y="1" width="94" height="58" rx="8" fill="#15151d" stroke="#282834"/>${inner}</svg>`;
 const T = 'font-family="-apple-system,sans-serif"';
+const DOTS = '<circle cx="15" cy="14" r="2" fill="#3a3a48"/><circle cx="21" cy="14" r="2" fill="#3a3a48"/><circle cx="27" cy="14" r="2" fill="#3a3a48"/>';  // (a window's three dots, grey)
 const ICON = (x, y) => `<rect x="${x}" y="${y}" width="16" height="16" rx="4" fill="#c8102e"/><path d="M${x + 4.5} ${y + 11.5}v-6.5l3.5-2 3.5 2v6.5l-3.5 2z" fill="none" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/>`;
 // (the disk image's window: The Crate dragged onto Applications; macOS's dialog, Done; Privacy & Security, Open
 // Anyway; The Crate's sign-in, Sign in with your browser)
 const PICS = [
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/>
-    <circle cx="15" cy="14" r="2" fill="#3a3a48"/><circle cx="21" cy="14" r="2" fill="#3a3a48"/><circle cx="27" cy="14" r="2" fill="#3a3a48"/>
+    ${DOTS}
     ${ICON(18, 24)}<path d="M40 32h14m-4-4 4 4-4 4" fill="none" stroke="#f0eef8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M60 26h6l2 2.5h10v13.5h-18z" fill="none" stroke="#a4a2b6" stroke-width="1.6" stroke-linejoin="round"/>`),
   svg(`<rect x="14" y="8" width="68" height="44" rx="6" fill="#0c0c12" stroke="#3a3a48"/>
@@ -53,7 +54,7 @@ const PICS_LINE = [
     <circle cx="20" cy="30" r="4" fill="none" stroke="#a4a2b6" stroke-width="1.6"/><path d="M23 33l3 3" stroke="#a4a2b6" stroke-width="1.6"/>
     <text x="31" y="33.5" fill="#f0eef8" font-size="9" ${T}>Terminal</text>`),
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/>
-    <circle cx="15" cy="14" r="2" fill="#3a3a48"/><circle cx="21" cy="14" r="2" fill="#3a3a48"/><circle cx="27" cy="14" r="2" fill="#3a3a48"/>
+    ${DOTS}
     <text x="14" y="32" fill="#f0eef8" font-size="8" font-family="ui-monospace,Menlo,monospace">% curl … | zsh</text>
     <rect x="58" y="38" width="24" height="10" rx="3" fill="#c8102e"/><text x="70" y="45.5" fill="#fff" font-size="7" text-anchor="middle" ${T}>⌘ V</text>`),
   svg(`<rect x="8" y="8" width="80" height="44" rx="5" fill="#0c0c12" stroke="#3a3a48"/><path d="M8 18h80" stroke="#3a3a48"/>
