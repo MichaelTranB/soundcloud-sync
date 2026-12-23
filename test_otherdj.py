@@ -139,6 +139,46 @@ class TraktorCues(Base):
         with open(os.path.join(self.backups, copies[0], ".from")) as f:
             self.assertEqual(json.load(f)["path"], self.nml)
 
+    def test_what_traktor_keeps_on_a_cue_stays(self):
+        self.write_nml([self.entry("b.aiff", '<CUE_V2 NAME="Drop" DISPL_ORDER="0" TYPE="0" START="1000.000000" '
+                                             'LEN="0.000000" REPEATS="-1" HOTCUE="1" COLOR="#FF0000" FUTURE="7">'
+                                             '</CUE_V2>')])
+        have = otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)
+        otherdj.write_cues("traktor", self.nml, {"b.aiff": {"hot:B": {"ms": 2000, "name": "Drop"}}}, self.backups,
+                           self.lead, have)
+        c = self.tentry_of("b.aiff").find("CUE_V2")  # (moved; what The Crate doesn't know on it, kept)
+        self.assertEqual((c.get("START"), c.get("COLOR"), c.get("FUTURE")), ("2000.000000", "#FF0000", "7"))
+
+    def test_the_files_own_start_and_end_are_kept_exactly(self):
+        head = '\ufeff<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n<!-- Traktor -->\n<?x y?>\n'
+        put(self.nml, head + f'<NML VERSION="19"><COLLECTION ENTRIES="1">{self.entry("b.aiff")}</COLLECTION>'
+                             '</NML>\n<!-- end -->\n')
+        have = otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)
+        otherdj.write_cues("traktor", self.nml, {"b.aiff": {"hot:A": {"ms": 2000}}}, self.backups, self.lead, have)
+        self.assertTrue(raw(self.nml).startswith(head.encode("utf-8") + b"<NML"))
+        self.assertTrue(raw(self.nml).endswith(b"</NML>\n<!-- end -->\n"))
+        self.assertEqual(otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)["b.aiff"]["cues"],
+                         {"hot:A": {"ms": 2000}})
+
+    def test_a_file_that_declares_entities_is_never_read(self):
+        bomb = ('<?xml version="1.0"?>\n<!DOCTYPE NML [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]>\n'
+                f'<NML VERSION="19"><COLLECTION ENTRIES="1">{self.entry("b.aiff")}</COLLECTION></NML>\n')
+        put(self.nml, bomb.replace('TITLE="b.aiff"', 'TITLE="&b;"'))
+        before = raw(self.nml)
+        with self.assertRaisesRegex(ValueError, "DOCTYPE"):
+            otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)
+        with self.assertRaisesRegex(ValueError, "DOCTYPE"):
+            otherdj.write_cues("traktor", self.nml, {"b.aiff": {"hot:A": {"ms": 2000}}}, self.backups, self.lead, {})
+        problems = []
+        with mock.patch.object(cues, "OTHERS", ["traktor"]):
+            self.app("Traktor Pro 3.app")
+            self.assertEqual(cues.other_places(self.src, ["b.aiff"], self.dir, problems), [])
+        self.assertTrue(problems and problems[0].startswith("Traktor couldn't be read"), problems)
+        self.assertEqual(raw(self.nml), before)
+        put(os.path.join(self.t, "x.vdjfolder"), '<?xml version="1.0"?><!DOCTYPE v [<!ENTITY a "a">]>'
+                                                 '<VirtualFolder><song path="&a;" /></VirtualFolder>')
+        self.assertIsNone(otherdj._vread_list(os.path.join(self.t, "x.vdjfolder")))
+
     def test_a_cue_taken_off(self):
         have = otherdj.read_cues("traktor", self.nml, self.src, ["a.mp3"], self.lead)
         otherdj.write_cues("traktor", self.nml, {"a.mp3": {"hot:B": {"ms": 9000}}}, self.backups, self.lead, have)
@@ -462,6 +502,27 @@ class FullSync(Base):
             'MODIFIED_DATE="2026/12/1"', 'MODIFIED_DATE="2026/12/20"'))
         self.run_(safesync.Guard())
         self.assertEqual(self.mac.cues("b.aiff")["hot:A"]["ms"], 16000)
+
+    def test_a_name_the_app_reads_as_none_stays_yours(self):
+        # ("Cue 1" or "Hot Cue" in VirtualDJ and "n.n." in Traktor are the app's own word for no name: written as
+        # a name, it reads back as none, and that must never be taken for your name taken off)
+        self.write_vdj([self.vsong("b.aiff"), self.vsong("c.mp3")])
+        names = {"a.mp3": {"hot:A": {"ms": 4000}},
+                 "b.aiff": {"hot:A": {"ms": 8000, "name": "Cue 1"}, "hot:B": {"ms": 9000, "name": "Hot Cue"}},
+                 "c.mp3": {"hot:A": {"ms": 4000, "name": "n.n."}}}
+        self.mac = Fake("mac", "mac", json.loads(json.dumps(names)))
+        self.mac.file = os.path.join(self.dir, "master.db")
+        for r in self.mac.have:
+            self.mac.have[r]["time"] = 1.0
+        for kinds in (["vdj"], ["traktor"], ["vdj", "traktor"]):
+            with mock.patch.object(cues, "OTHERS", kinds):
+                for _ in range(3):
+                    self.run_(safesync.Guard())
+                    self.assertEqual({r: self.mac.cues(r) for r in names}, names, kinds)
+        self.assertEqual([p.get("Pos") for p in self.vsong_of("b.aiff").findall("Poi")], ["8.000000", "9.000000"])
+        self.assertEqual([p.get("Name") for p in self.vsong_of("c.mp3").findall("Poi")], ["n.n."])
+        self.assertEqual(self.starts("b.aiff"), ["8000.000000"])
+        self.assertEqual(self.starts("c.mp3"), ["3962.000000"])
 
     def test_open_traktor_waits(self):
         before = raw(self.nml)

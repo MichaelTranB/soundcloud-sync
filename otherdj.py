@@ -209,15 +209,27 @@ def _copies(backups, kind):
     return [f for _, f in sorted(got)]
 
 
+PROLOG = re.compile(r"\ufeff?(?:\s|<\?.*?\?>|<!--.*?-->)*", re.S)  # (before the root: BOM, declaration, comments)
+EPILOG = re.compile(r"(?:\s|<\?(?:(?!\?>).)*\?>|<!--(?:(?!-->).)*-->)*\Z", re.S)
+
+
+def _no_dtd(raw):
+    """The file's bytes, refused when it declares a DOCTYPE or an entity: no library of Traktor's or VirtualDJ's
+    has one, and the Mac's own Python (expat 2.2.8) would expand one built to blow up (billion laughs)."""
+    if re.search(rb"<!(?:DOCTYPE|ENTITY)", raw.replace(b"\0", b"")):
+        raise ValueError("the library file declares a DOCTYPE or entity, so it isn't read")
+    return raw
+
+
 def _parse(path):
-    """(the XML tree, (what the file has before and after its root: the declaration and line ends, kept as they
-    are), whether its lines end in CRLF)."""
+    """(the XML tree, (what the file has before and after its root, kept exactly: a BOM, the declaration,
+    comments, line ends), whether its lines end in CRLF)."""
     with open(path, "rb") as f:
-        raw = f.read()
+        raw = _no_dtd(f.read())
+    tree = ET.ElementTree(ET.fromstring(raw))
     text = raw.decode("utf-8", "replace")
-    m = re.match(r"\s*(<\?xml[^>]*\?>\s*)", text)
-    head = m.group(1) if m else '<?xml version="1.0" encoding="UTF-8"?>\n'
-    return ET.ElementTree(ET.fromstring(raw)), (head, text[len(text.rstrip()):] or ""), "\r\n" in text[:4096]
+    tail = EPILOG.search(text, PROLOG.match(text).end())
+    return tree, (PROLOG.match(text).group(0), tail.group(0) if tail else ""), "\r\n" in text[:4096]
 
 
 def _bytes(kind, tree, decl, crlf):
@@ -352,8 +364,7 @@ def _tset(e, key, v, sh):
              "TYPE": "5" if end else "0", "START": "%.6f" % start,
              "LEN": "%.6f" % (to_app(end, sh) - start if end else 0), "REPEATS": c.get("REPEATS", "-1"),
              "HOTCUE": str(hot)}
-    c.attrib.clear()
-    c.attrib.update(attrs)
+    c.attrib.update(attrs)  # (what Traktor keeps on it that The Crate doesn't know, a COLOR, stays as it was)
 
 
 # ---- VirtualDJ's database.xml ------------------------------------------------------------------------------
@@ -684,8 +695,9 @@ def _tdrop_list(top, folder, name):
 
 def _vread_list(path):
     try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
+        with open(path, "rb") as f:
+            root = ET.fromstring(_no_dtd(f.read()))
+    except (OSError, ValueError, ET.ParseError):
         return None
     return [s.get("path") or "" for s in root.findall("song")]
 

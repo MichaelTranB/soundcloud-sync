@@ -130,11 +130,15 @@ def project(place, key, v, rel):
         return None  # a USB file can hold: never written, so one bad cue can't stop a whole library's write)
     if place == "traktor":  # (Traktor's collection keeps no cue colour; hot cues, memory cues and loops all)
         v.pop("color", None)
+        if v.get("name") == otherdj.TRAKTOR_NO_NAME:  # (Traktor's word for no name: written, it reads back as
+            v.pop("name")  # none, and that would be taken for your name taken off)
         return v
     if place == "vdj":  # (VirtualDJ's hot cues, with name and colour; a hot loop goes as its start)
         if not hot:
             return None
         v.pop("end", None)
+        if otherdj.VDJ_DEFAULT_NAME.fullmatch(v.get("name") or ""):  # ("Cue 3", "Hot Cue": VirtualDJ's own name
+            v.pop("name", None)  # for a pad, read back as none, so never written as yours: as Engine's "Cue 1")
         return v
     if place == "engine":
         if apart(rel):
