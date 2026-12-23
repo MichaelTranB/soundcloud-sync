@@ -11,7 +11,7 @@ Download gates (Hypeddit, ToneDen and the like), Bandcamp and hosts that need a 
 Mediafire) stay one click on the page. Only top quality is kept: lossless, or MP3/AAC at 320 kbps. A zip is
 opened and only its audio is taken. A link that gave a non-audio or low-quality file is not tried again.
 """
-import json, os, re, shutil, stat, sys, tempfile, time, urllib.parse, urllib.request, zipfile
+import json, os, re, shutil, stat, sys, tempfile, time, unicodedata, urllib.parse, urllib.request, zipfile
 import hypeddit
 import safety
 from file_convert import BATCH_NAME, is_single
@@ -287,6 +287,20 @@ def artists(name):
     return [list(w) for w in {tuple(words(x)) for x in parts} if w]
 
 
+def another(name, who, base, tag_title):
+    """True when a file seems to be another song by the same remixer. "Avicii - Levels - Skrillex Remix" may be read
+    as a label's "Artist - Song", so any "... - Skrillex Remix" fits it: what the file (its name or the title inside)
+    has before its last dash must then be this song, or only artists this name has (`who`)."""
+    plain = lambda t: "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c)
+                              and c not in "'\u2019")
+    song = title_parts(plain(split(name)[0].rpartition(" - ")[2]))
+    mine = [words(plain(" ".join(a))) for a in who]
+    files = [[plain(x) for x in t.split(" - ")] for t in (base, tag_title)]
+    if song and any(title_parts(x) == song for f in files for x in f):
+        return False
+    return any(a not in mine for f in files for x in f[:-1] for a in artists(x + " - x"))
+
+
 def asking(d):
     """The library copies waiting for his "Same song?" (link -> what the page shows)."""
     return load_json(d, ASK).get("ask", {})
@@ -350,9 +364,7 @@ def have(d, out):
             continue
         ways = [(n, wanted(n)[0]) for n in readings(name)]
         who = artists(name)
-        # "Artist - Song - X Remix" as written could also be a label's "Artist - Song": what stands before the last
-        # dash (the artist or the song) must then be in the file too, or X's remix of another song would do
-        before = artists(split(name)[0] + " - x") if len(ways) > 1 else []
+        doubt = None
         for p in sorted(files):
             base = os.path.splitext(os.path.basename(p))[0]
             w = words(base)
@@ -364,9 +376,6 @@ def have(d, out):
             if p not in seen:
                 seen[p] = soulseek.inside(p)
             real, tag_artist, tag_title = seen[p]
-            inside = [w, words(tag_artist), words(tag_title)]
-            if before and not any(has(x, b) for x in inside for b in before):
-                continue  # (the same remixer, another song)
             if not any(same_title(n, base, tag_title) for n in fits):
                 continue  # another version (instrumental, live, VIP) or a longer title that only contains this one
             named = not who or any(has(w, x) or has(words(tag_artist), x) for x in who)
@@ -382,6 +391,10 @@ def have(d, out):
             if soulseek.judge(p, name, float(secs) if off <= 3 else real, thrown=thrown.get(link, ()),
                               damage=False, sound=False):
                 continue
+            if not yes and len(ways) > 1 and another(name, who, base, tag_title):
+                if off <= 3:  # the same remixer, but the file seems to name another song: his tap, never taken or
+                    doubt = doubt or {"name": name, "file": p, "secs": float(secs), "fileSecs": round(real, 1)}
+                continue  # dropped by itself (a label's or a differently written name looks the same)
             if not (yes or (named and off <= 3)):
                 if off <= UNSURE_SECS:  # close, not certain: one tap on the page
                     ask.setdefault(link, {"name": name, "file": p, "secs": float(secs), "fileSecs": round(real, 1)})
@@ -390,6 +403,9 @@ def have(d, out):
             ask.pop(link, None)
             print(f"already in the library: {name} is {os.path.relpath(p, out)}")
             break
+        else:
+            if doubt:  # (only when no other copy was found or is asked about)
+                ask.setdefault(link, doubt)
     with locked(d, ".library.lock"):
         v = load_json(d, ASK)
         if v.get("ask", {}) != ask:

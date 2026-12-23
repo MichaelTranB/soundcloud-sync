@@ -733,8 +733,6 @@ def note(dir, **kv):
         path = os.path.join(dir, FILE)
         data = _mine(path)
         if data is None:  # (one that won't read: kept aside as cue-mend.json.bad, not lost under this)
-            with open(path, "rb") as f:
-                f.read()  # (can't be opened just now: the error says so, and it stays where it is)
             aside, n = path + ".bad", 1
             while os.path.lexists(aside):  # (never over one kept aside before)
                 n += 1
