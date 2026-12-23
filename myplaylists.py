@@ -29,6 +29,7 @@ LOCK = ".my-playlists.lock"
 MAX_LISTS = 500
 MAX_SONGS = 5000
 NAME_MAX = 80
+API_TRACK = re.compile(r"^https://api[a-z0-9-]*\.soundcloud\.com/tracks/(\d+)", re.I)  # a track by its id (scimport.BARE)
 MINE_PREFIX = "My playlists / "  # (how the decks' playlist list names one of yours: never the same as one of The Crate's)
 _mine = threading.Lock()
 
@@ -958,6 +959,12 @@ def fill(d, src, songs=None):
             sc = imports.get(f.get("sc") or "")
             if sc is not None:
                 _title(v, p, sc.get("title"))
+                page = {t["id"]: t["url"] for t in sc.get("tracks") or [] if t.get("id") and t.get("url")}
+                for i in p["items"]:  # (one listed by its id alone before, whose page link is known now: that song)
+                    n = API_TRACK.match(i.get("url") or "")
+                    if n and page.get(n[1], i["url"]) != i["url"]:
+                        i["url"] = page[n[1]]
+                        changed += 1
                 have = {i.get("url") for i in p["items"] if i.get("url")}
                 for t in sc.get("tracks") or []:
                     if t.get("url") and t["url"] not in have and len(p["items"]) < MAX_SONGS:

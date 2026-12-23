@@ -659,6 +659,29 @@ class Fixes(Temp):
         self.assertEqual([x["url"] for x in scimport.status(self.d)], [url])
         self.assertEqual(scimport.add(self.d, url, mine=True)[0].get("mine"), None)  # (a deck one stays one)
 
+    def test_a_song_listed_by_its_id_first_is_the_same_song_once_its_page_link_is_known(self):
+        """SoundCloud listed it by its id alone; the next reading knows its page link: one item, in its place."""
+        import scimport
+        url = "https://soundcloud.com/someone/sets/friday"
+        i, _ = scimport.add(self.d, url, mine=True)
+        api, page, other = ("https://api.soundcloud.com/tracks/5", "https://soundcloud.com/e/fifth-song",
+                            "https://soundcloud.com/a/first-song")
+        rel = self.put("Artist E - Fifth Song.mp3")
+        p, err = mp.start(self.d, url)
+        self.assertIsNone(err)
+        with mp._edit(self.d) as v:
+            next(x for x in v["lists"] if x["id"] == p["id"])["from"]["sc"] = i["id"]
+
+        def reading(link, got):
+            with scimport._edit(self.d) as v:
+                v["imports"][0]["tracks"] = [{"url": link, "id": "5", "rel": got}, {"url": other, "id": "1", "rel": None}]
+            mp.fill(self.d, self.src, [{"rel": rel}])
+            return next(x for x in mp.load(self.d)["lists"] if x["id"] == p["id"])["items"]
+
+        self.assertEqual([x.get("url") for x in reading(api, None)], [api, other])
+        self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])
+        self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])  # (once)
+
     def test_the_decks_get_the_librarys_own_spelling(self):
         import dj, unicodedata
         nfd = unicodedata.normalize("NFD", "Beyoncé - Halo.mp3")

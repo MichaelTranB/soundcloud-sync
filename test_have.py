@@ -87,6 +87,41 @@ class Have(unittest.TestCase):
         p = self.song("Someone - Heaven Trap (Other Remix).wav", 201)
         self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
 
+    def only(self, name, secs=200):
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"{name}\t{REMIX}\t\t{secs}\n")
+
+    def test_spotifys_way_of_writing_a_remix_is_that_remix(self):
+        """"crystallized (feat. Inéz) - Subtronics Remix" is SoundCloud's "crystallized (Subtronics Remix)"."""
+        self.only("John Summit - crystallized (Subtronics Remix)", 215)
+        self.song("Spotify Liked Songs/John Summit - crystallized (feat. Inéz).mp3", 215)
+        self.song("Spotify Liked Songs/John Summit - crystallized (feat. Inéz) - DENNETT Remix.mp3", 215)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        p = self.song("Spotify Liked Songs/John Summit - crystallized (feat. Inéz) - Subtronics Remix.mp3",
+                      (215.1, "John Summit, Subtronics, Inéz", "crystallized (feat. Inéz) - Subtronics Remix"))
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+
+    def test_a_spotify_remix_to_get_is_the_soundcloud_file_here(self):
+        self.only("John Summit - crystallized (feat. Inéz) - Subtronics Remix", 215)
+        self.song("John Summit - crystallized (DENNETT Remix).mp3", 215)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        p = self.song("John Summit - crystallized (Subtronics Remix).mp3", 215)
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+
+    def test_a_dashed_version_never_stands_for_the_plain_song(self):
+        self.only("COSTA - You Got Me", 154)
+        for v in ("Levity Remix", "VIP", "Extended Mix", "Radio Edit", "Dub Mix", "Live Version"):
+            self.song(f"Spotify Liked Songs/COSTA - You Got Me - {v}.mp3", 154)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+        p = self.song("Spotify Liked Songs/COSTA - You Got Me - Original Mix.mp3", 154)
+        self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p])
+
+    def test_an_artist_before_the_dash_is_never_the_song(self):
+        self.only("Label - Fisher - Losing It VIP", 200)
+        self.song("Label - Fisher - Losing It.mp3", 200)
+        self.song("Label - Fisher (Other VIP).mp3", 200)
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
     def test_another_song_inside_never_counts(self):
         # an MP3 copy left under the song's name after its Soulseek file was thrown back: the tags name another song
         self.song("COSTA - You Got Me.mp3", (154, "Beat ft. DJ Professor K", "i said it before and i'll say it again"))

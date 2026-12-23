@@ -204,9 +204,25 @@ def follow(d, out):
             os.replace(path + ".tmp", path)
 
 
+# Spotify writes "Song - X Remix" where SoundCloud writes "Song (X Remix)": only what follows the last dash
+DASHED = re.compile(r"(?<=\S)\s+[-\u2013\u2014]\s+((?:(?!\s[-\u2013\u2014]\s)[^()\[\]{}])*"
+                    r"\b(?:remix|flip|edit|bootleg|vip|rework|mashup|refix|mix|version|dub)\b(?:\s+\d{4})?)\s*$", re.I)
+
+
+def readings(s):
+    """The name as written and, when it ends in Spotify's " - X Remix", with that in brackets: a file or a song to
+    get is the same version however it's written. Only ever one more way to read it: "Label - Song VIP" stays too."""
+    b = DASHED.sub(r" (\1)", s or "")
+    return [s, b] if b != s else [s]
+
+
 def same_version(name, base):
     """True when the file is the same version as the playlist's song: a remix for that remix (the same names in its
-    brackets), the plain song never taken by a remix, flip or edit and the other way round."""
+    brackets, or after Spotify's dash), the plain song never taken by a remix, flip or edit and the other way round."""
+    return any(_same_version(n, b) for n in readings(name) for b in readings(base))
+
+
+def _same_version(name, base):
     want, there = version_words(name), version_words(base)
     if want or there:
         return want == there
@@ -248,11 +264,11 @@ def same_title(name, base, tag_title=""):
     """True when a library file is exactly this song's title and version: "COSTA - You Got Me" is "You Got Me";
     "You Got Me (Instrumental)", "Run Away" for "Run" and "Toxic (Levity VIP)" for the Levity Remix are not. The
     file's own name after any " - ", or the title written inside it, must match."""
-    title = split(name)[1]
-    want, kind = title_parts(title), version_of(title)
     pieces = base.split(" - ")
     tries = [" - ".join(pieces[i:]) for i in range(len(pieces))] + ([tag_title] if tag_title else [])
-    return bool(want) and any(title_parts(t) == want and version_of(t) == kind for t in tries)
+    there = {(title_parts(r), version_of(r)) for t in tries for r in readings(t)}
+    wants = [split(r)[1] for r in readings(name)]
+    return any(title_parts(t) and (title_parts(t), version_of(t)) in there for t in wants)
 
 
 ASK = "library-ask.json"  # {"ask": {link: {name, file, secs, fileSecs}}, "yes": [[link, file]], "no": [[link, file]]}
@@ -330,12 +346,13 @@ def have(d, out):
     for name, link, _, secs in rows:
         if link in known:
             continue
-        short, _, _ = wanted(name)
+        shorts = [wanted(n)[0] for n in readings(name)]
         who = artists(name)
         for p in sorted(files):
             base = os.path.splitext(os.path.basename(p))[0]
             w = words(base)
-            if (link, os.path.realpath(p)) in said["no"] or not (has(w, short) and same_version(name, base)):
+            if (link, os.path.realpath(p)) in said["no"] or not (any(has(w, x) for x in shorts)
+                                                                   and same_version(name, base)):
                 continue
             if p not in seen:
                 seen[p] = soulseek.inside(p)
