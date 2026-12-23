@@ -9,6 +9,7 @@ import {hold, isAdmin, limited, meter, notePeak, openAsks, r2, refusal, Refused,
 import {unread} from './inbox.js';
 import {ownName} from './profile.js';
 import {turnOf} from './sender.js';
+import {askOf} from './safe.js';
 
 const MAX_SONGS = 200, MAX_EDITS = 200, MAX_KEPT = 20000;  // MAX_KEPT: a user's stored edits
 
@@ -254,7 +255,8 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw, mac_progress FROM users WHERE id = ?').bind(user.id).first();
+  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw, mac_progress, safe_ask FROM users WHERE id = ?').bind(user.id).first();
+  const safe = askOf(u);
   const turn = turnOf(parse(u?.mac_progress, null));
   return json({email: user.email, name: ownName(u), bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
     ...(turn ? {turn} : {}),  // (a Mac of the account sending now: {by, label}; another Mac waits, asking nothing: sender.js)
@@ -265,6 +267,7 @@ export async function macState(env, user) {
     password: !!u?.has_pw,  // (no password yet: the Mac offers Set a password)
     choice: await choiceOf(env, user),  // (whose sound goes up: {all}, {lists}, or null: details only until chosen)
     styleAt: u?.style_at || 0,  // (when the account's cue style was learnt: the Mac fetches it only when newer)
+    ...(safe ? {safe} : {}),  // (an Undo pressed on the phone away from home, for this Mac to do: safe.js)
     ...(isAdmin(env, user) ? {admin: true, asks: await openAsks(env)} : {}),  // (the administrator's Mac: requests to answer, and a notification)
     songs: Object.fromEntries(s.map(r => [r.f, r.hash])), blobs: b.map(r => r.sha), last: last.n || 0});
 }

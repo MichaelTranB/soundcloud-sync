@@ -350,19 +350,20 @@ def begin(dir, volumes):
 FOLDS = "folds.jsonl"
 
 
-def folded(lib, root="", gone=None, live=None, new=False, files=(), drop=None):
+def folded(lib, root="", gone=None, live=None, new=False, files=(), drop=None, rows=()):
     """A merge in this sync: its row went (gone: its id) or handed what it held to the copy that stays (live: that
     copy's id; new: a row put back whole for it, Engine's deck copy). The sync's Undo leaves a merge as it is:
     Duplicates' own Undo is the way back. drop: instead a song the sync only took out (its file off the USB or out
     of the library: the path it had): no merge, so its Undo puts it back while that file is there again, and says
     so where it isn't. lib: mac, usb, engine or serato (by a crate's path); root: the USB ("" for the Mac); files:
-    its analysis files that went with it."""
+    its analysis files that went with it (and its cover's); rows: [(table, key)] of rows only it had that went
+    with it (its cover)."""
     log = os.environ.get(LOG)
     if not log:
         return
     e = {"lib": lib, "root": os.path.realpath(root) if root else "", "gone": None if gone is None else str(gone),
          "live": None if live is None else str(live), "new": bool(new),
-         "files": [os.path.realpath(f) for f in files]}
+         "files": [os.path.realpath(f) for f in files], "rows": [[t, str(k)] for t, k in rows]}
     if drop is not None:  # (on a USB: its place on it, so the Undo finds it wherever the USB mounts)
         drop = os.path.realpath(drop)
         e.update(live=None, new=False, drop=os.path.relpath(drop, e["root"]) if e["root"] else drop)
@@ -375,8 +376,8 @@ def folded(lib, root="", gone=None, live=None, new=False, files=(), drop=None):
 
 def _folds(nxt, sticks):
     """{(lib, the USB's id or ""): {"gone", "live", "new": {ids}, "files": {paths}, "to": {gone: live}, "drops":
-    {id: its file}, "dfiles": {analysis file: id}}} of this sync's merges (Serato's by the crates' paths) and of the
-    songs it only took out (drops: never a merge)."""
+    {id: its file}, "dfiles": {analysis file: id}, "rows": {(table, key): True, or a dropped song's id}}} of this
+    sync's merges (Serato's by the crates' paths) and of the songs it only took out (drops: never a merge)."""
     out = {}
     try:
         with open(os.path.join(nxt, FOLDS)) as f:
@@ -393,12 +394,14 @@ def _folds(nxt, sticks):
         if e.get("root") and not uid:
             continue
         f = out.setdefault((e.get("lib"), uid), {"gone": set(), "live": set(), "new": set(), "files": set(), "to": {},
-                                                  "drops": {}, "dfiles": {}})
+                                                  "drops": {}, "dfiles": {}, "rows": {}})
         if e.get("drop") is not None:
             if e.get("gone") is not None:
                 f["drops"][e["gone"]] = e["drop"]
                 f["dfiles"].update({p: e["gone"] for p in e.get("files") or ()})
+                f["rows"].update({(t, k): e["gone"] for t, k in e.get("rows") or ()})
             continue
+        f["rows"].update({(t, k): True for t, k in e.get("rows") or ()})
         if e.get("gone") is not None:
             f["gone"].add(e["gone"])
         if e.get("live") is not None:
@@ -582,6 +585,8 @@ def _fold_marks(t, rows, f):
     pk = SONGS.get(t)
     for it, o, n in rows:
         why = _is_fold(t, o, n, f)
+        if why is None and it.get("k") and len(it["k"]) == 1:  # (a row only that song had: its cover)
+            why = (f.get("rows") or {}).get((t, str(it["k"][0])))
         if why is True:
             out.append((dict(it, fold=True), o, n))
             if n is None:
@@ -954,8 +959,9 @@ def _db_apply(con, items):
 
 def _cue_copies(con, tabs, songs):
     """rekordbox's copy of each kept song's cues as one list (contentCue) written again from its cues as this Undo
-    leaves them (djmdCue): the cues a merge moved to it stay, the sync's own cue changes on it go. Returns the
-    changes made."""
+    leaves them (djmdCue): the cues a merge moved to it stay, the sync's own cue changes on it go. Each one written
+    is marked changed the way cues.mac_write marks it (its change number and time, the song's cue counter), so
+    rekordbox reads it again. Returns the changes made."""
     t, src, col = CUE_COPY
     if not songs or t not in tabs or src not in tabs or col not in tabs[t][0]:
         return []
@@ -965,7 +971,23 @@ def _cue_copies(con, tabs, songs):
         return []
     live = " AND rb_local_deleted = 0" if "rb_local_deleted" in have else ""
     order = ", ".join(_q(c) for c in ("created_at", "ID") if c in have) or "rowid"
-    done = []
+    reg = {"registry_id", "int_1"} <= set(tabs.get("agentRegistry", ((), ()))[0])
+    usn = [_n((con.execute("SELECT int_1 FROM agentRegistry WHERE registry_id = 'localUpdateCount'").fetchone()
+               or [0])[0]) or 0 if reg else 0]
+    now, done = cues.stamp(), []
+
+    def write(table, kcols, key, want):  # (want, with the row's own change number and time)
+        book = [c for c in ("rb_local_usn", "updated_at") if c in tabs[table][0]]
+        if "rb_local_usn" in book:
+            usn[0] += 1
+        want = dict(want, **{c: usn[0] if c == "rb_local_usn" else now for c in book})
+        where = " AND ".join(_q(c) + " IS ?" for c in kcols)
+        was = con.execute(f"SELECT {', '.join(map(_q, want))} FROM {_q(table)} WHERE {where}", key).fetchone()
+        con.execute(f"UPDATE {_q(table)} SET {', '.join(_q(c) + ' = ?' for c in want)} WHERE {where}",
+                    list(want.values()) + key)
+        done.append({"t": table, "k": [_enc(v) for v in key], "b": {c: _enc(v) for c, v in zip(want, was)},
+                     "a": {c: _mark(v) for c, v in want.items()}})
+    counter = {"ID", "CueUpdated"} <= set(tabs.get("djmdContent", ((), ()))[0])
     for song in sorted(songs):
         cur = con.execute(f"SELECT * FROM {_q(src)} WHERE {_q(col)} = ?{live} ORDER BY {order}", (song,))
         names = [d[0] for d in cur.description]
@@ -974,11 +996,14 @@ def _cue_copies(con, tabs, songs):
                           (song,)).fetchone()
         if row is None or (row[-2] == js and row[-1] == n):
             continue
-        key = list(row[:len(pk)])
-        con.execute(f"UPDATE {_q(t)} SET Cues = ?, rb_cue_count = ? WHERE {' AND '.join(_q(c) + ' IS ?' for c in pk)}",
-                    [js, n] + key)
-        done.append({"t": t, "k": [_enc(v) for v in key], "b": {"Cues": _enc(row[-2]), "rb_cue_count": _enc(row[-1])},
-                     "a": {"Cues": _mark(js), "rb_cue_count": _mark(n)}})
+        write(t, pk, list(row[:len(pk)]), {"Cues": js, "rb_cue_count": n})
+        was = con.execute("SELECT CueUpdated FROM djmdContent WHERE ID = ?", (song,)).fetchone() if counter else None
+        if was is not None:  # (the song's cue counter: one up, kept as text the way rekordbox keeps it)
+            write("djmdContent", ["ID"], [song], {"CueUpdated": str((_n(was[0]) or 0) + 1)})
+    if reg and done:
+        at = ", updated_at = ?" if "updated_at" in tabs["agentRegistry"][0] else ""
+        con.execute(f"UPDATE agentRegistry SET int_1 = ?{at} WHERE registry_id = 'localUpdateCount'",
+                    [usn[0]] + ([now] if at else []))
     return done
 
 
@@ -1416,7 +1441,9 @@ def _end(dir, mark, volumes):
                         _link(b, os.path.join(nxt, ref))
                     files.append({"target": (WHERE.get(kind, "") if kind != "mac" else db) + e, "b": ref, "a": a})
             put(dict({"kind": "file", "lib": kind, "stick": uid, "name": name, "files": files},
-                     **({"fold": True} if _merged(fold) else {})), files, log=False)  # (a merge in it: as it is)
+                     **({"fold": True} if _merged(fold) else  # (a merge in it: as it is)
+                        {"drops": dict(fold["drops"])} if kind != "pdb" and fold and fold["drops"] else {})),
+                files, log=False)  # (a song only taken out: back whole only while its file is there, _revert)
         if kind == "mac":
             xml = os.path.join(os.path.dirname(db), "masterPlaylists6.xml")
             put({"kind": "xml", "stick": "", "name": ""}, _xml_diff(p[:-3] + ".playlists.xml", xml))
@@ -1643,6 +1670,15 @@ def _revert(dir, at, x, where, out, seq, note=None):
             note.setdefault("stale", set()).add(x["stick"])
         return None, 0
     base = _base(x, where)
+    if x["kind"] == "file" and x.get("drops"):  # (a library kept whole with a song the sync only took out: back
+        lib = x.get("lib") or "file"            # whole only while each such song's file is there again)
+        gone = [d for d, p in x["drops"].items() if not os.path.isfile(os.path.join(base, p) if base else p)]
+        if gone:
+            _tally(note, "gone", place, len(gone))
+            note.setdefault("asis", {})[lib] = sorted(set(note.get("asis", {}).get(lib, ())) | {place})
+            if x.get("stick") and lib == "usb":
+                note.setdefault("stale", set()).add(x["stick"])
+            return None, 0
     redo = {k: v for k, v in x.items() if k not in ("drops", "merged")}
     kind = x["kind"]
     items = _rlog(os.path.join(at, x["log"])) if x.get("log") else None
@@ -1759,6 +1795,9 @@ def _note(note):
     for lib, places in sorted((note.get("whole") or {}).items()):
         for place in places:
             out.append(names.get(lib, "A library").format(place or "the USB") + " stays as it is because a song was merged")
+    for lib, places in sorted((note.get("asis") or {}).items()):
+        for place in places:
+            out.append(names.get(lib, "A library").format(place or "the USB") + " stays as it is")
     for place in sorted(note.get("older") or ()):
         out.append(f"The library for older decks on {place or 'the USB'} stays as it is")
     return out
@@ -1822,8 +1861,11 @@ def _pdb_lists(dir, path):
 
 def _pdb_write(dir, path, before):
     """A USB's older library written again from its newer one, as a sync writes it (rekordbox_usb.older, its
-    checks and its own backup first). True once the two are in step."""
+    checks and its own backup first). True once the two are in step; False where they can't both be read (older
+    then says nothing: it wrote nothing) or rekordbox is open."""
     import rekordbox_usb
+    if _pdb_lists(dir, path) is None:
+        return False
     return rekordbox_usb.older({"usb": path, "backups": os.path.join(dir, "dj-backups"), "dir": dir},
                                before=before) != rekordbox_usb.OPEN
 
@@ -1839,10 +1881,10 @@ def _pdb_again(dir, path, before, name, uid, out, seq, note):
     if not os.path.isfile(pdb):
         return []
     ref = f"files/{seq}/export.pdb"
-    os.makedirs(os.path.dirname(os.path.join(out, ref)), exist_ok=True)
-    shutil.copy2(pdb, os.path.join(out, ref))
     was = _sha(pdb)
-    try:
+    try:  # (kept for Redo first: where it can't be, a full disk, it's left as it is and the done line says so)
+        os.makedirs(os.path.dirname(os.path.join(out, ref)), exist_ok=True)
+        shutil.copy2(pdb, os.path.join(out, ref))
         ok = _pdb_write(dir, path, before)
     except Exception as e:
         print(f"sync undo couldn't write the library for older decks on {name}: {e}", file=sys.stderr)
@@ -1851,7 +1893,10 @@ def _pdb_again(dir, path, before, name, uid, out, seq, note):
         note["older"] = sorted(set(note.get("older") or ()) | {name})
     now = _sha(pdb)
     if now == was:
-        os.remove(os.path.join(out, ref))
+        try:
+            os.remove(os.path.join(out, ref))
+        except OSError:  # (never made: the copy for Redo was what failed)
+            pass
         return []
     return [{"kind": "file", "lib": "pdb", "stick": uid, "name": name,
              "files": [{"target": WHERE["pdb"], "b": ref, "a": now}]}]

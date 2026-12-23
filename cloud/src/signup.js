@@ -10,6 +10,7 @@
 import {now, random, sha256, newId, json, fail, esc, body} from './util.js';
 import {who, page, tries, clientIp, EMAIL, mailOn, sendMail} from './auth.js';
 import {isAdmin} from './spend.js';
+import {released, getIt} from './release.js';
 import {cleanName, NAME_MAX} from './profile.js';
 import {hashPw, pwProblem, makeAccount, PW_MAX} from './password.js';
 
@@ -18,34 +19,36 @@ export const KEEP_DAYS = 30;  // answered requests kept this long, then gone
 const ID = /^[0-9a-f]{32}$/;
 const NO = () => json({error: 'Only the administrator can do that.'}, 403);
 
-const form = (name = '', email = '', msg = '') => `${msg ? `<p class="warn">${esc(msg)}</p>` : ''}
+const form = (name = '', email = '', msg = '', rel = false) => `${msg ? `<p class="warn">${esc(msg)}</p>` : ''}
   <form method="post" action="/join/ask">
   <label>Name<br><input name="name" maxlength="${NAME_MAX}" autocomplete="name" value="${esc(name)}" required></label>
   <label>Email<br><input type="email" name="email" maxlength="254" autocomplete="username" value="${esc(email)}" required></label>
   <label>Password<br><input type="password" name="password" minlength="8" maxlength="${PW_MAX}" autocomplete="new-password" required></label>
   <button>Create account</button></form>
-  <p class="small">Have an account? <a href="/signin">Sign in</a> · <a href="/get">Download for Mac</a></p>`;
+  <p class="small">Have an account? <a href="/signin">Sign in</a> · <a href="/get">${getIt(rel, 'Get The Crate on your Mac')}</a></p>`;
 
-/** The "You're in" email: one link, sign in (first: with no password yet), then on to /get's Download for Mac. */
+/** The "You're in" email: one link, sign in (first: with no password yet), then on to /get (its Download for Mac once
+ * released: release.js). */
 export const inLink = origin => `${origin}/signin?next=/get`;
-export const inText = (origin, first) => (first
-  ? 'You\'re in on The Crate. Sign in with this email (the first time, you pick your password), then click Download for Mac:'
-  : 'You\'re in on The Crate. Sign in, then click Download for Mac:') + `\n\n${inLink(origin)}`;
+export const inText = (origin, first, rel = true) => (first
+  ? 'You\'re in on The Crate. Sign in with this email (the first time, you pick your password), then '
+  : 'You\'re in on The Crate. Sign in, then ') + (rel ? 'click Download for Mac:' : 'get The Crate on your Mac:') + `\n\n${inLink(origin)}`;
 
 /** GET /: the form; signed in already, straight to the songs. */
 export async function home(req, env) {
   const user = await who(req, env);
   if (user && user.kind === 'web') return new Response(null, {status: 302, headers: {Location: '/m/', 'Cache-Control': 'no-store'}});
-  return page('Join The Crate', form());
+  return page('Join The Crate', form('', '', '', await released(env)));
 }
 
 /** POST /join/ask {name, email, password, wait} (the password is required): kept for the administrator. wait (the Mac's sign-in screen, JSON):
  * {ok, ticket} for POST /join/wait; the same answer for every address. */
 export async function ask(req, env) {
   const asJson = (req.headers.get('Content-Type') || '').includes('json');
+  const rel = !asJson && await released(env);  // (the page's words for /get: release.js)
   const say = (status, msg, b) => asJson ? fail(status, msg) :
     page('Join The Crate', form(typeof b?.name === 'string' ? b.name.slice(0, NAME_MAX) : '',
-      typeof b?.email === 'string' ? b.email.slice(0, 254) : '', msg), status);
+      typeof b?.email === 'string' ? b.email.slice(0, 254) : '', msg, rel), status);
   const ip = await clientIp(req);
   if (await tries(env, `join:${ip}`) >= PER_IP || await tries(env, 'join:all') >= PER_HOUR)
     return say(429, 'Too many tries. Try again in an hour.');
@@ -64,7 +67,7 @@ export async function ask(req, env) {
   const ticket = b.wait === true && pw ? random(32) : null, tHash = ticket && await sha256('ticket|' + ticket);
   const done = () => asJson ? json(ticket ? {ok: true, ticket} : {ok: true}) :
     page('Asked', `<p>Thanks, ${esc(name)}. Michael will let you in soon. Then sign in with your email and password, and
-      click Download for Mac.</p><p><a href="/signin?next=/get">Sign in</a></p>`);
+      ${rel ? 'click Download for Mac' : 'get The Crate on your Mac'}.</p><p><a href="/signin?next=/get">Sign in</a></p>`);
   if ((await env.DB.prepare("SELECT count(*) n FROM join_requests WHERE status = 'open'").first()).n >= MAX_OPEN)
     return say(429, 'Too many people are waiting. Try again tomorrow.');
   const u = await env.DB.prepare('SELECT pw FROM users WHERE email = ?').bind(email).first();
@@ -125,7 +128,7 @@ export async function answer(req, env, user) {
   // (an account for it, made here or already there: joined, so a later deleted account never leaves it claimable)
   await env.DB.prepare(`UPDATE join_requests SET pw = NULL${made === 'made' ? '' : ', ticket = NULL'}${made || had ? ", status = 'joined'" : ''}
     WHERE id = ?`).bind(id).run();
-  const origin = new URL(req.url).origin, site = inLink(origin), text = inText(origin, !made && !had);
+  const origin = new URL(req.url).origin, site = inLink(origin), text = inText(origin, !made && !had, await released(env));
   // (no mail service: no email, and they're let in all the same)
   const mailed = mailOn(env) && await sendMail(env, got.email, site, 'You\'re in on The Crate', text)
     .then(() => true, e => { console.error('PROBLEM approve mail not sent', e && e.message); return false; });

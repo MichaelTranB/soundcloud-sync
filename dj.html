@@ -2979,14 +2979,16 @@ function drawSafe() {
         [...new Set((x.lose || []).map(l => l.app))].join(' and ') + '\'s' }))))]
     : P ? ['✓ Nothing of yours changes.'] : []));
 }
-function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs paused after it, or cues of yours waiting
-  const c = $('safeChip'), U = F.undo || {}, songs = new Set((F.held || []).map(x => x.rel)).size;
+function drawSafeChip(F) {  // beside Send to decks: an Undo running, one from the phone waiting in the cloud (with
+  // Cancel: never run), the syncs paused after an Undo, or cues of yours waiting
+  const c = $('safeChip'), U = F.undo || {}, W = F.wait, songs = new Set((F.held || []).map(x => x.rel)).size;
   const [mark, said, btn, go] = U.running ? ['spin', U.redo ? 'Taking the Undo back…' : 'Undoing a sync…']
+    : W ? ['', (W.op === 'rest' ? 'Undo the rest' : W.redo ? 'Redo' : 'Undo') + ' from your phone: waiting', 'Cancel', () => syncCancel(W.n)]
     : F.rest ? ['', 'Undo stopped partway', 'Undo the rest', () => syncRest(F.rest)]
     : F.paused ? ['', 'Auto sync paused after your Undo', 'Sync now', () => $('run').click()]
     : songs ? ['', 'Cues differ on ' + num(songs) + (songs === 1 ? ' song' : ' songs'), 'Review', () => safeOpen(true)] : ['', ''];
   c.hidden = !said;
-  if (c.dataset.s !== mark + said) c.dataset.s = mark + said, c.replaceChildren(...(mark ? [el('span', { className: 'spin' })] : []),
+  if (c.dataset.s !== mark + said + (W ? W.n : '')) c.dataset.s = mark + said + (W ? W.n : ''), c.replaceChildren(...(mark ? [el('span', { className: 'spin' })] : []),
     el('span', { textContent: said }), ...(btn ? [el('button', { className: 'mini', textContent: btn, onclick: go })] : []));
   // an Undo's end, once: done, or what stopped it
   const left = (U.left || []).join('; ');  // (what the Undo left as the sync made it: never "Sync undone." then)
@@ -2996,7 +2998,8 @@ function drawSafeChip(F) {  // beside Send to decks: an Undo running, the syncs 
   safe.undoWas = U.running ? U.at || 1 : null;
 }
 function drawHist(F) {  // Sync history: each sync, newest first, with its own Undo (Redo on the one just undone)
-  const rows = F.rows || [], U = F.undo || {}, box = $('syncRows'), k = JSON.stringify([rows, U.running, U.said, F.rest]);
+  const rows = F.rows || [], U = F.undo || {}, box = $('syncRows'), k = JSON.stringify([rows, U.running, U.said, F.rest, !!F.wait]);
+  const busy = !!(U.running || F.wait);  // (one at a time: an Undo running, or one from the phone waiting)
   if (box.dataset.s === k) return;
   box.dataset.s = k;
   const s = $('syncHistSay'), bad = !U.running && !!U.said && !F.rest && Date.now() / 1000 - (U.at || 0) < 3600;
@@ -3006,8 +3009,8 @@ function drawHist(F) {  // Sync history: each sync, newest first, with its own U
   const mb = b => b >= 1e6 ? size(Math.round(b / 1e6)) : Math.max(1, Math.round((b || 0) / 1e3)) + ' KB';  // (its restore point's size)
   box.replaceChildren(...(rows.length ? rows.map(r => {
     const what = (r.libs || []).join(', ') + ((r.sticks || []).length ? ' · ' + r.sticks.join(', ') : '');
-    const b = r.rest ? el('button', { className: 'mini', textContent: 'Undo the rest', disabled: !!U.running })  // (only it, till it's done)
-      : (r.undone && !r.redo) || F.rest ? '' : el('button', { className: 'ghost mini', textContent: r.undone ? 'Redo' : 'Undo', disabled: !!U.running });
+    const b = r.rest ? el('button', { className: 'mini', textContent: 'Undo the rest', disabled: busy })  // (only it, till it's done)
+      : (r.undone && !r.redo) || F.rest ? '' : el('button', { className: 'ghost mini', textContent: r.undone ? 'Redo' : 'Undo', disabled: busy });
     if (b) b.onclick = () => r.rest ? syncRest(r.id) : syncUndo(r);
     return el('li', { title: what }, el('span', {}, el('b', { textContent: when(r.at) }), ' ', el('small', { textContent: (r.rest ? 'Stopped partway · ' : r.undone ? 'Undone · ' : '') + what + ' · ' + mb(r.size) })), b);
   }) : [el('li', {}, el('small', { textContent: 'No syncs yet.' }))]));
@@ -3026,6 +3029,9 @@ async function syncRest(id) {  // an Undo that stopped partway: on from where it
     text: 'They go back with the rest of this one. Anything you changed since stays.',
     list: el('ul', { className: 'ceAskList' }, ...later.map(x => el('li', { textContent: when(x.at) + ' · ' + many(x.n, 'change') }))) })) return;
   if (await post('/api/dj/sync-undo', { id, redo: false })) say('Putting the rest back.');
+}
+async function syncCancel(n) {  // the Undo pressed on the phone, waiting in the cloud for this Mac: never run
+  if (await post('/api/dj/sync-cancel', { n })) say('Cancelled.');
 }
 // Your USBs (usbroles.py): Main gets every update; Backup ones are kept up to date too; Off ones are never written.
 const ROLE_SAY = { main: 'Main', keep: 'Keep up to date', off: 'Leave alone' };

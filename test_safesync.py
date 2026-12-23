@@ -25,6 +25,7 @@ A = {"ms": 4000, "name": "Deck"}
 MP3 = b"\xff\xfb\x90\x00" + b"\x00" * 4000
 HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = shutil.which("node")
+PDB_WRITE = safesync._pdb_write  # (the real one: History stands in its own)
 
 
 def place(name, kind, have, t=1.0):
@@ -547,28 +548,35 @@ class History(unittest.TestCase):
         left = "; ".join(said.get("left") or ())
         return said.get("said") or ("Undone, except: " + left + "." if left else "Sync undone.")
 
-    def drop_sync(self, back=False):
+    def drop_sync(self, back=False, cover=False):
         """A sync that takes one song off the USB (no merge: its file goes, as rekordbox_usb's gone loop takes it),
-        then, with back, its file put on the USB again before the Undo."""
+        then, with back, its file put on the USB again before the Undo. cover: the song had a cover only it used
+        (its image row and jpgs go with it, as the gone loop notes them: test CoverNote)."""
         two = os.path.join(self.stick, "Music/two.mp3")
         dat2 = os.path.join(self.stick, "PIONEER/USBANLZ/P003/0003/ANLZ0000.DAT")
+        pics = [os.path.join(self.stick, "PIONEER/Artwork/00001", f) for f in ("b7.jpg", "b7_m.jpg")] if cover else []
         song(two)
         put(dat2, "anlz two")
+        for f in pics:
+            put(f, "cover two")
         sql(self.usb, "INSERT INTO content VALUES (2, 'Two');"
                       "CREATE TABLE playlist_content (playlist_id INTEGER, content_id INTEGER, sequenceNo INTEGER);"
-                      "INSERT INTO playlist_content VALUES (5, 1, 1), (5, 2, 2);")
-        away = [(f, os.path.join(self.d, os.path.basename(f) + ".away")) for f in (two, dat2)]
+                      "INSERT INTO playlist_content VALUES (5, 1, 1), (5, 2, 2);"
+                      "CREATE TABLE image (image_id INTEGER PRIMARY KEY, path TEXT);"
+                      "INSERT INTO image VALUES (6, '/PIONEER/Artwork/00001/b6.jpg')" +
+                      (", (7, '/PIONEER/Artwork/00001/b7.jpg')" if cover else ""))
+        away = [(f, os.path.join(self.d, os.path.basename(f) + ".away")) for f in [two, dat2] + pics]
 
         def usb(db):
-            safesync.folded("usb", self.stick, gone=2, drop=two, files=[dat2])
+            safesync.folded("usb", self.stick, gone=2, drop=two, files=[dat2] + pics, rows=[("image", 7)] if cover else ())
             sql(db, "DELETE FROM playlist_content WHERE content_id = 2; DELETE FROM content WHERE content_id = 2;"
-                    "UPDATE content SET title = 'Uno' WHERE content_id = 1;")
-            cues.anlz_backup(self.stick, [dat2], self.b, "gone")
+                    "DELETE FROM image WHERE image_id = 7; UPDATE content SET title = 'Uno' WHERE content_id = 1;")
+            cues.anlz_backup(self.stick, [dat2] + pics, self.b, "gone")
             for f, to in away:  # (to the Trash, as the gone loop puts them)
                 os.rename(f, to)
         sid = self.lib_sync(usb=usb, pdb=lambda f: put(f, "pdb 2"))
         if back:
-            for f, to in away:
+            for f, to in away[:1]:  # (its song file: the Undo puts back what went with it)
                 os.rename(to, f)
         return sid, dat2
 
@@ -598,6 +606,97 @@ class History(unittest.TestCase):
             self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
                                              "The library for older decks on LEXAR stays as it is.")
         self.assertEqual(text(self.pdb), "pdb 2")
+
+    def whole(self):
+        """The USB's newer library read only as a whole file (one this Python can't read row by row)."""
+        real = safesync._db_diff
+
+        def diff(before, after, kind, *a, **k):
+            if kind == "usb":
+                raise ValueError("can't read it")
+            return real(before, after, kind, *a, **k)
+        return mock.patch.object(safesync, "_db_diff", diff)
+
+    def test_a_library_kept_whole_stays_as_it_is_when_a_dropped_songs_file_is_gone(self):
+        with self.whole():
+            sid, dat2 = self.drop_sync()
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                         "The rekordbox library on LEXAR stays as it is.")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "Uno")])
+        self.assertFalse(os.path.exists(dat2))
+        self.assertEqual((self.pdbw, text(self.pdb)), ([self.stick], "pdb again"))  # (the two list the same)
+
+    def test_a_library_kept_whole_comes_back_whole_when_the_dropped_songs_file_is_back(self):
+        with self.whole():
+            sid, dat2 = self.drop_sync(back=True)
+        self.assertEqual(self.undo(sid), "Sync undone.")
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One"), (2, "Two")])
+        self.assertEqual((text(dat2), text(self.pdb), self.pdbw), ("anlz two", "pdb 1", []))
+
+    def test_an_older_library_that_cant_be_read_is_not_taken_for_written_again(self):
+        sid, _ = self.drop_sync()
+        with mock.patch.object(safesync, "_pdb_write", PDB_WRITE), \
+                mock.patch.object(rekordbox_usb, "crate_lists", lambda job: None), \
+                mock.patch.object(rekordbox_usb, "older", lambda *a, **k: self.fail("written with nothing read")):
+            self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                             "The library for older decks on LEXAR stays as it is.")
+        self.assertEqual(text(self.pdb), "pdb 2")
+
+    def test_a_full_disk_leaves_the_older_library_as_it_is_and_the_undo_goes_on(self):
+        sid, _ = self.drop_sync()
+        real = shutil.copy2
+
+        def copy(src, dst, *a, **k):  # (the older library's copy for Redo: no room for it)
+            if os.path.basename(dst) == "export.pdb" and os.path.realpath(src) == os.path.realpath(self.pdb):
+                raise OSError(28, "No space left on device")
+            return real(src, dst, *a, **k)
+        with mock.patch.object(safesync.shutil, "copy2", copy):
+            self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone); "
+                                             "The library for older decks on LEXAR stays as it is.")
+        self.assertEqual(self.pdbw, [])  # (never written over without its copy for Redo)
+        self.assertEqual(sql(self.usb, "SELECT content_id, title FROM content ORDER BY 1"), [(1, "One")])
+
+    def test_a_dropped_songs_cover_stays_off_while_its_file_is_gone(self):
+        sid, _ = self.drop_sync(cover=True)
+        pic = os.path.join(self.stick, "PIONEER/Artwork/00001/b7.jpg")
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song stays off LEXAR (its file is gone).")
+        self.assertEqual((os.path.exists(pic), os.path.exists(pic[:-4] + "_m.jpg")), (False, False))
+        self.assertEqual(sql(self.usb, "SELECT image_id FROM image"), [(6,)])
+
+    def test_a_dropped_songs_cover_comes_back_with_its_file(self):
+        sid, _ = self.drop_sync(back=True, cover=True)
+        pic = os.path.join(self.stick, "PIONEER/Artwork/00001/b7.jpg")
+        self.assertEqual(self.undo(sid), "Sync undone.")
+        self.assertEqual((text(pic), text(pic[:-4] + "_m.jpg")), ("cover two", "cover two"))
+        self.assertEqual(sql(self.usb, "SELECT image_id FROM image ORDER BY 1"), [(6,), (7,)])
+
+    def test_a_merges_own_cue_copy_is_written_the_way_rekordbox_sees_a_change(self):
+        self.cue_tables()
+        sql(self.mac, "ALTER TABLE djmdCue ADD COLUMN created_at TEXT;"
+                      "ALTER TABLE djmdContent ADD COLUMN CueUpdated TEXT;"
+                      "ALTER TABLE djmdContent ADD COLUMN updated_at TEXT;"
+                      "UPDATE djmdContent SET CueUpdated = '4';"
+                      "CREATE TABLE contentCue (ID TEXT PRIMARY KEY, ContentID TEXT, Cues TEXT, rb_cue_count INTEGER,"
+                      " rb_local_usn INTEGER, updated_at TEXT);"
+                      "INSERT INTO contentCue VALUES ('k1', '1', '[old]', 2, 3, 'then');"
+                      "CREATE TABLE agentRegistry (registry_id TEXT PRIMARY KEY, int_1 INTEGER, updated_at TEXT);"
+                      "INSERT INTO agentRegistry VALUES ('localUpdateCount', 40, 'then');")
+
+        def mac(db):
+            safesync.folded("mac", gone="2", live="1")
+            sql(db, "UPDATE djmdCue SET ContentID = '1' WHERE ID = 'c2'; UPDATE djmdCue SET InMsec = 1500 WHERE ID = 'c1';"
+                    "DELETE FROM djmdContent WHERE ID = '2';"
+                    "UPDATE contentCue SET Cues = '[merged]', rb_cue_count = 2 WHERE ID = 'k1';")
+        sid = self.lib_sync(mac=mac)
+        self.assertEqual(self.undo(sid), "Undone, except: 1 song merged in rekordbox stays merged.")
+        usn, at = sql(self.mac, "SELECT rb_local_usn, updated_at FROM contentCue WHERE ID = 'k1'")[0]
+        song, song_at = sql(self.mac, "SELECT CueUpdated, updated_at FROM djmdContent WHERE ID = '1'")[0]
+        count = sql(self.mac, "SELECT int_1 FROM agentRegistry")[0][0]
+        self.assertGreater(usn, 40)
+        self.assertEqual(count, max(usn, sql(self.mac, "SELECT rb_local_usn FROM djmdContent WHERE ID = '1'")[0][0]))
+        self.assertEqual(song, "5")  # (one more than it had)
+        self.assertRegex(at, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+        self.assertEqual(at, song_at)
 
     def test_a_song_taken_out_of_rekordbox_whose_file_is_gone_stays_out(self):
         gone = os.path.join(self.m, "two.mp3")  # (never there: out of the library, its file gone)
@@ -771,6 +870,33 @@ class History(unittest.TestCase):
         t0 = time.time()
         with mock.patch.object(safesync.time, "time", lambda: t0 + safesync.PAUSE + 5):
             self.assertFalse(safesync.paused(self.d))  # (a day at most)
+
+
+class CoverNote(unittest.TestCase):
+    """rekordbox_usb's own gone loop (a song thrown back, its cover only it used): the note Sync history keeps of it
+    has the cover's row and jpgs, so its Undo puts them back only with the song (History has the Undo)."""
+    import test_hand_edits as _he
+    setUp, sql, run_once = _he.Usb.setUp, _he.Usb.sql, _he.Usb.run_once
+
+    def test_a_thrown_back_songs_cover_is_noted_with_it(self):
+        import usb_tidy
+        art = os.path.join(self.usb, "PIONEER/Artwork/00001")
+        for f in ("b1.jpg", "b1_m.jpg"):
+            put(os.path.join(art, f), "cover")
+        self.sql("INSERT INTO image (image_id, path) VALUES (1, '/PIONEER/Artwork/00001/b1.jpg')")
+        self.sql("UPDATE content SET image_id = 1")
+        folder = songplace.folder(self.usb)
+        usb_tidy.trash(folder, os.path.join(folder, self.rel), self.d)
+        log = os.path.join(self.d, "sync", "log.jsonl")
+        os.makedirs(os.path.dirname(log))
+        self.song = dict(self.song, rel="other.mp3")  # (a's no longer one of the USB's songs)
+        with mock.patch.dict(os.environ, {safesync.LOG: log}):
+            self.assertIn("1 taken out", self.run_once(lists=[]))
+        with open(os.path.join(self.d, "sync", safesync.FOLDS)) as f:
+            e = json.loads(f.read().splitlines()[-1])
+        self.assertEqual((e["gone"], e["rows"]), ("1", [["image", "1"]]))
+        self.assertEqual([os.path.basename(p) for p in e["files"] if "/Artwork/" in p], ["b1.jpg", "b1_m.jpg"])
+        self.assertFalse(os.path.exists(os.path.join(art, "b1.jpg")))  # (off the USB: the Undo has it)
 
 
 class AppsOpen(unittest.TestCase):
@@ -1130,6 +1256,14 @@ chip.all('button')[0].onclick(); out.restGo = posts.pop();
 S.safe = { plan: { at: now, adds: 3, cues: 0, lists: 0, yours: [] }, ask: { adds: false, cues: true, lists: true }, held: [], rows: [] };
 safe.force = false; sheet.open = true; drawSafe();
 out.quiet = [!sheet.open, posts.pop()];
+// an Undo pressed on the phone away from home, waiting in the cloud for this Mac: said, with Cancel; Sync history off
+S.safe = { held: [], rows: [{ id: 'a', at: now, libs: ['rekordbox'], sticks: [], size: 3000 }], wait: { n: 5, op: 'undo', id: 'a', redo: false } };
+sheet.open = false; drawSafe(); drawHist(S.safe);
+out.wait = [chip.hidden, chip.textContent, $('syncRows').children.map(li => li.all('button').map(b => !!b.disabled))];
+chip.all('button')[0].onclick(); out.cancel = posts.pop();
+S.safe.wait = { n: 6, op: 'rest', id: 'a' }; drawSafe(); out.waitRest = chip.textContent;
+S.safe.wait = null; drawSafe(); drawHist(S.safe);
+out.waitGone = [chip.hidden, $('syncRows').children.map(li => li.all('button').map(b => !!b.disabled))];
 (async () => {  // Undo the rest with syncs made since: named first, with Cancel
   S.safe = { rows: [], later: [{ id: 'b', at: now - 60, n: 4 }, { id: 'c', at: now, n: 1 }] };
   let ask = null, n = posts.length;
@@ -1182,6 +1316,10 @@ class Page(unittest.TestCase):
                                         ["Undone · Engine DJ · LEXAR · 2 MB", []]], True, "Undo stopped partwayUndo the rest"])
         self.assertEqual(out["restGo"], ["/api/dj/sync-undo", {"id": "a", "redo": False}])  # (no ask: on from where it stopped)
         self.assertEqual(out["quiet"], [True, ["/api/dj/sync-answer", {"go": True, "never": [], "sigs": []}]])
+        self.assertEqual(out["wait"], [False, "Undo from your phone: waitingCancel", [[True]]])
+        self.assertEqual(out["cancel"], ["/api/dj/sync-cancel", {"n": 5}])
+        self.assertEqual(out["waitRest"], "Undo the rest from your phone: waitingCancel")
+        self.assertEqual(out["waitGone"], [True, [[False]]])
         self.assertEqual(out["ask"], ["Also undo 2 later syncs?", "Undo the rest", [" · 4 changes", " · 1 change"], 0])
         self.assertEqual(out["askGo"], ["/api/dj/sync-undo", {"id": "a", "redo": False}])
         self.assertEqual(out["toasts"], [
@@ -1208,9 +1346,516 @@ class Phone(unittest.TestCase):
         with mock.patch.object(app, "DIR", d), mock.patch.object(app, "safe_undo", lambda b: said.append(b)):
             self.assertEqual(app.safe_op({"op": "rest"}), "Nothing left to undo")
             safesync._save(os.path.join(d, safesync.HISTORY), [{"id": "s1", "at": 1, "parts": [], "rest": "redo-1"}])
-            self.assertIsNone(app.safe_op({"op": "rest"}))
+            for b in ({"op": "rest"}, {"op": "rest", "id": "s0"}):  # (pressed on another sync's: not this one)
+                self.assertEqual(app.safe_op(b), "Nothing left to undo")
+            self.assertIsNone(app.safe_op({"op": "rest", "id": "s1"}))
             self.assertEqual(app.safe_op({"op": "bogus"}), "bad request")
         self.assertEqual(said, [{"id": "s1"}])
+
+    def test_undo_and_redo_a_sync_from_the_phone(self):
+        import app
+        said = []
+        with mock.patch.object(app, "safe_undo", lambda b: said.append(b)):
+            self.assertIsNone(app.safe_op({"op": "undo", "id": "s2"}))
+            self.assertIsNone(app.safe_op({"op": "undo", "id": "s1", "redo": 1}))
+        self.assertEqual(said, [{"id": "s2", "redo": False}, {"id": "s1", "redo": True}])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_sync_history_on_the_phone(self):
+        """m.html's own list and buttons: each sync with its Undo, Redo on the one just undone, Undo the rest
+        alone while an Undo stopped partway, all off while one runs or waits for the Mac; Undo asks first, Redo
+        doesn't; a button is off from its tap till the reply, so a double tap sends one."""
+        m = text(os.path.join(HERE, "m.html"))
+        part = lambda a, b: m[m.index(a):m.index(b, m.index(a))]
+        code = (m[m.index("const esc = "):m.index("\n", m.index("const esc = "))] + "\n"
+                + m[m.index("const safeWhen = "):m.index("\n", m.index("const safeWhen = "))] + "\n"
+                + m[m.index("const safeBusy = "):m.index("\n", m.index("const safeBusy = "))] + "\n"
+                + part("const safeMb = ", "$('#histList').onclick") + r"""
+const $ = () => ({}), toast = t => toasts.push(t), toasts = [], posts = [], asked = [], offs = [], ends = [];
+let safeAt = {}, yes = false, rested = [], safeAsk = null, reply = {}, cur = null;
+const api = async (u, b) => { posts.push([u, b]); offs.push(cur.disabled); await new Promise(r => setTimeout(r, 5));
+  if (reply instanceof Error) throw reply; return reply; };
+const safeNote = async () => {}, safeRest = b => { rested.push(!!b); };
+const confirm = t => { asked.push(t.split('\n')[0]); return yes; };
+const btn = (h, id) => ({ dataset: id ? { h, id } : { h } });
+const tap = async (h, id) => { await histGo(cur = btn(h, id)); ends.push(!!cur.disabled); };
+const now = Date.now() / 1000, out = {};
+const F = { rows: [{ id: 'a', at: now, libs: ['rekordbox', 'USB'], sticks: ['LEXAR'], size: 3000 },
+                   { id: 'b', at: now - 60, libs: ['Engine DJ'], sticks: [], size: 2e6, undone: 'redo-x', redo: 'redo-x' },
+                   { id: 'c', at: now - 120, libs: ['Serato'], sticks: [], size: 1.25e9, undone: 'x' }] };
+const rows = h => h.split('<div>').slice(1).map(d => [d.replace(/<small[^]*/, '').replace(/<[^>]+>/g, '').trim() ? 1 : 0,
+  (d.match(/<small[^>]*>([^<]*)/) || [])[1], (d.match(/<button[^>]*>[^<]*/g) || []).map(b => b.replace(/^<button/, ''))]);
+out.list = rows(histRows(F));
+out.running = rows(histRows({ ...F, undo: { running: true } })).map(r => r[2]);
+out.waiting = rows(histRows({ ...F, wait: { n: 1, op: 'undo', id: 'a' } })).map(r => r[2]);
+out.rest = rows(histRows({ ...F, rows: [{ ...F.rows[0], rest: true }, F.rows[1]], rest: 'a' })).map(r => r[1] + '|' + r[2]);
+out.none = histRows({ rows: [] });
+(async () => {
+  await tap('undo', 'a'); out.no = [asked.slice(), posts.length];
+  yes = true; await tap('undo', 'a'); await tap('redo', 'b'); await tap('rest');
+  cur = btn('undo', 'a'); await Promise.all([histGo(cur), histGo(cur)]);  // (a double tap)
+  reply = { relay: true, wait: { n: 9, op: 'redo', id: 'b' } }; await tap('redo', 'b');  // (away: kept for the Mac)
+  reply = Object.assign(new Error('That needs your Mac: open The Crate on it.'), { status: 409 }); await tap('redo', 'b');
+  out.go = [asked.length, posts, rested, toasts, offs, ends, safeAsk];
+  console.log(JSON.stringify(out));
+})();
+""")
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["list"], [[1, "rekordbox, USB · LEXAR · 3 KB", [' data-h="undo" data-id="a">Undo']],
+                                       [1, "Undone · Engine DJ · 2 MB", [' data-h="redo" data-id="b">Redo']],
+                                       [1, "Undone · Serato · 1.3 GB", []]])
+        off = [[' data-h="undo" data-id="a" disabled>Undo'], [' data-h="redo" data-id="b" disabled>Redo'], []]
+        self.assertEqual(out["running"], off)
+        self.assertEqual(out["waiting"], off)  # (an Undo pressed away from home, till the Mac takes it)
+        self.assertEqual(out["rest"], ["Stopped partway · rekordbox, USB · LEXAR · 3 KB| data-h=\"rest\">Undo the rest",
+                                       "Undone · Engine DJ · 2 MB|"])
+        self.assertIn("No syncs yet.", out["none"])
+        self.assertEqual(out["no"], [["Undo this sync?"], 0])  # (asked first; no, nothing sent)
+        n, posts, rested, toasts, offs, ends, ask = out["go"]
+        self.assertEqual(n, 3)  # (the double tap asked once)
+        undo = ["/m/api/safe", {"op": "undo", "id": "a", "redo": False}]
+        redo = ["/m/api/safe", {"op": "undo", "id": "b", "redo": True}]
+        self.assertEqual(posts, [undo, redo, undo, redo, redo])  # (the double tap sent one)
+        self.assertEqual(rested, [True])  # (Undo the rest gets its button, to hold it off the same way)
+        self.assertEqual(toasts, ["Putting your libraries back.", "Taking the Undo back.", "Putting your libraries back.",
+                                  "Sent to your Mac.", "That needs your Mac: open The Crate on it."])
+        self.assertEqual(offs, [True] * 5)  # (off while each was on its way)
+        self.assertEqual(ends, [False] * 6)  # (and on again once the reply came, an error too)
+        self.assertEqual(ask, 9)  # (its answer, from the Mac, is this phone's to show)
+        for s in ('<dialog id="histM"', 'id="histOpen"', "$('#histOpen').hidden = !(F.rows || []).length",
+                  "$('#histList').innerHTML = histRows(F)"):
+            self.assertIn(s, m)
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_sync_history_away_from_home(self):
+        """Away from home the cloud's copy (cloud/src/safe.js): shown while the cloud has it (none from a cloud from
+        before it), asked at most every 5 minutes unless its sheet is open or an Undo waits or runs; an Undo
+        waiting for the Mac says so; the Mac's reason it couldn't, once, to the phone that pressed it; the end
+        toasted once even when it was never seen running."""
+        m = text(os.path.join(HERE, "m.html"))
+        code = m[m.index("const esc = "):m.index("\n", m.index("const esc = "))] + "\n" \
+            + m[m.index("let safeAt = null"):m.index("// Sync history (the Mac's)")] + r"""
+const el = {}, $ = s => el[s] || (el[s] = {}), toasts = [], gets = [], toast = t => toasts.push(t);
+const histRows = F => (F.rows || []).length + (safeBusy(F) ? ' off' : ' on');
+let HOME = 'the cloud', isOn = true, reply;
+const api = async u => { gets.push(u); if (reply instanceof Error) throw reply; return reply; };
+const look = () => [el['#histOpen'].hidden, el['#safe'].innerHTML.replace(/<[^>]+>/g, ''), el['#histSay'] && (el['#histSay'].innerHTML || '').replace(/<[^>]+>/g, ''), el['#histList'] && el['#histList'].innerHTML];
+const out = {}, H = { rows: [{ id: 'a', at: 1 }], rest: null, later: [], relay: true, ago: 60, wait: null };
+(async () => {
+  reply = Object.assign(new Error('not found'), { status: 404 });
+  await safeNote(); await safeNote(); out.old = [el['#histOpen'].hidden, gets.length];
+  safeNote.at = 0; reply = H; await safeNote(); out.up = look();
+  await safeNote(); out.quiet = gets.length; $('#histM').open = true; await safeNote(); out.open = gets.length; $('#histM').open = false;
+  safeAsk = 7; reply = { ...H, wait: { n: 7, op: 'undo', id: 'a', at: 100 } }; await safeNote(reply); out.wait = look();
+  reply = { ...H, took: { n: 7, error: 'Close rekordbox first' }, undo: { at: 50, said: '' } };
+  await safeNote(); await safeNote(reply); out.took = [toasts.slice(), gets.length];
+  safeAsk = 8; await safeNote({ ...H, wait: { n: 8, op: 'undo', id: 'a', at: 200 } });
+  reply = { ...H, took: { n: 8 }, undo: { at: 260, running: false, said: '' } }; await safeNote(); out.done = toasts.slice();
+  HOME = 'the Mac'; reply = { ...H, relay: undefined }; const g = gets.length; await safeNote(); await safeNote(); out.home = gets.length - g;
+  isOn = false; await safeNote(); out.off = el['#histOpen'].hidden;
+  console.log(JSON.stringify(out));
+})();
+"""
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["old"], [True, 1])  # (a cloud from before it: no icon, and not asked again at once)
+        self.assertEqual(out["up"], [False, "", "", "1 on"])
+        self.assertEqual(out["quiet"], 2)  # (not asked again within 5 minutes)
+        self.assertEqual(out["open"], 3)  # (its sheet open: asked)
+        self.assertEqual(out["wait"], [False, "Waiting for your Mac…Cancel", "Waiting for your Mac… Cancel", "1 off"])
+        self.assertEqual(out["took"], [["Close rekordbox first"], 4])  # (once; asked while one waited)
+        self.assertEqual(out["done"], ["Close rekordbox first", "Sync undone."])  # (its end, though never seen running)
+        self.assertEqual(out["home"], 2)  # (at home: the Mac's own, every time)
+        self.assertTrue(out["off"])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_waiting_with_cancel_and_a_lost_reply(self):
+        """Away from home, the Undo waiting for the Mac: Cancel on the phone (on its line and in the sheet) till the
+        Mac takes it ("Your Mac is on it"); a reply lost on the way is read again, and an ask the cloud kept is shown
+        as kept ("Sent to your Mac"), never "needs your Mac"; Undo the rest names the sync it was pressed on."""
+        m = text(os.path.join(HERE, "m.html"))
+        cut = lambda a, b: m[m.index(a):m.index(b, m.index(a))]
+        code = m[m.index("const esc = "):m.index("\n", m.index("const esc = "))] + "\n" \
+            + cut("let safeAt = null", "// Sync history (the Mac's)") + cut("async function safePost(", "async function histGo(") \
+            + cut("async function safeRest(", "$('#safeGo')") + r"""
+const el = {}, $ = s => el[s] || (el[s] = {}), toasts = [], posts = [], toast = t => toasts.push(t);
+const histRows = F => safeBusy(F) ? 'off' : 'on', many = n => String(n), confirm = () => true;
+let HOME = 'the cloud', isOn = true, got, sent;
+const api = async (u, b) => { if (b) { posts.push(b); if (sent instanceof Error) throw sent; return sent; }
+  if (got instanceof Error) throw got; return got; };
+const lost = new Error('Failed to fetch'), H = { rows: [{ id: 'a', at: 1 }], rest: null, later: [], relay: true, ago: 60, wait: null };
+const W = { n: 9, op: 'undo', id: 'a', redo: false, at: 100, taken: false }, btn = () => ({ dataset: {} });
+const look = () => [el['#safe'].innerHTML.replace(/<[^>]+>/g, ''), (el['#safe'].innerHTML.match(/data-safe="\w+"/g) || []).join(),
+  (el['#histSay'].innerHTML || '').replace(/<[^>]+>/g, '')];
+const out = {};
+(async () => {
+  sent = lost; got = { ...H, wait: W };  // the reply lost, the ask kept
+  out.kept = [!!await safePost(btn(), { op: 'undo', id: 'a', redo: false }), safeAsk, toasts.splice(0), look()];
+  got = { ...H, wait: { ...W, taken: true } }; safeNote.at = 0; await safeNote(); out.taken = look();
+  safeAsk = null; got = H; out.none = [!!await safePost(btn(), { op: 'undo', id: 'b', redo: false }), toasts.splice(0)];
+  got = lost; out.down = [!!await safePost(btn(), { op: 'undo', id: 'b', redo: false }), toasts.splice(0)];
+  sent = { ...H, wait: W }; await safePost(btn(), { op: 'undo', id: 'a', redo: false });  // (the reply came)
+  sent = { ...H, wait: null }; await safeCancel(btn()); out.cancel = [posts.pop(), safeAsk, toasts.splice(0), look()];
+  await safeNote({ ...H, wait: W }); safeAsk = 9;
+  sent = lost; got = { ...H, wait: null }; await safeCancel(btn()); out.cancelLost = [safeAsk, toasts.splice(0)];
+  await safeNote({ ...H, wait: W });
+  got = { ...H, wait: W }; await safeCancel(btn()); out.cancelNot = [toasts.splice(0), look()[1]];
+  sent = { ...H, rest: 'a' }; safeAt = { ...H, rest: 'a' }; await safeRest(btn()); out.rest = posts.pop();
+  console.log(JSON.stringify(out));
+})();
+"""
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["kept"], [True, 9, [], ["Waiting for your Mac…Cancel", 'data-safe="cancel"', "Waiting for your Mac… Cancel"]])
+        self.assertEqual(out["taken"], ["Your Mac is on it…", "", "Your Mac is on it…"])  # (too late for Cancel)
+        self.assertEqual(out["none"], [False, ["That needs your Mac: try again at home."]])  # (not kept: said)
+        self.assertEqual(out["down"], [False, ["That needs your Mac: try again at home."]])
+        self.assertEqual(out["cancel"], [{"op": "cancel", "n": 9}, None, ["Cancelled."], ["", "", ""]])
+        self.assertEqual(out["cancelLost"], [None, ["Cancelled."]])  # (the reply lost, the ask gone: it was)
+        self.assertEqual(out["cancelNot"], [["That didn't go through: try again."], 'data-safe="cancel"'])
+        self.assertEqual(out["rest"], {"op": "rest", "id": "a"})
+
+    def test_sync_history_sizes_in_rem(self):
+        """The phone's Sync history scales with the text size, as the rest of the page does."""
+        css = [l for l in text(os.path.join(HERE, "m.html")).splitlines() if re.search(r"#hist(List|Say|Open)\b[^{]*\{", l)]
+        self.assertTrue(css)
+        for l in css:
+            self.assertNotRegex(re.sub(r"1px solid", "", l), r"\d+px", l)
+
+
+class OneAtATime(unittest.TestCase):
+    """A double tap, or the Mac page, the phone and the cloud pressing at once: one Undo starts; the other is
+    told one is already running and never rewrites the running one's line."""
+
+    def setUp(self):
+        import app
+        self.app = app
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        safesync._save(os.path.join(self.d, safesync.HISTORY), [{"id": "s1", "at": 1, "parts": []},
+                                                                 {"id": "s2", "at": 2, "parts": []}])
+        for p in (mock.patch.object(app, "DIR", self.d), mock.patch.dict(app._safe, {"undo": None}),
+                  mock.patch.object(app, "_cloud_now", __import__("threading").Event())):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_two_presses_at_once_start_one(self):
+        import threading
+        app, said, gone, started = self.app, [], threading.Event(), threading.Event()
+
+        def slow():  # (the check takes a moment: the second press lands inside it)
+            time.sleep(0.2)
+            return []
+
+        def run(*a, **kw):
+            started.set()
+            gone.wait(10)
+            return mock.Mock(returncode=0, stderr="")
+        got, go = [], threading.Barrier(2)
+
+        def press(sid):
+            go.wait()
+            got.append(app.safe_undo({"id": sid}))
+        with mock.patch.object(safesync, "apps_open", slow), mock.patch.object(app.subprocess, "run", run), \
+                mock.patch.object(safesync, "undo_said", lambda *a, **kw: said.append(kw.get("running"))):
+            ts = [threading.Thread(target=press, args=(s,)) for s in ("s1", "s2")]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+            self.assertTrue(started.wait(5))
+            self.assertCountEqual(got, [None, app.SAFE_BUSY])
+            self.assertEqual(app.safe_op({"op": "undo", "id": "s2"}), app.SAFE_BUSY)  # (the phone, while it runs)
+            self.assertEqual(app.safe_op({"op": "undo", "id": "s1", "redo": True}), app.SAFE_BUSY)
+            self.assertEqual(said, [True])  # (the running line written once: never by the second)
+            gone.set()
+            app._safe["undo"].join(5)
+            self.assertTrue(app._cloud_now.is_set())  # (its end to the cloud now, for the phone away from home)
+            self.assertIsNone(app.safe_undo({"id": "s2"}))  # (done: the next one starts)
+            app._safe["undo"].join(5)
+
+    def test_anything_else_meanwhile_waits_its_turn(self):
+        import threading
+        app, held, free = self.app, threading.Event(), threading.Event()
+
+        def hold():
+            with app._safe_lock:
+                held.set()
+                free.wait(10)
+        t = threading.Thread(target=hold)
+        t.start()
+        self.assertTrue(held.wait(5))
+        try:
+            with mock.patch.object(safesync, "undo_said") as said:
+                self.assertEqual(app.safe_undo({"id": "s1"}), app.SAFE_BUSY)
+                self.assertEqual(app.safe_op({"op": "rest"}), app.SAFE_BUSY)
+                self.assertEqual(app.safe_op({"op": "go"}), "Already on it")
+            said.assert_not_called()
+        finally:
+            free.set()
+            t.join(5)
+
+
+class MacPageWait(unittest.TestCase):
+    """app.py: the Undo from the phone waiting in the cloud, on the Mac page (safe_state peek) with Cancel: looked
+    up in the background at most every SAFE_PEEK_EVERY, gone once taken here or cancelled."""
+
+    def setUp(self):
+        import app
+        self.app = app
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        for p in (mock.patch.object(app, "DIR", self.d),
+                  mock.patch.dict(app._safe_peek, {"at": 0.0, "wait": None, "t": None, "gen": 0})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.w = {"n": 4, "op": "undo", "id": "s1", "redo": False}
+
+    def look(self):
+        w = self.app.safe_wait()
+        t = self.app._safe_peek["t"]
+        if t:
+            t.join(5)
+        return w
+
+    def test_shown_once_seen_and_hidden_once_taken(self):
+        app, peeks = self.app, []
+        with mock.patch.object(app.cloud, "safe_peek", lambda d: peeks.append(d) or self.w):
+            self.assertIsNone(self.look())  # (the cloud off: never asked)
+            self.assertEqual(peeks, [])
+            with app.cloud.change(self.d) as c:
+                c["on"] = True
+            with mock.patch.object(app.cloud, "token", lambda d: "t"):
+                self.look()  # (asked in the background: shown once back)
+                self.assertEqual(self.look(), self.w)
+                self.assertEqual(len(peeks), 1)  # (not again within the minute)
+                self.assertIn("wait", app.safe_state(dj.options(self.d), True))
+                self.assertNotIn("wait", app.safe_state(dj.options(self.d)))  # (the cloud's own report: never)
+                with app.cloud.change(self.d) as c:
+                    c["safeTook"] = {"n": 4}
+                self.assertIsNone(self.look())  # (taken here: gone at once)
+
+    def test_cancel_from_the_mac_page(self):
+        app, said = self.app, []
+        with mock.patch.object(app.cloud, "safe_cancel", lambda d, n: said.append(n) or self.err):
+            for bad in ({}, {"n": "4"}, {"n": True}, {"n": 4.5}):
+                self.assertEqual(app.safe_cancel(bad), "bad request")
+            self.err = "Your Mac has started it already."
+            app._safe_peek["wait"] = self.w
+            self.assertEqual(app.safe_op({"op": "cancel", "n": 4}), self.err)  # (the phone at home, the same)
+            self.assertEqual(app._safe_peek["wait"], self.w)
+            self.err = None
+            with mock.patch.object(app, "_safe_lock", mock.Mock(acquire=lambda **k: False)):  # (an Undo running: no wait)
+                self.assertIsNone(app.safe_op({"op": "cancel", "n": 4}))
+            self.assertEqual((app._safe_peek["wait"], app._safe_peek["gen"], said), (None, 1, [4, 4]))
+
+    def test_a_look_begun_before_a_cancel_never_shows_it_again(self):
+        app, go = self.app, __import__("threading").Event()
+
+        def slow(d):
+            go.wait(5)
+            return self.w
+        with app.cloud.change(self.d) as c:
+            c["on"] = True
+        with mock.patch.object(app.cloud, "safe_peek", slow), mock.patch.object(app.cloud, "token", lambda d: "t"), \
+                mock.patch.object(app.cloud, "safe_cancel", lambda d, n: None):
+            app.safe_wait()
+            self.assertIsNone(app.safe_cancel({"n": 4}))
+            go.set()
+            app._safe_peek["t"].join(5)
+            self.assertIsNone(app.safe_wait())
+
+
+class CloudRelay(unittest.TestCase):
+    """cloud.py's _safe: an Undo pressed on the phone away from home, kept in the cloud, done here once (never
+    twice, even when the report after it was lost), never one meant for another Mac; this Mac's Sync history
+    told, only the phone's part of it, only when it changed (or every SAFE_EVERY)."""
+
+    def setUp(self):
+        import cloud
+        self.cloud = cloud
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.ops, self.sent, self.fail = [], [], None
+        self.err, self.claims, self.claim = None, [], {"ok": True}
+        self.st = {"rows": [{"id": "s1", "at": 1.5, "libs": ["rekordbox"], "sticks": [], "size": 10, "undone": False,
+                             "redo": False, "rest": False, "parts": ["x"]}], "rest": None, "later": [],
+                   "undo": {"at": 1, "running": False, "said": "", "redo": False, "kept": 0, "left": []},
+                   "held": [{"rel": "a.aiff"}], "plan": {"n": 1}, "paused": False}
+
+    def op(self, b):
+        self.ops.append(b)
+        return self.err
+
+    def api(self, dir, method, path, body=None, **kw):
+        if path == "/api/mac/safe/claim":
+            self.claims.append(body)
+            if isinstance(self.claim, Exception):
+                raise self.claim
+            return self.claim
+        if self.fail:
+            raise self.fail
+        self.sent.append((method, path, body))
+        return {"ok": True}
+
+    def run_(self, got):
+        with mock.patch.object(self.cloud, "api", self.api):
+            self.cloud._safe(self.d, got, (self.op, lambda: self.st))
+
+    def test_an_ask_is_done_once_and_answered(self):
+        me = self.cloud._mac_tag(self.d)
+        self.run_({"n": 5, "op": "undo", "id": "s1", "redo": True, "mac": me, "age": 30})
+        self.assertEqual(self.ops, [{"op": "undo", "id": "s1", "redo": True}])
+        self.assertEqual(self.claims, [{"n": 5, "mac": me}])  # (taken first: a Cancel from now on is refused)
+        (method, path, body), = self.sent
+        self.assertEqual((method, path, body["mac"], body["took"]), ("POST", "/api/mac/safe", me, {"n": 5}))
+        self.assertEqual(set(body["state"]), {"rows", "rest", "later", "undo"})  # (only what the phone shows)
+        self.assertNotIn("parts", body["state"]["rows"][0])
+        self.run_({"n": 5, "op": "undo", "id": "s1", "redo": True, "mac": me, "age": 40})  # (the same ask again: not twice)
+        self.assertEqual(len(self.ops), 1)
+        self.assertEqual(len(self.claims), 1)
+        self.assertEqual(len(self.sent), 1)  # (and nothing changed: nothing told)
+        self.err = "Close rekordbox first"
+        self.run_({"n": 6, "op": "rest", "id": "s1", "at": time.time() - 5})  # (a cloud's ask without its age: from when)
+        self.assertEqual(self.ops[-1], {"op": "rest", "id": "s1", "redo": False})
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 6, "error": "Close rekordbox first"})
+
+    def test_a_lost_report_never_runs_it_twice(self):
+        self.fail = self.cloud.CloudError(500, "down")
+        with self.assertRaises(self.cloud.CloudError):
+            self.run_({"n": 9, "op": "undo", "id": "s1", "age": 1})
+        self.fail = None
+        self.run_({"n": 9, "op": "undo", "id": "s1", "age": 70})  # (the cloud still has it: told again, never done again)
+        self.assertEqual(len(self.ops), 1)
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 9})
+
+    def test_another_macs_or_a_bad_ask_is_left(self):
+        for got in ({"n": 1, "op": "undo", "id": "s1", "mac": "another-mac"}, {"n": 2, "op": "go"},
+                    {"n": "3", "op": "undo", "id": "s1"}, "x", None):
+            self.run_(got)
+        self.assertEqual(self.ops, [])
+        self.assertNotIn("took", self.sent[0][2])
+
+    def test_too_late_is_turned_down_never_run(self):
+        """An Undo pressed away from home, before the Mac slept, never runs days later: older than SAFE_LATE (the
+        cloud's own count, else from when it was pressed), the phone is told Too late, and it isn't taken."""
+        for n, got in ((1, {"age": self.cloud.SAFE_LATE + 1}), (2, {"at": time.time() - self.cloud.SAFE_LATE - 5}), (3, {})):
+            self.run_({"n": n, "op": "undo", "id": "s1", **got})
+            self.assertEqual(self.sent[-1][2]["took"], {"n": n, "error": "Too late: press it again"})
+        self.assertEqual((self.ops, self.claims), ([], []))
+        self.run_({"n": 3, "op": "undo", "id": "s1"})  # (said once)
+        self.assertEqual(len(self.sent), 3)
+
+    def test_cancelled_meanwhile_is_never_run(self):
+        """Cancel on the phone or the Mac page between the cloud's answer and the run: the claim is refused, it isn't
+        run, and nothing is said for it (the cloud dropped it)."""
+        self.claim = {"ok": False}
+        self.run_({"n": 4, "op": "undo", "id": "s1", "age": 3})
+        self.assertEqual((self.ops, len(self.claims)), ([], 1))
+        self.assertNotIn("took", self.sent[-1][2])
+        self.claim = self.cloud.CloudError(500, "down")
+        with self.assertRaises(self.cloud.CloudError):  # (not reached: not run, tried on the next run)
+            self.run_({"n": 4, "op": "undo", "id": "s1", "age": 3})
+        self.assertEqual(self.ops, [])
+        self.claim = self.cloud.CloudError(404, "not found")  # (a cloud from before claim: no Cancel there; run as before)
+        self.run_({"n": 4, "op": "undo", "id": "s1", "age": 3})
+        self.assertEqual(len(self.ops), 1)
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 4})
+
+    def test_one_that_breaks_or_dies_says_so(self):
+        """op raising, or the app dying while it runs: the phone is told it stopped (noted before it runs), never a
+        silent clear; the error kept in the log here; never run again."""
+        def boom(b):
+            self.ops.append(b)
+            raise RuntimeError("disk full")
+        with mock.patch.object(self, "op", boom):
+            self.run_({"n": 7, "op": "undo", "id": "s1", "age": 3})
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 7, "error": "That stopped: press it again"})
+        with open(os.path.join(self.d, "cloud.log")) as f:
+            self.assertIn("Undo from the phone: RuntimeError: disk full", f.read())
+        seen = []
+
+        def dies(b):  # (the app quits mid-run: what was noted before it ran)
+            seen.append(self.cloud.load(self.d).get("safeTook"))
+            raise KeyboardInterrupt
+        with mock.patch.object(self, "op", dies), self.assertRaises(KeyboardInterrupt):
+            self.run_({"n": 8, "op": "undo", "id": "s1", "age": 3})
+        self.assertEqual(seen, [{"n": 8, "error": "That stopped: press it again"}])
+        self.run_({"n": 8, "op": "undo", "id": "s1", "age": 90})  # (the next start: told, never run again)
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 8, "error": "That stopped: press it again"})
+        self.assertEqual(len(self.ops), 1)
+
+    def test_no_file_paths_reach_the_cloud(self):
+        """An Undo's words (dj.py's last error line) never carry where files are on this Mac."""
+        np = self.cloud._no_paths
+        self.assertEqual(np("Couldn't write '/Users/me/Music/My Song.mp3': locked"), "Couldn't write 'My Song.mp3': locked")
+        self.assertEqual(np("/Volumes/LEXAR/PIONEER/rekordbox/exportLibrary.db: locked"), "exportLibrary.db: locked")
+        self.assertEqual(np('open "~/Music/a b.aiff" failed'), 'open "a b.aiff" failed')
+        self.assertEqual(np("see ~/Music/x/a.aiff now"), "see a.aiff now")
+        for keep in ("https://thecrate.app/a/b", "1/2 done", "Undo stopped partway, at Serato on LEXAR", "", "and/or"):
+            self.assertEqual(np(keep), keep)
+        self.st["undo"] = {**self.st["undo"], "said": "Undo stopped: /Users/me/Music/rb/master.db: locked",
+                           "left": ["1 song stays off LEXAR (/Users/me/Music/gone.mp3)"]}
+        self.run_(None)
+        u = self.sent[-1][2]["state"]["undo"]
+        self.assertEqual((u["said"], u["left"]), ("Undo stopped: master.db: locked", ["1 song stays off LEXAR (gone.mp3)"]))
+        self.assertNotIn("/Users", json.dumps(self.sent))
+
+    def test_the_mac_page_sees_the_one_waiting_and_cancels_it(self):
+        """safe_peek: the ask waiting for this Mac, for the Mac page with Cancel: never another Mac's, one taken
+        already, one too late, or one done here; safe_cancel: None, or why not."""
+        me, w = self.cloud._mac_tag(self.d), {"n": 3, "op": "undo", "id": "s1", "redo": True, "at": 1, "taken": False, "age": 20}
+        got = []
+
+        def api(dir, method, path, body=None, **kw):
+            got.append((method, path, body))
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+        with mock.patch.object(self.cloud, "api", api):
+            for wait, want in ((w, {"n": 3, "op": "undo", "id": "s1", "redo": True}), ({**w, "mac": me}, "same"),
+                               ({**w, "mac": "another-mac"}, None), ({**w, "taken": True}, None),
+                               ({**w, "age": self.cloud.SAFE_LATE + 1}, None), (None, None), ("x", None)):
+                self.reply = {"wait": wait}
+                self.assertEqual(self.cloud.safe_peek(self.d), {"n": 3, "op": "undo", "id": "s1", "redo": True}
+                                 if want == "same" else want, wait)
+            self.reply = {"wait": w}
+            with self.cloud.change(self.d) as c:
+                c["safeTook"] = {"n": 3}
+            self.assertIsNone(self.cloud.safe_peek(self.d))  # (done here already)
+            self.reply = {"ok": True}
+            self.assertIsNone(self.cloud.safe_cancel(self.d, 3))
+            self.assertEqual(got[-1], ("POST", "/api/mac/safe/cancel", {"n": 3}))
+            self.reply = self.cloud.CloudError(409, "Your Mac has started it already.")
+            self.assertEqual(self.cloud.safe_cancel(self.d, 3), "Your Mac has started it already.")
+            self.reply = self.cloud.CloudError(500, "down")
+            with self.assertRaises(self.cloud.CloudError):
+                self.cloud.safe_peek(self.d)
+
+    def test_told_only_when_changed_or_now_and_then(self):
+        self.run_(None)
+        self.run_(None)
+        self.assertEqual(len(self.sent), 1)
+        self.st["undo"] = {**self.st["undo"], "running": True}
+        self.run_(None)
+        self.assertEqual(len(self.sent), 2)
+        with mock.patch.object(self.cloud.time, "time", return_value=time.time() + self.cloud.SAFE_EVERY + 1):
+            self.run_(None)
+        self.assertEqual(len(self.sent), 3)  # (unchanged, but the cloud hears from this Mac: never "needs your Mac")
+
+    def test_an_old_cloud_is_fine_and_signed_out_is_said(self):
+        self.fail = self.cloud.CloudError(404, "not found")
+        self.run_(None)  # (a cloud from before this: quiet)
+        self.fail = self.cloud.CloudError(401, "signed out")
+        with self.assertRaises(self.cloud.CloudError):
+            self.run_(None)
+        with mock.patch.object(self.cloud, "api", self.api):
+            self.cloud._safe(self.d, {"n": 1, "op": "rest"}, None)  # (no safe given: nothing at all)
+        self.assertEqual(self.ops, [])
 
 
 if __name__ == "__main__":
