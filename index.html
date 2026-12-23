@@ -394,10 +394,10 @@
 .starter .pick button { padding: .3125rem .75rem; font-size: .8125rem; flex: none; }
 .starter .go { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-top: 1rem; }
 .starter .go > button#stGo { padding: .75rem 1.5rem; flex: none; }
-.starter .line { display: flex; align-items: center; gap: .5rem; min-width: 0; flex: 1 1 12rem; font-size: .9375rem; color: var(--dim); }
-.starter .line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.starter .line { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem .5rem; min-width: 0; flex: 1 1 12rem; font-size: .9375rem; color: var(--dim); }
+.starter .line > span { min-width: 0; }  /* (narrow: its button wraps whole to the next row) */
 .starter .line.ok { color: var(--ok); font-weight: 700; } .starter .line.bad { color: var(--warn); }
-.starter .line .spin { flex: none; margin: 0; }
+.starter .line .spin { flex: none; margin: 0 .5rem 0 0; }
 .starter .line button { flex: none; padding: .3125rem .75rem; font-size: .8125rem; }
 .starter .help { margin: .875rem 0 0; }
 .starter button.x { background: none; border: 0; color: var(--dim); padding: .125rem .375rem; font-size: 1.25rem; font-weight: 400; line-height: 1; flex: none; }
@@ -1940,7 +1940,9 @@ function stCall(body, btn, label) {
 }
 function stSay(text, cls, ...kids) {
   const l = $('stLine'); l.className = 'line' + (cls ? ' ' + cls : '');
-  l.replaceChildren(...(cls === 'run' ? [el('span', { className: 'spin' })] : []), ...(text ? [el('span', { textContent: text, title: text })] : []), ...kids);
+  const t = text ? el('span', { textContent: text, title: text }) : null, sp = cls === 'run' ? el('span', { className: 'spin' }) : null;
+  if (t && sp) t.prepend(sp);  // (the spinner wraps with its words)
+  l.replaceChildren(...(t ? [t] : sp ? [sp] : []), ...kids);
 }
 function stUsbs() {  // the USBs plugged in now, with Later first (a pick of yours stays while they change)
   const sel = $('stUsb'), was = sel.value, vols = (last && last.volumes) || st.usbs || [];

@@ -494,10 +494,10 @@
   .smartBar + .help { margin-top: -4px; }
   /* Starter mode (starter.py): Set it up's last steps, one line; More shows every option. */
   .starterLine { display: flex; align-items: center; gap: .5rem .75rem; flex-wrap: wrap; margin: 1.25rem 0 0; padding: .625rem 1rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); font-size: .9375rem; }
-  .starterLine .w { flex: 1 1 10rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .starterLine .w { flex: 1 1 10rem; min-width: 0; }  /* (narrow: whole words wrap, never cut) */
   .starterLine.ok .w { color: var(--ok); font-weight: 700; } .starterLine.bad .w { color: var(--warn); }
   .starterLine .k { color: var(--dim); font-size: .8125rem; }
-  .starterLine .spin { flex: none; margin: 0; }
+  .starterLine .spin { flex: none; margin: 0 .5rem 0 0; }
   .starterLine button { flex: none; padding: .375rem .875rem; font-size: .875rem; }
   .starterLine button.x { background: none; border: 0; color: var(--dim); padding: .125rem .375rem; font-size: 1.25rem; font-weight: 400; line-height: 1; }
   .starterLine button.x:hover { color: var(--text); }
@@ -3570,17 +3570,18 @@ function stPaint() {
   line.dataset.k = key;
   const n = r.n || {}, far = r.progress && r.progress[1] ? ' · ' + num(r.progress[0]) + ' of ' + num(r.progress[1]) : '';
   const w = t => el('span', { className: 'w', textContent: t, title: t }), spin = () => el('span', { className: 'spin' });
+  const ws = t => { const s = w(t); s.prepend(spin()); return s; };  // (the spinner wraps with its words)
   const keep = r.keep ? [el('span', { className: 'k', textContent: r.keep.replace(/^.*? · /, '') })] : [];
   line.className = 'starterLine' + (r.error && g !== 'ask' ? ' bad' : g === 'done' || g === 'ask' ? ' ok' : '');
   const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
   const x = btn('×', () => stFetch({ close: true }).catch(e => say(e.message, true)), 'x'); x.ariaLabel = 'Close';
-  if (g === 'copying') line.replaceChildren(spin(), w((r.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs') + far), ...keep);
+  if (g === 'copying') line.replaceChildren(ws((r.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs') + far), ...keep);
   else if (g === 'check') line.replaceChildren(w(r.error || (n.copied ? num(n.copied) + ' song' + (n.copied === 1 ? '' : 's') + ' in' : 'Your songs are in')),
     btn('Send to decks', () => safeOpen(false)));
-  else if (g === 'sending' && r.wait) line.replaceChildren(spin(), w('Close ' + r.wait.join(' and ') + ' to finish'),
+  else if (g === 'sending' && r.wait) line.replaceChildren(ws('Close ' + r.wait.join(' and ') + ' to finish'),
     ...(r.wait.includes('rekordbox') ? [btn('Quit rekordbox', e => { e.currentTarget.disabled = true; post('/api/dj/rekordbox-quit', {}).catch(() => {}); })] : []));
-  else if (g === 'sending') line.replaceChildren(spin(), w('Sending to your decks'), ...keep);
-  else if (g === 'undoing') line.replaceChildren(spin(), w('Undoing'));
+  else if (g === 'sending') line.replaceChildren(ws('Sending to your decks'), ...keep);
+  else if (g === 'undoing') line.replaceChildren(ws('Undoing'));
   else if (g === 'ask') { line.replaceChildren(w('✓ Undone')); setTimeout(() => { line.hidden = true; }, 8000); }
   else line.replaceChildren(w(r.error || '✓ All set'), ...(r.undo ? [btn('Undo', e => { e.currentTarget.disabled = true; stFetch({ undo: true }).then(stWatch, err => say(err.message, true)); }, 'ghost')] : []), x);
 }
