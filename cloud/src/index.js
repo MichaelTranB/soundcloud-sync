@@ -11,6 +11,7 @@ import * as profile from './profile.js';
 import * as signup from './signup.js';
 import * as password from './password.js';
 import * as sender from './sender.js';
+import * as safe from './safe.js';
 import {getPage, getMac} from './get.js';
 import {json, fail, cookie, esc} from './util.js';
 
@@ -92,6 +93,7 @@ async function route(req, env, ctx) {
     if (path === '/api/admin/asks') return isAdmin(env, user) ? json({asks: await openAsks(env)}) : fail(403, 'Only the administrator can do that.');
     if (path === '/api/devices') return auth.devices(env, user);
     if (path === '/m/api/sc') return scimport.get(env, user);
+    if (path === '/m/api/safe') return safe.get(env, user);  // (Sync history away from home: the Mac's, as it last told it)
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
     if (path === '/m/api/undo') return lib.undoOrSwap(req, env, user, false);
@@ -99,6 +101,7 @@ async function route(req, env, ctx) {
     if (path === '/m/api/review') return lib.review(req, env, user);
     if (path === '/m/api/sc') return scimport.add(req, env, user);
     if (path === '/m/api/sc/clear') return scimport.clear(req, env, user);
+    if (path === '/m/api/safe') return safe.ask(req, env, user);  // (its Undo, Redo, Undo the rest: kept for the Mac)
     if (path === '/api/devices/revoke') return auth.deviceRevoke(req, env, user);
     if (path === '/api/account/name') return profile.setName(req, env, user);
     if (path === '/api/account/password') return password.webSet(req, env, user);
@@ -131,6 +134,7 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/sender') return sender.turn(req, env, user);  // (one Mac sends at a time)
   if (m === 'GET' && path === '/api/mac/sc') return scimport.macAsks(env, user);
   if (m === 'POST' && path === '/api/mac/sc') return scimport.macReport(req, env, user);
+  if (m === 'POST' && path === '/api/mac/safe') return safe.macReport(req, env, user);
   if (m === 'POST' && path === '/api/mac/ask') return ask(env, user);
   if (m === 'POST' && path === '/api/mac/admin/give') return admin.act(req, env, user, 'give');
   if (m === 'POST' && path === '/api/mac/admin/act') return admin.act(req, env, user);

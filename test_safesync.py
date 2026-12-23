@@ -1349,17 +1349,22 @@ class Phone(unittest.TestCase):
     @unittest.skipUnless(NODE, "needs node")
     def test_sync_history_on_the_phone(self):
         """m.html's own list and buttons: each sync with its Undo, Redo on the one just undone, Undo the rest
-        alone while an Undo stopped partway, all off while one runs; Undo asks first, Redo doesn't."""
+        alone while an Undo stopped partway, all off while one runs or waits for the Mac; Undo asks first, Redo
+        doesn't; a button is off from its tap till the reply, so a double tap sends one."""
         m = text(os.path.join(HERE, "m.html"))
         part = lambda a, b: m[m.index(a):m.index(b, m.index(a))]
         code = (m[m.index("const esc = "):m.index("\n", m.index("const esc = "))] + "\n"
                 + m[m.index("const safeWhen = "):m.index("\n", m.index("const safeWhen = "))] + "\n"
+                + m[m.index("const safeBusy = "):m.index("\n", m.index("const safeBusy = "))] + "\n"
                 + part("const safeMb = ", "$('#histList').onclick") + r"""
-const $ = () => ({}), toast = t => toasts.push(t), toasts = [], posts = [], asked = [];
-let safeAt = {}, yes = false, rested = 0;
-const api = async (u, b) => { posts.push([u, b]); return {}; }, safeNote = async () => {}, safeRest = () => { rested++; };
+const $ = () => ({}), toast = t => toasts.push(t), toasts = [], posts = [], asked = [], offs = [], ends = [];
+let safeAt = {}, yes = false, rested = [], safeAsk = null, reply = {}, cur = null;
+const api = async (u, b) => { posts.push([u, b]); offs.push(cur.disabled); await new Promise(r => setTimeout(r, 5));
+  if (reply instanceof Error) throw reply; return reply; };
+const safeNote = async () => {}, safeRest = b => { rested.push(!!b); };
 const confirm = t => { asked.push(t.split('\n')[0]); return yes; };
 const btn = (h, id) => ({ dataset: id ? { h, id } : { h } });
+const tap = async (h, id) => { await histGo(cur = btn(h, id)); ends.push(!!cur.disabled); };
 const now = Date.now() / 1000, out = {};
 const F = { rows: [{ id: 'a', at: now, libs: ['rekordbox', 'USB'], sticks: ['LEXAR'], size: 3000 },
                    { id: 'b', at: now - 60, libs: ['Engine DJ'], sticks: [], size: 2e6, undone: 'redo-x', redo: 'redo-x' },
@@ -1368,12 +1373,16 @@ const rows = h => h.split('<div>').slice(1).map(d => [d.replace(/<small[^]*/, ''
   (d.match(/<small[^>]*>([^<]*)/) || [])[1], (d.match(/<button[^>]*>[^<]*/g) || []).map(b => b.replace(/^<button/, ''))]);
 out.list = rows(histRows(F));
 out.running = rows(histRows({ ...F, undo: { running: true } })).map(r => r[2]);
+out.waiting = rows(histRows({ ...F, wait: { n: 1, op: 'undo', id: 'a' } })).map(r => r[2]);
 out.rest = rows(histRows({ ...F, rows: [{ ...F.rows[0], rest: true }, F.rows[1]], rest: 'a' })).map(r => r[1] + '|' + r[2]);
 out.none = histRows({ rows: [] });
 (async () => {
-  await histGo(btn('undo', 'a')); out.no = [asked.slice(), posts.length];
-  yes = true; await histGo(btn('undo', 'a')); await histGo(btn('redo', 'b')); await histGo(btn('rest'));
-  out.go = [asked.length, posts, rested, toasts];
+  await tap('undo', 'a'); out.no = [asked.slice(), posts.length];
+  yes = true; await tap('undo', 'a'); await tap('redo', 'b'); await tap('rest');
+  cur = btn('undo', 'a'); await Promise.all([histGo(cur), histGo(cur)]);  // (a double tap)
+  reply = { relay: true, wait: { n: 9, op: 'redo', id: 'b' } }; await tap('redo', 'b');  // (away: kept for the Mac)
+  reply = Object.assign(new Error('That needs your Mac: open The Crate on it.'), { status: 409 }); await tap('redo', 'b');
+  out.go = [asked.length, posts, rested, toasts, offs, ends, safeAsk];
   console.log(JSON.stringify(out));
 })();
 """)
@@ -1383,18 +1392,234 @@ out.none = histRows({ rows: [] });
         self.assertEqual(out["list"], [[1, "rekordbox, USB · LEXAR · 3 KB", [' data-h="undo" data-id="a">Undo']],
                                        [1, "Undone · Engine DJ · 2 MB", [' data-h="redo" data-id="b">Redo']],
                                        [1, "Undone · Serato · 1.3 GB", []]])
-        self.assertEqual(out["running"], [[' data-h="undo" data-id="a" disabled>Undo'],
-                                          [' data-h="redo" data-id="b" disabled>Redo'], []])
+        off = [[' data-h="undo" data-id="a" disabled>Undo'], [' data-h="redo" data-id="b" disabled>Redo'], []]
+        self.assertEqual(out["running"], off)
+        self.assertEqual(out["waiting"], off)  # (an Undo pressed away from home, till the Mac takes it)
         self.assertEqual(out["rest"], ["Stopped partway · rekordbox, USB · LEXAR · 3 KB| data-h=\"rest\">Undo the rest",
                                        "Undone · Engine DJ · 2 MB|"])
         self.assertIn("No syncs yet.", out["none"])
         self.assertEqual(out["no"], [["Undo this sync?"], 0])  # (asked first; no, nothing sent)
-        self.assertEqual(out["go"], [2, [["/m/api/safe", {"op": "undo", "id": "a", "redo": False}],
-                                         ["/m/api/safe", {"op": "undo", "id": "b", "redo": True}]], 1,
-                                     ["Putting your libraries back.", "Taking the Undo back."]])
+        n, posts, rested, toasts, offs, ends, ask = out["go"]
+        self.assertEqual(n, 3)  # (the double tap asked once)
+        undo = ["/m/api/safe", {"op": "undo", "id": "a", "redo": False}]
+        redo = ["/m/api/safe", {"op": "undo", "id": "b", "redo": True}]
+        self.assertEqual(posts, [undo, redo, undo, redo, redo])  # (the double tap sent one)
+        self.assertEqual(rested, [True])  # (Undo the rest gets its button, to hold it off the same way)
+        self.assertEqual(toasts, ["Putting your libraries back.", "Taking the Undo back.", "Putting your libraries back.",
+                                  "Sent to your Mac.", "That needs your Mac: open The Crate on it."])
+        self.assertEqual(offs, [True] * 5)  # (off while each was on its way)
+        self.assertEqual(ends, [False] * 6)  # (and on again once the reply came, an error too)
+        self.assertEqual(ask, 9)  # (its answer, from the Mac, is this phone's to show)
         for s in ('<dialog id="histM"', 'id="histOpen"', "$('#histOpen').hidden = !(F.rows || []).length",
                   "$('#histList').innerHTML = histRows(F)"):
             self.assertIn(s, m)
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_sync_history_away_from_home(self):
+        """Away from home the cloud's copy (cloud/src/safe.js): shown while the cloud has it (none from a cloud from
+        before it), asked at most every 5 minutes unless its sheet is open or an Undo waits or runs; an Undo
+        waiting for the Mac says so; the Mac's reason it couldn't, once, to the phone that pressed it; the end
+        toasted once even when it was never seen running."""
+        m = text(os.path.join(HERE, "m.html"))
+        code = m[m.index("let safeAt = null"):m.index("// Sync history (the Mac's)")] + r"""
+const el = {}, $ = s => el[s] || (el[s] = {}), toasts = [], gets = [], toast = t => toasts.push(t);
+const histRows = F => (F.rows || []).length + (safeBusy(F) ? ' off' : ' on');
+let HOME = 'the cloud', isOn = true, reply;
+const api = async u => { gets.push(u); if (reply instanceof Error) throw reply; return reply; };
+const look = () => [el['#histOpen'].hidden, el['#safe'].innerHTML.replace(/<[^>]+>/g, ''), el['#histSay'] && el['#histSay'].textContent, el['#histList'] && el['#histList'].innerHTML];
+const out = {}, H = { rows: [{ id: 'a', at: 1 }], rest: null, later: [], relay: true, ago: 60, wait: null };
+(async () => {
+  reply = Object.assign(new Error('not found'), { status: 404 });
+  await safeNote(); await safeNote(); out.old = [el['#histOpen'].hidden, gets.length];
+  safeNote.at = 0; reply = H; await safeNote(); out.up = look();
+  await safeNote(); out.quiet = gets.length; $('#histM').open = true; await safeNote(); out.open = gets.length; $('#histM').open = false;
+  safeAsk = 7; reply = { ...H, wait: { n: 7, op: 'undo', id: 'a', at: 100 } }; await safeNote(reply); out.wait = look();
+  reply = { ...H, took: { n: 7, error: 'Close rekordbox first' }, undo: { at: 50, said: '' } };
+  await safeNote(); await safeNote(reply); out.took = [toasts.slice(), gets.length];
+  safeAsk = 8; await safeNote({ ...H, wait: { n: 8, op: 'undo', id: 'a', at: 200 } });
+  reply = { ...H, took: { n: 8 }, undo: { at: 260, running: false, said: '' } }; await safeNote(); out.done = toasts.slice();
+  HOME = 'the Mac'; reply = { ...H, relay: undefined }; const g = gets.length; await safeNote(); await safeNote(); out.home = gets.length - g;
+  isOn = false; await safeNote(); out.off = el['#histOpen'].hidden;
+  console.log(JSON.stringify(out));
+})();
+"""
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["old"], [True, 1])  # (a cloud from before it: no icon, and not asked again at once)
+        self.assertEqual(out["up"], [False, "", "", "1 on"])
+        self.assertEqual(out["quiet"], 2)  # (not asked again within 5 minutes)
+        self.assertEqual(out["open"], 3)  # (its sheet open: asked)
+        self.assertEqual(out["wait"], [False, "Waiting for your Mac…", "Waiting for your Mac…", "1 off"])
+        self.assertEqual(out["took"], [["Close rekordbox first"], 4])  # (once; asked while one waited)
+        self.assertEqual(out["done"], ["Close rekordbox first", "Sync undone."])  # (its end, though never seen running)
+        self.assertEqual(out["home"], 2)  # (at home: the Mac's own, every time)
+        self.assertTrue(out["off"])
+
+    def test_sync_history_sizes_in_rem(self):
+        """The phone's Sync history scales with the text size, as the rest of the page does."""
+        css = [l for l in text(os.path.join(HERE, "m.html")).splitlines() if re.search(r"#hist(List|Say|Open)\b[^{]*\{", l)]
+        self.assertTrue(css)
+        for l in css:
+            self.assertNotRegex(re.sub(r"1px solid", "", l), r"\d+px", l)
+
+
+class OneAtATime(unittest.TestCase):
+    """A double tap, or the Mac page, the phone and the cloud pressing at once: one Undo starts; the other is
+    told one is already running and never rewrites the running one's line."""
+
+    def setUp(self):
+        import app
+        self.app = app
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        safesync._save(os.path.join(self.d, safesync.HISTORY), [{"id": "s1", "at": 1, "parts": []},
+                                                                 {"id": "s2", "at": 2, "parts": []}])
+        for p in (mock.patch.object(app, "DIR", self.d), mock.patch.dict(app._safe, {"undo": None}),
+                  mock.patch.object(app, "_cloud_now", __import__("threading").Event())):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_two_presses_at_once_start_one(self):
+        import threading
+        app, said, gone, started = self.app, [], threading.Event(), threading.Event()
+
+        def slow():  # (the check takes a moment: the second press lands inside it)
+            time.sleep(0.2)
+            return []
+
+        def run(*a, **kw):
+            started.set()
+            gone.wait(10)
+            return mock.Mock(returncode=0, stderr="")
+        got, go = [], threading.Barrier(2)
+
+        def press(sid):
+            go.wait()
+            got.append(app.safe_undo({"id": sid}))
+        with mock.patch.object(safesync, "apps_open", slow), mock.patch.object(app.subprocess, "run", run), \
+                mock.patch.object(safesync, "undo_said", lambda *a, **kw: said.append(kw.get("running"))):
+            ts = [threading.Thread(target=press, args=(s,)) for s in ("s1", "s2")]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+            self.assertTrue(started.wait(5))
+            self.assertCountEqual(got, [None, app.SAFE_BUSY])
+            self.assertEqual(app.safe_op({"op": "undo", "id": "s2"}), app.SAFE_BUSY)  # (the phone, while it runs)
+            self.assertEqual(app.safe_op({"op": "undo", "id": "s1", "redo": True}), app.SAFE_BUSY)
+            self.assertEqual(said, [True])  # (the running line written once: never by the second)
+            gone.set()
+            app._safe["undo"].join(5)
+            self.assertTrue(app._cloud_now.is_set())  # (its end to the cloud now, for the phone away from home)
+            self.assertIsNone(app.safe_undo({"id": "s2"}))  # (done: the next one starts)
+            app._safe["undo"].join(5)
+
+    def test_anything_else_meanwhile_waits_its_turn(self):
+        import threading
+        app, held, free = self.app, threading.Event(), threading.Event()
+
+        def hold():
+            with app._safe_lock:
+                held.set()
+                free.wait(10)
+        t = threading.Thread(target=hold)
+        t.start()
+        self.assertTrue(held.wait(5))
+        try:
+            with mock.patch.object(safesync, "undo_said") as said:
+                self.assertEqual(app.safe_undo({"id": "s1"}), app.SAFE_BUSY)
+                self.assertEqual(app.safe_op({"op": "rest"}), app.SAFE_BUSY)
+                self.assertEqual(app.safe_op({"op": "go"}), "Already on it")
+            said.assert_not_called()
+        finally:
+            free.set()
+            t.join(5)
+
+
+class CloudRelay(unittest.TestCase):
+    """cloud.py's _safe: an Undo pressed on the phone away from home, kept in the cloud, done here once (never
+    twice, even when the report after it was lost), never one meant for another Mac; this Mac's Sync history
+    told, only the phone's part of it, only when it changed (or every SAFE_EVERY)."""
+
+    def setUp(self):
+        import cloud
+        self.cloud = cloud
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.ops, self.sent, self.fail = [], [], None
+        self.err = None
+        self.st = {"rows": [{"id": "s1", "at": 1.5, "libs": ["rekordbox"], "sticks": [], "size": 10, "undone": False,
+                             "redo": False, "rest": False, "parts": ["x"]}], "rest": None, "later": [],
+                   "undo": {"at": 1, "running": False, "said": "", "redo": False, "kept": 0, "left": []},
+                   "held": [{"rel": "a.aiff"}], "plan": {"n": 1}, "paused": False}
+
+    def op(self, b):
+        self.ops.append(b)
+        return self.err
+
+    def api(self, dir, method, path, body=None, **kw):
+        if self.fail:
+            raise self.fail
+        self.sent.append((method, path, body))
+        return {"ok": True}
+
+    def run_(self, got):
+        with mock.patch.object(self.cloud, "api", self.api):
+            self.cloud._safe(self.d, got, (self.op, lambda: self.st))
+
+    def test_an_ask_is_done_once_and_answered(self):
+        me = self.cloud._mac_tag(self.d)
+        self.run_({"n": 5, "op": "undo", "id": "s1", "redo": True, "mac": me})
+        self.assertEqual(self.ops, [{"op": "undo", "id": "s1", "redo": True}])
+        (method, path, body), = self.sent
+        self.assertEqual((method, path, body["mac"], body["took"]), ("POST", "/api/mac/safe", me, {"n": 5}))
+        self.assertEqual(set(body["state"]), {"rows", "rest", "later", "undo"})  # (only what the phone shows)
+        self.assertNotIn("parts", body["state"]["rows"][0])
+        self.run_({"n": 5, "op": "undo", "id": "s1", "redo": True, "mac": me})  # (the same ask again: not twice)
+        self.assertEqual(len(self.ops), 1)
+        self.assertEqual(len(self.sent), 1)  # (and nothing changed: nothing told)
+        self.err = "Close rekordbox first"
+        self.run_({"n": 6, "op": "rest"})
+        self.assertEqual(self.ops[-1], {"op": "rest", "id": "", "redo": False})
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 6, "error": "Close rekordbox first"})
+
+    def test_a_lost_report_never_runs_it_twice(self):
+        self.fail = self.cloud.CloudError(500, "down")
+        with self.assertRaises(self.cloud.CloudError):
+            self.run_({"n": 9, "op": "undo", "id": "s1"})
+        self.fail = None
+        self.run_({"n": 9, "op": "undo", "id": "s1"})  # (the cloud still has it: told again, never done again)
+        self.assertEqual(len(self.ops), 1)
+        self.assertEqual(self.sent[-1][2]["took"], {"n": 9})
+
+    def test_another_macs_or_a_bad_ask_is_left(self):
+        for got in ({"n": 1, "op": "undo", "id": "s1", "mac": "another-mac"}, {"n": 2, "op": "go"},
+                    {"n": "3", "op": "undo", "id": "s1"}, "x", None):
+            self.run_(got)
+        self.assertEqual(self.ops, [])
+        self.assertNotIn("took", self.sent[0][2])
+
+    def test_told_only_when_changed_or_now_and_then(self):
+        self.run_(None)
+        self.run_(None)
+        self.assertEqual(len(self.sent), 1)
+        self.st["undo"] = {**self.st["undo"], "running": True}
+        self.run_(None)
+        self.assertEqual(len(self.sent), 2)
+        with mock.patch.object(self.cloud.time, "time", return_value=time.time() + self.cloud.SAFE_EVERY + 1):
+            self.run_(None)
+        self.assertEqual(len(self.sent), 3)  # (unchanged, but the cloud hears from this Mac: never "needs your Mac")
+
+    def test_an_old_cloud_is_fine_and_signed_out_is_said(self):
+        self.fail = self.cloud.CloudError(404, "not found")
+        self.run_(None)  # (a cloud from before this: quiet)
+        self.fail = self.cloud.CloudError(401, "signed out")
+        with self.assertRaises(self.cloud.CloudError):
+            self.run_(None)
+        with mock.patch.object(self.cloud, "api", self.api):
+            self.cloud._safe(self.d, {"n": 1, "op": "rest"}, None)  # (no safe given: nothing at all)
+        self.assertEqual(self.ops, [])
 
 
 if __name__ == "__main__":

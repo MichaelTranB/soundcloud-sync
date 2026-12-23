@@ -5901,6 +5901,8 @@ def sync_fix_usb():
 
 # Safe sync (safesync.py): Send to decks' "What will change" sheet, the cues of yours waiting, Sync history's Undo
 _safe = {"plan": None, "undo": None}
+_safe_lock = threading.RLock()  # (single-flight: a double tap, or the Mac page, the phone and the cloud at once)
+SAFE_BUSY = "An Undo is already running"
 
 
 def safe_plan():
@@ -5939,10 +5941,21 @@ def safe_answer(body):
 
 def safe_undo(body):
     """Sync history's Undo (or Redo): every library back as it was before that sync, in the background (dj.py
-    --undo-sync); the page shows it running, then done or what stopped it."""
+    --undo-sync); the page shows it running, then done or what stopped it. One at a time: the check and the start
+    hold one lock, so a second press meanwhile gets "already running" and never rewrites the running one's line.
+    Its end goes up to the cloud soon after (the phone away from home sees it)."""
+    if not _safe_lock.acquire(blocking=False):
+        return SAFE_BUSY
+    try:
+        return _safe_undo(body)
+    finally:
+        _safe_lock.release()
+
+
+def _safe_undo(body):
     t = _safe["undo"]
     if t and t.is_alive():
-        return "An Undo is already running"
+        return SAFE_BUSY
     sid = str(body.get("id") or "")
     if not any(r["id"] == sid for r in safesync.history(DIR)):
         return "That sync can't be undone any more"
@@ -5962,6 +5975,7 @@ def safe_undo(body):
                 safesync.undo_said(DIR, stop + ((r.stderr.strip().splitlines() or ["it failed"])[-1])[:160], redo=redo)
         except (OSError, subprocess.TimeoutExpired) as e:
             safesync.undo_said(DIR, f"{stop}{e}"[:200], redo=redo)
+        _cloud_now.set()  # (the end, and the cues it put back, to the cloud now: not in up to 10 minutes)
     _safe["undo"] = threading.Thread(target=go, daemon=True)
     _safe["undo"].start()
     return None
@@ -5969,7 +5983,16 @@ def safe_undo(body):
 
 def safe_op(body):
     """The phone's: Go (the cues of yours waiting, or the syncs paused after an Undo), Sync history's Undo or Redo,
-    or Undo the rest."""
+    or Undo the rest; from the cloud too (cloud.py's _safe: pressed on the phone away from home). One at a time."""
+    if not _safe_lock.acquire(blocking=False):
+        return SAFE_BUSY if body.get("op") != "go" else "Already on it"
+    try:
+        return _safe_op(body)
+    finally:
+        _safe_lock.release()
+
+
+def _safe_op(body):
     op = body.get("op")
     if op == "go":
         return safe_answer({"sigs": body.get("sigs"), "go": True})
@@ -6175,7 +6198,8 @@ _cloud_now = threading.Event()
 
 
 def cloud_once():
-    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import):
+    if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import,
+                 safe=(safe_op, lambda: safe_state(dj.options(DIR)))):  # (Sync history for the phone away from home)
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 

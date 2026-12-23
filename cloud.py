@@ -721,12 +721,12 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
     when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
-    grid in); sc_add(url): a SoundCloud playlist the phone asked for, kept to bring in (an error or None). True when a
-    song's cues changed here."""
+    grid in); sc_add(url): a SoundCloud playlist the phone asked for, kept to bring in (an error or None); safe: Sync
+    history for the phone away from home (_safe). True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
     try:
@@ -734,7 +734,7 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -913,6 +913,55 @@ def _sc(dir, add=None):
         c["scSig"] = sig
 
 
+SAFE_EVERY = 900  # seconds: Sync history told again unchanged on every other run, so never 30 minutes old (safe.js:
+# after that, "That needs your Mac") while this Mac is on
+SAFE_OPS = ("undo", "rest")
+
+
+def _safe_view(st):
+    """What the phone's Sync history shows of safesync.status (safe_state): each sync, the one stopped partway, the
+    syncs after it, and the Undo running or just done."""
+    u = st.get("undo") if isinstance(st.get("undo"), dict) else None
+    return {"rows": [{k: r.get(k) for k in ("id", "at", "libs", "sticks", "size", "undone", "redo", "rest")}
+                     for r in (st.get("rows") or [])[:50]],
+            "rest": st.get("rest"), "later": [{k: x.get(k) for k in ("id", "at", "n")} for x in (st.get("later") or [])[:50]],
+            **({"undo": {k: u.get(k) for k in ("at", "running", "said", "redo", "kept", "left")}} if u else {})}
+
+
+def _safe(dir, got, safe):
+    """Sync history away from home (cloud/src/safe.js): the Undo, Redo or Undo the rest pressed on the phone (one at a
+    time, kept by the cloud for this Mac: got, from /api/mac/state's safe) done here, once: an ask taken is noted before it
+    runs, so a report that didn't arrive never runs it twice; then this Mac's history for the phone, with its answer
+    to the last ask (an error, or none: started), sent only when it changed or every SAFE_EVERY. An ask meant for
+    another Mac of the account (its history on the phone) is left for it. safe: (op(body): an error or None, state())."""
+    if not safe:
+        return
+    op, state = safe
+    c, me = load(dir), _mac_tag(dir)
+    took = c.get("safeTook") if isinstance(c.get("safeTook"), dict) else None
+    if isinstance(got, dict) and isinstance(got.get("n"), int) and got.get("op") in SAFE_OPS \
+            and got.get("mac") in (None, "", me) and not (took and took.get("n") == got["n"]):
+        with change(dir) as c:
+            c["safeTook"] = took = {"n": got["n"]}
+        err = op({"op": got["op"], "id": str(got.get("id") or "")[:80], "redo": got.get("redo") is True})
+        took = {"n": got["n"], **({"error": str(err)[:200]} if err else {})}
+        with change(dir) as c:
+            c["safeTook"] = took
+    view = _safe_view(state())
+    sig = _sha(json.dumps([view, took], sort_keys=True, default=str).encode())
+    c = load(dir)
+    if c.get("safeSig") == sig and time.time() - float(c.get("safeAt") or 0) < SAFE_EVERY:
+        return
+    try:
+        api(dir, "POST", "/api/mac/safe", {"state": view, "mac": me, **({"took": took} if took else {})}, timeout=20)
+    except CloudError as e:
+        if e.status != 404:  # (404: a cloud from before this; the phone shows no Sync history away from home)
+            raise
+        return
+    with change(dir) as c:
+        c["safeSig"], c["safeAt"] = sig, time.time()
+
+
 GC_EVERY = 86400  # (the cloud's tidying, when no run here freed anything: once a day)
 
 
@@ -972,7 +1021,7 @@ def _send_lists(dir, st, decks):
         _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -993,6 +1042,14 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None):
         _log(dir, f"CLOUD PROBLEM: the phone's SoundCloud playlists were not synced ({e})")
     except Exception as e:  # never silent: in cloud.log
         _log(dir, f"CLOUD PROBLEM: the phone's SoundCloud playlists stopped ({e!r})"[:300])
+    try:  # Sync history away from home: the phone's Undo in, this Mac's history out (never holds up the songs)
+        _safe(dir, st.get("safe"), safe)
+    except CloudError as e:
+        if e.status == 401:
+            raise
+        _log(dir, f"CLOUD PROBLEM: Sync history was not sent for the phone ({e})")
+    except Exception as e:  # never silent: in cloud.log
+        _log(dir, f"CLOUD PROBLEM: Sync history for the phone stopped ({e!r})"[:300])
     listing = None
     try:  # the cue style both ways (never holds up the songs)
         sync_style(dir, st.get("styleAt", 0))
