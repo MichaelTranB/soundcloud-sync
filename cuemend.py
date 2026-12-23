@@ -12,27 +12,33 @@ plan(): read only, for the alert and its confirm. Per song of the newest such ru
 that run changed and nothing changed since, as it was before (a deck's re-save, an older copy, a mix of two) or as you
 set it in the Cue Editor that run (it lost); a cue the run only added stays (the deck really had it), but for an add
 that was a re-save of a cue the USB already had, which goes back to the USB's. A song with no re-saved, older or mixed
-cue is left as it is, and so is a cue moved on a deck beside them (yours). Untouched songs (no cues of yours, a lone 1.1 aside)
-also get The Crate's own cues back in song order and their waiting parts in empty pads (smartcues refill).
-Apart from that list, unticked: "Moved together by the deck", songs a deck's save moved every cue on by one sample
-count with the grid as it was (a Prime 4, Dec 21 04:45), back to the last library The Crate wrote or backed up
-before that save (engine.backup's copies, the iCloud backups), field by field, never a cue set since.
+cue is left as it is. Untouched songs (no cues of yours, a lone 1.1 aside) also get The Crate's own cues back in song
+order and their waiting parts in empty pads (smartcues refill).
+Apart from that list, unticked, they go only when he ticks them:
+- "Moved together by the deck": songs a deck's save moved every cue on by one sample count with the grid as it was
+  (a Prime 4, Dec 21 04:45), back to the last library The Crate wrote or backed up before that save (engine.backup's
+  copies, the iCloud backups), field by field, never a cue set since. Once that copy is pruned (engine.backup keeps
+  20), the run's own record of the song shows the same save; and each save worked out once is kept in cue-mend.json,
+  so no pruning drops it again.
+- "Set by you on a deck": a song with a cue moved on a deck by hand (a new spot or name, a fine-tune: not one move of
+  them all), its other cues too: what he set there is his (You Got Me's A, B, F and G, set on a Prime 4 on Dec 21).
 
 mend(): with rekordbox and Engine DJ closed and the USB in, through cues.sync (each library backed up first, one run
 in the history: the page's Undo puts all of it back, the songs' smart cue notes too). Standard library only."""
-import hashlib, json, os, shutil, subprocess, threading, time
+import contextlib, fcntl, hashlib, json, os, shutil, subprocess, threading, time
 
 import cues
 
 FILE = "cue-mend.json"   # {"hidden": [run times]: the gray X, "doing": {"pid", "n"}, "done": {"run", "at", "line", "n"},
 #                          "failed": {"run", "line"}, "undone": {"at", "line"}, "left": {run: [songs left out]},
-#                          "deck_left": {run: [songs whose deck-moved cues he left out]}}
+#                          "deck_left": {run: [songs whose deck-moved cues he left out]},
+#                          "deck_proof": {run: {song: a deck's save of it, as _deck_plan worked it out}}}
 DECKS = "usbanlz@", "usbdb@", "engine@"
 CHANGED = "The list changed. Look it over again, then press Put them back."
 DB = "Engine Library/Database2/m.db"
 SHIFT_MAX = 80  # ms: a deck that reads a song again can move every cue on it by its decoder's start (a Prime 4, Dec 21:
 #                 1,187 samples, 27 ms), never by a beat; a hand moving all of a song's cues alike moves them more
-_memo, _side, _libs = {}, threading.Lock(), {}
+_memo, _side, _libs, _keep = {}, threading.Lock(), {}, threading.Lock()
 
 
 def _load(path, empty):
@@ -132,8 +138,10 @@ def judge(rel, key, now, was, older, pre, clock, shift=None):
         return None, None  # (every part as it was: nothing to put back)
     if all(_stale(rel, key, f, now, older, clock, shift) for f in changed):
         return "mixed", was  # (each part that changed is one a library had before: its time with another's name)
-    if was.get("name") and not now.get("name") and _stale(rel, key, "color", now, (), clock):
-        return "old", was  # (a nameless copy in a deck's colour over a named cue: a deck keeps a name it moves)
+    if was.get("name") and not now.get("name") and _stale(rel, key, "color", now, (), clock) \
+            and _stale(rel, key, "ms", now, older, clock, shift):
+        return "old", was  # (a nameless copy in a deck's colour, at a spot the cue had, over a named cue: a deck
+        #                    keeps a name it moves; one at a new spot is a cue set there by hand, You Got Me's B)
     return "moved", was  # (a new spot or name, a fine-tune on a deck in its own colour too: yours)
 
 
@@ -319,14 +327,16 @@ def _pads(qc):
         return None
 
 
-def deck_moved(rel, was, now, off, libs, at, later=()):
+def _by_copies(rel, was, off, libs, at):
     """A deck's own save that moved every cue on the song by one sample count, its grid untouched (a Prime 4's, Dec 21
     04:45: every hot cue 1,187 samples earlier, A before the song's start), taken in by the run at time at (was: the
-    song's cues before it, now: as they are). Worked out from the Engine libraries The Crate itself kept (libs:
-    _copies()): the last one before that save must hold just was, so that is what goes back. Returns {"fix": {key:
-    the cue with its time as it was}, "n": cues that save moved, "save": (the copies before and after it, the move
-    in samples)}: only the time, only a cue still as that save left it (one set since stays); None when it wasn't that
-    save (a fine-tune of a cue or two, a grid moved, a cue taken off, no copy from before it)."""
+    song's cues before it), as the Engine libraries The Crate itself kept show it (libs: _copies()): the last one before
+    that save must hold just was. Returns (the save, gone): the save {"was": {key: ms before}, "left": {key: ms as it
+    left it}, "n": cues it moved, "save": [the copies before and after it, the move in samples], "rate"}, None when it
+    wasn't that save (a fine-tune of a cue or two, a grid moved, a cue taken off, another library); gone: no copy kept
+    holds the song as it was just before it (none from before it, or the one before it from before The Crate last set
+    the song: Dec 22, Levity's Paper Planes, its copy from Dec 15 before its cues were named), and nothing showed it
+    wasn't one: the run's own record says (_by_history)."""
     first, after, before = int(round(off * 1000)), None, None
     for t, path in libs:
         if t > at:
@@ -338,47 +348,135 @@ def deck_moved(rel, was, now, off, libs, at, later=()):
         if after is None:
             after = (lib[0], row, path)
         elif (lib[0], row[0]) != (after[0], after[1][0]):
-            return None  # (another library, or the song under another id: not one to compare)
+            return None, False  # (another library, or the song under another id: not one to compare)
         elif row[2] != after[1][2]:
             before = (row, path)
             break
     if not before:
-        return None
+        return None, True
     (before, was_at), rate = before, after[1][1]
     a, b = _pads(after[1][2]), _pads(before[2])
-    if not a or not b or len(b) < 2 or set(b) - set(a) or before[1] != rate or before[3] != after[1][3]:
-        return None  # (a cue the save took off, the song read at another rate, its grid moved: not a plain move)
+    ms = lambda pos, r=rate: max(cues.eng_ms(pos, r, off), first)  # (as The Crate reads it: never before the start)
+    name = lambda i, label: "" if label == f"Cue {i + 1}" else label or ""  # (a pad with none: Engine's "Cue 2")
+    keys = {i: f"hot:{cues.LETTERS[i]}" for i in b or ()}
+    if not b or any(not was.get(k) or name(i, b[i][0]) != name(i, was[k].get("name"))
+                    or abs(ms(b[i][1], before[1]) - was[k]["ms"]) > 1 for i, k in keys.items()):
+        return None, True  # (that copy isn't the song as the run found it, named or timed otherwise: its record says)
+    if not a or len(b) < 2 or set(b) - set(a) or before[1] != rate or before[3] != after[1][3]:
+        return None, False  # (a cue the save took off, the song read at another rate, its grid moved: not a plain move)
     ds = [a[i][1] - b[i][1] for i in b]
     d = sorted(ds)[len(ds) // 2]
     if any(a[i][0] != b[i][0] for i in b) or any(abs(x - d) > 1 for x in ds) \
-            or not cues.SAME_MS < abs(d) / rate * 1000 <= SHIFT_MAX:
+            or not cues.SAME_MS < abs(d) / rate * 1000 <= SHIFT_MAX or abs(d / rate * 1000 - first) <= cues.SAME_MS:
+        return None, False  # (nor one later by just the MP3's start: a re-save, the run's own plan puts it back)
+    return {"was": {k: was[k]["ms"] for k in keys.values()}, "left": {k: ms(a[i][1]) for i, k in keys.items()},
+            "n": len(b), "save": [was_at, after[2], d], "rate": rate}, False
+
+
+def _nearest(libs, rel, at):
+    """The song in the kept Engine library nearest in time to at, None when none holds it."""
+    for t, path in sorted(libs, key=lambda x: abs(x[0] - at)):
+        lib = _lib(path)
+        row = _track(lib[1], rel) if lib else None
+        if row is not None:
+            return row
+    return None
+
+
+def _by_history(rel, was, cs, off, row, stamp):
+    """The same save, from the run's own record of the song when The Crate no longer keeps an Engine library from
+    before it (engine.backup keeps its newest 20; Dec 22: John Summit's DON'T BELIEVE IT, 27 ms early with nothing to
+    put it back): every cue the song had (was, but for one the run only added) moved by one count of ms in each library
+    the run wrote (cs: its changes by cue), none set in the Cue Editor or read from Engine's own, a cue it put before
+    the song's start at the start; not later by just the MP3's start (a re-save: plan()'s own); row: the song in the
+    kept library nearest the run, its grid still as the deck analysed it (engine.analysed). Returns the save as
+    _by_copies() does, None when the record doesn't show just that."""
+    import engine
+    if row is None or not row[1] or not engine.grid_as_analysed(row[3]):
         return None
-    ms = lambda pos: max(cues.eng_ms(pos, rate, off), first)  # (as The Crate reads it: never before the song's start)
-    keys = {i: f"hot:{cues.LETTERS[i]}" for i in b}
-    if any(not was.get(k) or abs(ms(b[i][1]) - was[k]["ms"]) > 1 for i, k in keys.items()):
-        return None  # (the song before the run wasn't that copy: not The Crate's own to go back to)
+    first = int(round(off * 1000))
+    adds = {k for k, c in cs.items() if c and all(x.get("old") is None for x in c)}
+    base = sorted(k for k, v in was.items() if k.startswith("hot:") and v and k not in adds)
+    if len(base) < 2:
+        return None
+    left = {}
+    for k in base:
+        c = cs.get(k) or []
+        if any(x.get("place") == "page" or str(x.get("place")).startswith("engine@") or not x.get("old")
+               or not x.get("new") or (x["old"].get("name") or "") != (x["new"].get("name") or "")
+               or abs(x["old"]["ms"] - was[k]["ms"]) > 1 for x in c):
+            return None
+        news = [x["new"]["ms"] for x in c]
+        if news and max(news) - min(news) > 1:
+            return None
+        left[k] = news[0] if news else None
+    ds = sorted(left[k] - was[k]["ms"] for k in base if left[k] is not None and left[k] != first)
+    if not ds:
+        return None
+    d = ds[len(ds) // 2]
+    if any(abs(x - d) > 1 for x in ds) or not cues.SAME_MS < abs(d) <= SHIFT_MAX or abs(d - first) <= cues.SAME_MS:
+        return None
+    for k in base:
+        if left[k] is None or left[k] == first:  # (a cue it put before the song's start: at the start)
+            if not (d < 0 and was[k]["ms"] + d <= first + 1):
+                return None
+            left[k] = first
+    rate = float(row[1])
+    return {"was": {k: was[k]["ms"] for k in base}, "left": left, "n": len(base),
+            "save": ["run", stamp or "", d * rate / 1000], "rate": rate}
+
+
+def _proof_ok(pr):
+    """A save as cue-mend.json keeps it, whole (a hand-edited file aside)."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    try:
+        return isinstance(pr, dict) and all(isinstance(pr.get(f), dict) and pr[f] for f in ("was", "left")) \
+            and set(pr["left"]) == set(pr["was"]) and all(isinstance(k, str) and k.startswith("hot:") and num(v)
+                                                          for f in ("was", "left") for k, v in pr[f].items()) \
+            and num(pr.get("n")) and num(pr.get("rate")) and pr["rate"] > 0 \
+            and isinstance(pr.get("save"), list) and len(pr["save"]) == 3 and num(pr["save"][2])
+    except Exception:
+        return False
+
+
+def _alike(p, q):
+    """Two songs' saves are the same one: the same two copies and move, or (from a run's own record) the same move."""
+    if p["save"][0] != "run" and q["save"][0] != "run":
+        return p["save"][:2] == q["save"][:2] and abs(p["save"][2] - q["save"][2]) <= 1
+    return abs(p["save"][2] / p["rate"] - q["save"][2] / q["rate"]) * 1000 <= 1.5
+
+
+def _fix_of(rel, pr, now, later=()):
+    """What going back to before that save changes now: {key: the cue with its time as it was}, only the time, only a
+    cue still as the save left it (one set since stays)."""
     fix = {}
-    for i, k in keys.items():
-        cur = now.get(k)
-        if cur and (rel, k) not in later and abs(ms(a[i][1]) - cur["ms"]) <= 1 and cur["ms"] != was[k]["ms"]:
-            fix[k] = cues.clean({**cur, "ms": was[k]["ms"]})
-    return {"fix": fix, "n": len(b), "save": (was_at, after[2], d)}
+    for k, w in pr["was"].items():
+        cur, at = now.get(k), pr["left"].get(k)
+        if cur and at is not None and (rel, k) not in later and abs(at - cur["ms"]) <= 1 and cur["ms"] != w:
+            fix[k] = cues.clean({**cur, "ms": int(w)})
+    return fix
 
 
-def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=()):
-    """The songs of run i a deck's own save moved together (deck_moved): [song], each cue with the time it goes back
-    to. plan: run i's own plan ({rel: song}): a cue it puts back stays its own, so a song of it is here only for the
-    cues it keeps as they are. out: songs he left out of it. A save moving no more than two cues on a song must have
-    moved another song by just as much: a fine-tune of a song's only two cues alike is his."""
+def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=(), kept=None):
+    """The songs of run i a deck's own save moved together (_by_copies, else _by_history): ([song], each cue with the
+    time it goes back to; {song: its save, to keep}). plan: run i's own plan ({rel: song}): a cue it puts back stays its
+    own, so a song of it is here only for the cues it keeps as they are. out: songs he left out of it. kept: the saves
+    cue-mend.json holds for the run, worked out before (they stay proved once their copies and record are pruned). A
+    save moving no more than two cues on a song must have moved another song by just as much: a fine-tune of a song's
+    only two cues alike is his."""
     run = runs[i]
     later, later_songs = _later(runs, i)
     truth0, redone, by = run.get("truth") or {}, set(run.get("redone") or {}), {}
     for c in run.get("changes") or ():
         by.setdefault(c["rel"], {}).setdefault(c["key"], []).append(c)
-    libs, found = None, {}
-    for rel in sorted(set(by) & set(truth0) - set(out)):
+    kept = {rel: pr for rel, pr in (kept or {}).items() if _proof_ok(pr)}
+    libs, found, at = None, {}, _when(run.get("time"))
+    for rel in sorted((set(by) & set(truth0) | set(kept)) - set(out)):
         song = songs.get(rel) if isinstance(songs.get(rel), dict) else {}
         if rel in redone or rel in pend or rel in later_songs or "redid" in song:
+            continue
+        if rel in kept:
+            found[rel] = (kept[rel], True)
             continue
         now, was, first = (state.get(rel) or {}).get("truth") or {}, truth0[rel], int(round(offs.get(rel, 0.0) * 1000))
         moved = [k for k in by[rel] if k.startswith("hot:") and was.get(k) and now.get(k) and (rel, k) not in later
@@ -390,17 +488,18 @@ def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=()):
             #           copies say which cues that save moved, a cue it added, at about where The Crate had it, stays)
         if libs is None:
             libs = _copies(dir, run.get("usb") or "")
-        got = deck_moved(rel, was, now, offs.get(rel, 0.0), libs, _when(run.get("time")), later)
+        got, gone = _by_copies(rel, was, offs.get(rel, 0.0), libs, at)
+        if gone:  # (the copy from before it pruned: the run's own record, the grid from the copy nearest the run)
+            got = _by_history(rel, was, by[rel], offs.get(rel, 0.0), _nearest(libs, rel, at), run.get("time"))
         if got:
-            found[rel] = got
-    saves = [x["save"] for x in found.values()]
-    res = []
-    for rel, got in sorted(found.items()):
-        b4, af, d = got["save"]
-        if got["n"] < 3 and sum(1 for s in saves if s[:2] == (b4, af) and abs(s[2] - d) <= 1) < 2:
+            found[rel] = (got, False)
+    res, keep = [], {}
+    for rel, (got, sure) in sorted(found.items()):
+        if not sure and got["n"] < 3 and sum(1 for g, _ in found.values() if _alike(g, got)) < 2:
             continue
+        keep[rel] = {**got, "sure": True}
         now = (state.get(rel) or {}).get("truth") or {}
-        fix = {k: v for k, v in got["fix"].items() if k not in ((plan.get(rel) or {}).get("fix") or {})}
+        fix = {k: v for k, v in _fix_of(rel, got, now, later).items() if k not in ((plan.get(rel) or {}).get("fix") or {})}
         if not fix:
             continue
         back = [{"key": k, "kind": "deck", "back": _show(k, v), "what": _what("shift", now.get(k), v),
@@ -408,7 +507,7 @@ def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=()):
                 for k, v in sorted(fix.items(), key=lambda kv: kv[0])]
         res.append({"rel": rel, "name": os.path.splitext(os.path.basename(rel))[0], "fix": fix, "back": back,
                     "fill": [], "order": False, "yours": ""})
-    return res
+    return res, keep
 
 
 def _when(stamp):
@@ -499,8 +598,11 @@ def plan(dir, smart=True, fresh=False):
     """The run to heal, or None: {"run": its time, "date": "Dec 21", "usb", "n": songs, "songs": [{"rel", "name",
     "fix": {key: cue or None}, "back": [{"key", "kind", "back": the cue in words, "what": what changes, "color"?}],
     "fill": [ids], "order", "yours": date or ""}], "deck": [song]: the ones a deck's own save moved together, which
-    the run took in (deck_moved), each in the confirm unticked: they go only when he ticks them}.
-    The newest run with the most such songs, not undone, not hidden; read only (kept till a file it reads changes)."""
+    the run took in (_deck_plan), "his": [song]: the ones with a cue he moved on a deck by hand (a "kept" one), with
+    any of their cues that save moved; both in the confirm unticked: they go only when he ticks them}.
+    The newest run with the most such songs, not undone, not hidden (or, its record pruned from the history, the saves
+    cue-mend.json keeps for it). Read only, but for those saves, kept once worked out (memoised till a file it reads
+    changes)."""
     import smartedit
     smart = smart is True or bool(smart) and smartedit.mode(smart) != "off"
     key = (dir, smart, _stamp(dir))
@@ -513,9 +615,42 @@ def plan(dir, smart=True, fresh=False):
     mine = mine if isinstance(mine, dict) else {}
     hidden, left = set(mine.get("hidden") or ()), mine.get("left") if isinstance(mine.get("left"), dict) else {}
     deck_left = mine.get("deck_left") if isinstance(mine.get("deck_left"), dict) else {}
+    proofs = mine.get("deck_proof") if isinstance(mine.get("deck_proof"), dict) else {}
     songs, pend, offs = _songs(dir), _pending(dir), _offs(dir)
     clock = {rel: int(round(off * 1000)) for rel, off in offs.items()}  # (in ms: a deck saves a cue later by just that)
-    best, older, set_on = None, {}, {}
+    best, older, set_on, keep = None, {}, {}, {}
+
+    def pick(run, got, deck, hide):
+        nonlocal best
+        mine = {(x["rel"], k) for x in deck for k in x["fix"]}
+        got = [{**x, "back": [b for b in x["back"] if (x["rel"], b["key"]) not in mine]} for x in got]
+        # (a cue a deck's save moved is shown once, in its own group; never his, left out of it or not)
+        deck = [x for x in deck if x["rel"] not in hide]
+        rels, dk = {x["rel"] for x in deck}, {x["rel"]: x for x in deck}
+        his = {x["rel"] for x in got if any(b["kind"] == "kept" for b in x["back"])}  # (a cue he set on a deck)
+
+        def his_row(x):  # (only the cues a deck's own save moved go back: no older copy, no Cue Editor edit, none off)
+            d = dk.get(x["rel"]) or {"fix": {}, "back": []}
+            moved = {b["key"] for b in x["back"] if b["kind"] == "shift"}
+            fix = {**{k: v for k, v in x["fix"].items() if k in moved and v}, **d["fix"]}
+            back = [b for b in x["back"] if b["key"] in fix or b["kind"] == "kept"] + d["back"]
+            return {**x, "fix": fix, "back": back, "fill": [], "order": False}
+        his_rows = [r for r in (his_row(x) for x in got if x["rel"] in his) if r["fix"]]
+        got, deck = [x for x in got if x["rel"] not in his], [x for x in deck if x["rel"] not in his]
+        n = len({x["rel"] for x in got + deck + his_rows})
+        if n and (best is None or n >= best["n"]):
+            best = {"run": run["time"], "date": _day(run["time"]), "usb": run.get("usb", ""),
+                    "n": n, "songs": got, "deck": deck, "his": his_rows}
+
+    times = {r.get("time") for r in runs if isinstance(r, dict)}
+    for t in sorted(t for t in proofs if isinstance(t, str) and isinstance(proofs[t], dict)):
+        if t in times or t in hidden:  # (a run whose record is gone, in its place: every run since counts as
+            continue                   #  later; only a cue still as that save left it goes back)
+        run, at = {"time": t, "usb": "", "changes": [], "truth": {}}, sum(
+            1 for r in runs if isinstance(r, dict) and str(r.get("time") or "") < t)
+        deck, keep[t] = _deck_plan(dir, runs[:at] + [run] + runs[at:], at, state, songs, pend, offs, {},
+                                   set(left.get(t) or ()), proofs[t])
+        pick(run, [], deck, set(deck_left.get(t) or ()))
     for i, run in enumerate(runs):
         if isinstance(run, dict) and not run.get("undone") and not run.get("alone") and not run.get("chain") \
                 and not run.get("mend") and run.get("time") not in hidden \
@@ -523,43 +658,89 @@ def plan(dir, smart=True, fresh=False):
             out = set(left.get(run["time"]) or ())  # (ones he left out)
             got = [x for x in _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on) or ()
                    if x["rel"] not in out]
-            deck = _deck_plan(dir, runs, i, state, songs, pend, offs, {x["rel"]: x for x in got},
-                              out | set(deck_left.get(run["time"]) or ()))
-            mine = {(x["rel"], k) for x in deck for k in x["fix"]}
-            got = [{**x, "back": [b for b in x["back"] if (x["rel"], b["key"]) not in mine]} for x in got]
-            # (a cue a deck moved is shown once: in its own group)
-            n = len({x["rel"] for x in got + deck})
-            if n and (best is None or n >= best["n"]):
-                best = {"run": run["time"], "date": _day(run["time"]), "usb": run.get("usb", ""),
-                        "n": n, "songs": got, "deck": deck}
+            deck, keep[run["time"]] = _deck_plan(dir, runs, i, state, songs, pend, offs, {x["rel"]: x for x in got},
+                                                 out, proofs.get(run["time"]) if isinstance(proofs.get(run["time"]), dict) else {})
+            pick(run, got, deck, set(deck_left.get(run["time"]) or ()))
         for c in (run.get("changes") or ()) if isinstance(run, dict) else ():  # (each cue's earlier copies)
             for v in (c.get("old"), c.get("new")):
                 if v:
                     older.setdefault((c["rel"], c["key"]), []).append(v)
             if c.get("place") in ("mac", "page") and not c.get("lost"):
                 set_on[c["rel"]] = run.get("time")
+    had = lambda t: proofs.get(t) if isinstance(proofs.get(t), dict) else {}
+    if any(had(t).get(rel) != pr for t, v in keep.items() for rel, pr in v.items()):
+        _keep_proofs(dir, {t: v for t, v in keep.items() if v})
+        key = (dir, smart, _stamp(dir))
     _memo.update(key=key, plan=best)
     return best
+
+
+def _keep_proofs(dir, new):
+    """Each deck save plan() worked out, into cue-mend.json, for the 20 newest runs: the proof stays once the Engine
+    copy from before it and the run's own record are pruned. Best effort: a disk that refuses it costs only that."""
+    try:
+        with _lock(dir):
+            path = os.path.join(dir, FILE)
+            data = _mine(path)
+            if data is None:
+                return  # (a cue-mend.json that won't read: left as it is, never written over from here)
+            had = data.get("deck_proof") if isinstance(data.get("deck_proof"), dict) else {}
+            got = {t: dict(v) for t, v in had.items() if isinstance(v, dict)}
+            for t, v in new.items():
+                got[t] = {**got.get(t, {}), **v}
+            got = dict(sorted(got.items())[-20:])
+            if got != had:
+                data["deck_proof"] = got
+                cues.save(path, data)
+    except OSError:
+        pass
 
 
 def digest(p):
     """The list the confirm showed, as one short code: Put them back goes only while the plan is still that list."""
     rows = sorted([x["rel"], x["fix"], x["fill"], bool(x["order"])] for x in (p or {}).get("songs") or ())
     deck = sorted([x["rel"], x["fix"]] for x in (p or {}).get("deck") or ())
-    return hashlib.sha1(json.dumps([(p or {}).get("run"), rows] + ([deck] if deck else []), sort_keys=True,
-                                   default=str).encode()).hexdigest()[:16]
+    his = sorted([x["rel"], x["fix"]] for x in (p or {}).get("his") or ())
+    return hashlib.sha1(json.dumps([(p or {}).get("run"), rows] + ([deck] if deck else []) + ([["his", his]] if his else []),
+                                   sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+@contextlib.contextmanager
+def _lock(dir):
+    """cue-mend.json is changed by the app, dj.py and plan(): one at a time."""
+    with _keep, open(os.path.join(dir, ".cue-mend.lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _mine(path):
+    """cue-mend.json as a dict ({} when there is none yet), None when it is there but won't read as one."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def note(dir, **kv):
-    path = os.path.join(dir, FILE)
-    data = _load(path, {}) or {}
-    data = data if isinstance(data, dict) else {}
-    for k, v in kv.items():
-        if v is None:
-            data.pop(k, None)
-        else:
-            data[k] = v
-    cues.save(path, data)
+    with _lock(dir):
+        path = os.path.join(dir, FILE)
+        data = _mine(path)
+        if data is None:  # (one that won't read: kept aside as cue-mend.json.bad, not lost under this)
+            os.replace(path, path + ".bad")
+            data = {}
+        for k, v in kv.items():
+            if v is None:
+                data.pop(k, None)
+            else:
+                data[k] = v
+        cues.save(path, data)
 
 
 def hide(dir, run):
@@ -633,8 +814,8 @@ def mend(dir, src, usb, smart=False, keep=True, bars=True, look=None, is_open=No
     """Put them back: the plan's songs as it says, through cues.sync (sync: cues.py's own, run as the main program),
     only with rekordbox and Engine DJ closed and the USB in (both its libraries are in the fix). h: the list the
     confirm showed (digest()), refused when the plan is no longer that; skip: the songs he unticked there, left as
-    they are and not offered again for that run; take: the ones a deck moved together he ticked (the rest are left
-    out the same way). Returns (one line, done)."""
+    they are and not offered again for that run; take: the ones of the unticked groups he ticked (a deck moved them
+    together, or he set a cue on them on a deck; the rest are left out the same way). Returns (one line, done)."""
     is_open = is_open or cues.running
     deck_open = deck_open or engine_open
     if is_open() or deck_open():
@@ -648,17 +829,19 @@ def mend(dir, src, usb, smart=False, keep=True, bars=True, look=None, is_open=No
         return "Nothing to put back.", False
     if h is not None and digest(p) != h:
         return CHANGED, False
-    deck, take = p.get("deck") or [], set(take or ())
+    deck, his, take = p.get("deck") or [], p.get("his") or [], set(take or ())
     skip = set(skip or ()) & {x["rel"] for x in p["songs"]}
     songs = {x["rel"]: x for x in p["songs"] if x["rel"] not in skip}
+    songs.update({x["rel"]: x for x in his if x["rel"] in take})  # (one he set on a deck: only ticked)
     for x in deck:  # (a song in both: its own cues and the ones a deck moved, in one)
         if x["rel"] in take:
             y = songs.get(x["rel"])
             songs[x["rel"]] = {**y, "fix": {**y["fix"], **x["fix"]}, "back": y["back"] + x["back"]} if y else x
-    p = {**p, "songs": list(songs.values()), "deck": [], "n": len(songs)}
+    p = {**p, "songs": list(songs.values()), "deck": [], "his": [], "n": len(songs)}
     data = _load(os.path.join(dir, FILE), {}) or {}
     data = data if isinstance(data, dict) else {}
-    for name, rels in (("left", skip), ("deck_left", {x["rel"] for x in deck if x["rel"] not in take})):
+    for name, rels in (("left", skip | {x["rel"] for x in his if x["rel"] not in take}),
+                       ("deck_left", {x["rel"] for x in deck if x["rel"] not in take})):
         if rels:  # (not offered again for that run; a song's own row stays apart from the cues a deck moved)
             left = data.get(name) if isinstance(data.get(name), dict) else {}
             left[p["run"]] = sorted(set(left.get(p["run"]) or ()) | rels)
