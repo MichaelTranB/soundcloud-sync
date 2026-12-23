@@ -2,7 +2,8 @@
   1. a deck saving a song's cues again (its own colours, its own clock, a few ms of rounding) changes none of them
   2. a cue moved somewhere comes in whole: never one place's time with another's name
   3. The Crate's own write to an Engine track never makes a deck's older edit newer than yours (engineseen)
-  4. The Crate's cues shifted by a deck's re-save are still The Crate's: the parts it still has to put go on the pads
+  4. The Crate's cues shifted by a deck's re-save are still The Crate's: the parts it still has to put go on the pads;
+     a sync never moves them back (only Put them back does, ticked), a rename or move on the page still reaches them
   5. a part put on a free pad later, and The Crate's memory cues once a redo frees pads, keep the pads in song order
 Run with the private Python:
 
@@ -262,6 +263,65 @@ class Pads(unittest.TestCase):
         ms = cues.smart_clock("mac", "pure.mp3", 0)(at(13)) + cues.first("pure.mp3")
         named = {"hot:B": {"ms": ms, "name": smartedit.shown(song, song["points"][0])}}
         self.assertEqual(cues.smart_ours(song, "mac", "pure.mp3", named, named), {"hot:B": "0"})
+
+    def shifted(self):
+        """pure.mp3 cued by The Crate; then a run took in a deck's save of its cues, each 51 ms later (its MP3's start),
+        into the shared cues and both libraries (Rise, Dec 21 16:20)."""
+        self.rels = ["pure.mp3"]
+        mac, usb = self.placed()
+        self.addCleanup(cues.CLOCK.clear)
+        cues.CLOCK["pure.mp3"] = OFF
+        d, path = int(round(OFF * 1000)), os.path.join(self.dir, "cues-state.json")
+        later = lambda c: {k: dict(v, ms=v["ms"] + d) for k, v in c.items() if v}  # noqa: E731
+        state = cues.load(path, {})
+        track = state["tracks"]["pure.mp3"]
+        for k in [k for k, v in track.items() if isinstance(v, dict)]:
+            track[k] = later(track[k])
+        cues.save(path, state)
+        for p in (mac, usb):
+            p.have["pure.mp3"]["cues"] = later(p.cues("pure.mp3"))
+        return mac, usb
+
+    def truth(self):
+        return cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["pure.mp3"]["truth"]
+
+    def test_the_crates_cues_a_deck_saved_later_stay_where_the_deck_left_them(self):
+        """Rise (Dec 22 14:03): a sync moved The Crate's cues that a deck's save had put 51 ms later back onto the
+        bars, on 787 songs, with no tick. Known as The Crate's at that time, they stay there: only Put them back moves
+        them, on his click."""
+        mac, usb = self.shifted()
+        truth, held = self.truth(), {p.name: dict(p.cues("pure.mp3")) for p in (mac, usb)}
+        song = self.song("pure.mp3")
+        self.assertEqual(len(cues.smart_ours(song, "mac", "pure.mp3", truth)), len(truth))  # (still The Crate's)
+        self.assertEqual(cues.smart_fix(song, "mac", "pure.mp3", truth), {})
+        self.sync([mac, usb])
+        self.assertEqual(self.truth(), truth)
+        for p in (mac, usb):
+            self.assertEqual(p.cues("pure.mp3"), held[p.name], p.name)
+
+    def test_a_rename_on_the_page_reaches_them_where_the_deck_left_them(self):
+        mac, usb = self.shifted()
+        truth = self.truth()
+        data = smartcues.load(self.dir)
+        song = data["songs"]["pure.mp3"]
+        key, pid = next(iter(cues.smart_ours(song, "mac", "pure.mp3", truth).items()))
+        self.assertEqual(smartedit.apply(data, [{"op": "rename", "f": "pure.mp3", "id": pid, "name": "vocal"}]), 1)
+        smartcues.save(self.dir, data)
+        self.sync([mac, usb])
+        self.assertEqual((self.truth()[key]["name"], self.truth()[key]["ms"]), ("vocal", truth[key]["ms"]))
+        self.assertEqual(mac.cues("pure.mp3")[key]["ms"], truth[key]["ms"])
+
+    def test_a_move_on_the_page_still_takes_it_to_its_new_spot(self):
+        mac, usb = self.shifted()
+        truth = self.truth()
+        data = smartcues.load(self.dir)
+        song = data["songs"]["pure.mp3"]
+        key, pid = next((k, pid) for k, pid in cues.smart_ours(song, "mac", "pure.mp3", truth).items()
+                        if k.startswith("hot:"))
+        self.assertEqual(smartedit.apply(data, [{"op": "move", "f": "pure.mp3", "id": pid, "s": at(25)}]), 1)
+        smartcues.save(self.dir, data)
+        self.sync([mac, usb])
+        self.assertIn(int(round(at(25) * 1000)), [v["ms"] for v in self.truth().values()], self.truth())
 
     def test_a_part_filled_in_later_takes_its_place_in_song_order(self):
         """Ultraviolet: a part put on the one free pad (H) after the song was cued, out of order with the rest."""

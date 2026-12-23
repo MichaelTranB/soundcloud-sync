@@ -295,6 +295,19 @@ def moved(blob):
         return False
 
 
+def grid_as_analysed(blob):
+    """True when a grid can be read and is still the one the deck analysed (moved()'s other side; False for one that
+    can't be read, where moved() can't say it was moved either)."""
+    try:
+        raw = zlib.decompress(blob[4:])
+        n = struct.unpack(">q", raw[17:25])[0]
+        o = 25 + 24 * n
+        m = struct.unpack(">q", raw[o:o + 8])[0]
+        return n > 0 and len(raw) >= o + 8 + 24 * m and raw[17:o] == raw[o:o + 8 + 24 * m]
+    except (TypeError, ValueError, struct.error, zlib.error):
+        return False
+
+
 def print_of(blob):
     return hashlib.sha1(blob or b"").hexdigest()[:20]
 

@@ -1319,8 +1319,8 @@ async function mendAsk() {
   const L = el('div', { className: 'mendList' }), rows = [];
   const title = () => { const n = new Set(rows.filter(r => r.cb.checked).map(r => r.x.rel)).size, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
     if (h) h.textContent = 'Put the cues back on ' + num(n) + (n === 1 ? ' song?' : ' songs?'); if (ok) ok.disabled = !n; };
-  const song = (x, deck) => {
-    const d = el('details'), mine = !!x.yours, cb = el('input', { type: 'checkbox', checked: !deck, onchange: title });
+  const song = (x, group) => {
+    const d = el('details'), mine = !!x.yours && group !== 'his', cb = el('input', { type: 'checkbox', checked: !group, onchange: title });
     cb.setAttribute('aria-label', x.name);
     d.append(el('summary', {}, el('span', { textContent: x.name, title: x.name }),
       el('small', { className: mine ? 'yours' : '', textContent: mine ? 'Your cues as you set them on ' + x.yours : num(x.back.length) + (x.back.length === 1 ? ' cue' : ' cues') })));
@@ -1329,11 +1329,13 @@ async function mendAsk() {
         + (x.fill.length ? ', and ' + num(x.fill.length) + ' more in empty pads' : '') }))] : [];
       d.append(el('ul', {}, ...x.back.map(b => { const dot = el('i'); if (b.color) dot.style.background = b.color;
         return el('li', {}, dot, b.back + ' · ', el('span', { textContent: b.what })); }), ...crate)); };
-    const r = { x, cb, deck, row: el('div', { className: 'ms' }, cb, d) }; rows.push(r); return r.row; };
-  // (his own cues first: those are the ones to look over; then the ones a deck's own save moved together, unticked)
-  const deck = P.deck || [];
+    const r = { x, cb, group, row: el('div', { className: 'ms' }, cb, d) }; rows.push(r); return r.row; };
+  // (his own cues first: those are the ones to look over; then, unticked, the ones a deck's own save moved together
+  //  and the ones he set on a deck himself)
+  const deck = P.deck || [], his = P.his || [];
   L.append(...P.songs.filter(x => x.yours).map(x => song(x)), ...P.songs.filter(x => !x.yours).map(x => song(x)),
-    ...(deck.length ? [el('h4', { textContent: 'Moved together by the deck' }), ...deck.map(x => song(x, true))] : []));
+    ...(deck.length ? [el('h4', { textContent: 'Moved together by the deck' }), ...deck.map(x => song(x, 'deck'))] : []),
+    ...(his.length ? [el('h4', { textContent: 'Set by you on a deck' }), ...his.map(x => song(x, 'his'))] : []));
   const fold = t => (t || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const find = el('input', { type: 'search', className: 'mendFind', placeholder: 'Search ' + num(P.n) + (P.n === 1 ? ' song' : ' songs'),
     oninput: () => { const q = fold(find.value.trim()); rows.forEach(r => { r.row.hidden = !!q && !fold(r.x.name).includes(q); }); } });
@@ -1344,7 +1346,7 @@ async function mendAsk() {
     list: el('div', {}, find, L), note: 'Cues your decks added stay, and so does anything you set since. rekordbox and Engine DJ need to be closed. Undo puts it all back.',
     yes: 'Put them back', working: 'Starting…',
     go: async () => {
-      const skip = rows.filter(r => !r.deck && !r.cb.checked).map(r => r.x.rel), take = rows.filter(r => r.deck && r.cb.checked).map(r => r.x.rel);
+      const skip = rows.filter(r => !r.group && !r.cb.checked).map(r => r.x.rel), take = rows.filter(r => r.group && r.cb.checked).map(r => r.x.rel);
       if (await post('/api/dj/cue-mend', { go: P.run, h: P.hash, skip, take })) return;
       const why = $('note').textContent || 'That didn\'t work.';
       if (/list changed/i.test(why)) setTimeout(mendAsk);  // (the new list, to look over again)
