@@ -287,18 +287,26 @@ def artists(name):
     return [list(w) for w in {tuple(words(x)) for x in parts} if w]
 
 
-def another(name, who, base, tag_title):
+def another(name, base, tag_title):
     """True when a file seems to be another song by the same remixer. "Avicii - Levels - Skrillex Remix" may be read
-    as a label's "Artist - Song", so any "... - Skrillex Remix" fits it: what the file (its name or the title inside)
-    has before its last dash must then be this song, or only artists this name has (`who`)."""
-    plain = lambda t: "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c)
-                              and c not in "'\u2019")
-    song = title_parts(plain(split(name)[0].rpartition(" - ")[2]))
-    mine = [words(plain(" ".join(a))) for a in who]
-    files = [[plain(x) for x in t.split(" - ")] for t in (base, tag_title)]
-    if song and any(title_parts(x) == song for f in files for x in f):
+    as a label's "Artist - Song", so any "... - Skrillex Remix" fits it. So when a name has a middle part, each part
+    the file has before its last dash (in its name, a track number at its front aside, or the title inside) must be
+    one of the name's own; the first may be a list of artists with one of them in the name."""
+    def parts(t):
+        t = "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c) and c not in "'\u2019")
+        return re.split(r"\s+-\s+", t.strip())
+
+    def ways(x):  # (with its brackets or without them and a credit: "Levels feat. Etta" is "Levels")
+        return {tuple(words(x)), tuple(words(re.sub(r"[(\[][^)\]]*[)\]]|\s(feat|ft|featuring)\b.*", "", x, flags=re.I)))}
+
+    def other(t):
+        return any(words(x) and not ways(x) & own and (n or not any(has(whole, a) for a in artists(x + " - x")))
+                   for n, x in enumerate(parts(t)[:-1]))
+    mine = parts(name)
+    if len(mine) < 3:
         return False
-    return any(a not in mine for f in files for x in f[:-1] for a in artists(x + " - x"))
+    own, whole = set().union(*map(ways, mine)) - {()}, words(" ".join(mine))
+    return other(tag_title) or (other(base) and other(re.sub(r"^\s*\d{1,3}[\s._-]+", "", base)))
 
 
 def asking(d):
@@ -323,7 +331,7 @@ def have(d, out):
     words) in the file's name, one of its artists (featured ones too, in any order) in the name or the file's own
     tags, the same version with the same remixer (same_version: RL Grime's Hills is not SPOONE's), the real length
     within 3 s of SoundCloud's (a row with no length, or a preview's, is left alone) and the right-song check
-    (soulseek.judge). Close but not certain (the length 3 to 10 s off, or no artist named on it) waits for his
+    (soulseek.judge). Close but not certain (the length 3 to 10 s off, no artist named on it, or maybe another()) waits for his
     one tap on the page ("Same song?", library-ask.json); his no is never asked again. Noted in library.tsv, which
     counts as got only while that file is there, and taken off to-buy.tsv. Nothing is copied, moved or changed:
     never a second copy, on the Mac or the USB."""
@@ -334,6 +342,9 @@ def have(d, out):
         return []
     rows = [r for r in rows if r[3] and not CUT.search(r[0]) and len(song_key(r[0])[0]) >= 3]
     if not rows:
+        if asking(d):  # (nothing left to get: no question left either)
+            with locked(d, ".library.lock"):
+                save_json(d, ASK, dict(load_json(d, ASK), ask={}))
         return []
     files = []
     for root, dirs, names in os.walk(out):
@@ -364,7 +375,6 @@ def have(d, out):
             continue
         ways = [(n, wanted(n)[0]) for n in readings(name)]
         who = artists(name)
-        doubt = None
         for p in sorted(files):
             base = os.path.splitext(os.path.basename(p))[0]
             w = words(base)
@@ -391,11 +401,7 @@ def have(d, out):
             if soulseek.judge(p, name, float(secs) if off <= 3 else real, thrown=thrown.get(link, ()),
                               damage=False, sound=False):
                 continue
-            if not yes and len(ways) > 1 and another(name, who, base, tag_title):
-                if off <= 3:  # the same remixer, but the file seems to name another song: his tap, never taken or
-                    doubt = doubt or {"name": name, "file": p, "secs": float(secs), "fileSecs": round(real, 1)}
-                continue  # dropped by itself (a label's or a differently written name looks the same)
-            if not (yes or (named and off <= 3)):
+            if not (yes or (named and off <= 3 and not another(name, base, tag_title))):
                 if off <= UNSURE_SECS:  # close, not certain: one tap on the page
                     ask.setdefault(link, {"name": name, "file": p, "secs": float(secs), "fileSecs": round(real, 1)})
                 continue
@@ -403,9 +409,6 @@ def have(d, out):
             ask.pop(link, None)
             print(f"already in the library: {name} is {os.path.relpath(p, out)}")
             break
-        else:
-            if doubt:  # (only when no other copy was found or is asked about)
-                ask.setdefault(link, doubt)
     with locked(d, ".library.lock"):
         v = load_json(d, ASK)
         if v.get("ask", {}) != ask:

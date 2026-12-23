@@ -174,7 +174,8 @@ class UsbMp3(unittest.TestCase):
         with mock.patch.multiple(um, BATCH=1, same=lambda d, u: True, stop_why=lambda d, u, n: "", swap=swap,
                                  give_back=lambda d, u, r: 0), \
                 mock.patch.multiple(backup, cloud=mock.Mock(return_value=CLOUD), quota=mock.Mock(return_value=None)), \
-                mock.patch.object(um.mp3, "load", return_value={"on": True, "to": "mp3"}):
+                mock.patch.object(um.mp3, "load", return_value={"on": True, "to": "mp3"}), \
+                mock.patch.object(um.shutil, "disk_usage", return_value=mock.Mock(free=50 << 30)):  # (however full this Mac is)
             self.assertEqual(um.run(self.dir, self.usb), 0)
         self.assertTrue(os.path.isfile(self.usb + "/Contents/A/one.mp3"))  # (the batch it was on finished)
         self.assertFalse(os.path.exists(self.usb + "/Contents/B/two.mp3"))  # (the next batch never began)
