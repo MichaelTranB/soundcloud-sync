@@ -436,7 +436,7 @@ def tour_state():
 
 # Starter mode (starter.py): a new install's three questions and its one Set it up button
 
-_starter = {"t": None, "lock": threading.Lock()}  # the Set it up running now (one at a time: its start holds lock)
+_starter = {"t": None, "lock": threading.RLock()}  # the Set it up running now (one at a time: its start holds lock)
 
 
 def starter_old():
@@ -465,30 +465,63 @@ def starter_rows(rec):
     return [r for r in safesync.history(DIR) if not r.get("undone") and float(r.get("at") or 0) >= at]
 
 
+def starter_own(made, rows):
+    """The ids of Set it up's own syncs: those its send made (a Try again's too), noted once it was done; before
+    that, every one since it began (the hold lets no other sync run)."""
+    ids = made.get("syncs") or ([made["sync"]] if made.get("sync") else None)
+    return set(ids) if ids is not None else {r["id"] for r in rows}
+
+
+STARTER_GRACE = 60  # (s: a DJ app it had to leave alone just closed: the run that follows it sends its part)
+
+
+def starter_sent(rec):
+    """Sending, its sync over: (rec, wait). Done once a deck run went through after Go (starter.ran: no problem
+    said, no USB skipped, no DJ app left alone), or Sync history has it or there was nothing to send when no run
+    said either. A run that didn't go through brings back the sheet's step with the plain problem (Try again sends
+    again; the USB's OK, Go ahead). While a DJ app it had to leave alone is open, it says so (wait), and the run
+    when that app closes sends its part."""
+    sent, now, made = float(rec.get("sentAt") or 0), time.time(), rec.get("made") or {}
+    last, rows = starter.last_run(DIR), starter_rows(rec)
+    ok, bad = float(last.get("ok") or 0), float(last.get("bad") or 0)
+    if ok < sent <= bad:
+        left = set(last.get("open") or ())
+        wait = sorted((apps_left() | left) & apps_open())
+        if wait:
+            return rec, wait
+        why = last.get("why") or ""
+        if left:  # (an app that was open: closed now, the run when it closes comes within the grace)
+            shut = float(rec.get("shutAt") or 0)
+            if shut < bad:
+                rec, shut = starter.update(DIR, shutAt=now), now
+            if now - shut < STARTER_GRACE:
+                return rec, []
+            why = why or f"{' and '.join(sorted(left))} didn't get the songs"
+        return starter.update(DIR, stage="check", error=why, fix=last.get("fix") or ""), []
+    if ok < sent:  # (no run said how it went: an older one's, or one that never came round)
+        wait = sorted(apps_left() & apps_open())
+        if wait:
+            return rec, wait
+        if not rows and made.get("copied"):
+            return starter.update(DIR, stage="check", error="Your decks didn't get the songs", fix=""), []
+    if rows:
+        starter.note(DIR, sync=rows[0]["id"], syncs=[r["id"] for r in rows])
+    return starter.update(DIR, stage="done", doneAt=now, error="", fix=""), []
+
+
 def starter_view():
     """GET /api/starter: where Set it up is, and while asking, the answers to pick from (each picked for you).
-    Sending ends when its sync has: done once Sync history has it, or once a deck run went all the way round with
-    nothing to change (no USB, no library yet: starter.ran); while a DJ app it had to leave alone is still open, it
-    says so (wait); with none of them, back to the sheet's step (its songs never got there). A stage whose work
-    stopped (the app restarted, or it failed) shows the button that ends it: Try again (copying: ask, what it copied
-    kept) or Finish undo (undoing: stuck)."""
+    Sending ends when its sync has (starter_sent): done, or back to the sheet's step with what didn't go through.
+    A stage whose work stopped (the app restarted, or it failed) shows the button that ends it: Try again
+    (copying: ask, what it copied kept) or Finish undo (undoing: stuck)."""
     rec = starter_rec()
     stage, wait = rec.get("stage"), []
     if stage == "copying" and not starter_alive():  # (what it copied stays Undo's: made.copied)
         rec = starter.update(DIR, stage="ask", step="", error="Setting up stopped partway")
         stage = "ask"
     if stage == "sending" and time.time() - float(rec.get("sentAt") or 0) > 3 and not starter_busy():
-        wait = sorted(apps_left() & apps_open())
-        if not wait:
-            rows = starter_rows(rec)
-            if rows:
-                starter.note(DIR, sync=rows[0]["id"])
-            ran = starter.ran_at(DIR) >= float(rec.get("sentAt") or 0)  # (it ran: nothing needed changing)
-            if rows or ran or not (rec.get("made") or {}).get("copied"):
-                rec = starter.update(DIR, stage="done", doneAt=time.time(), error="")
-            else:
-                rec = starter.update(DIR, stage="check", error="Your decks didn't get the songs")
-            stage = rec["stage"]
+        rec, wait = starter_sent(rec)
+        stage = rec["stage"]
     out = {k: rec.get(k) for k in ("stage", "more", "hide", "error", "n", "step")}
     out["held"] = starter.held(DIR)  # (its card shows, with the button that ends it, even after More)
     if stage == "undoing" and not starter_alive():
@@ -501,8 +534,15 @@ def starter_view():
     if stage in ("copying", "sending"):
         out["keep"] = keep_now()  # (the Library Manager has no line of its own for it)
     made = rec.get("made") or {}
+    rows = starter_rows(rec) if stage == "done" else []
     out["undo"] = stage == "done" and bool(made) and not rec.get("kept") and \
-        all(r["id"] == made.get("sync") for r in starter_rows(rec))
+        all(r["id"] in starter_own(made, rows) for r in rows)
+    if stage == "check" and rec.get("fix") == "ok":  # (the USB waits for its OK: Go ahead answers it here)
+        ask = usb_asking()
+        if ask and ask.get("state") in ("ask", "no"):  # (no: Not now was said before, so it's Allow)
+            out.update(fix="ok", okId=ask.get("id"), okLabel="Go ahead" if ask["state"] == "ask" else "Allow")
+        else:
+            out["error"] = "Your USB wasn't updated" if ask else "Plug your USB back in"
     if stage in ("ask", "copying", "check"):
         found = starter.found()
         pick = rec.get("app") or (found[0] if found else dj.main_app(dj._saved(DIR)))
@@ -522,8 +562,13 @@ def starter_restarted():
         dj.log(DIR, f"STARTER PROBLEM: {e!r}"[:300])
 
 
-STARTER_HOLDS = ("/api/copy", "/api/dj/put", "/api/dj/run", "/api/dj/health-fix", "/api/dj/problem-fix",
-                 "/api/dj/rekordbox-quit")  # (and a USB's Go ahead: starter_holds)
+STARTER_HOLDS = ("/api/copy", "/api/eject-all", "/api/usb", "/api/my-playlists", "/api/tags")  # (and every
+# /api/dj/ and /m/api/ press but these, so a new one waits too:)
+STARTER_FREE = ("/api/dj/sync-plan", "/api/dj/sync-answer", "/api/dj/sync-cancel", "/api/dj/rekordbox-later",
+                "/api/dj/show", "/api/dj/cloud", "/api/dj/owncloud", "/api/dj/recognise", "/api/dj/redo-count",
+                "/m/api/review", "/m/api/sc", "/m/api/sc/clear")  # (What will change; nothing for the decks or USB)
+NOT_DECKS = frozenset(("gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp",
+                       *safesync.ASK.values()))  # (Options that never reach the decks: the free run's, the sheet's asks)
 
 
 def starter_go_no():
@@ -538,18 +583,36 @@ def starter_go_no():
 
 
 def starter_holds(path, body):
-    """A press that writes to your decks or USB while Set it up holds the syncs: refused in plain words, with the
-    stage so the page's one button opens it (the sheet at check, else the card). Only Go on What will change passes
-    (safe_answer). None when it may go: always for an install with no starter.json (load never makes one)."""
-    yes = isinstance(body, dict) and body.get("yes")
-    if path == "/api/dj/sync-answer" and isinstance(body, dict) and body.get("go"):  # (the sheet's Go: safe_answer)
+    """A press that writes to your decks or USB (or only waits for the next sync) while Set it up holds the syncs:
+    refused in plain words, with the stage so the page's one button opens it (the sheet at check, else the card).
+    Every /api/dj/ and /m/api/ press is, but STARTER_FREE's. Go on What will change passes (starter_go_no), and the
+    USB's Go ahead when Set it up's own send waits for it. None when it may go: always for an install with no
+    starter.json (load never makes one)."""
+    body = body if isinstance(body, dict) else {}
+    go = path == "/api/dj/sync-answer" and body.get("go") or path == "/m/api/safe" and body.get("op") == "go"
+    if go:  # (the sheet's Go, the phone's too: safe_answer)
         no = starter_go_no()
+        no = no and "Finish Set it up on your Mac first" if path.startswith("/m/api/") else no
         return no and {"error": no, "starter": (starter.load(DIR) or {}).get("stage")} or None
-    if path not in STARTER_HOLDS and not (path in ("/api/usb/ok", "/api/dj/usb-ok") and yes):
+    if path in ("/api/usb/ok", "/api/dj/usb-ok"):
+        if not body.get("yes"):  # (Not now: nothing written)
+            return None
+    elif path == "/api/dj/options":
+        if set(body) <= NOT_DECKS:
+            return None
+    elif path == "/m/api/safe":
+        if body.get("op") == "cancel":
+            return None
+    elif path in STARTER_FREE or path not in STARTER_HOLDS and not path.startswith(("/api/dj/", "/m/api/")):
         return None
     if not starter.held(DIR):
         return None
-    return {"error": "Finish Set it up first", "starter": (starter.load(DIR) or {}).get("stage")}
+    rec = starter.load(DIR) or {}
+    if path in ("/api/usb/ok", "/api/dj/usb-ok") and rec.get("stage") == "check" and rec.get("fix") == "ok":
+        return None  # (its own send waited for that OK: usb_answer sends it on)
+    phone = path.startswith("/m/api/")
+    return {"error": "Finish Set it up on your Mac first" if phone else "Finish Set it up first",
+            "starter": rec.get("stage")}
 
 
 def pick_folder(start):
@@ -573,9 +636,16 @@ def starter_post(body):
     stage, h = rec.get("stage"), starter.held(DIR)
     more = {"more": True} if body.get("more") else {}
     if body.get("keep"):  # (Set it up ends here: its card goes, the extras stay behind More, syncs go as usual)
-        if h != "sheet":
-            return 400, {"error": "Wait for it to finish" if h else "Nothing to keep"}
-        starter.update(DIR, stage="done", hide=True, kept=True, error="", step="", doneAt=time.time(), **more)
+        with _starter["lock"]:  # (Keep or Undo, one wins: the other is told where it is now)
+            rec = starter_rec()  # (read again under the lock: an Undo that went first shows here)
+            h = starter.hold_of(rec)
+            if rec.get("stage") == "undoing" or not h and rec.get("undoneAt") and not rec.get("made"):
+                return 409, {**starter_view(), "error": "Undo is running" if rec.get("stage") == "undoing" else
+                             "It's undone already"}
+            if h != "sheet":
+                return 400, {"error": "Wait for it to finish" if h else "Nothing to keep"}
+            starter.update(DIR, stage="done", hide=True, kept=True, error="", step="", fix="", doneAt=time.time(),
+                           **more)
         return 200, starter_view()
     if body.get("undo"):
         code, reply = starter_undo(rec)
@@ -702,36 +772,53 @@ def starter_undo(rec):
     stopped partway (the app restarted, or it failed) goes on from where it got to; each step can run twice. Never
     while a sync after it is still in Sync history (it may have put those songs on your decks or USB too), or one
     runs. The songs already on the USB stay there (a USB is never erased)."""
-    made, stage = rec.get("made") or {}, rec.get("stage")
-    if not made or stage not in ("done", "check", "undoing") and not (stage == "ask" and made.get("copied")):
-        return 400, {"error": "Nothing to undo"}
-    sync = made.get("sync") or ""
     newer = "Newer syncs came after it: undo them in Sync history"
-    with _starter["lock"]:  # (one at a time: a second press, another tab's, meanwhile is told)
+    with _starter["lock"]:  # (one at a time: a second press, another tab's, meanwhile is told; Keep too)
+        rec = starter_rec()  # (as it is now: Keep may have just won)
+        made, stage = rec.get("made") or {}, rec.get("stage")
         if starter_alive():
             return 409, {"error": "Undo is still running" if stage == "undoing" else "Wait for it to finish"}
+        if stage == "done" and rec.get("kept"):  # (Keep the songs won: they stay)
+            return 409, {**starter_view(), "error": "You kept the songs"}
+        if not made or stage not in ("done", "check", "undoing") and not (stage == "ask" and made.get("copied")):
+            return 400, {"error": "Nothing to undo"}
         rows = starter_rows(rec)
-        if any(r["id"] != sync for r in rows):
+        own = starter_own(made, rows)
+        if any(r["id"] not in own for r in rows):
             return 400, {"error": newer}
         if starter_busy():
             return 400, {"error": "Wait for the sync to finish"}
-        if rows:  # (its sync not undone yet: Finish undo asks Sync history again)
-            err = safe_undo({"id": sync})
+        if rows:  # (its syncs not undone yet, the newest first: Finish undo asks Sync history again)
+            err = safe_undo({"id": rows[-1]["id"]})
             if err:
                 if stage == "undoing":
                     starter.update(DIR, error=err)
                 return 400, {"error": err}
+        starter.note(DIR, syncs=sorted(own))  # (what is its own stays so after a restart: Finish undo)
         starter.update(DIR, stage="undoing", error="")
 
         def back():
             try:
-                t = _safe["undo"]
-                if rows and t:
-                    t.join()
-                said = (safesync.load(DIR).get("undoing") or {}).get("said") if rows else ""
-                if said or starter_rows(rec):  # (it stopped, or a sync ran meanwhile: your songs stay)
-                    starter.update(DIR, stage="done", error=said or newer)
-                    return
+                tried, undid = {rows[-1]["id"]} if rows else set(), bool(rows)
+                while True:  # (a Try again's sync too: each of its own, the newest first)
+                    t = _safe["undo"]
+                    if undid and t:
+                        t.join()
+                    said = (safesync.load(DIR).get("undoing") or {}).get("said") if undid else ""
+                    left = starter_rows(rec)
+                    if said or any(r["id"] not in own for r in left):  # (it stopped, or a sync ran meanwhile:
+                        starter.update(DIR, stage="done", error=said or newer)  # your songs stay)
+                        return
+                    if not left:
+                        break
+                    if left[-1]["id"] in tried:
+                        raise RuntimeError("a sync stayed after its undo")
+                    tried.add(left[-1]["id"])
+                    err = safe_undo({"id": left[-1]["id"]})
+                    if err:
+                        starter.update(DIR, error=err)
+                        return
+                    undid = True
                 starter.take_back(OUT, made.get("copied"))  # (a song already gone is skipped)
                 if made.get("appSet") and dj._saved(DIR).get("mainApp") == made.get("app"):
                     starter_app_back()
@@ -2465,6 +2552,9 @@ def usb_answer(yes, uid=None):
     except OSError:
         return "Couldn't write on that drive. Is it locked or full?"
     if yes:  # (your yes: a press for that USB alone, so it goes on even with Syncs when plugged in off)
+        rec = starter.load(DIR) or {}
+        if rec.get("stage") == "check" and rec.get("fix") == "ok":  # (Set it up's send waited for it: it goes on)
+            starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
         subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
                          env=pressed(usbroles.which(DIR, at)[0] or "-"))
     return None
@@ -4803,8 +4893,7 @@ def dj_post(path, body):
         return safe_cancel(body)
     if path == "/api/dj/options":  # the page's Options (dj.py's): cue points kept in step, Liked Songs kept apart
         err = dj.set_options(DIR, body)
-        if not err and set(body) - {"gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp",
-                                    *safesync.ASK.values()}:  # (not the decks'; "helper" is the free run's; the sheet's asks)
+        if not err and set(body) - NOT_DECKS:  # (not the decks'; "helper" is the free run's; the sheet's asks)
             dj_run(0)
         return err  # (Main app only sets it: its grids go to the other apps at Match them, gridedit.CHECK "match")
     if path == "/api/dj/grid-match":  # Match them: the main app's beat grid into every other app, at the next run
@@ -6276,7 +6365,7 @@ def safe_answer(body):
     if body.get("go"):
         safesync.resume(DIR)
         if (starter.load(DIR) or {}).get("stage") == "check":  # (Set it up's first sync: its done line follows it)
-            starter.update(DIR, stage="sending", sentAt=time.time())
+            starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
         sync_fix_usb()
     return None
 

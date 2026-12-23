@@ -136,6 +136,38 @@ def set_options(dir, body):
 
 
 SAID = []  # every line this run logged, a repeat too (once() reads its own for how the USB's part went)
+# What a pass's own lines say didn't go through, in plain words for Set it up's line (the first one counts). The
+# lines only telling you something (ANALYSER, TEMPO, ENERGY, SYNC HISTORY, LEARN, TAG...) are not on it
+MISSED = (("REKORDBOX USB PROBLEM", "rekordbox on your USB couldn't be updated"),
+          ("ENGINE PROBLEM", "Engine DJ couldn't be updated"), ("SERATO PROBLEM", "Serato couldn't be updated"),
+          ("REKORDBOX PROBLEM", "rekordbox couldn't be updated"), ("USB PROBLEM", "Your USB couldn't be updated"),
+          *((n.upper() + " PROBLEM", n + " couldn't be updated") for n in otherdj.NAMES.values()),
+          *((t + " PROBLEM", "Your decks didn't get everything")
+            for t in ("CUES", "GRID", "LIST", "NAMES", "COPY", "TWINS", "DECKS")))
+
+
+def missed(lines):
+    """(why, open): the first thing these lines say didn't go through ("" when all did), and the DJ apps that were
+    open, so their library waits for them to close."""
+    import engine
+    why, apps = "", set()
+    for line in lines:
+        if not why:
+            why = next((w for tag, w in MISSED if tag in line), "") or \
+                ("Your USB couldn't be updated" if autodecks.SAID_BAD.search(line) else "")
+        if "rekordbox is open" in line:
+            apps.add("rekordbox")
+        if engine.OPEN in line:
+            apps.add("Engine DJ")
+        apps.update(n for n in otherdj.NAMES.values() if f"{n} is open" in line)
+    return why, sorted(apps)
+
+
+def outcome(got, lines):
+    """How one pass to Main went: what its lines say (missed()) first, else what once() skipped (got)."""
+    why, apps = missed(lines)
+    got = got if isinstance(got, dict) else {}
+    return {"why": why or got.get("why") or "", "fix": "" if why else got.get("fix") or "", "open": apps}
 
 
 def log(dir, text):
@@ -749,7 +781,7 @@ def run(dir, src, volumes="/Volumes", wait=False):
             mark = safesync.begin(dir, volumes)
         except Exception as e:
             log(dir, f"SYNC HISTORY PROBLEM: {e!r}"[:300])
-        first, began = True, 0.0
+        first, began, last = True, 0.0, None  # (last: how the latest pass to Main went; None: none went)
         while os.path.exists(again):
             if not first:  # (Set it up may hold the syncs since the last pass: each pass asks again)
                 said = starter.waits(dir, os.environ.get(usbroles.PRESS, ""))
@@ -759,19 +791,24 @@ def run(dir, src, volumes="/Volumes", wait=False):
                     break
             os.remove(again)
             began = time.time()
+            n = len(SAID)  # (what this pass to Main says: Set it up's line, below)
             if first and os.environ.get("CRATE_USB"):  # usb.sh's run for its one stick
-                once(dir, src, volumes)
+                got = once(dir, src, volumes)
+                if os.environ.get("CRATE_USB_KEEP") != "1":
+                    last = outcome(got, SAID[n:])
             else:  # the whole update: a run asked for meanwhile (the note) may be anyone's, so it always goes to all
                 # (never under the stick usb.sh started on: each one is pinned by its own id, in once(), so Main
                 # and every kept stick get the edit, not only the one this run began for)
                 with usbroles.pin("", ""):
-                    once(dir, src, volumes, usb=usbroles.main_name(dir, volumes), keep=False)
+                    got = once(dir, src, volumes, usb=usbroles.main_name(dir, volumes), keep=False)
+                    last = outcome(got, SAID[n:])
                     for name, _ in usbroles.kept(dir, volumes):  # then each USB you keep up to date that's plugged in
                         once(dir, src, volumes, usb=name, keep=True)
             first = False
-        else:  # (all the way round: Set it up's send is done even when nothing needed changing)
-            try:
-                starter.ran(dir, began)
+        else:  # (all the way round: Set it up's send is done even when nothing needed changing, and only when
+            try:  # nothing was left out: no problem said, no USB skipped, no DJ app open)
+                if last is not None:  # (a run only for a USB you keep up to date: not Set it up's send)
+                    starter.ran(dir, began, last["why"], last["open"], last["fix"])
             except OSError as e:
                 log(dir, f"SET IT UP PROBLEM: {e!r}"[:300])
         try:  # what waits for rekordbox to close: one notice, and "USB ready" once it's all there (waiting.py)
@@ -905,26 +942,39 @@ def once(dir, src, volumes, usb=None, keep=None):
     if sent and stick and uid != sent:
         log(dir, f'USB "{usb}" changed since this run started (another stick under its name): left alone')
         stick = ""
-    uid = sent or uid
+    uid, lost = sent or uid, bool(usb) and not stick
     # Every check in this run, and in each program it starts, is for this very stick (usbroles.pin): one swapped in
     # under its name while the songs were converted or analysed is left alone
     with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
-        return _once(dir, src, volumes, usb, keep, stick)
+        got = _once(dir, src, volumes, usb, keep, stick)
+    if got is not None and lost and not got["why"]:
+        got.update(why="Plug your USB back in", fix="")
+    return got
 
 
 def _once(dir, src, volumes, usb, keep, stick):
+    """Returns what Main's pass left out (None for a USB you keep up to date): {"why": in plain words, "fix": "ok"
+    when its OK is what it waits for}. A problem a writer said is in its lines (dj.outcome reads them)."""
+    out = {"why": "", "fix": ""}
+
+    def skip(why, fix=""):
+        if not out["why"]:
+            out.update(why=why, fix=fix)
     # Main's run is for Main itself (by its id): a USB you keep up to date that's under Main's last name is not it
     if stick and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main"):
         stick = ""
+        skip("Plug your USB back in")
     me = os.environ.get(usbroles.PIN, "")  # (this stick's id: once() pins it)
     if stick and not usbroles.may_sync(dir, stick, volumes) and not engine_due(dir, me):  # (Auto sync off for it:
         stick = ""  # only your press writes it; the Mac's own libraries still go, and its changes wait for that press,
         # as if it were out. One your press reached while Engine DJ was open goes at the first run once it's closed)
+        skip("Your USB wasn't updated")
     gen, start = None if keep else autodecks.gen(dir), len(SAID)  # (the changes this run carries: autodecks.py)
     if stick and not usb_ask.ready(dir, stick):  # it has things on it already: nothing there changes before your OK
         if "waiting for your OK" not in (read(dir, "dj.log").splitlines() or [""])[-1]:
             log(dir, f'USB "{usb}" already has things on it: waiting for your OK on the page')
         stick = ""
+        skip("Your USB needs your OK", "ok")
     if keep and not stick:
         return
     ready = bool(stick)  # (the USB part is going ahead: Main in, its OK given)
@@ -970,6 +1020,7 @@ def _once(dir, src, volumes, usb, keep, stick):
         if keep:
             return
         stick = ""
+        skip("Plug your USB back in")
     place(dir, songs, stick)  # where each sits on the USB now: its library there is read by that
     grids(dir, src, songs, stick, usb, follow=keep)  # a beat grid you set in the Cue Editor: into every library first
     settle(dir, src, songs, stick, follow=keep)  # whose tempo each song goes by: rekordbox's, a deck's, or an agreed count
@@ -977,11 +1028,13 @@ def _once(dir, src, volumes, usb, keep, stick):
         if keep:
             return
         stick = ""
+        skip("Plug your USB back in")
     there = seen(dir, src, songs, stick) if not keep else {}
     if gone():  # (seen() reads for minutes: still that very stick before its genres count and anything on it is filed)
         if keep:
             return
         stick, there = "", {k: v for k, v in there.items() if "@" not in k}
+        skip("Plug your USB back in")
     if not keep and adopt(dir, songs, there):  # a genre you changed on the decks' side is now your pick
         songs = library(dir, src)
     # What the USB's decks get: not the songs you took off it (Remove from USB), and still the ones you took off
@@ -1113,6 +1166,7 @@ def _once(dir, src, volumes, usb, keep, stick):
         subprocess.Popen([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "recognise.py"), dir, src],
                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=open(os.path.join(dir, "dj.log"), "a"))
+    return None if keep else out
 
 
 def rate_energy(dir, src):

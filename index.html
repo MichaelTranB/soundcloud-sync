@@ -408,7 +408,7 @@ dialog.stAsk h3 { margin: 0 0 .5rem; font-size: 1rem; }
 dialog.stAsk p { margin: .375rem 0; font-size: .875rem; color: var(--dim); }
 dialog.stAsk .btns { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-top: .875rem; }
 dialog.stAsk .btns button { flex: none; padding: .5rem 1rem; font-size: .875rem; white-space: nowrap; }
-body.starter-on .adv, body.starter-card #start, body.starter-card #startShow, body.starter-ask #usbField { display: none !important; }
+body.starter-on .adv, body.starter-card #start, body.starter-card #startShow, body.starter-ask #usbField, body.starter-okfix #usbAsk { display: none !important; }
 .no-dl .cols, .no-dl .setup { grid-template-columns: 1fr; }
 </style>
 <meta name="crate-loading">
@@ -1997,6 +1997,7 @@ function stPaint() {
   const show = st.stage && st.stage !== 'off' && !st.hide || !!st.held, g = st.stage;  // (held: its card always shows)
   $('starter').hidden = !show; document.body.classList.toggle('starter-card', !!show);
   document.body.classList.toggle('starter-ask', !!show && g === 'ask');  // (its USB question is the card's while it asks)
+  document.body.classList.toggle('starter-okfix', !!show && g === 'check' && st.fix === 'ok');  // (and its OK, when the send waits for it)
   if (!show) return;
   if (st.apps && !$('stApp').options.length) {
     $('stApp').replaceChildren(...st.apps.map(a => el('option', { value: a.id, textContent: a.name })));
@@ -2013,8 +2014,11 @@ function stPaint() {
   const icloud = n.cloud ? ' · ' + n.cloud.toLocaleString() + ' still in iCloud' : '', wait = st.wait || [];
   if (asking) stSay(st.error || (st.undone ? '✓ Undone' : ''), st.error ? 'bad' : st.undone ? 'ok' : '');
   else if (g === 'copying') stSay(st.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs' + far, 'run');
+  else if (g === 'check' && st.fix === 'ok') stSay(st.error || 'Your USB needs your OK', 'bad',  // (the send waited for it)
+    el('button', { textContent: st.okLabel || 'Go ahead', onclick: e => { busyBtn(e.currentTarget, true, st.okLabel || 'Go ahead');
+      call('/api/usb/ok', { yes: true, id: st.okId || undefined }).then(() => stLoad().then(stWatch)).catch(err => stSay(err.message, 'bad')); } }));
   else if (g === 'check') stSay(st.error || (got || 'Your songs are in') + icloud, st.error ? 'bad' : '',
-    el('button', { textContent: 'Send to decks', onclick: () => { location.href = '/dj#starter'; } }));
+    el('button', { textContent: st.error ? 'Try again' : 'Send to decks', onclick: () => { location.href = '/dj#starter'; } }));
   else if (g === 'sending' && wait.length) stSay('Close ' + wait.join(' and ') + ' to finish', 'run',  // (it waits for them)
     ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: async e => {
       const b = e.currentTarget;

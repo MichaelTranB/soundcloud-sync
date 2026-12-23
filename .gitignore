@@ -332,3 +332,4 @@ starter.json.*.tmp
 .starter-progress.tmp
 .starter-ran
 .starter-ran.tmp
+.starter-ran.*.tmp

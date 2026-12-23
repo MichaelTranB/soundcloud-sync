@@ -501,7 +501,7 @@
   .starterLine button { flex: none; padding: .375rem .875rem; font-size: .875rem; }
   .starterLine button.x { background: none; border: 0; color: var(--dim); padding: .125rem .375rem; font-size: 1.25rem; font-weight: 400; line-height: 1; }
   .starterLine button.x:hover { color: var(--text); }
-  body.starter-on #optsOpen, body.starter-on #moreUsb { display: none !important; }
+  body.starter-on #optsOpen, body.starter-on #moreUsb, body.starter-okfix #usbAsk { display: none !important; }
   details.fold { margin: 0 0 40px; }
   details.fold > summary { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; padding: 12px 18px; border: 1px solid var(--line); border-radius: 14px; cursor: pointer; list-style: none; color: var(--dim); font-size: 14.5px; }
   details.fold > summary::-webkit-details-marker { display: none; }
@@ -3592,7 +3592,8 @@ function stPaint() {
   const r = stR || {}, g = r.stage, line = $('starter'), on = !!g && g !== 'off' && !r.more;
   document.body.classList.toggle('starter-on', on); $('moreOpts').hidden = !on;
   const show = !!g && (!r.hide || !!r.held) && (stRun(g) || g === 'done' || g === 'ask' && (r.undone || !!r.held));  // (held: always)
-  const key = JSON.stringify([g, r.error, r.undo, r.progress, r.keep, r.wait, r.held, r.stuck, show]);
+  const key = JSON.stringify([g, r.error, r.undo, r.progress, r.keep, r.wait, r.held, r.stuck, r.fix, r.okId, show]);
+  document.body.classList.toggle('starter-okfix', show && g === 'check' && r.fix === 'ok');  // (the line asks for it)
   line.hidden = !show;
   if (!show || line.dataset.k === key) return;
   line.dataset.k = key;
@@ -3604,8 +3605,11 @@ function stPaint() {
   const btn = (t, f, c) => el('button', { className: c || '', textContent: t, onclick: f });
   const x = btn('×', () => r.held === 'sheet' ? stLeave(false) : stFetch({ close: true }).catch(e => say(e.message, true)), 'x'); x.ariaLabel = 'Close';
   if (g === 'copying') line.replaceChildren(ws((r.step === 'safe' ? 'Checking your songs' : 'Bringing in your songs') + far), ...keep);
+  else if (g === 'check' && r.fix === 'ok') line.replaceChildren(w(r.error || 'Your USB needs your OK'),  // (the send waited for it)
+    btn(r.okLabel || 'Go ahead', e => { e.currentTarget.disabled = true;
+      post('/api/dj/usb-ok', { yes: true, id: r.okId || undefined }).then(() => stFetch()).then(stWatch, () => {}); }), x);
   else if (g === 'check') line.replaceChildren(w(r.error || (n.copied ? num(n.copied) + ' song' + (n.copied === 1 ? '' : 's') + ' in' : 'Your songs are in')),
-    btn('Send to decks', () => safeOpen(false)), x);
+    btn(r.error ? 'Try again' : 'Send to decks', () => safeOpen(false)), x);  // (a send that didn't get through: again)
   else if (g === 'sending' && r.wait) line.replaceChildren(ws('Close ' + r.wait.join(' and ') + ' to finish'),
     ...(r.wait.includes('rekordbox') ? [btn('Quit rekordbox', async e => {
       const b = e.currentTarget;

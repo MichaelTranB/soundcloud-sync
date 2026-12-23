@@ -1874,8 +1874,14 @@ async function send(retry = true) {
     }
     if (talked) online(true);
     return true;
-  } catch (e) { if (!e.status) { online(false); return false; } toast(e.message); return true; }
+  } catch (e) {
+    if (!e.status) { online(false); return false; }
+    // (Set it up on the Mac holds the syncs: the edits wait here and go after it, said once)
+    if (e.status === 409 && e.data && e.data.starter) { if (!heldSaid) { heldSaid = true; toast(e.message); } return true; }
+    toast(e.message); return true;
+  }
 }
+let heldSaid = false;
 async function takePacks(packs) {
   for (const [f, cues] of Object.entries(packs || {})) {
     const p = await get('packs', f); if (p) { p.cues = cues; await put('packs', p); }

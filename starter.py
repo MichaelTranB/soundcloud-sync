@@ -103,7 +103,12 @@ def held(d):
     """Set it up holds the syncs (dj.py run, usb.sh, and the presses that write to your decks or USB): "busy" while
     its songs come in or go back, "sheet" from then until Go on What will change (or Keep the songs, or Undo), else
     "". Each held stage shows its card with the button that ends it (app.starter_view). Never makes the file."""
-    rec = load(d) or {}
+    return hold_of(load(d))
+
+
+def hold_of(rec):
+    """held() for a record already read (one read: a stage that moves on meanwhile can't give a mixed answer)."""
+    rec = rec or {}
     st = rec.get("stage")
     if st in ("copying", "undoing"):
         return "busy"
@@ -123,23 +128,46 @@ def waits(d, press=""):
     return ""
 
 
-def ran(d, at):
-    """A deck run went all the way round (dj.run) while Set it up sends: at, when its last pass began. With nothing
-    in Sync history (nothing needed changing: no USB, no library yet) it is still done (app.starter_view). Its own
-    file, so a run never writes over starter.json."""
+def ran(d, at, why="", apps=(), fix=""):
+    """A deck run went all the way round (dj.run) while Set it up sends: at, when its last pass began. why: the first
+    thing that didn't go through, in plain words ("Engine DJ couldn't be updated", "Plug your USB back in"); apps:
+    the DJ apps that were open, so their library waits until they close; fix: "ok" when the USB waits for your OK.
+    Clean (no why, nothing open): sent, even with nothing in Sync history (nothing needed changing: no USB, no
+    library yet; app.starter_view). Its own file, so a run never writes over starter.json."""
     if (load(d) or {}).get("stage") != "sending":
         return
-    tmp = os.path.join(d, RAN + ".tmp")
+    rec, apps = last_run(d), sorted(set(apps or ()))
+    if why or apps:
+        rec.update(bad=at, why=why, open=apps, fix=fix)
+    else:
+        rec["ok"] = at
+    tmp = os.path.join(d, f"{RAN}.{os.getpid()}.{threading.get_ident()}.tmp")
     with open(tmp, "w") as f:
-        f.write(str(at))
+        json.dump(rec, f)
     os.replace(tmp, os.path.join(d, RAN))
 
 
-def ran_at(d):
+def last_run(d):
+    """What the last deck runs said: {"ok": when one went through, "bad": when one didn't, "why", "open", "fix"}."""
     try:
         with open(os.path.join(d, RAN)) as f:
-            return float(f.read().strip() or 0)
-    except (OSError, ValueError):
+            text = f.read().strip()
+    except OSError:
+        return {}
+    try:
+        got = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    if isinstance(got, (int, float)):  # (one from before: when a run went through)
+        return {"ok": float(got)}
+    return got if isinstance(got, dict) else {}
+
+
+def ran_at(d):
+    """When a deck run last went through while Set it up sent (0.0: none)."""
+    try:
+        return float(last_run(d).get("ok") or 0)
+    except (TypeError, ValueError):
         return 0.0
 
 
