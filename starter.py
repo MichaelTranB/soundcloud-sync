@@ -19,7 +19,7 @@ Its advanced options stay behind More (more) until the user opens it; nothing is
   starter.json  {"stage": "off" | "ask" | "copying" | "check" | "sending" | "done" | "undoing", "more": bool,
                  "made": what Set it up changed, for Undo; "n": how the copy went; "error": the last problem}
 """
-import glob, hashlib, json, os, shutil, stat, subprocess, sys, threading
+import glob, hashlib, json, os, shutil, stat, subprocess, sys, threading, time
 
 import friend, otherdj
 
@@ -345,7 +345,10 @@ def take_back(music, names):
     return k
 
 
-if __name__ == "__main__":  # usb.sh: python3 starter.py held DIR (exit 3: this plug-in run waits for Set it up)
+if __name__ == "__main__":  # usb.sh: python3 starter.py held DIR (exit 3: this plug-in run waits for Set it up); ok DIR
+    if sys.argv[1:2] == ["ok"]:  # (usb.sh stopped for your OK on Main: Set it up's send didn't get to it)
+        ran(sys.argv[2], time.time(), "Your USB needs your OK", fix="ok")
+        sys.exit(0)
     if sys.argv[1:2] == ["held"]:
         said = waits(sys.argv[2], os.environ.get("CRATE_PRESS", ""))  # (usbroles.PRESS)
         if said:

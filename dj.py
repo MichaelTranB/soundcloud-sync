@@ -1438,9 +1438,12 @@ def clear_dead(dir, undo=False):
 
 def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
-    either isn't there. True when it did, or tried, anything. left: rows that are only leftovers of a file that
+    either isn't there, except with rekordbox your main app: then no private Python is a problem the run says (it
+    didn't go through). True when it did, or tried, anything. left: rows that are only leftovers of a file that
     became another, the new one's row holding all they hold (shown.left): taken out too."""
     if not os.path.exists(PY):
+        if _saved(dir).get("mainApp") == "rekordbox":
+            log(dir, "REKORDBOX PROBLEM: The Crate's DJ tools aren't on this Mac, so rekordbox wasn't updated")
         return False
     here = os.path.dirname(os.path.abspath(__file__))
     asked = forgotten(dir)

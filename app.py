@@ -479,12 +479,14 @@ def starter_sent(rec):
     """Sending, its sync over: (rec, wait). Done once a deck run went through after Go (starter.ran: no problem
     said, no USB skipped, no DJ app left alone), or Sync history has it or there was nothing to send when no run
     said either. A run that didn't go through brings back the sheet's step with the plain problem (Try again sends
-    again; the USB's OK, Go ahead). While a DJ app it had to leave alone is open, it says so (wait), and the run
-    when that app closes sends its part."""
+    again; the USB's OK, Go ahead), and so does Set it up's USB still waiting for your OK. While a DJ app it had to
+    leave alone is open, it says so (wait), and the run when that app closes sends its part."""
     sent, now, made = float(rec.get("sentAt") or 0), time.time(), rec.get("made") or {}
+    if starter_asking(rec):  # (its USB has things on it: usb.sh stopped for your OK before it copied a song)
+        return starter.update(DIR, stage="check", error="Your USB needs your OK", fix="ok"), []
     last, rows = starter.last_run(DIR), starter_rows(rec)
     ok, bad = float(last.get("ok") or 0), float(last.get("bad") or 0)
-    if ok < sent <= bad:
+    if ok < bad and sent <= bad:  # (the latest run since Go said what didn't go through)
         left = set(last.get("open") or ())
         wait = sorted((apps_left() | left) & apps_open())
         if wait:
@@ -507,6 +509,22 @@ def starter_sent(rec):
     if rows:
         starter.note(DIR, sync=rows[0]["id"], syncs=[r["id"] for r in rows])
     return starter.update(DIR, stage="done", doneAt=now, error="", fix=""), []
+
+
+def starter_asking(rec):
+    """The OK Set it up's own USB waits for (usb_asking's shape), or None: Main's, when it's plugged in with things
+    on it and not allowed yet (usb_ask "ask", or "no" after Not now); with no Main known by its id, the page's own
+    question when it's about that USB (its name)."""
+    try:
+        main = usbroles.main_in(DIR)
+        if main:
+            s = usb_ask.state(DIR, main)
+            return {"id": usbroles.which(DIR, main)[0], "name": os.path.basename(main), "state": s} \
+                if s in ("ask", "no") else None
+    except (OSError, ValueError):
+        return None
+    ask, names = usb_asking(), {(rec.get("made") or {}).get("usb"), read("usb.txt")} - {"", None}
+    return ask if ask and ask.get("state") in ("ask", "no") and ask.get("name") in names else None
 
 
 def starter_view():
@@ -538,7 +556,7 @@ def starter_view():
     out["undo"] = stage == "done" and bool(made) and not rec.get("kept") and \
         all(r["id"] in starter_own(made, rows) for r in rows)
     if stage == "check" and rec.get("fix") == "ok":  # (the USB waits for its OK: Go ahead answers it here)
-        ask = usb_asking()
+        ask = starter_asking(rec) or usb_asking()
         if ask and ask.get("state") in ("ask", "no"):  # (no: Not now was said before, so it's Allow)
             out.update(fix="ok", okId=ask.get("id"), okLabel="Go ahead" if ask["state"] == "ask" else "Allow")
         else:

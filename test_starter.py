@@ -623,6 +623,17 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.runs("1"))
         self.assertEqual(self.view()["stage"], "done")
 
+    def test_its_usb_waiting_for_its_ok_asks_with_no_run_to_say_so(self):
+        self.held_at("sending", sentAt=time.time() - 20, made={"usb": "DJUSB"})  # (no deck run came round)
+        v = self.view(asking={"state": "ask", "id": "AAAA-1111", "name": "DJUSB"})
+        self.assertEqual((v["stage"], v["error"], v["fix"], v["okId"], v["okLabel"]),
+                         ("check", "Your USB needs your OK", "ok", "AAAA-1111", "Go ahead"))
+        self.assertIsNone(app.starter_holds("/api/usb/ok", {"yes": True, "id": "AAAA-1111"}))
+        self.assertIsNone(app.starter_holds("/api/dj/usb-ok", {"yes": True}))
+        self.held_at("sending", sentAt=time.time() - 20, made={"usb": "DJUSB"})
+        v = self.view(asking={"state": "ask", "id": "BBBB-2222", "name": "OTHER"})  # (another USB's question)
+        self.assertEqual((v["stage"], v["error"], v.get("fix")), ("check", "Your decks didn't get the songs", None))
+
     def test_a_usb_ok_outside_its_send_still_waits(self):
         self.held_at("check")
         self.assertEqual(self.post("/api/usb/ok", {"yes": True})["code"], 409)
@@ -947,12 +958,13 @@ class Sent(Folders):
         self.stick = self.plug("DJUSB", self.A)
         dj.usbroles.migrate(self.dir)
 
-    def send(self, engine=lambda *a: "", ready=True, analyse=None):
-        """Set it up's Go, then one real deck run: what starter.ran wrote."""
+    def send(self, engine=lambda *a: "", ready=True, analyse=None, real=()):
+        """Set it up's Go, then one real deck run: what starter.ran wrote. real: the writers left as they are."""
         starter.save(self.dir, {"stage": "sending", "more": False, "sentAt": time.time() - 1})
         quiet = dict(follow=None, better=None, convert=None, fetched_names=None, place=None, grids=None,
                      settle=None, grid_check=None, smart_due=False, cues=None, rekordbox=False, playlists=[],
                      rekordbox_usb=None, library=[], seen={})
+        quiet = {k: v for k, v in quiet.items() if k not in real}
         with mock.patch.multiple(dj, **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()}), \
                 mock.patch.object(dj, "analyse", analyse or (lambda *a, **k: None)), \
                 mock.patch.object(dj, "__file__", os.path.join(self.dir, "dj.py")), \
@@ -986,6 +998,54 @@ class Sent(Folders):
     def test_a_usb_waiting_for_its_ok_is_not(self):
         got = self.send(ready=False)
         self.assertEqual((got["why"], got["fix"]), ("Your USB needs your OK", "ok"))
+        self.assertFalse(self.went(got))
+
+    def test_a_usb_with_things_on_it_stops_its_copy_for_your_ok(self):
+        """usb.sh itself (a copy of it here) on Main with someone's song on it stops at its OK check, before it copies
+        anything or runs the decks, with no deck run to say so: Set it up's line asks for that OK, and the OK goes
+        through the hold. With the USB out since, the line still says what's left."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        for f in os.listdir(here):
+            if f == "usb.sh" or f.endswith(".py") and not f.startswith("test_"):
+                shutil.copy(os.path.join(here, f), os.path.join(self.dir, f))
+        for f in ("selfcheck.py", "backup.py", "dj.py"):  # (stood in for: each notes it ran)
+            with open(os.path.join(self.dir, f), "w") as out:
+                out.write(f"open({os.path.join(self.dir, 'ran')!r}, 'a').write({f!r} + '\\n')\n")
+        put(os.path.join(self.stick, "Their Song.mp3"))
+        starter.save(self.dir, {"stage": "sending", "more": False, "startAt": time.time() - 30,
+                                "sentAt": time.time() - 10, "made": {"app": "engine", "usb": "DJUSB", "copied": ["x.mp3"]}})
+        starter.ran(self.dir, time.time() - 5)  # (sync.sh's deck run just before it went through)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CRATE_USB") and k != dj.usbroles.PRESS}
+        env.update(SRC=os.path.join(self.t.name, "music"), CRATE_PY=sys.executable, CRATE_FINAL="1")
+        subprocess.run(["/bin/zsh", os.path.join(self.dir, "usb.sh")], env=env, timeout=60, check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+        with open(os.path.join(self.dir, "usb.log")) as f:
+            self.assertIn('USB "DJUSB" already has things on it: waiting for your OK', f.read())
+        with open(os.path.join(self.dir, "ran")) as f:
+            self.assertEqual(f.read().split(), ["selfcheck.py", "backup.py"])  # (never the decks' run)
+        self.assertEqual(os.listdir(self.stick), ["Their Song.mp3"])  # (nothing on it touched)
+        self.assertEqual(starter.last_run(self.dir)["fix"], "ok")
+        with mock.patch.multiple(app, DIR=self.dir, OUT=os.path.join(self.t.name, "music"), starter_busy=lambda: False,
+                                 apps_open=lambda: set(), apps_left=lambda: set(), volumes=lambda: ["DJUSB"]):
+            v = app.starter_view()
+            self.assertEqual((v["stage"], v["error"], v["fix"], v["okId"], v["okLabel"]),
+                             ("check", "Your USB needs your OK", "ok", self.A, "Go ahead"))
+            self.assertIsNone(app.starter_holds("/api/usb/ok", {"yes": True, "id": self.A}))  # (Go ahead goes through)
+            self.assertIsNone(app.starter_holds("/api/dj/usb-ok", {"yes": True}))
+            self.assertEqual(app.starter_holds("/api/copy", {})["error"], "Finish Set it up first")
+            starter.update(self.dir, stage="sending")
+            self.unplug("DJUSB")
+            v = app.starter_view()
+            self.assertEqual((v["stage"], v["error"], v.get("fix")), ("check", "Plug your USB back in", None))
+
+    def test_rekordbox_without_its_tools_is_not(self):
+        """rekordbox your main app with the private Python missing (an install cut short): said, never sent."""
+        with mock.patch.object(dj, "PY", os.path.join(self.t.name, "no-python")):
+            self.assertTrue(self.went(self.send(real=("rekordbox",))))  # (not your main app: nothing to say)
+            self.assertIsNone(dj.set_options(self.dir, {"mainApp": "rekordbox"}))
+            got = self.send(real=("rekordbox",))
+        self.assertIn("REKORDBOX PROBLEM: The Crate's DJ tools aren't on this Mac", self.log())
+        self.assertEqual((got["why"], got["fix"]), ("rekordbox couldn't be updated", ""))
         self.assertFalse(self.went(got))
 
     def test_a_usb_pulled_out_is_not(self):

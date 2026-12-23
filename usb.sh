@@ -143,6 +143,8 @@ same
 python3 "$DIR/usb_ask.py" check "$DIR" "$DEST" || {
   tail -1 "$DIR/usb.log" 2>/dev/null | grep -q "waiting for your OK" || \
     echo "$(date '+%F %R')  USB \"$NAME\" already has things on it: waiting for your OK on the page" >> "$DIR/usb.log"
+  # (Set it up's send stops here too: its line asks for that OK, starter.py)
+  [ -z "$KEEP" ] && [ -f "$DIR/starter.json" ] && [ -f "$DIR/starter.py" ] && python3 "$DIR/starter.py" ok "$DIR" 2>>"$DIR/dj.log"
   exit 0
 }
 # One copy at a time (a sync, a plugged-in drive and the Copy Now button can all start one). While it runs,
