@@ -1259,13 +1259,14 @@ def smart_back(place, rel, lead):
     return lambda ms: ms / 1000
 
 
-def smart_ours(song, place, rel, cues, named=None):
+def smart_ours(song, place, rel, cues, named=None, resave=True):
     """Which of a place's cues ({key: cue}) are The Crate's smart cues, still with the name and time it gave them
     (or that you gave them on the page): {key: point id, or None for one you took off}. A cue you renamed or moved on
     a deck is yours. (The USB's DAT files keep no names: a nameless cue there goes by its time alone, unless named,
-    the same pads in a library that keeps names, shows a cue of yours on that pad: then it's yours.)"""
+    the same pads in a library that keeps names, shows a cue of yours on that pad: then it's yours.) resave: False
+    leaves out a cue known only at a deck's re-saved time (smart_marks)."""
     import smartedit
-    marks = smart_marks(song, place, rel)
+    marks = smart_marks(song, place, rel, resave)
     out = {}
     for key, v in cues.items():
         if not v or not marks or v.get("end") is not None:  # (The Crate puts no loops: a loop on its cue is yours)
@@ -1280,9 +1281,10 @@ def smart_ours(song, place, rel, cues, named=None):
     return out
 
 
-def smart_marks(song, place, rel):
+def smart_marks(song, place, rel, resave=True):
     """Where (ms on that place's clock) and under which names The Crate put the song's smart cues: [(ms, names,
-    point id, or None for one taken off)]."""
+    point id, or None for one taken off)]. resave: also where a deck puts them when it saves the song's cues again,
+    later by its MP3's start (resave_ms): only to know them as The Crate's, never a time to move one back to."""
     import smartedit
     mine = smartedit.placed(song)
     pts = [p for p in smartedit.ids(song) if p["id"] in mine]
@@ -1292,14 +1294,20 @@ def smart_marks(song, place, rel):
     if place == "engine" and rel in CLOCK:  # (put there on the old guessed clock, before its start was measured)
         old = smart_clock("serato", rel, song.get("lead", 0))
         tos.append(lambda s: old(s + CLOCK[rel]))
-    if rel in CLOCK:  # (and where a deck puts them when it saves the song's cues again: later by its start, near())
-        tos.append(lambda s: int(round((s + CLOCK[rel]) * 1000)))
+    if resave and rel in CLOCK:  # (and where a deck puts them when it saves the song's cues again: later by its start)
+        tos.append(lambda s: resave_ms(rel, s))
     looks = [song.get("look")] + list(song.get("looks") or []) + [None]  # (names it gave under your earlier phrase names)
     marks = [(to(p["s"]), set().union(*(smartedit.forms(song, p["s"], smartedit.name(p, lk)) for lk in looks)), p["id"])
              for to in tos for p in pts]
     marks += [(to(w[0]), smartedit.forms(song, w[0], w[1]), p["id"]) for to in tos for p in pts for w in p.get("was") or []]
     marks += [(to(w[0]), smartedit.forms(song, w[0], w[1]), None) for to in tos for w in song.get("gone") or []]
     return marks
+
+
+def resave_ms(rel, s):
+    """Where a deck that saves the song's cues again puts a cue The Crate put at s seconds: later by the MP3's start
+    (CLOCK), in ms on rekordbox's clock."""
+    return int(round((s + CLOCK[rel]) * 1000))
 
 
 def smart_names(song):
@@ -1344,12 +1352,16 @@ def smart_fix(song, place, rel, cues, named=None):
     import smartedit
     pts = {p["id"]: p for p in smartedit.ids(song)}
     out, ours = {}, smart_ours(song, place, rel, cues, named)
+    held = set(ours) - set(smart_ours(song, place, rel, cues, named, resave=False)) if rel in CLOCK else set()
     for key, pid in ours.items():
         v, p = cues[key], pts.get(pid)
         if p is None:
             out[key] = None
             continue
         want = smart_want(song, p, place, key, rel, song.get("lead", 0))
+        if want is not None and key in held and abs(v["ms"] - resave_ms(rel, p["s"])) <= smartedit.NEAR_MS:
+            want = dict(want, ms=v["ms"])  # (a deck's re-save of it, later by the MP3's start: The Crate's still,
+            #                                 its time as the deck left it; only Put them back moves it, ticked)
         if smart_recolored(song, p, place, key, rel, v, want):
             want = dict(want, color=v["color"])  # a colour The Crate never gave it: yours, for this song; it stays
         if want is None or (want["ms"] == v["ms"] and want.get("name") == v.get("name")

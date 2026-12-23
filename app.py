@@ -5600,8 +5600,9 @@ class Handler(BaseHTTPRequestHandler):
             p = cuemend.plan(DIR, dj.options(DIR)["smartCues"])
             row = lambda x: {k: x[k] for k in ("rel", "name", "back", "fill", "order", "yours")}
             return self.send(200, {"run": p["run"], "date": p["date"], "n": p["n"], "hash": cuemend.digest(p),
-                                   "songs": [row(x) for x in p["songs"]], "deck": [row(x) for x in p.get("deck") or ()]}
-                             if p else {"n": 0, "songs": [], "deck": []})
+                                   "songs": [row(x) for x in p["songs"]], "deck": [row(x) for x in p.get("deck") or ()],
+                                   "his": [row(x) for x in p.get("his") or ()]}
+                             if p else {"n": 0, "songs": [], "deck": [], "his": []})
         if self.path.split("?")[0] == "/api/dj/songcues":  # a song's cues, on the player's waveform
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
