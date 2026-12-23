@@ -205,6 +205,15 @@ class Passes(unittest.TestCase):
         self.assertIn("--format mp3 --min-bitrate 320 --strict-conditions", calls[0])
         self.assertEqual(logs, ["soulseek-pass.log"])
 
+    def test_a_search_by_name_stands_in_line_longer_than_a_sync(self):
+        """A song only one person had was given up on after 30 seconds in the line at their computer (Dec 23)."""
+        calls, _ = self.run_sh(env_more={"SLSK_ONLY": "/songs-asked-for"})
+        self.assertEqual(len(calls), 2)
+        for c in calls:
+            self.assertIn("--max-stale-time 300000 ", c)
+        for c in self.run_sh(env_more={"SLSK_ONLY": ""})[0]:  # a sync, with hundreds of songs
+            self.assertNotIn("--max-stale-time", c)
+
     def test_searches_stay_under_soulseeks_limit_across_passes(self):
         # Soulseek bars a name that searches too fast (~30 min): 34 searches per window, and a pass that searched
         # makes the next one wait out the window (SLSK_WINDOW, 220 s for real).
@@ -227,6 +236,29 @@ class Passes(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         with open(os.path.join(self.dir, "bin", "seen-live")) as f:
             self.assertEqual(f.read().split(), ["yes", "yes"])
+
+    def crashes_once(self, last):
+        """A sockseek that has listed its songs, then stops by itself the first time it runs."""
+        sock = ('#!/bin/sh\nB="$(dirname "$0")"\necho "$@" >>"$B/sockseek-args"\necho "Job List: "\n'
+                '[ -f "$B/ran" ] && exit 0\ntouch "$B/ran"\n' + last + '\n')
+        calls, _ = self.run_sh(True, sock=sock)
+        self.assertEqual(len(calls), 2)  # (run again, with the exact searches only)
+        self.assertIn("--desperate", calls[0])
+        self.assertNotIn("--desperate", calls[1])
+
+    def test_out_of_memory_is_a_crash_and_is_tried_again(self):
+        """It says only "Out of memory." (Dec 23): the pass read as finished, so songs it never reached weren't
+        searched that night."""
+        self.crashes_once('echo "Out of memory."')
+
+    def test_a_crash_that_says_nothing_is_tried_again(self):
+        self.crashes_once("kill -ABRT $$")
+
+    def test_a_song_called_out_of_memory_is_no_crash(self):
+        calls, _ = self.run_sh(True, sock='#!/bin/sh\necho "$@" >>"$(dirname "$0")/sockseek-args"\n'
+                                          'echo "[1] SongJob: searching: A - Out of memory"\necho "Job List: "\n',
+                               env_more={"SLSK_WINDOW": "1"})
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
