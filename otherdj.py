@@ -29,6 +29,7 @@ import time
 import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 KINDS = ("traktor", "vdj")
 NAMES = {"traktor": "Traktor", "vdj": "VirtualDJ"}
@@ -210,7 +211,8 @@ def _copies(backups, kind):
 
 
 PROLOG = re.compile(r"\ufeff?(?:\s|<\?.*?\?>|<!--.*?-->)*", re.S)  # (before the root: BOM, declaration, comments)
-EPILOG = re.compile(r"(?:\s|<\?(?:(?!\?>).)*\?>|<!--(?:(?!-->).)*-->)*\Z", re.S)
+XML_SPACE = " \t\r\n"
+START_TAG = re.compile(r"""<[^\s/>]+(?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*/?>""")
 
 
 def _no_dtd(raw):
@@ -221,6 +223,39 @@ def _no_dtd(raw):
     return raw
 
 
+def _epilog(text, start, root, raw):
+    """What follows the root element, kept exactly: whitespace, comments and processing instructions. They're taken
+    off the end one at a time, so a long run of them is read once (a regex search from the front tried again at
+    every spot: 200k spaces held a sync for minutes)."""
+    tag = START_TAG.match(text, start)
+    if tag and tag.group(0).endswith("/>"):  # (<NML/>: the root is just its start tag)
+        return text[tag.end():]
+    name = root.tag.rpartition("}")[2]
+    i, sure = len(text), not name.endswith("-")  # (an end tag like </a--> reads as a comment's end)
+    while sure and i > start:
+        if text[i - 1] in XML_SPACE:
+            i -= 1
+        elif text.endswith("-->", start, i) and text.rfind("<!--", start, i - 3) >= 0:  # (a comment can't hold "--")
+            i = text.rfind("<!--", start, i - 3)
+        elif text.endswith("?>", start, i) and text.rfind("<?", start, i - 2) >= 0:
+            i = text.rfind("<?", start, i - 2)
+            sure = text.rfind("?>", start, i) >= text.rfind("<?", start, i) + 2  # (no "<?" left open before it)
+        else:
+            break
+    shut = re.compile(r"</(?:[^\s<>/:]+:)?%s\s*>" % re.escape(name))
+    k = text.rfind("</", start, i)
+    if sure and k >= 0 and shut.fullmatch(text, k, i):
+        return text[i:]
+    try:  # (a processing instruction holding "<?": the parser says where the root's end tag is)
+        p, at = expat.ParserCreate(), [0]
+        p.EndElementHandler = lambda _: at.__setitem__(0, p.CurrentByteIndex)
+        p.Parse(raw, True)
+        end = shut.match(text, len(raw[:at[0]].decode("utf-8", "replace")))
+    except expat.ExpatError:
+        end = None
+    return text[end.end():] if end else text[i:]
+
+
 def _parse(path):
     """(the XML tree, (what the file has before and after its root, kept exactly: a BOM, the declaration,
     comments, line ends), whether its lines end in CRLF)."""
@@ -228,8 +263,8 @@ def _parse(path):
         raw = _no_dtd(f.read())
     tree = ET.ElementTree(ET.fromstring(raw))
     text = raw.decode("utf-8", "replace")
-    tail = EPILOG.search(text, PROLOG.match(text).end())
-    return tree, (PROLOG.match(text).group(0), tail.group(0) if tail else ""), "\r\n" in text[:4096]
+    head = PROLOG.match(text).group(0)
+    return tree, (head, _epilog(text, len(head), tree.getroot(), raw)), "\r\n" in text[:4096]
 
 
 def _bytes(kind, tree, decl, crlf):
