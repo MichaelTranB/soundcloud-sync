@@ -10,11 +10,18 @@ from unittest import mock
 
 import numpy as np
 
-import cueedit, cuelearn, cues, serato, smartcues, smartedit
+import cueedit, cuelearn, cues, dj_analyze, serato, smartcues, smartedit
 
 BPM, RATE = 128.0, 44100
 BAR = 4 * 60 / BPM
 PARTS = [("Intro", 16), ("Build-up", 8), ("Drop", 16), ("Breakdown", 16), ("Build-up", 8), ("Drop", 16), ("Outro", 16)]
+
+
+def setUpModule():
+    """No song is really listened to here (test_barear): the cues go by their grids, on a Mac with the model too."""
+    p = mock.patch.object(dj_analyze, "BEAT_THIS", os.path.join(tempfile.gettempdir(), "no-model"))
+    p.start()
+    unittest.addModuleCleanup(p.stop)
 
 
 def song(path):
@@ -1047,7 +1054,7 @@ class Aim(unittest.TestCase):
                 own(0)
             except Exception:
                 pass
-            return "afresh"
+            return {"points": ["afresh"]}
         with open(state, "w") as f:
             f.write("{")
         with mock.patch.object(smartcues, "points", side_effect=points), \
@@ -1057,7 +1064,7 @@ class Aim(unittest.TestCase):
                 smartcues.fresh(self.dir, self.src, "a.mp3")
             os.remove(state)
             with mock.patch.object(cuelearn, "yours", wraps=cuelearn.yours) as read:
-                self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3"), "afresh")
+                self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3"), {"points": ["afresh"]})
             self.assertEqual(read.call_count, 1)
 
     def test_a_replace_never_takes_points_worked_out_before_while_your_cues_cant_be_read(self):
@@ -1075,6 +1082,24 @@ class Aim(unittest.TestCase):
                     smartcues.fresh(self.dir, self.src, "a.mp3")
                 os.remove(state)
                 self.assertEqual(len(smartcues.fresh(self.dir, self.src, "a.mp3")["points"]), 3, pssi)
+
+    def test_a_replace_waits_for_rekordboxs_phrases(self):
+        """rekordbox has the song's phrases but they can't be read just now: by ear its bar 1 may be another one, so a
+        redo leaves the song as it was and the page gets an error; readable again, both go on."""
+        path = os.path.join(self.src, "a.mp3")
+        self.seed(size=os.path.getsize(path), rb=True, early="music", stale=True, pst="",
+                  v=smartcues.VERSION - 1, **{"from": "rekordbox"})
+        before = smartcues.load(self.dir)["songs"]["a.mp3"]
+        got = {"points": [dict(PTS[0])], "bar": 2, "lead": 0, "down": 0, "from": "sound", "early": "music"}
+        with mock.patch.object(cuelearn, "pssi_of", return_value={"a.mp3": ("e", "d")}):
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: {**got, "unread": True}):
+                self.assertIsNone(smartcues.redo(self.dir, self.src, "a.mp3", ("e", "d")))
+                self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"], before)
+                with self.assertRaisesRegex(OSError, "rekordbox"):
+                    smartcues.fresh(self.dir, self.src, "a.mp3")
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: dict(got)):
+                self.assertEqual(len(smartcues.fresh(self.dir, self.src, "a.mp3")["points"]), 1)
+                self.assertEqual(len(smartcues.redo(self.dir, self.src, "a.mp3", ("e", "d"))["points"]), 1)
 
     def test_a_nameless_smart_cue_stays_no_vote_once_the_shared_cues_have_it(self):
         """The run after: the shared cues took it in without a name, and it is The Crate's still, for a sync, a Replace
@@ -1457,7 +1482,7 @@ class Aim(unittest.TestCase):
             data["songs"]["a.mp3"].pop("stale", None)
             data["songs"]["a.mp3"].update(more)
             smartcues.save(self.dir, data)
-            with mock.patch.object(smartcues, "points", return_value="afresh") as p, \
+            with mock.patch.object(smartcues, "points", return_value={"points": []}) as p, \
                     mock.patch.object(smartcues, "same_one", return_value=ok):
                 smartcues.fresh(self.dir, self.src, "a.mp3")
             return p.called

@@ -357,7 +357,7 @@ def spots(cues):
 
 def on(e, path=None):
     """smartcues.points()'s grid= when the song has a settled grid (dj-tempo.json's entry, for this very file: same
-    size and time, as tempo.grid_said() asks)."""
+    size and time, as tempo.grid_said() asks), with mine= where you set it yourself."""
     if not isinstance(e, dict) or not isinstance(e.get("grid"), dict):
         return {}
     try:
@@ -368,7 +368,7 @@ def on(e, path=None):
             return {}
     except OSError:
         return {}
-    return {"grid": e["grid"]}
+    return {"grid": e["grid"], **({"mine": True} if e.get("from") == "you" else {})}
 
 
 def gridtag(e, path):
@@ -432,7 +432,7 @@ def upgrade(song):
             and not song.get("off") and (song.get("v") or 0) < FIX and not edited(song))
 
 
-VERSION = 6  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: once, every song's
+VERSION = 7  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: once, every song's
 # smart cues still as The Crate put them are worked out again with the settings learnt (redo_due()); yours never move
 
 
