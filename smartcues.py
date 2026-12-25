@@ -156,11 +156,15 @@ def same_one(have, pssi, own):
     """True when points worked out before (a song's saved entry) still count from the bar 1 by_yours() would take now:
     a cue you set, or took off, since can change it. have["early"] says which it was: "" (rekordbox's first phrase
     starts on a bar: your cues change nothing), "yours" or "music"; an entry from before it was kept is "music", and
-    gets "" here when that's what it is. Reads rekordbox's two small files at most, never the song's sound."""
+    gets "" here when that's what it is. pssi: rekordbox's two files of the song, or a function that finds them (only
+    asked when they're needed). Reads those two small files at most, never the song's sound."""
     was = have.get("early")
-    if was == "" or have.get("from") != "rekordbox" or not pssi:
+    if was == "" or have.get("from") != "rekordbox":
         return True
     try:
+        pssi = pssi() if callable(pssi) else pssi
+        if not pssi:
+            return True
         mine = list(own())
         if not mine:
             return was != "yours"
@@ -1412,17 +1416,22 @@ def fresh(dir, src, rel):
     # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
     path = os.path.join(src, rel)  # ("pgs": the grid they were worked out on, as "pst" the settings)
     import cuelearn
-    pssi, own = cuelearn.pssi_of(src, [rel]).get(rel), yours_at(dir, rel)
+    own, got = yours_at(dir, rel), []
+
+    def pssi():  # (it reads rekordbox's whole library: once at most, and not at all for points that need no check)
+        if not got:
+            got.append(cuelearn.pssi_of(src, [rel]).get(rel))
+        return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
             have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and same_one(have, pssi, own):
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
-    return points(path, pssi, step, own=own, **on(grids(dir).get(rel), path))
+    return points(path, pssi(), step, own=own, **on(grids(dir).get(rel), path))
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None, own=None):
     """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
-    ones learnt since), for up to budget seconds; the rest next run. A song whose cues are in is never worked out
+    ones learnt since), for up to budget seconds; the rest next run ("stale" on one whose bar 1 changed). A song whose cues are in is never worked out
     again here, whatever changed (redo() does that, when you ask for it), except once after the fix (upgrade()): then,
     as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
     {rel: (ext, dat)} where rekordbox has analysed the song. before(data): run on the data just before it is saved
@@ -1481,7 +1490,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                 not (have.get("again") is True and not cued(have)):  # (Redo auto cues on a song on no deck: afresh)
             early = have.get("early")
             if cued(have) or same_one(have, pssi.get(rel), mine):  # (your cues say another bar 1 now: afresh too)
-                changed = changed or have.get("early") != early
+                changed = have.pop("stale", None) is not None or changed or have.get("early") != early
                 continue
         if cued(have) and not due(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
             if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)
@@ -1489,8 +1498,13 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             changed = True
             continue
-        if time.time() - t0 > budget:
-            break
+        if time.time() - t0 > budget:  # (the rest next run; points your cues say another bar 1 for go on no deck
+            if not cued(have) and have.get("points") and not have.get("stale") and \
+                    not same_one(have, pssi.get(rel), mine):  # till then, smartedit.waiting)
+                have["stale"] = True
+                songs[rel] = have
+                changed = True
+            continue
         if cued(have):  # (worked out before FIX, or before VERSION was raised: once more, its cues The Crate put
             # and still as it put them follow)
             again = not upgrade(have)  # (smartedit.redo_due)

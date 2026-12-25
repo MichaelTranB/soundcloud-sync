@@ -1004,6 +1004,29 @@ class Phrased(unittest.TestCase):
                 json.dump({"tracks": {"a.mp3": {"truth": {**put, "hot:C": {"ms": 9000, "name": "mine", "color": ""}}}}}, f)
             self.assertEqual([c["pad"] for c in cuelearn.yours(d, "a.mp3")], ["hot:C"])
 
+    def test_auto_cues_of_another_format_or_an_earlier_name_are_not_yours(self):
+        """The .mp3 has none worked out itself but holds its .flac's; and one renamed since is still The Crate's."""
+        import json
+        put = {"hot:A": {"ms": 1000, "name": "mine", "color": ""}, "hot:B": {"ms": 32000, "name": "Heavy", "color": ""}}
+        song = {"points": [{"id": "1", "s": 32.0, "label": "Drop"}], "down": 0.0, "bar": 2.0, "lead": 0, "put": ["1"],
+                "look": {"Drop": {"name": "Peak"}}, "looks": [{"Drop": {"name": "Heavy"}}], "v": smartcues.VERSION}
+        for name in ("a.mp3", "a.flac"):
+            with tempfile.TemporaryDirectory() as d:
+                smartcues.save(d, {"songs": {name: song}})
+                with open(os.path.join(d, "cues-state.json"), "w") as f:
+                    json.dump({"tracks": {"a.mp3": {"truth": put}}}, f)
+                self.assertEqual([c["pad"] for c in cuelearn.yours(d, "a.mp3")], ["hot:A"], name)
+
+    def test_stored_points_that_need_no_check_never_read_rekordboxs_library(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            tag = json.dumps(smartcues.learnt(d), sort_keys=True) if smartcues.learnt(d) else ""
+            smartcues.save(d, {"songs": {"a.mp3": {
+                "points": [{"s": 0.0, "label": "Start"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION, "rb": True,
+                "st": tag, "pst": tag, "from": "rekordbox", "early": ""}}})
+            with mock.patch.object(cuelearn, "pssi_of", side_effect=AssertionError("read")):
+                self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"][0]["s"], 0.0)
+
     def test_free_grid_still_there(self):
         song = self.song([(16, 32), (56, 80)])
         self.assertNotIn("Start", [l for _, l in self.labels(song, grid="free")])

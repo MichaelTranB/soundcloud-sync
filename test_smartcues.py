@@ -675,6 +675,73 @@ class Aim(unittest.TestCase):
             self.assertEqual((mine, extra, len(worked)), (mine, extra, want))
         self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"]["early"], "music")
 
+    def voted(self, places, truth, bases=None, **state):
+        """What bar 1 is judged by, for a.mp3 kept in step: truth, the shared cues of the last sync."""
+        t = {"truth": truth, **{p.name: dict(truth) for p in places}, **(bases or {})}
+        return cues.smart_vote(self.dir, "a.mp3", {}, places, {"tracks": {"a.mp3": t}, **state}, {})
+
+    def test_a_cue_you_moved_counts_only_where_it_is_now(self):
+        """Pad A at 0 s in the shared cues and on the USB, moved to 1 s in rekordbox since: only 1 s says where bar 1
+        is, and nothing is taken in or written by asking."""
+        was, now = ({"ms": ms, "name": "1.1", "color": "#28e214"} for ms in (0, 1000))
+        mac, usb = Fake("mac", "mac", {"a.mp3": {"hot:A": now}}), Fake("usbdb@X", "usbdb", {"a.mp3": {"hot:A": was}})
+        truth = {"hot:A": dict(was)}
+        self.assertEqual(self.voted([mac, usb], truth), [1.0])
+        self.assertEqual(truth, {"hot:A": was})
+        self.assertEqual((mac.cues("a.mp3")["hot:A"], usb.cues("a.mp3")["hot:A"]), (now, was))
+        mac = Fake("mac", "mac", {"a.mp3": {"hot:A": was}})
+        self.assertEqual(self.voted([mac, usb], truth), [0.0])  # (moved nowhere)
+        self.assertEqual(sorted(self.voted([Fake("mac", "mac", {"a.mp3": {"hot:A": was, "hot:B": now}}), usb], truth)),
+                         [0.0, 1.0])  # (a new one beside it: both)
+
+    def test_a_cue_you_moved_in_serato_counts_only_where_it_is_now(self):
+        was, now = ({"ms": ms, "name": "1.1", "color": "#28e214"} for ms in (0, 1000))
+        mac = Fake("mac", "mac", {"a.mp3": {"hot:A": was}})
+        t = {"truth": {"hot:A": was}, "mac": {"hot:A": was}, "serato@X": {"0": was}}
+        def vote(cue, read=True):
+            state = {"tracks": {"a.mp3": t}, "seratoAt": {"serato@X": {"a.mp3": 1} if read else {}}}
+            got = cues.smart_vote(self.dir, "a.mp3", {}, [mac], state, {}, [("serato", {"hot:A": cue})], "/x/X")
+            self.assertEqual(t["truth"], {"hot:A": was})
+            return got
+        self.assertEqual(vote(now), [1.0])
+        self.assertEqual(vote(was), [0.0])
+        self.assertEqual(vote(now, read=False), [0.0])  # (its first read: it waits for you, as in the sync)
+
+    def test_a_vote_asks_you_nothing_and_leaves_what_waits_alone(self):
+        import safesync
+        old = cues.GUARD
+        self.addCleanup(setattr, cues, "GUARD", old)
+        cues.GUARD = g = safesync.Guard(ask=True)
+        was, a, b = ({"ms": ms, "name": "1.1", "color": "#28e214"} for ms in (0, 1000, 2000))
+        mac, usb = Fake("mac", "mac", {"a.mp3": {"hot:A": a}}), Fake("usbdb@X", "usbdb", {"a.mp3": {"hot:A": b}})
+        self.voted([mac, usb], {"hot:A": dict(was)})
+        self.assertIs(cues.GUARD, g)
+        self.assertEqual((g.found, g.held), ([], set()))
+
+    def test_points_your_cues_moved_on_from_go_on_no_deck_while_there_is_no_time(self):
+        """Out of time before the song could be worked out again: its old points wait, and the next run clears that."""
+        cues.smart_find = self.old[2]
+        path = os.path.join(self.src, "a.mp3")
+        with open(os.path.join(self.src, "x.DAT"), "wb"):
+            pass
+        self.seed(size=os.path.getsize(path), rb=True, early="music", v=smartedit.FIX, **{"from": "rekordbox"})
+        rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
+        new = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "down": 1.0, "from": "rekordbox",
+               "early": "yours"}
+        def find(budget, mine=(1.02,)):
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: dict(new)), \
+                    mock.patch.object(smartcues, "pssi_parts", return_value=([(0.0, "Intro"), (33.0, "Drop")], 1)), \
+                    mock.patch.object(smartcues, "rb_grid", return_value=rb):
+                smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": (os.path.join(self.src, "x.DAT"),) * 2},
+                               budget, own=lambda r, s: list(mine))
+            return smartcues.load(self.dir)["songs"]["a.mp3"]
+        song = find(-1)
+        self.assertTrue(song["stale"])
+        self.assertTrue(smartedit.waiting(song, None, path))
+        song = find(60)
+        self.assertNotIn("stale", song)
+        self.assertEqual(song["early"], "yours")
+
     def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
         self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),
                          {"Drop": {"name": "Peak", "color": "#ff127b"}})
