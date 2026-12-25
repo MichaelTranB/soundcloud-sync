@@ -725,6 +725,23 @@ class Aim(unittest.TestCase):
                 self.assertEqual((ok, got), (ok, want))
                 self.assertEqual((json.dumps(state, sort_keys=True), mac.cues("a.mp3")), (before, {"hot:A": was}))
 
+    def test_a_first_reading_that_waits_does_not_count_on_a_song_without_shared_cues_either(self):
+        import safesync
+        old = cues.GUARD
+        self.addCleanup(setattr, cues, "GUARD", old)
+        cue = {"ms": 1000, "name": "1.1", "color": "#28e214"}
+        with mock.patch.object(safesync, "sig", return_value="this one"):
+            for t in ({}, {"truth": {}}, {"truth": {"hot:A": None}, "mac": {"hot:A": None}}):
+                for ok, want in (((), []), (("this one",), [1.0])):
+                    mac = Fake("mac", "mac", {"a.mp3": {}})
+                    cues.GUARD = safesync.Guard(ok=ok)
+                    got = cues.smart_vote(self.dir, "a.mp3", {}, [mac], {"tracks": {"a.mp3": t}, "seratoAt": {}}, {},
+                                          [("serato", {"hot:A": dict(cue)})], "/x/X")
+                    self.assertEqual((t, ok, got), (t, ok, want))
+        cues.GUARD = old
+        mac = Fake("mac", "mac", {"a.mp3": {"hot:A": dict(cue)}})  # (never in step yet: what its apps have)
+        self.assertEqual(cues.smart_vote(self.dir, "a.mp3", {}, [mac], {}, {}), [1.0])
+
     def test_an_edit_on_the_page_not_on_a_deck_yet_counts(self):
         """You moved pad A on the page since the last sync: this sync goes by where it is now, and changes nothing."""
         was = {"ms": 0, "name": "1.1", "color": "#28e214"}
@@ -753,7 +770,7 @@ class Aim(unittest.TestCase):
         path = os.path.join(self.src, "a.mp3")
         with open(os.path.join(self.src, "x.DAT"), "wb"):
             pass
-        self.seed(size=os.path.getsize(path), rb=True, early="music", v=smartedit.FIX, **{"from": "rekordbox"})
+        self.seed(size=os.path.getsize(path), rb=True, early="music", v=smartcues.VERSION, **{"from": "rekordbox"})
         rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
         new = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "down": 1.0, "from": "rekordbox",
                "early": "yours"}
@@ -766,9 +783,14 @@ class Aim(unittest.TestCase):
                                budget, own=lambda r, s, lead=None: asked.append(r) or list(mine))
             return smartcues.load(self.dir)["songs"]["a.mp3"]
         asked = []
-        song = find(-1)
+        self.assertIsNone(find(-1, (0.02,)).get("stale"))  # (a preview has no time at all, but the check reads two
+        # small files: bar 1 as yours say, so it shows as going on, as the sync does it)
+        self.assertEqual(asked, ["a.mp3"])
+        self.assertTrue(find(-1)["stale"])  # (yours say another: not before it's worked out again)
+        self.assertIsNone(find(-1, (0.02,)).get("stale"))
+        song = find(-1 - smartcues.CHECKS)
         self.assertTrue(song["stale"])
-        self.assertEqual(asked, [])  # (out of time: your cues aren't read for it either)
+        self.assertEqual(asked, [])  # (long out of time: your cues aren't read for it either)
         self.assertTrue(smartedit.waiting(song, None, path))
         song = find(60)
         self.assertNotIn("stale", song)
@@ -781,6 +803,18 @@ class Aim(unittest.TestCase):
             self.assertTrue(find(60)["stale"])  # (not told to be right: it goes on waiting)
         self.assertEqual(asked, ["a.mp3"])  # (asked once)
         self.assertTrue(find(60, (0.02,)).get("stale") is None)  # (yours say the same bar 1: it goes on the decks)
+        new.update({"from": "sound", "early": ""})  # (rekordbox's phrases can't be read just now: heard by ear)
+        for i in range(1, smartcues.TRIES):
+            song = find(60)
+            self.assertEqual((song["stale"], song["from"], song["early"], song["tries"]), (True, "rekordbox", "music", i))
+        new.update({"from": "rekordbox", "early": "yours"})
+        song = find(60)
+        self.assertEqual((song.get("stale"), song["early"], song.get("tries")), (None, "yours", None))
+        data = smartcues.load(self.dir)
+        data["songs"]["a.mp3"].update(early="music", tries=smartcues.TRIES - 1)
+        smartcues.save(self.dir, data)
+        new.update({"from": "sound", "early": ""})
+        self.assertEqual(find(60)["from"], "sound")  # (never readable again: by ear, as a new song without them)
 
     def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
         self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),

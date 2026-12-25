@@ -964,6 +964,11 @@ class Phrased(unittest.TestCase):
         self.assertEqual(self.same([]), (True, None))
         self.assertEqual(self.same([1.0], first=1.0), (True, ""))  # (its first phrase on a bar: never asked again)
         self.assertEqual(self.same([1.0], "music", **{"from": "sound"}), (True, "music"))
+        short = [(1.0 + i * 0.5, i % 4 + 1) for i in range(32)]  # (8 downbeats: rekordbox's grid isn't gone by)
+        for was, want in (("music", (True, "")), (None, (True, "")), ("yours", (False, "yours"))):
+            have = {"from": "rekordbox", **({"early": was} if was else {})}
+            with mock.patch.object(smartcues, "rb_grid", return_value=short):
+                self.assertEqual((smartcues.same_one(have, ("e", "d"), lambda lead: [1.0]), have.get("early")), want)
         with mock.patch.object(smartcues, "rb_grid", side_effect=OSError):
             self.assertIsNone(smartcues.same_one({"from": "rekordbox"}, ("e", "d"), lambda lead: [1.0]))
         self.assertIsNone(smartcues.same_one({"from": "rekordbox"}, None, lambda lead: [1.0]))  # (can't be told now)
@@ -976,6 +981,17 @@ class Phrased(unittest.TestCase):
         asked = []
         smartcues.by_yours(song, lambda lead: asked.append(lead) or [1.0])
         self.assertEqual(asked, [0.038])
+
+    def test_on_another_grid_than_rekordboxs_your_cues_leave_bar_1_alone(self):
+        """rekordbox's grid is 8 bars or less: the song goes by another, and same_one() has only rekordbox's to go by."""
+        song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
+        song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
+        there = dict(song, rb=True)
+        self.assertIsNot(smartcues.by_yours(there, lambda lead: [1.0]), there)
+        heard = dict(song, rb=False)
+        self.assertIs(smartcues.by_yours(heard, lambda lead: [1.0]), heard)
+        with mock.patch.object(smartcues, "analyse", return_value=heard):
+            self.assertEqual(smartcues.points("a.mp3", own=lambda lead: [1.0])["early"], "")
 
     def test_stored_points_are_worked_out_again_when_your_cues_say_another_bar_1(self):
         """"Postman": worked out before you set 1.1, so the points stored for it still counted half a bar early."""

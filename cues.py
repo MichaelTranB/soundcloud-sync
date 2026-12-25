@@ -1477,11 +1477,9 @@ def smart_vote(dir, rel, song, places, state, pads, more=(), usb="", twins=(), l
     copies: Traktor's and VirtualDJ's, Serato's (more, usb: serato_reader's), your edit on the page (pads), then
     merge(). Nothing is taken in or asked here. lead: the song's, as just heard (song: its record from before)."""
     global GUARD
-    import copy, cueedit
+    import copy
     t = json.loads(json.dumps((state.get("tracks") or {}).get(rel) or {}))
     truth, was = t.get("truth") or {}, {k: v for k, v in (t.get("truth") or {}).items() if v}
-    if not was:  # (never in step yet: every place's)
-        return smart_own(rel, song, places, cueedit.view(dir, rel, {}), more, twins=twins, lead=lead)
     there = [Peek(p, rel) for p in places]
     bases = {p.name: dict(t.get(p.name) or {}) for p in there}
     asks, quiet = GUARD, copy.copy(GUARD)
