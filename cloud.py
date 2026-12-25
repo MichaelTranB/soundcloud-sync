@@ -1076,13 +1076,14 @@ LISTS_EVERY = 7 * 86400  # (sent again at least this often, unchanged: the cloud
 
 
 def _imports(dir, came=None):
-    """The SoundCloud playlists' own track lists for the phone (scimport.phone): [] when there are none or it fails."""
+    """The SoundCloud playlists' own track lists for the phone (scimport.phone): [] when there are none, None when they
+    couldn't be read (the ones sent before stay)."""
     import scimport
     try:
         return came() if came else scimport.phone(dir)
     except Exception as e:
         _log(dir, f"CLOUD PROBLEM: the SoundCloud playlists could not be read for the phone ({e!r})"[:300])
-        return []
+        return None
 
 
 def _send_lists(dir, st, decks, came=None):
@@ -1093,11 +1094,11 @@ def _send_lists(dir, st, decks, came=None):
     try:
         names = _tag_names(dir)  # (with them, once: a song row carries only its tags' ids; the cloud keeps them per Mac too)
         sc = _imports(dir, came) if st.get("imports") else []
-        h, was = _sha(json.dumps([decks, names, sc] if sc else [decks, names] if names else decks, sort_keys=True).encode()), load(dir)
+        h, was = _sha(json.dumps([decks, names, sc] if sc or sc is None else [decks, names] if names else decks, sort_keys=True).encode()), load(dir)
         if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got") \
                 or not time.time() - LISTS_EVERY < (was.get("lists_at") or 0) <= time.time():
             got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir),
-                                                      **({"tags": names} if names else {}), **({"imports": sc} if sc else {})})
+                                                      **({"tags": names} if names else {}), **({"imports": sc} if sc or sc is None else {})})
             with change(dir) as c2:
                 if token(dir):
                     c2["lists_sent"], c2["lists_got"], c2["lists_at"] = h, str(got.get("hash") or h), time.time()
