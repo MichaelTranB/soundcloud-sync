@@ -69,7 +69,8 @@ UNCOUNTED = WORST - STOP_WAIT - TICK - 5 * API_WAIT
 
 def limit(daily):
     """When sharing stops for the day: the cap, less MARGIN (a tenth of it at most: a test's tiny cap)."""
-    return daily - min(MARGIN, daily // 10)
+    return int(daily - min(MARGIN, daily // 10))  # (whole: slskd won't start on "4593.0")
+KEEPS_FAILING = 3  # times in a row slskd ended by itself before the page calls it a problem
 SERVER = ("vps.slsknet.org", 2271)  # Soulseek's server (slskd's own default)
 AUDIO = "mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac"
 # slskd applies these to every folder's and every file's whole path: a hidden one (.sockseek-staging, .index.sldl),
@@ -919,7 +920,7 @@ def config(music, home, daily=DAILY):
         # slskd's own daily limit (its MiB, per person: slskd 0.26.2 has no total one) stops anyone taking more
         # than the day's cap even if The Crate's count of uploads hangs.
         "transfers": {"upload": {"slots": SLOTS, "speed_limit": SPEED,
-                                 "limits": {"daily": {"megabytes": max(1, limit(daily) // 2**20)}}},
+                                 "limits": {"daily": {"megabytes": max(1, int(limit(daily) // 2**20))}}},
                       "download": {"slots": 1}},
         "retention": {"logs": 7},
         "soulseek": {"description": "Shared from The Crate.", "distributed_network": {"disable_children": True}},
@@ -1640,7 +1641,8 @@ class Sharer:
             if self.proc is not None:  # it ended by itself
                 self.fails += 1
                 self._backoff(min(60 * 2 ** self.fails, 3600))
-                return self.stop("waiting", until=int(self.not_before))
+                # (again and again: said on the page as a problem, not as a short wait)
+                return self.stop("error" if self.fails >= KEEPS_FAILING else "waiting", until=int(self.not_before))
             if _now() >= self.not_before:
                 self.not_before = _now() + GAP  # (whatever start() finds: no sign-in, no slskd, a refused one)
                 self.start()

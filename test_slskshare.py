@@ -149,6 +149,14 @@ class Settings(unittest.TestCase):
         # slskd's own daily limit (its MiB, per person in 0.26.2) as a second stop: never more than the day's cap
         mb = c["transfers"]["upload"]["limits"]["daily"]["megabytes"]
         self.assertTrue(0 < mb * 2**20 <= slskshare.limit(slskshare.DAILY))
+        # Every number whole: slskd ends at once on "4593.0" (Dec 24: sharing had never started).
+        def numbers(x):
+            for v in x.values() if isinstance(x, dict) else x if isinstance(x, list) else ():
+                yield from numbers(v)
+            if isinstance(x, (int, float)):
+                yield x
+        for n in numbers(json.loads(json.dumps(c))):
+            self.assertIsInstance(n, int)
         self.assertTrue(c["transfers"]["upload"]["speed_limit"] > 0)
         self.assertFalse(c["remote_configuration"])
         self.assertFalse(c["remote_file_management"])
@@ -323,6 +331,22 @@ class Sharing(unittest.TestCase):
         self.sh.not_before = 0
         self.sh.step()
         self.assertTrue(self.sh.running())
+
+    def test_one_that_keeps_ending_is_said_as_a_problem(self):
+        """Dec 24: it ended at every start for days, and the page said "trying again soon"."""
+        self.stub(exits=True)
+        said = []
+        for _ in range(slskshare.KEEPS_FAILING):
+            self.go()
+            self.sh.step()
+            for _ in range(100):
+                if not self.sh.running():
+                    break
+                time.sleep(0.02)
+            self.sh.step()
+            said.append(self.sh.state["state"])
+        self.assertEqual(said, ["waiting"] * (slskshare.KEEPS_FAILING - 1) + ["error"])
+        self.assertGreater(self.sh.not_before, time.time() + slskshare.GAP - 5)  # (and still tried again later)
 
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
@@ -2394,7 +2418,10 @@ class FakeServer:
                 pass
 
 
-@unittest.skipUnless(os.environ.get("CRATE_SLSKD"), "set CRATE_SLSKD=<path to slskd> to run the real slskd")
+REAL = os.environ.get("CRATE_SLSKD") or slskshare.SLSKD  # (against FakeServer on this Mac, never Soulseek's own)
+
+
+@unittest.skipUnless(os.access(REAL, os.X_OK), "slskd isn't on this computer (soulseek-share.sh gets it)")
 class RealSlskd(unittest.TestCase):
     def run_mode(self, mode, until):
         d = tempfile.mkdtemp()
@@ -2409,9 +2436,12 @@ class RealSlskd(unittest.TestCase):
             for f in ("a.mp3", "b.flac", "Sub/c.wav"):
                 st = os.stat(os.path.join(music, f))
                 fh.write(f"{f}\t{st.st_size}\t{int(st.st_mtime)}\t1\n")
+        with open(REAL, "rb") as f, open(os.path.join(d, slskshare.DIGEST), "w") as fh:  # (managed())
+            fh.write(hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest")
+                     else hashlib.sha256(f.read()).hexdigest())
         srv = FakeServer(mode)
         self.addCleanup(srv.close)
-        sh = slskshare.Sharer(d, music, lambda: True, binary=os.environ["CRATE_SLSKD"],
+        sh = slskshare.Sharer(d, music, lambda: True, binary=REAL,
                               server=("127.0.0.1", srv.port))
         self.addCleanup(sh.stop)
         with mock.patch.object(slskshare, "keychain", lambda: ("crate-test", "not-a-password")):
