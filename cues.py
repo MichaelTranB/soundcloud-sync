@@ -2746,6 +2746,76 @@ def other_take(rel, truth, places, bases, state):
     return n
 
 
+def other_moved(places, state):
+    """An MP3's start measured anew (lead_of: a big cover hid it, Dec 25) moves every cue of it that Traktor and
+    VirtualDJ hold as they are read, none of them touched: never your edits. Each one still where it was is known as
+    the cue it was, and it stays where it is there too (one set there by ear is right as it stands); it is written at
+    its right spot once it changes. state: "otherShift", each app's clock on that song as it was last read (none: a
+    run from before it was kept, 0 where every cue moved from there), and "otherOff", how many ms later each of
+    those cues reads since. p.off: what other_noted() keeps of it, p.at: where a memory cue is found there."""
+    for p in places:
+        if p.kind not in OTHER:
+            continue
+        p.off, p.at, p.shift = {}, {}, {}
+        read, was, late = ((state.get(k) or {}).get(p.name) or {} for k in ("otherRead", "otherShift", "otherOff"))
+        for rel, h in p.have.items():
+            now = p.shift[rel] = otherdj.shift(rel, p.lead(rel)) * 1000
+            base = {k: v["ms"] for k, v in ((state["tracks"].get(rel) or {}).get(p.name) or {}).items() if v}
+            if (rel not in read and rel not in was) or not base:  # (not read: a question about its cues waits)
+                continue
+            cues, off = dict(h["cues"]), late.get(rel) or {}
+
+            def find(k, by):  # (its name in cues now, BY ms from where it was)
+                keys = [k] if k.startswith("hot:") else [x for x in cues if x.startswith("mem:")]
+                return next((x for x in keys if x in cues and abs(cues[x]["ms"] - base[k] - by) <= 1), None)
+            moved = now - was[rel] if rel in was else \
+                now if any(find(k, now) for k in base) and not any(find(k, 0) for k in base) else 0
+            found = {k: find(k, off.get(k, 0) + moved) for k in base} if moved or off else {}
+            found = {k: x for k, x in found.items() if x and cues[x]["ms"] != base[k]}
+            if not found:
+                continue
+            kept = {x: v for x, v in cues.items() if x not in found.values()}
+            for k, x in found.items():
+                if k in kept:  # (another memory cue is there now)
+                    kept[x] = cues[x]
+                    continue
+                by = cues[x]["ms"] - base[k]
+                kept[k] = {**cues[x], "ms": base[k]}
+                end = ((state["tracks"][rel][p.name][k]) or {}).get("end")
+                if end is not None and cues[x].get("end") is not None and abs(cues[x]["end"] - end - by) <= 1:
+                    kept[k]["end"] = end
+                p.off.setdefault(rel, {})[k] = by
+                p.at.setdefault(rel, {})[k] = x
+            h["cues"] = kept
+
+
+def other_keys(p, w):
+    """The writes for an app, a memory cue it holds elsewhere (other_moved) taken off there: it is found by its time."""
+    at = getattr(p, "at", {})
+    return {rel: {**{at[rel][k]: None for k in keys if at.get(rel, {}).get(k, k) != k}, **keys} for rel, keys in w.items()}
+
+
+def other_noted(places, state, rels, writes, done):
+    """What other_moved() goes by on the next run: a cue written now is at its right spot."""
+    for p in places:
+        if p.kind not in OTHER:
+            continue
+        for rel in rels:
+            if rel not in p.shift:
+                continue
+            put = (writes.get(p.name) or {}).get(rel) or {} if p.name in done else {}
+            off = {k: by for k, by in (p.off.get(rel) or {}).items() if k not in put}
+            state.setdefault("otherShift", {}).setdefault(p.name, {})[rel] = p.shift[rel]
+            late = state.setdefault("otherOff", {}).setdefault(p.name, {})
+            late.pop(rel, None)
+            if off:
+                late[rel] = off
+            if not late:
+                state["otherOff"].pop(p.name)
+            if not state["otherOff"]:
+                state.pop("otherOff")
+
+
 # ---- the state, the history, and the one-line summary ------------------------------------------------------------
 
 def load(path, empty):
@@ -3087,7 +3157,7 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
                 full = {rel: {k: v for k, v in {**p.have[rel]["cues"], **w[rel]}.items() if v is not None} for rel in w}
                 anlz_write(usb, p.have, full, backups)
             elif p.kind in OTHER:  # (backed up, written whole and atomically: otherdj.write_cues)
-                for rel in otherdj.write_cues(p.kind, p.lib, w, backups, p.lead, p.have):
+                for rel in otherdj.write_cues(p.kind, p.lib, other_keys(p, w), backups, p.lead, p.have):
                     w.pop(rel, None)
                     problems.append(f"{rel}: its cues changed in {PLACES[p.kind]} while saving; read again next run")
             done.add(p.name)
@@ -3301,6 +3371,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                       **({"budget": 0} if DRY else {}))  # (a dry run times no MP3)
     if keep:
         resaved(dir, places, state["tracks"], starts=state.get("starts"))
+    other_moved(places, state)
     if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind not in ("mac",) + OTHER for p in places)):
         refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
         # the same wait as smart_start's)
@@ -3638,6 +3709,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                         if rel in p.have and rel not in pads and not p.wait.get(rel) and \
                                 not any(h[0] == rel for h in (GUARD.held if GUARD is not None else ())):
                             marked[rel] = 1
+            other_noted(places, state, rels, writes, done)
         try:  # every place here now holds the same cues: any that doesn't is said (and put right next run)
             waits = {}
             for h in held:
@@ -4007,6 +4079,7 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     rels = sorted({c["rel"] for c in last["changes"]} | set(last.get("truth", {})) | set(redone))
     problems = []
     places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, budget=0)
+    other_moved(places, load(os.path.join(dir, "cues-state.json"), {"tracks": {}}))
     try:
         writes, left = {}, []
         lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is

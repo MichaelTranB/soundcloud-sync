@@ -531,7 +531,8 @@ def write_cues(kind, lib, w, backups, lead_fn, have):
             skipped.append(rel)
             continue
         sh = shift(rel, lead_fn(rel))
-        for key, v in sorted(keys.items()):
+        for key, v in sorted(keys.items(), key=lambda kv: (kv[1] is not None, kv[0])):  # (off first: a memory cue
+            # is found by its time, so one put a hair from it would go with it)
             (_tset if kind == "traktor" else _vset)(el, key, v, sh)
             changed = True
     if changed:

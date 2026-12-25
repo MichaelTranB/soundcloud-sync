@@ -272,6 +272,7 @@ def one(job):
         except Exception:
             pass
     try:
+        keep(os.path.join(home, gid))  # (a changed file keeps its grid's folder: main())
         out.update(draw(path, out.get("rate", 0), home, gid))
     except Exception as e:
         out["grid_error"] = (str(e) or type(e).__name__)[:200]

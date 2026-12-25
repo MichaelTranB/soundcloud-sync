@@ -230,6 +230,32 @@ class BigCover(unittest.TestCase):
             self.assertEqual(f.read(), "new")
 
 
+    def test_a_changed_files_grid_from_before_is_kept(self):
+        """The file changed too (a tag typed in): listened to from the start, in the same folder. What was there stays
+        known as The Crate's, so the USB's copy with cues set on a deck still gets the new grid (rekordbox_usb.ours)."""
+        import anlz, dj_analyze
+        d, gid = tempfile.mkdtemp(), "c" * 16
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "a.mp3"), "wb") as f:
+            f.write(bytes(4000))
+        home = os.path.join(d, "grids", gid)
+        os.makedirs(home)
+        for name in anlz.NAMES:
+            with open(os.path.join(home, name), "w") as f:
+                f.write("before " + name)
+        W = np.zeros((3000, 5), np.float32)
+        with mock.patch.object(beats, "analyse", lambda p, rate=0: ({**G, "lead": 0.048}, W)), \
+                mock.patch.object(anlz, "files", lambda *a, **k: (b"new", b"new")), \
+                mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
+                mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch.object(dj_analyze, "tags", lambda p: {}), \
+                mock.patch.object(dj_analyze, "listen", lambda p: {"bpm": 100, "bpm2": 100}):
+            out = dj_analyze.one((d, "a.mp3", None, os.path.join(d, "grids"), gid, False))[1]
+        self.assertEqual((out["grid"]["lead"], out["grid_id"]), (0.048, gid))
+        for name in anlz.NAMES:
+            with open(os.path.join(home, name)) as now, open(os.path.join(home, dj_analyze.WAS, name)) as was:
+                self.assertEqual((now.read(), was.read()), ("new", "before " + name))
+
+
 class Moved(unittest.TestCase):
     def test_a_deck_move_is_told_from_the_analysis(self):
         plain = engine.pack(engine.beat_blob(G, 44100, 20 * 44100)[0])

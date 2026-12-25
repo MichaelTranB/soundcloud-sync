@@ -565,6 +565,135 @@ class FullSync(Base):
         self.assertEqual(self.starts("b.aiff"), ["8000.000000"])
         self.assertEqual(self.starts("c.mp3"), ["3962.000000"])
 
+    # An MP3's start read as 0 (a big cover hid it), then right: its cues in Traktor and VirtualDJ read later, none
+    # of them touched. Never an edit.
+    def fresh(self):
+        self.setUp()
+        self.write_nml([self.entry("b.aiff"), self.entry("c.mp3")])
+
+    def start_at(self, x, smart=None):
+        put(os.path.join(self.dir, "dj-tempo.json"), json.dumps({"c.mp3": {"grid": {"lead": x}}}))
+        if smart is not None:
+            put(os.path.join(self.dir, "smart-cues.json"), json.dumps({"songs": {"c.mp3": {"lead": smart}}}))
+        cues.lead_of.__defaults__[0].clear()
+
+    def state(self):
+        with open(os.path.join(self.dir, "cues-state.json")) as f:
+            return json.load(f)
+
+    def older(self):  # (synced by a version that kept no note of the clock)
+        s = self.state()
+        s.pop("otherShift", None)
+        put(os.path.join(self.dir, "cues-state.json"), json.dumps(s))
+
+    def twice(self):
+        for _ in range(2):
+            g = safesync.Guard()
+            self.assertEqual(self.run_(g).get("line"), "")
+            self.assertEqual((g.held, g.found), (set(), []))
+
+    def test_a_start_measured_anew_is_no_edit(self):
+        for smart in ((None, None), (0.0, LEAD), (0.0, 0.0)):
+            for older in (False, True):
+                with self.subTest(smart=smart, older=older):
+                    self.fresh()
+                    self.start_at(0.0, smart[0])
+                    self.run_(safesync.Guard(ask=False))
+                    self.twice()
+                    self.assertEqual(self.starts("c.mp3"), ["4000.000000"])
+                    if older:
+                        self.older()
+                    before = raw(self.nml)
+                    self.start_at(LEAD, smart[1])
+                    self.twice()
+                    self.assertEqual(self.mac.cues("c.mp3")["hot:A"]["ms"], 4000)
+                    self.assertEqual(raw(self.nml), before)
+
+    def test_an_edit_in_traktor_after_a_start_measured_anew_comes_in(self):
+        for also in (False, True):  # (moved before the first run on the right start, or after it)
+            with self.subTest(also=also):
+                self.fresh()
+                self.start_at(0.0)
+                self.run_(safesync.Guard(ask=False))
+                self.start_at(LEAD)
+                if also:
+                    self.twice()
+                time.sleep(0.01)
+                put(self.nml, raw(self.nml).decode().replace('START="4000.000000"', 'START="12000.000000"').replace(
+                    'MODIFIED_DATE="2026/12/1"', 'MODIFIED_DATE="2026/12/20"'))
+                self.run_(safesync.Guard())
+                self.assertEqual(self.mac.cues("c.mp3")["hot:A"]["ms"], 12038)
+                self.assertEqual(self.starts("c.mp3"), ["12000.000000"])
+                self.twice()
+
+    def test_an_edit_in_rekordbox_after_a_start_measured_anew_lands_right(self):
+        self.fresh()
+        self.start_at(0.0)
+        self.run_(safesync.Guard(ask=False))
+        self.start_at(LEAD)
+        self.twice()
+        self.mac.have["c.mp3"]["cues"]["hot:A"] = {"ms": 6000}
+        self.mac.have["c.mp3"]["time"] = time.time() + 60
+        self.run_(safesync.Guard())
+        self.assertEqual(self.starts("c.mp3"), ["5962.000000"])
+        self.assertNotIn("otherOff", self.state())
+        self.twice()
+        self.assertEqual(self.mac.cues("c.mp3")["hot:A"]["ms"], 6000)
+
+    def test_memory_cues_and_loops_after_a_start_measured_anew(self):
+        mine = {"hot:A": {"ms": 4000}, "hot:B": {"ms": 5000, "end": 7000}, "mem:8000": {"ms": 8000},
+                "mem:8038": {"ms": 8038}, "mem:20000": {"ms": 20000}}
+        self.fresh()
+        self.mac.have["c.mp3"]["cues"] = json.loads(json.dumps(mine))
+        self.start_at(0.0)
+        self.run_(safesync.Guard(ask=False))
+        n = len(self.tentry_of("c.mp3").findall("CUE_V2"))
+        self.assertEqual(n, 5)
+        self.start_at(LEAD)
+        before = raw(self.nml)
+        self.twice()
+        self.assertEqual(self.mac.cues("c.mp3"), mine)
+        self.assertEqual(raw(self.nml), before)
+        # (one taken off, one renamed: found there by where it is now, and no other one touched)
+        p = cues.other_places(self.src, ["c.mp3"], self.dir, [])[0]
+        cues.other_moved([p], self.state())
+        self.assertEqual({k: v["ms"] for k, v in p.cues("c.mp3").items()}, {k: v["ms"] for k, v in mine.items()})
+        w = {"traktor": {"c.mp3": {"mem:20000": None, "mem:8000": {"ms": 8000, "name": "Mine"}}}}
+        self.assertEqual(cues.apply([p], None, w, self.backups, [], lambda: False), {"traktor"})
+        self.assertEqual(sorted((float(c.get("START")), c.get("NAME")) for c in self.tentry_of("c.mp3").findall("CUE_V2")
+                                if c.get("HOTCUE") == "-1"), [(7962.0, "Mine"), (8038.0, "n.n.")])
+
+    def test_a_waiting_question_after_a_start_measured_anew(self):
+        """Its hot cue A asks which one is yours; its B, the same in both, was never touched: nothing asks about it."""
+        self.fresh()
+        self.write_nml([self.entry("b.aiff"), self.entry("c.mp3", '<CUE_V2 NAME="Old" DISPL_ORDER="0" TYPE="0" '
+                                                        'START="9000.000000" LEN="0.000000" REPEATS="-1" HOTCUE="0"></CUE_V2>')])
+        self.mac.have["c.mp3"]["cues"]["hot:B"] = {"ms": 6000}
+        for start in (0.0, 0.0, LEAD, LEAD):
+            self.start_at(start)
+            g = safesync.Guard()
+            self.run_(g)
+            self.assertEqual(g.held, {("c.mp3", "hot:A")})
+            self.assertEqual({k: v["ms"] for k, v in self.mac.cues("c.mp3").items()}, {"hot:A": 4000, "hot:B": 6000})
+        self.assertEqual([c.get("START") for c in self.tentry_of("c.mp3").findall("CUE_V2")], ["9000.000000", "6000.000000"])
+
+    def test_virtualdj_after_a_start_measured_anew(self):
+        self.write_vdj([self.vsong("c.mp3")])
+        with mock.patch.object(cues, "OTHERS", ["vdj"]):
+            self.start_at(0.0)
+            self.run_(safesync.Guard(ask=False))
+            self.twice()
+            pos = lambda: [p.get("Pos") for p in self.vsong_of("c.mp3").findall("Poi")]  # noqa: E731
+            self.assertEqual(pos(), ["4.000000"])
+            self.start_at(LEAD)
+            self.twice()
+            self.assertEqual((pos(), self.mac.cues("c.mp3")["hot:A"]["ms"]), (["4.000000"], 4000))
+            put(self.vdj, raw(self.vdj).decode().replace('Pos="4.000000"', 'Pos="9.000000"'))
+            os.utime(self.vdj, (time.time() + 60,) * 2)
+            self.run_(safesync.Guard())
+            self.assertEqual(self.mac.cues("c.mp3")["hot:A"]["ms"], 9038)
+            self.twice()
+
     def test_open_traktor_waits(self):
         before = raw(self.nml)
         self.ps = ["Traktor"]
