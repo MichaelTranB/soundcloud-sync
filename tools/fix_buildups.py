@@ -268,7 +268,8 @@ def run_it(a):
                 step = smartcues.learnt(a.dir, rel)
             except Exception:
                 step = {}
-            return smartcues.points(path, pssi.get(rel), step, **smartcues.on(grid.get(rel), path))
+            return smartcues.points(path, pssi.get(rel), step, **smartcues.on(grid.get(rel), path),
+                                    **smartedit.start(grid.get(rel), path))
         except Exception:
             return None
     problems = []

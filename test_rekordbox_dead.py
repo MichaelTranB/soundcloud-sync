@@ -1093,6 +1093,35 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertEqual(round(e["ms"]), 331 - 48)  # its grid on the AIFF's clock too
         self.assertEqual(e["lag"], -48)
 
+    def test_a_big_cover_mp3_row_goes_by_the_start_its_song_had(self):
+        """The same MP3 behind a cover over 1 MB, whose start was read as none: a cue on its old row went by that, and
+        lands where it was. Only a song measured anew (dj_analyze.mark, before or after it was made lossless) goes by
+        the start it was measured at."""
+        import json
+        from test_otherdj import big
+        trash, note = os.path.join(self.tmp, "Trash"), os.path.join(self.dir, "dj-analysis.json")
+        os.makedirs(trash)
+        for text, songs in ((json.dumps({"m1.aiff": {"left": 0.048}, "m2.mp3": {"far": 0.048}, "k1.aiff": {"grid": {"lead": 0.0}},
+                                         "k2.aiff": None}), {"m1": 30000, "m2": 30000, "k1": 30048, "k2": 30048, "k3": 30048}),
+                            ("[]", {"n1": 30048}), ("{", {"n2": 30048}), (None, {"n3": 30048})):
+            os.remove(note) if text is None else None
+            if text is not None:
+                with open(note, "w") as f:
+                    f.write(text)
+            at = lambda n, ext: os.path.join(self.src, n + ext)  # noqa: E731
+            for n in songs:
+                self.put(n + ".aiff", 11, where=self.src)
+            rels = [n + ".aiff" for n in songs]
+            self.write(rels)
+            for n in songs:
+                big(os.path.join(trash, n + ".mp3"))
+                self.grid(self.db.get_content(ID=self.cid(n + ".aiff")), 0.5)
+                self.cue(self.old_row(n + ".mp3"), 2, 30048, "Vocal")
+            self.write(rels, {at(n, ".mp3"): at(n, ".aiff") for n in songs}, dir=self.dir,
+                       steps={at(n, ".mp3"): ["converted", None, os.path.join(trash, n + ".mp3")] for n in songs})
+            for n, ms in songs.items():
+                self.assertEqual(self.cues_of(self.cid(n + ".aiff")), [(2, ms, "Vocal")], (n, text))
+
     def test_a_measured_start_counts_for_an_mp3_now_in_the_trash(self):
         """x.mp3 measured at 0 ms (mp3-clock.json, under its name in the music folder), made lossless again and
         sent to the Trash: its cue lands with no shift, not the tag's -48 ms."""

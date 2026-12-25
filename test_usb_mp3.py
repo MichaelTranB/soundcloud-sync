@@ -4,7 +4,7 @@ and lame installed:
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_usb_mp3
 
 Made-up songs on a temp folder stand in for the USB, and another for iCloud Drive: nothing of yours is touched."""
-import json, os, subprocess, tempfile, unittest
+import errno, json, os, subprocess, tempfile, unittest
 from unittest import mock
 
 CLOUD = os.environ.get("CRATE_ICLOUD") or tempfile.mkdtemp()  # one stand-in iCloud for every test file
@@ -175,7 +175,7 @@ class UsbMp3(unittest.TestCase):
                                  give_back=lambda d, u, r: 0), \
                 mock.patch.multiple(backup, cloud=mock.Mock(return_value=CLOUD), quota=mock.Mock(return_value=None)), \
                 mock.patch.object(um.mp3, "load", return_value={"on": True, "to": "mp3"}), \
-                mock.patch.object(um.shutil, "disk_usage", return_value=mock.Mock(free=50 << 30)):  # (however full this Mac is)
+                mock.patch.object(um.macroom, "free", return_value=50 << 30):  # (however full this Mac is)
             self.assertEqual(um.run(self.dir, self.usb), 0)
         self.assertTrue(os.path.isfile(self.usb + "/Contents/A/one.mp3"))  # (the batch it was on finished)
         self.assertFalse(os.path.exists(self.usb + "/Contents/B/two.mp3"))  # (the next batch never began)
@@ -183,10 +183,34 @@ class UsbMp3(unittest.TestCase):
         self.assertIn("USB MP3: stopped after 1 for Eject all USBs. 2 left; it carries on next time.", self.logged())
         self.assertNotIn("USB MP3 PROBLEM", self.logged())
 
+    def test_a_mac_that_fills_up_part_way_stops_cleanly(self):
+        os.remove(self.usb + "/Contents/B/three.mp3")  # (all three are to be made, in one batch)
+        real, asked = um.keep, []
+
+        def keep(dir, usb, rel):  # (room for the first original, none for the next)
+            asked.append(rel)
+            if len(asked) > 1:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(dir, usb, rel)
+        with mock.patch.multiple(um, BATCH=3, same=lambda d, u: True, stop_why=lambda d, u, n: "", keep=keep,
+                                 give_back=lambda d, u, r: 0), \
+                mock.patch.object(um.os.path, "ismount", return_value=True), \
+                mock.patch.multiple(backup, cloud=mock.Mock(return_value=CLOUD), quota=mock.Mock(return_value=None)), \
+                mock.patch.object(um.mp3, "load", return_value={"on": True, "to": "mp3"}), \
+                mock.patch.object(um.macroom, "free", return_value=50 << 30):
+            um.run(self.dir, self.usb)
+        self.assertEqual(len(asked), 2)  # (the next song isn't tried on a full disk)
+        self.assertTrue(os.path.isfile(self.usb + "/Contents/A/one.mp3"))  # (its original is kept: swapped)
+        for rel in ("/Contents/B/two.wav", "/Contents/B/three.flac"):  # (as they were, no half MP3 beside them)
+            self.assertTrue(os.path.isfile(self.usb + rel))
+            self.assertFalse(os.path.exists(self.usb + um.hidden(rel)))
+        self.assertIn(um.NO_ROOM, self.logged())
+        self.assertNotIn("couldn't keep the original", self.logged())
+        self.assertEqual(len(um.waiting(self.dir, self.usb, um.load(self.dir))), 2)  # (not marked as ones that can't be)
+
     def test_its_wait_for_room_stops_for_an_eject(self):
         self.eject_on_its_way()
-        full = mock.Mock(free=0)
-        with mock.patch.object(um.shutil, "disk_usage", return_value=full), \
+        with mock.patch.object(um.macroom, "free", return_value=0), \
                 mock.patch.object(um, "give_back", side_effect=AssertionError("waited on")):
             self.assertFalse(um.room(self.dir, self.usb, 1, um.load(self.dir)))
 

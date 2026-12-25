@@ -79,8 +79,8 @@ class Searched(unittest.TestCase):
         self.assertFalse(soulseek.named_on("★★", ["★★ - One"]))  # (no word to look for: nothing says it's theirs)
 
     def test_an_artist_with_no_word_to_look_for_is_never_searched_by_title_alone(self):
-        self.assertIn(("", "One"), searchname.ways("U2", "One", secs="185"))
-        self.assertNotIn(("", "One"), searchname.ways("★★", "One", secs="185"))
+        self.assertIn(("", "One Love"), searchname.ways("U2", "One Love", secs="185"))
+        self.assertNotIn(("", "One Love"), searchname.ways("★★", "One Love", secs="185"))
 
     def test_found_the_other_way_round_the_song_title_must_be_on_it(self):
         """Searched as "Hello - Adele", sockseek may ask for Adele alone: another of her songs is thrown back."""

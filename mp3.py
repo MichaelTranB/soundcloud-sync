@@ -31,7 +31,7 @@ Needs ffmpeg and LAME, which The Crate brings itself when switched on (mp3tools.
 and mutagen (the DJ tools' own Python, dj-setup.sh)."""
 import array, fcntl, json, math, os, re, shutil, subprocess, sys, time
 
-import aiff, backup, friend, mp3tools, soulseek, usb_tidy
+import aiff, backup, friend, macroom, mp3tools, soulseek, usb_tidy
 
 REC, TMP, PROGRESS, LOCK = "mp3.json", ".mp3-tmp", ".mp3-progress", ".mp3.lock"
 KINDS = (".flac", ".wav", ".aiff", ".aif")
@@ -314,13 +314,22 @@ def run(dir, src, rels, back=False, show=False):
                     if not full(out) or not same(path, out):
                         raise aiff.Problem(f"another file by that name is already {'an M4A' if ext == '.m4a' else 'an MP3'}", True)
                 else:
-                    room = shutil.disk_usage(src).free
-                    if room < os.path.getsize(path) + (2 << 30):
+                    need = os.path.getsize(path)
+                    room = macroom.free(src, need)
+                    if room < need + (2 << 30):
                         why[rel] = f"not enough room on this Mac ({room / 1e9:.0f} GB free)"
                         break
                     made = os.path.join(tmp, f"{os.getpid()}-{n}{ext}")
-                    convert(path, made)
-                    shutil.move(made, out)
+                    try:
+                        convert(path, made)
+                        macroom.into(made, out)
+                    except Exception as e:
+                        if os.path.exists(made):
+                            os.remove(made)
+                        if not macroom.ran_out(e, tmp, need):
+                            raise
+                        why[rel] = "this Mac ran out of room making it, so the original stays: empty the Trash, then again"
+                        break  # (never a reason to skip the song for good, and the next ones wouldn't fit either)
                 ready.append((rel, new))
             except aiff.Problem as e:
                 why[rel] = str(e)

@@ -52,7 +52,7 @@ import contextlib, errno, fcntl, hashlib, json, os, re, shutil, sqlite3, subproc
 
 from concurrent.futures import ThreadPoolExecutor
 
-import decklock, owncloud, usb_ask, usb_tidy
+import decklock, macroom, owncloud, usb_ask, usb_tidy
 
 ROOT, SET, KEEP, BAD = "usb-backups", "usb-backup.json", 10, 2
 NAMES = ".names.json"  # in ROOT (a dot: no USB's folder can be called that, safe()): whose backups a renamed USB, or one that took over from another, carries on (named())
@@ -105,18 +105,16 @@ def write(path, data):
     try:
         with open(path + ".tmp", "w") as f:
             json.dump(data, f)
+        os.replace(path + ".tmp", path)
     except OSError:  # a half-written .tmp on a full disk only takes more room
         try:
             os.remove(path + ".tmp")
         except OSError:
             pass
         raise
-    os.replace(path + ".tmp", path)
 
 
-def full(e):
-    """This Mac (or the place the backups go) ran out of room part way."""
-    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+full = macroom.full  # this Mac (or the place the backups go) ran out of room part way
 
 
 def stopped(dir, usb):
@@ -276,7 +274,7 @@ def into(a, b):
     except OSError as e:
         if e.errno != errno.EXDEV:
             raise
-        shutil.move(a, b)  # (iCloud Drive on another disk than this Mac's lists: copied, then taken from here)
+        macroom.into(a, b)  # (iCloud Drive on another disk than this Mac's lists: copied, then taken from here)
 
 
 def heal(dir, up, name):
@@ -519,8 +517,8 @@ def one_ok(dir, path):
             return True
         tmp = os.path.join(dir, ROOT, ".check.db")
         os.makedirs(os.path.dirname(tmp), exist_ok=True)
-        shutil.copyfile(path, tmp)
         try:
+            shutil.copyfile(path, tmp)
             code = ("import sys\nsys.path.insert(0, sys.argv[1])\ntry:\n    import rekordbox_usb, pyrekordbox\n"
                     "    from sqlalchemy import text\nexcept Exception:\n    sys.exit(0)\ntry:\n"
                     "    rekordbox_usb.opened(sys.argv[2]).session.execute(text('SELECT count(*) FROM sqlite_master')).fetchone()\n"
@@ -825,7 +823,18 @@ def run(dir, usb, src, keep="", fail=None):
         try:
             here, name, i = os.path.basename(os.path.normpath(usb)), named(dir, usb), usb_ask.mark(usb)
             was = note(dir, name).get("now") or here  # (what it was called at its last backup)
-            got = _run(dir, usb, src, name, keep, [] if fail is None else fail)
+            try:
+                got = _run(dir, usb, src, name, keep, [] if fail is None else fail)
+            except OSError as e:
+                if full(e):
+                    # This Mac's disk filled up part way: what was copied goes (it only takes more room), and the last
+                    # backup stands. Never kept short: a file with no room here would read as damaged on the USB.
+                    for part in (".part", ".up"):
+                        shutil.rmtree(os.path.join(home(dir, name), part), ignore_errors=True)
+                if not full(e) or fail is None:  # (the plug-in's own backup: said by stopped(), below)
+                    raise
+                fail.append("this Mac has no room left for it")
+                return None
             if os.path.isdir(home(dir, name)):  # (known from now on by its id, and by the name it has now)
                 if i and names(dir)["ids"].get(i) != name or key(here) in names(dir)["names"] or \
                         not i and key(name) != key(here):  # (one with no id yet, apart: kept apart till it has one)
@@ -879,7 +888,10 @@ def _run(dir, usb, src, name, keep, fail):
         songs = [r for r, v in seen.items() if v[2] == "song"]
         seen = {r: v for r, v in seen.items() if v[2] != "song"}
         skipped.append(f"{len(songs)} songs that are only on it were left out: this Mac is short of room")
-    if free - new({r: v for r, v in seen.items() if r not in waiting}) < RESERVE // 10:
+    # (what macOS gives back when asked counts for the libraries, tens of MB; the songs above can be many GB, and go
+    # by what is really free)
+    need = new({r: v for r, v in seen.items() if r not in waiting})
+    if macroom.free(dir, need) - need < RESERVE // 10:
         log(dir, f'BACKUP PROBLEM: "{name}" was not backed up: this Mac has no room left for it.')
         fail.append("this Mac has no room left for it")
         return None
@@ -940,7 +952,9 @@ def _run(dir, usb, src, name, keep, fail):
                 sums[rel] = owncloud.sha256(to) if own else None
             if why:
                 bad[rel] = why
-        except OSError:
+        except OSError as e:
+            if full(e):  # (nothing wrong with the USB: run() stops this backup and says so)
+                raise
             if not os.path.isdir(usb):  # unplugged half way: no backup this time, the last one stands
                 for d in {part, box}:
                     shutil.rmtree(d, ignore_errors=True)
@@ -1176,7 +1190,8 @@ def _songs(dir, usb, name, skip, turn=20):
     if own:  # your own cloud: straight from the USB, nothing of it on this Mac; the room that counts is the cloud's
         free, left, t0, margin = float("inf"), owncloud.free(dir), time.time(), 0
     else:
-        # (a song is copied on this Mac first, into .up-song: the room that counts is the smaller of both disks)
+        # (a song is copied on this Mac first, into .up-song: the room that counts is the smaller of both disks. What
+        # is really free, not macroom.py's figure: these are many GB, over hours)
         free, left, t0 = min(shutil.disk_usage(up).free, shutil.disk_usage(home(dir, name)).free), room(30), time.time()
         margin = 1024 ** 3
     # (iCloud: what waits on this Mac to go up, kept out of iCloud by macOS aside; it grows by each song put in below)
@@ -1289,11 +1304,11 @@ def _songs(dir, usb, name, skip, turn=20):
                 got[rel] = row + [day]
                 have[(rel, row[0], row[1])] = day
                 here += 1
-            except OSError:
+            except OSError as e:
                 if os.path.exists(tmp):
                     os.remove(tmp)
-                if not os.path.isdir(usb):
-                    why = "unplugged"
+                if full(e) or not os.path.isdir(usb):
+                    why = "room" if full(e) else "unplugged"  # (this Mac's disk is full: nothing wrong with the song)
                     rest += 1
                     continue
                 skip.add(mark)  # it can't be read now: tried again at the next plug-in

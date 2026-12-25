@@ -935,14 +935,14 @@ def merge(names, starts, number=False):
     return out
 
 
-def analyse(path, pssi=None, grid=None, check=None):
+def analyse(path, pssi=None, grid=None, check=None, lead=None):
     """What placing the parts needs from a song, worked out once (place() is quick, so settings can be tried on it):
     each bar's sound ("F", from bars(): rekordbox's own downbeats where it has the song's grid, as your cues are on
     them; else the grid the song is shown and written with, grid: dj-tempo.json's, tempo.py; else The Crate's own
     count), where each bar starts on rekordbox's clock ("at"), rekordbox's phrases as [(bar, name or None)]. pssi:
     (ext, dat), rekordbox's analysis files for the song ("unread": they couldn't be read, or aren't there). check: a
     function (barear.bars()'s stay): where the bars the sound itself has are others, those ("gridoff": how far; "rbat":
-    the grid's own)."""
+    the grid's own). lead: the song's start, where it isn't the one its file says (smartedit.start)."""
     rb, parts, unread = None, [], False
     try:
         if pssi and pssi[1]:
@@ -951,6 +951,8 @@ def analyse(path, pssi=None, grid=None, check=None):
     except Exception:
         unread = True
     g, W = beats.analyse(path)
+    if lead is not None:
+        g["lead"] = lead
     late = beats.LATE + g["lead"]
     starts, P = bars(g)
     at = [s + late for s in starts]
@@ -1059,13 +1061,14 @@ def on_yours(own):
     return stay
 
 
-def points(path, pssi=None, step=None, grid=None, own=None, mine=False):
+def points(path, pssi=None, step=None, grid=None, own=None, mine=False, lead=None):
     """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "down": the first
     downbeat (bar 1), "lead": rekordbox's clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound", "early":
     what bar 1 went by (same_one())}. pssi: (ext, dat), rekordbox's analysis files for the song; grid: its settled
     grid (analyse()); own: your cues in it (by_yours()); mine: you set that grid yourself, so its bars are right (else
-    "gridoff": [beats, ms] the song's own bars are later than its grid's). The parts start on downbeats."""
-    heard = analyse(path, pssi, grid, None if mine else on_yours(own))
+    "gridoff": [beats, ms] the song's own bars are later than its grid's). The parts start on downbeats. lead: as
+    analyse()'s."""
+    heard = analyse(path, pssi, grid, None if mine else on_yours(own), lead)
     song = by_yours(heard, own)
     pts = place(song, step)
     if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2
@@ -1092,6 +1095,11 @@ def points(path, pssi=None, step=None, grid=None, own=None, mine=False):
 
 
 from smartedit import grids, gridtag, on  # noqa: E402,F401 (the settled grid a song's points go by)
+
+
+def by(e, path):
+    """What points() goes by for a song: its settled grid, and the start that keeps (e: its dj-tempo.json entry)."""
+    return {**on(e, path), **smartedit.start(e, path)}
 
 
 FILE = "smart-cues.json"
@@ -1443,7 +1451,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
         except Exception:
             step = {}
         mine = Once(yours_at(dir, rel))
-        got = points(path, pssi, step, own=mine, **on(grids(dir).get(rel), path))
+        got = points(path, pssi, step, own=mine, **by(grids(dir).get(rel), path))
     except Exception:
         return None
     if mine.failed or phrases_later(got, have, pssi):  # (your cues, or rekordbox's phrases, can't be read just now)
@@ -1499,7 +1507,8 @@ def fresh(dir, src, rel):
         return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
-            have.get("pgs", "") == gridtag(grids(dir).get(rel), path):
+            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and \
+            not smartedit.early(have, grids(dir).get(rel), path):
         ok = same_one(have, pssi, mine)
         if ok is None and not mine.failed:  # (the phrases missing, or your cues? only the first keeps the points)
             try:
@@ -1512,7 +1521,7 @@ def fresh(dir, src, rel):
             # be right again)
             return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     mine.failed = False
-    new = points(path, pssi(), step, own=mine, **on(grids(dir).get(rel), path))
+    new = points(path, pssi(), step, own=mine, **by(grids(dir).get(rel), path))
     if mine.failed or phrases_later(new, have, pssi()):
         raise OSError("your cues can't be read just now" if mine.failed else "rekordbox's phrases can't be read just now")
     return new
@@ -1575,7 +1584,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             songs[rel] = have
             changed = True
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
-        same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
+        same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs \
+            and not smartedit.relead(have, grid.get(rel), path)
         mine = Once((lambda lead=None, rel=rel, have=have: own(rel, have, lead)) if own is not None else yours_at(dir, rel))
         late, agree = time.time() - t0 > budget, None  # (agree: same_one(), asked once at most; it reads two small
         slow = time.time() - t0 > budget + CHECKS  # files, so also past the budget, for a while: a dry run has none)
@@ -1634,7 +1644,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             mine.failed = False
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
-                    got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
+                    got = points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
             if got is not None and (mine.failed or phrases and by_ear(got)):
@@ -1686,7 +1696,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             continue
         mine.failed = False
         try:
-            got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
+            got = points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         phrased = have.get("points") and have.get("size") == st.st_size and \

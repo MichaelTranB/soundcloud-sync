@@ -23,7 +23,7 @@
 import fcntl, hashlib, json, os, shutil, sqlite3, struct, subprocess, sys, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
-import aiff, backup, decklock, engine, mp3, place
+import aiff, backup, decklock, engine, macroom, mp3, place
 import rekordbox_pdb as pdb
 
 REC, PROGRESS, LOCK, TMP, SAVED = "usb-mp3.json", ".usb-mp3-progress", ".usb-mp3.lock", ".usb-mp3-tmp", "usb-mp3-saved"
@@ -159,18 +159,22 @@ def keep(dir, usb, rel):
     tmp = os.path.join(dir, TMP, "copy" + os.path.splitext(rel)[1])
     os.makedirs(os.path.dirname(tmp), exist_ok=True)
     h = hashlib.sha256()
-    with open(usb + rel, "rb") as a, open(tmp, "wb") as b:
-        while chunk := a.read(1 << 22):
-            h.update(chunk)
-            b.write(chunk)
-        b.flush()
-        os.fsync(b.fileno())
-    if sha(tmp) != h.hexdigest():
-        os.remove(tmp)
-        raise OSError("the copy for iCloud didn't match the original")
-    st = os.stat(usb + rel)
-    os.utime(tmp, (st.st_atime, st.st_mtime))
-    backup.into(tmp, to)
+    try:
+        with open(usb + rel, "rb") as a, open(tmp, "wb") as b:
+            while chunk := a.read(1 << 22):
+                h.update(chunk)
+                b.write(chunk)
+            b.flush()
+            os.fsync(b.fileno())
+        if sha(tmp) != h.hexdigest():
+            raise OSError("the copy for iCloud didn't match the original")
+        st = os.stat(usb + rel)
+        os.utime(tmp, (st.st_atime, st.st_mtime))
+        backup.into(tmp, to)
+    except OSError:
+        if os.path.exists(tmp):  # (half a song on a full disk only takes more room)
+            os.remove(tmp)
+        raise
     return to, h.hexdigest()
 
 
@@ -469,6 +473,7 @@ def stop_why(dir, usb, need):
 
 
 EJECT = "Eject all USBs is ejecting it"
+NO_ROOM = "this Mac is out of room while iCloud uploads"
 
 
 def eject_due(dir, usb):
@@ -480,13 +485,13 @@ def eject_due(dir, usb):
 
 def room(dir, usb, need, rec):
     """Waits (giving back what iCloud has) until this Mac has room for the next batch's originals. False: gave up,
-    or an eject is on its way."""
+    or an eject is on its way. (What macOS gives back when asked counts: it is asked again before every batch.)"""
     end = time.time() + WAIT
-    while shutil.disk_usage(dir).free < MAC_ROOM + need:
+    while macroom.free(dir, need) < MAC_ROOM + need:
         if eject_due(dir, usb):
             return False
         give_back(dir, usb, rec)
-        if shutil.disk_usage(dir).free >= MAC_ROOM + need:
+        if macroom.free(dir, need) >= MAC_ROOM + need:
             break
         if time.time() > end or not os.path.ismount(usb):
             return False
@@ -553,7 +558,7 @@ def go(dir, usb):
             if why:
                 break
             if not room(dir, usb, need, rec):
-                why = EJECT if eject_due(dir, usb) else "this Mac is out of room while iCloud uploads"
+                why = EJECT if eject_due(dir, usb) else NO_ROOM
                 break
             songs = {rel: {"mp3": target(rel), "rate": rate_of(usb + target(rel)), "twin": True} for rel in twins}
             for rel, err, for_good in pool.map(make, [usb] * len(batch), batch):
@@ -564,14 +569,19 @@ def go(dir, usb):
                     continue
                 r = rate_of(usb + hidden(rel))
                 songs[rel] = {"mp3": target(rel), "rate": r}
-            kept = {}
+            kept, short = {}, None
             for rel in list(songs):
                 try:
+                    if short:
+                        raise short
                     kept[rel] = keep(dir, usb, rel)
                 except OSError as e:
                     if os.path.exists(usb + hidden(rel)):
                         os.remove(usb + hidden(rel))
                     songs.pop(rel)
+                    if macroom.full(e):  # (this Mac's disk filled up: what is kept is swapped below, the rest next time)
+                        short = e
+                        continue
                     log(dir, f"USB MP3 PROBLEM: {os.path.basename(rel)}: couldn't keep the original ({e})")
             if songs and not same(dir, usb):  # (making them took long: nothing is swapped on another stick)
                 why = "another USB is plugged in under its name now"
@@ -593,6 +603,9 @@ def go(dir, usb):
             save(dir, rec)
             give_back(dir, usb, rec)
             note(dir, min(at + BATCH, total), total)
+            if short:
+                why = NO_ROOM
+                break
     left = len(waiting(dir, usb, load(dir))) if os.path.ismount(usb) else total - made
     if os.path.exists(os.path.join(dir, PROGRESS)):
         os.remove(os.path.join(dir, PROGRESS))

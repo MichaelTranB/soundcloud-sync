@@ -270,21 +270,21 @@ class RightSong(unittest.TestCase):
         self.assertEqual(self.record(("Adele", "Hello")), {self.ADELE: "Adele - Hello.flac"})
 
     def test_a_file_counts_only_for_the_song_its_run_searched_it_for(self):
-        """Adele's Hello was searched by its title alone in an earlier sync; now Search now runs for Lionel Richie's
-        Hello alone, by its title too. What it brings is Lionel's, never Adele's (first on the list)."""
-        tsv(self.d, "to-buy.tsv", ["adele - Hello", self.ADELE, "", "185"], ["lionel - Hello", self.LIONEL, "", "185"])
-        searchname.save(self.d, self.ADELE, "Adele", "Hello")
-        searchname.save(self.d, self.LIONEL, "Lionel Richie", "Hello")
-        tsv(self.d, soulseek.ALSO, [self.ADELE, "", "Hello", int(time.time())])
+        """Adele's Hello Again was searched by its title alone in an earlier sync; now Search now runs for Lionel
+        Richie's Hello Again alone, by its title too. What it brings is Lionel's, never Adele's (first on the list)."""
+        tsv(self.d, "to-buy.tsv", ["adele - Hello Again", self.ADELE, "", "185"], ["lionel - Hello Again", self.LIONEL, "", "185"])
+        searchname.save(self.d, self.ADELE, "Adele", "Hello Again")
+        searchname.save(self.d, self.LIONEL, "Lionel Richie", "Hello Again")
+        tsv(self.d, soulseek.ALSO, [self.ADELE, "", "Hello Again", int(time.time())])
         searchname.ask(self.d, self.LIONEL)
         os.replace(os.path.join(self.d, searchname.QUEUE), os.path.join(self.d, searchname.RUNNING))
         with mock.patch.dict(os.environ, {"SLSK_ONLY": os.path.join(self.d, searchname.RUNNING)}):
             soulseek.prepare(self.d, self.slsk)
         self.assertIn(self.LIONEL, {r[0] for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)})
         self.assertNotIn(self.ADELE, {r[0] for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)})
-        p = song(self.slsk, "Hello.flac")
-        index(self.slsk, (p, "", "Hello"))
-        self.assertEqual(self.record(("Lionel Richie", "Hello")), {self.LIONEL: "Lionel Richie - Hello.flac"})
+        p = song(self.slsk, "Hello Again.flac")
+        index(self.slsk, (p, "", "Hello Again"))
+        self.assertEqual(self.record(("Lionel Richie", "Hello Again")), {self.LIONEL: "Lionel Richie - Hello Again.flac"})
         self.assertEqual(self.thrown, [])
 
     def test_a_name_changed_while_its_search_runs_keeps_what_that_search_brings(self):

@@ -27,7 +27,7 @@ FLAC). Unlike WAV, an AIFF keeps the song's details and cover.
 The details need mutagen (the DJ tools' own Python, dj-setup.sh); everything else is the standard library."""
 import fcntl, hashlib, json, os, shutil, struct, subprocess, sys, time
 
-import friend, soulseek, usb_tidy
+import friend, macroom, soulseek, usb_tidy
 
 REC, DONE, TMP, PROGRESS = "aiff.json", "dj-converted.tsv", ".aiff-tmp", ".aiff-progress"
 KINDS = (".flac", ".wav")
@@ -548,14 +548,24 @@ def run(dir, src, rels, back=False, show=False, cut=None):
                     if not own(path, out, cut):
                         raise Problem("another file by that name is already an AIFF", True)
                 else:
-                    free = shutil.disk_usage(src).free
-                    if free < 3 * os.path.getsize(path) + (2 << 30):
+                    need = 3 * os.path.getsize(path)
+                    free = macroom.free(src, need)
+                    if free < need + (2 << 30):
                         why[rel] = f"not enough room on this Mac ({free / 1e9:.0f} GB free): empty the Trash, then again"
                         break
                     made = os.path.join(tmp, f"{os.getpid()}-{n}.aiff")
-                    if convert(path, made, tmp, cut is not None):
+                    try:
+                        smaller = convert(path, made, tmp, cut is not None)
+                        macroom.into(made, out)
+                    except Exception as e:
+                        if os.path.exists(made):
+                            os.remove(made)
+                        if not macroom.ran_out(e, tmp, need):
+                            raise
+                        why[rel] = "this Mac ran out of room making it, so the original stays: empty the Trash, then again"
+                        break  # (never a reason to skip the song for good, and the next ones wouldn't fit either)
+                    if smaller:
                         cut.append(new)
-                    shutil.move(made, out)
                 ready.append((rel, new))
             except Problem as e:
                 why[rel] = str(e)

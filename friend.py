@@ -20,7 +20,7 @@ Standard library only; reading a rekordbox library needs the private Python (dj-
 still be copied."""
 import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unicodedata, zlib
 
-import place
+import macroom, place
 
 TAKEN = (".flac", ".wav", ".aiff", ".aif", ".mp3", ".m4a")  # what both the safety check and the decks' libraries take
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus", ".alac", ".aac")  # any song, for doubles
@@ -441,7 +441,7 @@ def scan(dir, src):
     with _songs_lock:  # (also when the last USB was taken out: then there is none to keep)
         _let_go(dir, plugged)
     try:
-        free = shutil.disk_usage(src if os.path.isdir(src) else os.path.dirname(src)).free
+        free = macroom.free(src if os.path.isdir(src) else os.path.dirname(src))
     except OSError:
         free = 0
     return {"usbs": usbs, "freeMb": round(max(0, free - SPARE) / 1e6), "reader": os.path.exists(PY)}
@@ -559,7 +559,7 @@ def copy(dir, src, vol, ids):
                 placed[t["path"]] = have[one(name)]
                 n["had"] += 1
                 continue
-            if shutil.disk_usage(src).free < size + SPARE:
+            if macroom.free(src, size) < size + SPARE:  # (asked again before every song, so many GB stop in time)
                 n["full"] = len(todo) - done
                 break
             try:
@@ -567,11 +567,14 @@ def copy(dir, src, vol, ids):
                 if os.path.getsize(dest + ".part") != size:
                     raise OSError("cut short")
                 os.replace(dest + ".part", dest)
-            except OSError:
+            except OSError as e:
                 try:
                     os.remove(dest + ".part")
                 except OSError:
                     pass
+                if macroom.full(e):  # (it filled up all the same: nothing wrong with the song)
+                    n["full"] = len(todo) - done
+                    break
                 n["failed"] += 1
                 continue
             have[one(name)] = placed[t["path"]] = name
