@@ -87,9 +87,7 @@ class Base(unittest.TestCase):
             cache.clear()
 
     def tearDown(self):
-        to = os.path.expanduser("~/.Trash")  # (temp folders only: moved to the Trash, never deleted)
-        if os.path.isdir(self.tmp):
-            shutil.move(self.tmp, os.path.join(to, os.path.basename(self.tmp) + f"-{time.time_ns()}"))
+        shutil.rmtree(self.tmp, ignore_errors=True)  # (its own temp folder: nothing is left behind, in the Trash or anywhere)
 
     def library(self, at):
         """An Engine DJ library at the given drive folder (or Engine DJ's Mac folder): its m.db."""
