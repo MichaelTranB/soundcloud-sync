@@ -145,16 +145,24 @@ def _plain(text):
     return "".join(c for c in t if not unicodedata.combining(c)).casefold()
 
 
+def _named_title(s):
+    """The title as the file's name has it, without a second artist in front of it ("HEYZ - Imogen Heap - Hide And
+    Seek (HEYZ Flip)": the uploader, then the artist), so the song's own name isn't read as Spotify's "Song - X Remix".
+    Only when what is left still names its version in brackets ("Justice - Justice - X Remix" stays whole)."""
+    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
+    name = stem.partition(" - ")[2] or stem
+    cut = _bare({**s, "title": name})
+    return cut if soulseek.VERSION.search(cut) else name
+
+
 def clean(s):
     """The clean cut, by its title or its file's name ("Gold (Clean).mp3" tagged plain "Gold"): never one with the
     explicit one."""
-    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
-    return "clean" in _kind(s) | freedl.version_of(TAIL.sub(r" (\1)", stem.partition(" - ")[2] or stem))
+    return "clean" in _kind(s) | freedl.version_of(TAIL.sub(r" (\1)", _named_title(s)))
 
 
 def _versions(s):
-    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
-    return _who(_bare(s)) | _who(stem.partition(" - ")[2] or stem)
+    return _who(_bare(s)) | _who(_named_title(s))
 
 
 def _artist(s):
@@ -276,8 +284,7 @@ def held(d, keep, gone, f=None):
 
 def _named(s):
     """The file's name says the same version its tags do (a remix named as the original is the worse of two)."""
-    stem = os.path.splitext(os.path.basename(s["rel"]))[0]
-    return _who(stem.partition(" - ")[2] or stem) == _who(_bare(s))
+    return _who(_named_title(s)) == _who(_bare(s))
 
 
 def grade(s):

@@ -118,6 +118,23 @@ class Find(unittest.TestCase):
         got = self.pairs([song("a/X - Song.mp3", "X", "Y - Song", 200.0), song("b/X - Song.mp3", "X", "Song", 200.0)], {"a/X - Song.mp3": 1, "b/X - Song.mp3": 1})
         self.assertEqual(got, [])  # (another artist's name in front: "Y - Song" stays as it is)
 
+    def test_an_uploaders_name_before_the_artists_is_not_another_version(self):
+        """"Uploader - Artist - Song (X Flip)" twice, tagged "Artist, Uploader": the same song, not a question."""
+        n = "HEYZ - Imogen Heap - Hide And Seek (HEYZ Flip)"
+        both = lambda b, title="Hide And Seek (HEYZ Flip)": self.pairs(
+            [song(n + ".mp3", "Imogen Heap, HEYZ", "Hide And Seek (HEYZ Flip)", 172.1, bitrate=320, mtime=1),
+             song(b, "Imogen Heap, HEYZ", title, 172.1, bitrate=320, mtime=2)], {n + ".mp3": 1, b: 1})
+        self.assertEqual(both(n + " (download).mp3"), [(n + ".mp3", n + " (download).mp3", "sure")])
+        self.assertEqual(both("HEYZ - Imogen Heap - Hide And Seek (Y Flip).mp3", "Hide And Seek (Y Flip)"), [])
+        wrong = both("HEYZ - Imogen Heap - Hide And Seek (Y Flip).mp3")  # its name says another remixer than its tags
+        self.assertNotIn("sure", [w for _, _, w in wrong])
+
+    def test_a_dash_remix_after_a_song_named_as_its_artist_keeps_its_remixer(self):
+        a, b = "a/Justice - Justice - X Remix.mp3", "b/Justice - Justice.mp3"
+        got = self.pairs([song(a, "Justice", "Justice", 200.0, bitrate=320, mtime=1),
+                          song(b, "Justice", "Justice", 200.0, bitrate=320, mtime=2)], {a: 1, b: 1})
+        self.assertNotIn("sure", [w for _, _, w in got])
+
     def test_a_copy_with_your_cues_is_asked_before_it_goes(self):
         f = {"X - Song.mp3": 1, "X - Song.flac": 1}
         got = twins.find("", "", [song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], f, {"X - Song.mp3"})
