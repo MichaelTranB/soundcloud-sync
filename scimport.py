@@ -379,6 +379,54 @@ def lists(d):
     return out
 
 
+def _said(url, meta, names):
+    """A track not here yet, for the phone: {t, a, url}, by what SoundCloud said of it, else by its page link."""
+    m = meta.get(url) or names.get(url) or {}
+    t, a = str(m.get("title") or ""), str(m.get("uploader") or "")
+    if not t and not BARE.match(url):
+        part = url.split("soundcloud.com", 1)[-1].strip("/").split("/")
+        if len(part) >= 2:
+            t, a = part[1].replace("-", " "), a or part[0].replace("-", " ")
+    return {"t": t[:300], "a": a[:200], "url": url[:500]}
+
+
+def phone(d, songs=None):
+    """The SoundCloud playlists as they are there, for the phone: [{id, name, url, items}], each under the name the
+    decks have it by, its items in SoundCloud's order: a song's path, or {t, a, url} while it's still on its way. One
+    you said never to get isn't on it. songs (the library): the playlist you sync too, while songs of it are on their
+    way (it has no list of its own but the decks')."""
+    import dj, ignore
+    v = load(d)
+    never = {r.get("key") for r in ignore.load(d) if r.get("key")}
+    try:
+        import scnames
+        names = scnames.load(d)
+    except Exception:
+        names = {}
+    deck = {l["url"]: n for n, l in dj.came_lists(d).items() if l.get("from") == "soundcloud" and l.get("url")}
+    out = []
+
+    def one(id, name, url, tracks):
+        items = [r or _said(u, v["meta"], names) for u, r in tracks if r or ignore.key(u) not in never]
+        items = list({i if isinstance(i, str) else i["url"]: i for i in items}.values())[:5000]
+        out.append({"id": id, "name": name[:300], "url": url, "items": items})
+
+    if songs:
+        here, rows, name = {s["key"]: s["rel"] for s in songs if s.get("key")}, {}, ""
+        for r in sorted(dj.listing(d), key=lambda r: int(r.get("index") or 0)):
+            if r["url"] and r["playlist"]:
+                rows.setdefault(r["playlist"], []).append((r["url"], here.get(r["url"], "")))
+                if r["title"]:
+                    names.setdefault(r["url"], {"title": r["title"], "uploader": r["uploader"]})
+        for name, tracks in rows.items():
+            if any(not r and ignore.key(u) not in never for u, r in tracks):
+                one("sync-" + _id(name), name, "", tracks)
+    for i in v["imports"]:
+        if i.get("title") and i.get("tracks") and not i.get("mine"):  # (one read for a playlist of yours: that one is it)
+            one(i["id"], deck.get(i["url"]) or i["title"], i["url"], [(t["url"], t.get("rel") or "") for t in i["tracks"] if t.get("url")])
+    return out
+
+
 def status(d):
     """How each playlist is coming along, for the Mac page and the phone: [{id, url, title, n (here), N (in it),
     coming (to get), unsure (waiting for "Same song?"), missing (not found yet), state, error}]."""

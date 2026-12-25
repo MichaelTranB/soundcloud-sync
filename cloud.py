@@ -732,12 +732,13 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
     when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
     grid in); sc_add(url): a SoundCloud playlist the phone asked for, kept to bring in (an error or None); safe: Sync
-    history for the phone away from home (_safe). True when a song's cues changed here."""
+    history for the phone away from home (_safe); came(): the SoundCloud playlists as they are there (scimport.phone).
+    True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
     try:
@@ -745,7 +746,7 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, s
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -1074,17 +1075,29 @@ def _tag_names(dir):
 LISTS_EVERY = 7 * 86400  # (sent again at least this often, unchanged: the cloud lets a Mac's part go after 60 days quiet)
 
 
-def _send_lists(dir, st, decks):
-    """The decks' playlists up, when they changed here or in the cloud (another Mac's, or one that left), or a week
+def _imports(dir, came=None):
+    """The SoundCloud playlists' own track lists for the phone (scimport.phone): [] when there are none or it fails."""
+    import scimport
+    try:
+        return came() if came else scimport.phone(dir)
+    except Exception as e:
+        _log(dir, f"CLOUD PROBLEM: the SoundCloud playlists could not be read for the phone ({e!r})"[:300])
+        return []
+
+
+def _send_lists(dir, st, decks, came=None):
+    """The decks' playlists up (and the SoundCloud ones as they are there, with the songs still on their way, once the
+    cloud takes them), when they changed here or in the cloud (another Mac's, or one that left), or a week
     went by: one write then, never one a run. The cloud keeps each Mac's own (cloud/src/library.js putLists): this
     one's replace only its own, never another Mac's, whichever Mac's turn it is to send songs."""
     try:
         names = _tag_names(dir)  # (with them, once: a song row carries only its tags' ids; the cloud keeps them per Mac too)
-        h, was = _sha(json.dumps([decks, names] if names else decks, sort_keys=True).encode()), load(dir)
+        sc = _imports(dir, came) if st.get("imports") else []
+        h, was = _sha(json.dumps([decks, names, sc] if sc else [decks, names] if names else decks, sort_keys=True).encode()), load(dir)
         if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got") \
                 or not time.time() - LISTS_EVERY < (was.get("lists_at") or 0) <= time.time():
             got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir),
-                                                      **({"tags": names} if names else {})})
+                                                      **({"tags": names} if names else {}), **({"imports": sc} if sc else {})})
             with change(dir) as c2:
                 if token(dir):
                     c2["lists_sent"], c2["lists_got"], c2["lists_at"] = h, str(got.get("hash") or h), time.time()
@@ -1096,7 +1109,7 @@ def _send_lists(dir, st, decks):
         _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -1204,7 +1217,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
             except Exception as e:
                 _log(dir, f"CLOUD PROBLEM: the playlists could not be read ({e!r})")
         if decks is not None and not st.get("hold"):  # (held: nothing sent, as below)
-            _send_lists(dir, st, decks)
+            _send_lists(dir, st, decks, came)
         return changed
     turned = 0.0
 
@@ -1493,7 +1506,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
 
     # 3. the decks' playlists (the phone's filter)
     if decks is not None and not rest:
-        _send_lists(dir, st, decks)
+        _send_lists(dir, st, decks, came)
 
     try:
         _tidy(dir, freed, held=bool(rest))

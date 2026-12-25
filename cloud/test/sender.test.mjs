@@ -180,3 +180,27 @@ test("a Mac quiet for STALE_DAYS has its playlists go at the next Mac's put, nev
   const p = await progressOf('lists4@example.com');
   assert.deepEqual([p.lby, p.lat], [[A], {[A]: day}]);
 });
+
+test("the SoundCloud playlists' own track lists: in their order with the songs still on their way, each Mac's its own", async () => {
+  const web = await signIn(env, 'imports2@example.com'), a = await macNamed(web, 'a'), b = await macNamed(web, 'b');
+  assert.equal((await a('/api/mac/state')).data.imports, true);
+  const way = {t: 'Second', a: 'Artist', url: 'https://soundcloud.com/artist/second'};
+  const list = (id, name, items) => ({id, name, url: 'https://soundcloud.com/dj/sets/' + id, items});
+  const send = async (mac, tag, imports) => mac('/api/mac/lists', {method: 'POST',
+    json: {lists: [{name: 'All songs', files: ['a1.mp3']}], hash: await sha(JSON.stringify(imports) + tag), mac: tag, imports}});
+  const shown = async w => ((await w('/api/dj/playlists')).data.imports || []).map(i => [i.name, i.items]);
+  assert.equal((await send(a, A, [list('one', 'Preshow', [way, 'a1.mp3', 'a2.mp3'])])).status, 200);
+  assert.deepEqual(await shown(web), [['Preshow', [way, 'a1.mp3', 'a2.mp3']]]);
+  await send(b, B, [list('two', 'Late', ['b1.mp3'])]);
+  assert.deepEqual((await shown(web)).map(x => x[0]).sort(), ['Late', 'Preshow']);
+  await send(a, A, [list('one', 'Preshow', ['a3.mp3', 'a1.mp3', 'a2.mp3'])]);  // (it came in: in its place; B's stays)
+  assert.deepEqual(new Map(await shown(web)).get('Preshow'), ['a3.mp3', 'a1.mp3', 'a2.mp3']);
+  await send(a, A, []);
+  assert.deepEqual((await shown(web)).map(x => x[0]), ['Late']);
+  const other = await signIn(env, 'imports3@example.com');  // (another account never sees them)
+  assert.deepEqual((await other('/api/dj/playlists')).data.imports || [], []);
+  for (const bad of ['x', [{id: 'a b', name: 'x', items: []}], [{id: 'a', name: '', items: []}], [{id: 'a', name: 'x'}]])
+    assert.equal((await send(a, A, bad)).status, 400, JSON.stringify(bad));
+  await send(a, A, [list('one', 'Preshow', ['', 'x'.repeat(5000), {t: 5}, {t: 'No link', a: '', url: 'javascript:1'}, 'ok.mp3'])]);
+  assert.deepEqual(new Map(await shown(web)).get('Preshow'), [{t: 'No link', a: '', url: ''}, 'ok.mp3']);
+});
