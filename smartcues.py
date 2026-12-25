@@ -137,10 +137,10 @@ def on_bars(own, at):
     cue seen in several libraries (within 60 ms) counts once."""
     import cuelearn
     near, last = [], None
-    for s in sorted(float(s) for s in own):
-        if last is None or s - last > 0.06:
-            near.append(cuelearn.barno(s, at) % 1)
-        last = s
+    for ms in sorted(round(float(s) * 1000) for s in own):
+        if last is None or ms - last > 60:
+            near.append(cuelearn.barno(ms / 1000, at) % 1)
+            last = ms
     return sum(x <= 0.125 or x >= 0.875 for x in near) > sum(0.375 <= x <= 0.625 for x in near)
 
 
@@ -1433,7 +1433,9 @@ def fresh(dir, src, rel):
         return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
-            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and same_one(have, pssi, own) is not False:
+            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and \
+            ((ok := same_one(have, pssi, own)) or ok is None and not have.get("stale")):  # (known to be from another
+        # bar 1: only once they're told to be right again)
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     return points(path, pssi(), step, own=own, **on(grids(dir).get(rel), path))
 
@@ -1501,11 +1503,16 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                 not (have.get("again") is True and not cued(have)):  # (Redo auto cues on a song on no deck: afresh)
             early = have.get("early")
             agree = True if cued(have) or one_bar(have) else None if slow else same_one(have, pssi.get(rel), mine)
-            if agree or agree is None and not slow:  # (not to be told now: as it is, one that waits goes on waiting)
-                if agree and have.pop("stale", None) is not None:
+            if agree:
+                if have.pop("stale", None) is not None:
                     have.pop("tries", None)
                     changed = True
                 changed = changed or have.get("early") != early
+                continue
+            if agree is None and not late and have.get("tries", 0) + 1 < TRIES:  # (not to be told just now: on no
+                have.update(stale=True, tries=have.get("tries", 0) + 1)  # deck till it is, or worked out afresh
+                songs[rel] = have  # after TRIES runs)
+                changed = True
                 continue
         if cued(have) and not due(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
             if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)

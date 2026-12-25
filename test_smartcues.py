@@ -816,6 +816,44 @@ class Aim(unittest.TestCase):
         new.update({"from": "sound", "early": ""})
         self.assertEqual(find(60)["from"], "sound")  # (never readable again: by ear, as a new song without them)
 
+    def test_points_that_cant_be_checked_just_now_go_on_no_deck(self):
+        """Your cues, or rekordbox's files, can't be read for a while: the points may be from another bar 1 than yours
+        say, so they wait, and after TRIES runs the song is worked out afresh."""
+        cues.smart_find = self.old[2]
+        path = os.path.join(self.src, "a.mp3")
+        self.seed(size=os.path.getsize(path), rb=True, early="yours", v=smartcues.VERSION, **{"from": "rekordbox"})
+        new = {"points": [dict(p) for p in PTS], "bar": 2, "lead": 0, "down": 0, "from": "rekordbox", "early": "music"}
+        def find(ok=None, budget=60):
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: dict(new)), \
+                    mock.patch.object(smartcues, "same_one", return_value=ok):
+                smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": ("x", "y")}, budget)
+            return smartcues.load(self.dir)["songs"]["a.mp3"]
+        for i in range(1, smartcues.TRIES):
+            song = find()
+            self.assertEqual((song["stale"], song["tries"], song["early"]), (True, i, "yours"))
+            self.assertTrue(smartedit.waiting(song, None, path))
+        self.assertEqual(find(budget=-1)["tries"], smartcues.TRIES - 1)  # (a preview doesn't use a try up)
+        song = find()
+        self.assertEqual((song.get("stale"), song.get("tries"), song["early"]), (None, None, "music"))
+        self.assertTrue(find()["stale"])
+        self.assertEqual(find(True).get("stale", find(True).get("tries")), None)  # (readable, and right: they go on)
+
+    def test_a_replace_never_takes_points_known_to_be_from_another_bar_1(self):
+        path = os.path.join(self.src, "a.mp3")
+        self.seed(size=os.path.getsize(path), rb=True, early="yours", pst="", v=smartcues.VERSION,
+                  **{"from": "rekordbox"})
+        def fresh(ok, **more):
+            data = smartcues.load(self.dir)
+            data["songs"]["a.mp3"].pop("stale", None)
+            data["songs"]["a.mp3"].update(more)
+            smartcues.save(self.dir, data)
+            with mock.patch.object(smartcues, "points", return_value="afresh") as p, \
+                    mock.patch.object(smartcues, "same_one", return_value=ok):
+                smartcues.fresh(self.dir, self.src, "a.mp3")
+            return p.called
+        self.assertEqual([fresh(True), fresh(None), fresh(False)], [False, False, True])
+        self.assertEqual([fresh(ok, stale=True) for ok in (True, None, False)], [False, True, True])
+
     def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
         self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),
                          {"Drop": {"name": "Peak", "color": "#ff127b"}})

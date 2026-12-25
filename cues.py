@@ -1460,7 +1460,8 @@ class Peek:
         self.name, self.kind, self.writable, self.rel, self.p = p.name, p.kind, p.writable, rel, p
         self.have = json.loads(json.dumps(p.cues(rel)))
         self.skip, self.wait = {rel: set(getattr(p, "skip", {}).get(rel, ()))}, {}
-        self.mp3 = {r: v for r, v in getattr(p, "mp3", {}).items() if r == rel}
+        mp3 = getattr(p, "mp3", {})
+        self.mp3 = {rel: mp3[rel]} if rel in mp3 else {}
 
     def cues(self, rel):
         return self.have if rel == self.rel else None

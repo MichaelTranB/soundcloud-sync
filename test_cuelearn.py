@@ -933,6 +933,9 @@ class Phrased(unittest.TestCase):
     def test_a_cue_seen_in_two_libraries_counts_once(self):
         at = [1.0 + i * 2.0 for i in range(97)]
         self.assertFalse(smartcues.on_bars([1.0, 1.02, 1.04, 4.0], at))  # (one on a bar, one half a bar off)
+        bars = [1.0 + 2 * i for i in range(20)]
+        self.assertTrue(smartcues.on_bars([1.0, 1.05, 1.1, 2.0], bars))  # (0.1 s from the first is another cue)
+        self.assertFalse(smartcues.on_bars([1.0, 1.06, 2.0], bars))  # (60 ms, to the millisecond: the same one)
 
     def test_points_say_what_bar_1_went_by(self):
         def early(parts, *own):
