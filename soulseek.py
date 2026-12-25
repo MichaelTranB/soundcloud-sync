@@ -427,7 +427,9 @@ def reached(d, turn=False):
                     if line.startswith(TURN_OVER):
                         over = True
                     m = JOB.search(line)
-                    lab = m and which(label, m.group(3).rstrip("\n"))
+                    if not m or "cancel" in (m.group(2) or "").lower():
+                        continue  # (stopped, maybe before it began: one that had begun also said "searching")
+                    lab = which(label, m.group(3).rstrip("\n"))
                     if lab is not None:
                         came.add(label[lab])
         except OSError:
@@ -508,9 +510,10 @@ def prepare(d, slsk):
     follow(d, slsk)  # a got song the Library Manager moved (into the Liked Songs folder, say) keeps its record
     record(d, slsk)  # a track sockseek got in a run that stopped early counts before anything is searched again
     # one searched every way last sync and still not downloaded goes after the ones the time was up for, the longest ago
-    # first: the same few at the front would otherwise use up every sync's time
-    through = gone_through(d)
-    rows = sorted(to_get(d), key=lambda r: through.get(r[0], 0))
+    # first: the same few at the front would otherwise use up every sync's time. Only among its own kind: the playlist's
+    # songs stay before the Liked Songs (liked.add), and those before the better copies
+    through, liked = gone_through(d), {r[1] for r in rows_of(d, "to-buy.tsv", 7) if r[6] == "liked"}
+    rows = sorted(to_get(d), key=lambda r: (r[0].startswith("better:"), r[0] in liked, through.get(r[0], 0)))
     wanted = {link for link, *_ in rows}
     mine = ours(d, slsk)  # Soulseek's own files sit in the same folder: none of them is "the original"
     originals = {norm(os.path.splitext(f)[0]): os.path.join(slsk, f) for f in sorted(os.listdir(slsk))
@@ -585,8 +588,9 @@ def prepare(d, slsk):
         out.append((artist, title, secs))
         ran.append((link, artist, title, 1))
         for w in ways[link]:
-            if said(*w) not in own | seen:
-                seen.add(said(*w))
+            k = said(*w)
+            if k not in own and k not in seen:
+                seen.add(k)
                 out.append((*w, secs))
                 alts.append((link, *w))
                 ran.append((link, *w, 0))
@@ -854,7 +858,8 @@ def missed(d, slsk, log, *more):
         # (in this sync's passes: somebody had it in lossless says nothing once only MP3s are looked for)
         had = any(any(part.get((link, kind), {}).values()) for kind in kinds)
         if whole or link in got or resting(thrown.get(link), now):  # (done with: the next time, every way again)
-            part = {k: ways for k, ways in part.items() if k[0] != link}
+            for kind in ("lossless", "mp3"):
+                part.pop((link, kind), None)
         if link in res and (res[link] != empty or had):
             if whole:
                 through[link] = now

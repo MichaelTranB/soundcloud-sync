@@ -444,6 +444,28 @@ class Searched(unittest.TestCase):
             soulseek.record(self.d, self.music, True)
         self.assertIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
 
+    def test_a_search_cancelled_before_it_began_is_no_search(self):
+        """The time was up before sockseek came to it: its "Cancelled" line alone let an older file under that spelling
+        be taken for the song."""
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, time.time() - 60)
+        soulseek.prepare(self.d, self.music)
+        self.index((os.path.join(self.music, "Levity - Toxic.flac"), "Levity", "Toxic"), searched=False)
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=("", "Levity", "Toxic")):
+            self.turn(1)
+            self.ended(q)
+            while ("Levity", "Toxic") not in self.turn(2):
+                pass
+            self.ended("Levity - Toxic", said="Cancelled")
+            soulseek.record(self.d, self.music, True)
+            self.assertNotIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
+            self.said("Levity - Toxic")  # (one that did begin counts, cancelled later or not)
+            with open(os.path.join(self.d, "soulseek-pass.log"), "a") as f:
+                f.write("[001] SongJob: failed [Cancelled]: Levity - Toxic\n")
+            soulseek.record(self.d, self.music, True)
+        self.assertIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
+
     def test_songs_searched_every_way_go_after_the_ones_the_time_was_up_for(self):
         """The first few on the list, there but never downloaded, used up every sync's time and the rest never had a turn."""
         songs = [("https://soundcloud.com/x/%d" % i, "Artist %d" % i, "Song %d" % i) for i in range(4)]
@@ -459,6 +481,72 @@ class Searched(unittest.TestCase):
         self.assertEqual(sync(["Artist 0", "Artist 1"]), ["Artist 0", "Artist 1", "Artist 2", "Artist 3"])
         self.assertEqual(sync(["Artist 2"]), ["Artist 2", "Artist 3", "Artist 0", "Artist 1"])
         self.assertEqual(sync([])[0], "Artist 3")
+
+    def test_a_song_searched_every_way_only_goes_after_its_own_kind(self):
+        """The playlist's songs already searched went behind every Liked Song still to try: those only have the time
+        left over, and the better copies come after them."""
+        import json, liked
+        spotify = "https://open.spotify.com/track/"
+        with open(os.path.join(self.d, liked.FILE), "w") as f:
+            json.dump({"ids": ["p0", "l0", "l1"]}, f)  # (p0 is on the playlist too: it keeps its place there)
+        with open(os.path.join(self.d, ".spotify-cache.json"), "w") as f:
+            json.dump({i: {"artist": i, "title": "Song", "secs": 200} for i in ("p0", "l0", "l1")}, f)
+        with open(os.path.join(self.d, soulseek.BETTER), "w") as f:
+            f.writelines(f"{b} - Song\tbetter:{b}\t\t200\t{b}\tSong\n" for b in ("b0", "b1"))
+        def sync(*tried):
+            with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:  # (written anew each sync, sync.sh)
+                f.writelines(f"{p} - Song\t{spotify}{p}\t\t200\t{p}\tSong\n" for p in ("p0", "p1"))
+            with mock.patch.object(liked, "read_all"), mock.patch.object(liked, "free_gb", return_value=500):
+                liked.add(self.d, self.music, say=lambda m: None)
+            soulseek.prepare(self.d, self.music)
+            order = [a for a, _ in self.searched()]
+            self.ended(*(f"{a} - Song" for a in tried), said="All downloads failed")
+            shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+            soulseek.missed(self.d, self.music, "soulseek-pass.log")
+            return order
+        self.assertEqual(sync("p0", "l0", "b0"), ["p0", "p1", "l0", "l1", "b0", "b1"])
+        self.assertEqual(sync(), ["p1", "p0", "l1", "l0", "b1", "b0"])
+
+    def a_big_list(self, n):
+        """n songs, all missed before. Returns their links."""
+        links = [f"https://soundcloud.com/x/{i}" for i in range(n)]
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.writelines(f"Artist {i} - Song\t{link}\t\t204\n" for i, link in enumerate(links))
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH)
+            f.writelines(f"{link}\tArtist {i} - Song\t7\t1000\n" for i, link in enumerate(links))
+        return links
+
+    def cost(self, work, *args):
+        """The processor time it takes, whatever else the Mac is doing."""
+        at = time.process_time()
+        work(*args)
+        return time.process_time() - at
+
+    def test_each_spelling_is_looked_up_not_the_whole_list_gone_through(self):
+        """Every spelling made a new set of all the names before it: a list ten times as long took a hundred times."""
+        took = []
+        ways = lambda artist, title: [(artist, f"{title} {w}") for w in range(6)]
+        for n in (300, 3000):
+            self.a_big_list(n)
+            with mock.patch.object(soulseek, "also", side_effect=ways):
+                took.append(self.cost(soulseek.prepare, self.d, self.music))
+            self.assertEqual(len(self.searched()), 7 * n)
+        self.assertLess(took[1], 30 * took[0])
+
+    def test_a_song_done_with_is_taken_off_alone(self):
+        """What was kept of every other song's ways was gone through for each song done with."""
+        took = []
+        for n in (300, 12000):
+            links = self.a_big_list(n)
+            with open(os.path.join(self.d, soulseek.PARTWAY), "w") as f:
+                f.writelines(f"{link}\t{kind}\tway\t0\n" for link in links for kind in ("lossless", "mp3"))
+            self.ended()
+            shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+            with mock.patch.object(soulseek, "resting", return_value=True):
+                took.append(self.cost(soulseek.missed, self.d, self.music, "soulseek-pass.log"))
+            self.assertEqual(soulseek.partway(self.d), {})
+        self.assertLess(took[1], 130 * took[0])
 
     def long_list(self, *names):
         """Songs that each have several other ways, none of them another's too, all missed before. Returns their links."""

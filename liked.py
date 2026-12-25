@@ -292,7 +292,8 @@ def order(d):
 
 
 def add(d, out, say=print):
-    """Adds the next batch to to-buy.tsv (rows playlists.tobuy writes). Returns how many were added."""
+    """Adds the next batch to to-buy.tsv (rows playlists.tobuy writes, with "liked" after them: they stay behind the
+    playlist's, soulseek.prepare). Returns how many were added."""
     if not ids(d):
         return 0
     read_all(d, say)
@@ -325,7 +326,7 @@ def add(d, out, say=print):
             waiting.append((link, s))  # Soulseek had none lately: kept listed so its wait is remembered
         elif len(fresh) < min(BATCH, room):
             fresh.append((link, s))
-    new =["\t".join([name(s), link, "", str(s.get("secs") or ""), clean(s["artist"]), clean(s["title"])])
+    new =["\t".join([name(s), link, "", str(s.get("secs") or ""), clean(s["artist"]), clean(s["title"]), "liked"])
            for link, s in fresh + waiting]
     with open(path, "w") as f:
         f.write("\n".join(rows + new) + ("\n" if rows or new else ""))
