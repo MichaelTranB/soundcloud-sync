@@ -8,10 +8,10 @@ Duplicates list (and the health check's banner), one Merge that asks first, one 
           own second copy, which no library lists). An older copy is the same
           recording by the very same sound (how "same"), or by all of these (how "sound"): the names say the same
           song, version and remixer (twins.py), the lengths are within GAP, and every quarter second of the two, lined
-          up, is the same wave (proof()). One that starts the same but is a mashup, a VIP or another cut fails that;
+          up, is the same wave (proof()), with no word muted or added (word()). A mashup, a VIP or another cut fails that;
   leave   an older copy that holds something The Crate's can't take over stays, and is listed with why (why_not()):
           cues, loops, a beat grid set by hand or with another tempo, better sound. So do two of the person's own
-          with different cues or grids;
+          with different cues or grids, and any two with different ratings or colours or with cues that can't be read;
   merge   only the pairs that were on the page when it was confirmed (sure()), each looked at again: the same stick,
           neither file changed, the sound of the two read again and still the same. usb_dedupe.merge(): every
           playlist place passes to the copy that stays in every deck library, the other file goes to the USB's Trash;
@@ -32,6 +32,8 @@ FILE = "usb-twins.json"
 GAP = 0.15  # seconds two encodes of one recording may differ in length (an encoder pads the end)
 SAME = 0.9  # how alike every quarter second has to be (1: the same wave; a mashup's or a VIP's worst is near 0)
 QUIET = 0.1  # (a quarter second under this much of the song's level is too soft to tell)
+VOICE = (200, 2500)  # Hz: where a word is heard
+LOUD, SOFT, ALONE = -11, -20, 12  # dB under the song: a word for sure, none for sure; and between, how far it stands out
 BUDGET = 600  # seconds of listening in one health check; the next one goes on from there
 LOSSLESS = (".flac", ".wav", ".aif", ".aiff")
 
@@ -143,6 +145,8 @@ def proof(a, b):
         return 0.0
     k, w = int(round(late * swap.RATE)), swap.RATE // 4
     a, b = a[max(0, -k):], b[max(0, k):]
+    if word(a, b, late * swap.RATE - k):
+        return 0.0
     level, n = float(np.sqrt((a ** 2).mean())), min(len(a), len(b)) // w
     a, b = (x[:n * w].reshape(n, w) for x in (a, b))
     a, b = (x - x.mean(1, keepdims=True) for x in (a, b))
@@ -150,6 +154,30 @@ def proof(a, b):
     loud = np.maximum(ea, eb) > level * QUIET
     r = ((a * b).mean(1) / (ea * eb + 1e-9))[loud]
     return round(max(0.0, float(r.min())), 3) if len(r) else 0.0
+
+
+def word(a, b, late):
+    """Does one of two lined-up songs have a word (or a gap for one) the other hasn't? What is left of the voice's
+    range once the other's is taken off it, a quarter second at a time: loud by itself, or standing out from the rest
+    of the song (what two encoders leave is much alike all along). late: the part of a sample b still starts later."""
+    import numpy as np
+    import swap
+    n, w, h = min(len(a), len(b)), swap.RATE // 4, swap.RATE // 16
+    size = 1 << int(np.ceil(np.log2(n + 64)))
+    f = np.fft.rfftfreq(size) * swap.RATE
+    band = 1 / (1 + np.exp((VOICE[0] - f) / 15)) / (1 + np.exp((f - VOICE[1]) / 60))
+
+    def voice(x, late):
+        return np.fft.irfft(np.fft.rfft(x[:n], size) * band * np.exp(-2j * np.pi * f / swap.RATE * late), size)[:n]
+
+    def mean(z):
+        c, i = np.concatenate([[0], np.cumsum(z)]), np.arange(0, n - w, h)
+        return (c[i + w] - c[i]) / w
+    x, y = voice(a, late), voice(b, 0)
+    xx, yy, xy = mean(x * x), mean(y * y), np.maximum(mean(x * y), 0)
+    left = 10 * np.log10(np.maximum(1e-12, np.maximum(*((p - xy ** 2 / (q + 1e-9)) / (p.mean() + 1e-9)
+                                                        for p, q in ((xx, yy), (yy, xx))))))
+    return bool(left.max() > LOUD or left.max() > SOFT and left.max() - np.percentile(left, 80) > ALONE)
 
 
 def listen(extra, keeper, tool):
@@ -227,6 +255,7 @@ def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers
     import usb_dedupe as ud
     import usbcopy
     import usbsongs
+    who = usbsongs.ident(usb)
     rel = lambda p: p[len(usb):]
     inside = lambda p: bool(crate) and p.startswith(crate + "/")
     songs = [p for p in songs if listed(p)]
@@ -273,7 +302,7 @@ def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers
         while todo and time.time() < end and not stop():
             some, todo = todo[:24], todo[24:]
             proofs.update({key: got for key, got in pool.map(heard, some) if got})
-            change(dir, usb, lambda rec: rec.update(proofs=proofs))
+            change(dir, usb, lambda rec: rec.update(proofs=proofs), who)
     if stop():
         return {}
     for key, (_, sure, better) in proofs.items():
@@ -284,7 +313,15 @@ def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers
     def pair(e, k, how):
         return {"extra": rel(e), "keeper": rel(k), "how": how, "name": selfcheck.song_name(k),
                 "of": [*usbcopy.stat(k), *usbcopy.stat(e)]}
-    pairs, left, decks = [], [], ud.Decks(dir, usb, look=True)
+    pairs, left, have, decks = [], [], {}, ud.Decks(dir, usb, look=True)
+
+    def offer(e, k, how):
+        why = ud.clash(decks, e, k, have)
+        if why:
+            left.append({"extra": rel(e), "name": selfcheck.song_name(k), "why": why})
+        else:
+            pairs.append(pair(e, k, how))
+        return not why
     try:
         if decks.why:  # (a library that can't be read whole: nothing new is offered on this stick now)
             return {}
@@ -294,31 +331,33 @@ def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers
             if why:
                 left.append({"extra": rel(e), "name": name, "why": why})
             else:
-                pairs.append(pair(e, k, how))
+                offer(e, k, how)
         goes = {usb + p["extra"]: usb + p["keeper"] for p in pairs}
         for g in own:  # (what is left of the person's own, twice with the very same sound)
             g = [p for p in g if p not in goes]
             two, no = ud.copies(decks, g) if len(g) > 1 else ((), ())
+            two = [(e, k) for e, k in two if offer(e, k, "copy")]
             goes.update(two)
             left = [l for l in left if usb + l["extra"] not in goes]
             left += [{"extra": rel(p), "name": selfcheck.song_name(p), "why": w} for p, w in no
                      if rel(p) not in {l["extra"] for l in left}]
-            pairs += [pair(e, k, "copy") for e, k in two]
         for e, k in spare:
             while k in goes:
                 k = goes[k]
             if e not in goes and e != k:
-                pairs.append(pair(e, k, "spare"))
+                offer(e, k, "spare")
     finally:
         decks.close()
 
     def keep(rec):
         there = lambda extra: os.path.isfile(usb + extra)  # (one merged while this was listening is gone)
-        rec.update(label=os.path.basename(usb.rstrip("/")), at=int(time.time()), proofs=proofs, todo=len(todo), left=left,
+        undos = [u for u in rec.get("undos") or [] if undoable(dir, {"undos": [u]}, usb)]
+        new = dict(label=os.path.basename(usb.rstrip("/")), at=int(time.time()), proofs=proofs, todo=len(todo), left=left,
                    pairs=[p for p in pairs if there(p["extra"])],
                    **{k: [e for e in rec.get(k) or [] if there(e)] for k in ("kept", "no")})
-        rec["undos"] = [u for u in rec.get("undos") or [] if undoable(dir, {"undos": [u]}, usb)]
-    return change(dir, usb, keep)
+        if not ud.pulled(usb, who):  # (taken out by now: nothing on it is there, and nothing of it is gone)
+            rec.update(new, undos=undos)
+    return change(dir, usb, keep, who)
 
 
 # ---- the button, and its Undo ----

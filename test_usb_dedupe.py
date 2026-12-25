@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ.setdefault("REKORDBOX_DB", os.path.join(tempfile.gettempdir(), "crate-test-no-such", "master.db"))
 
-import engine, serato, usb_dedupe  # noqa: E402
+import engine, serato, usb_dedupe, usb_tidy, usbcopy  # noqa: E402
 import rekordbox_pdb as pdb  # noqa: E402
 from test_handmade import ENGINE  # noqa: E402
 
@@ -402,7 +402,7 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(usb_dedupe.analysis_kept(self.dir, self.usb), set())
 
     def test_older_library_alone_the_rating_and_colour_pass_over_and_undo_takes_them_back(self):
-        for one, two, now in (({}, {"color": 4, "rating": 3}, (4, 3)), ({"rating": 5}, {"color": 4, "rating": 3}, (4, 5)),
+        for one, two, now in (({}, {"color": 4, "rating": 3}, (4, 3)), ({"rating": 5}, {"color": 4}, (4, 5)),
                               ({"color": 1, "rating": 5}, {}, (1, 5))):
             with self.subTest(now):
                 self.setUp()
@@ -412,6 +412,128 @@ class Dedupe(unittest.TestCase):
                 self.assertEqual(self.marks(), {1: now, 9: (0, 0)})
                 self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
                 self.assertEqual((self.older_now(), self.marks()), (before, marks))
+
+    # ---- a rating or colour on each, not the same ----
+
+    def test_two_ratings_or_colours_that_differ_keep_both_in_any_library(self):
+        def rekordbox(what, one, two):
+            self.made()
+            self.rb("UPDATE content SET rating = 0")
+            col = {"ratings": "rating", "colours": "color_id"}[what]
+            for i, v in ((1, one), (2, two)):
+                self.rb(f"UPDATE content SET {col} = :v WHERE content_id = :i", v=v, i=i)
+
+        def older_one(what, one, two):
+            self.older_only({i: {{"ratings": "rating", "colours": "color"}[what]: v} for i, v in ((1, one), (2, two))})
+
+        def engine_(what, one, two):
+            self.made()
+            for i, v in ((1, one), (2, two)):
+                self.engine("UPDATE Track SET rating = ? WHERE id = ?", v, i)
+        for lib, kinds in ((rekordbox, ("ratings", "colours")), (older_one, ("ratings", "colours")), (engine_, ("ratings",))):
+            for what in kinds:
+                for one, two, stay in ((2, 5, True), (5, 5, False), (0, 5, False), (5, 0, False)):
+                    with self.subTest(f"{lib.__name__} {what} {one} {two}"):
+                        self.setUp()
+                        lib(what, one, two)
+                        now = self.older_now if lib is older_one else self.all_now
+                        before, got = now(), self.asked()
+                        if stay:
+                            self.assertEqual((got["done"], got["unsure"]),
+                                             ([], [(self.usb + TWO, f"the copies have different {what}")]))
+                            self.assertEqual(now(), before)
+                            self.assertTrue(os.path.isfile(self.usb + TWO))
+                        else:
+                            self.assertEqual(got["done"], [(self.usb + TWO, self.usb + ONE)])
+
+    def test_a_third_copy_is_held_against_what_the_second_filled_in(self):
+        self.made()
+        shutil.copy2(self.usb + TWO, self.usb + THREE)
+        self.rb("UPDATE content SET rating = 0 WHERE content_id = 1")  # (song 2 has 3 stars)
+        self.rb("INSERT INTO content (content_id, title, path, rating, color_id) VALUES (3, 'Song', :p, 5, 0)", p=THREE)
+        self.engine("INSERT INTO Track (id, path, filename) VALUES (7, '..' || ?, 'g')", THREE)
+        got = usb_dedupe.merge(self.dir, self.usb, [(self.usb + TWO, self.usb + ONE), (self.usb + THREE, self.usb + ONE)],
+                               lambda *a: "")
+        self.assertEqual((got["done"], got["unsure"]), ([(self.usb + TWO, self.usb + ONE)],
+                                                        [(self.usb + THREE, "the copies have different ratings")]))
+        self.assertEqual(self.rb("SELECT content_id, rating FROM content WHERE content_id IN (1, 3) ORDER BY 1"), [(1, 3), (3, 5)])
+
+    # ---- the USB taken out during an Undo ----
+
+    def test_the_usb_taken_out_at_any_moment_of_an_undo_never_loses_it(self):
+        real = {k: getattr(usb_dedupe, k) for k in ("Decks", "put_back")}
+
+        def out():
+            os.rename(self.usb, self.usb + ".out")
+
+        def read(*a, **k):  # (before a library was read)
+            out()
+            return real["Decks"](*a, **k)
+
+        def reads(kind):  # (once this library's file was seen, before it was read)
+            init = kind.__init__
+
+            def one(s, *a, **k):
+                out()
+                return init(s, *a, **k)
+            return mock.patch.object(kind, "__init__", one)
+
+        def written(*a, **k):  # (once every library is as it was)
+            real["put_back"](*a, **k)
+            out()
+        for name, pull in [("before", lambda: mock.patch.object(usb_dedupe, "Decks", read)),
+                           *((k.name, lambda k=k: reads(k)) for k in (usb_dedupe.Rekordbox, usb_dedupe.Older,
+                                                                      usb_dedupe.EngineDJ, usb_dedupe.Serato)),
+                           ("written", lambda: mock.patch.object(usb_dedupe, "put_back", written))]:
+            with self.subTest(name):
+                self.setUp()
+                self.made(cues_two=(3000,))
+                self.write_too("export.pdb")
+                before, undo = self.all_now(), self.asked()["undo"]
+                with pull():
+                    got = usb_dedupe.undo(self.dir, self.usb, undo)
+                self.assertEqual((got["back"], got["gone"]), ([], []))
+                self.assertEqual(got["why"], usb_dedupe.PARTWAY + " again" if name == "written" else "the USB was taken out")
+                os.rename(self.usb + ".out", self.usb)
+                self.assertEqual([u.name for u in usb_dedupe.standing(self.dir, self.usb, clear=True)], [undo])
+                self.assertEqual(usb_dedupe.undo(self.dir, self.usb, undo), {"back": [self.usb + TWO], "gone": [], "why": ""})
+                self.assertEqual(self.all_now(), before)
+                self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+
+    # ---- a move to the Trash that stops halfway ----
+
+    def test_a_song_whose_move_to_the_trash_fails_halfway_is_back_in_its_place_with_its_rows(self):
+        move = shutil.move
+
+        def no_room(*a, **k):
+            raise OSError(28, "No space left on device")
+        fails = {"note": mock.patch.object(usbcopy, "trashed", no_room),
+                 "shadow": mock.patch.object(usb_tidy.shutil, "move", lambda a, b: no_room()
+                                             if os.path.basename(a).startswith("._") else move(a, b))}
+        for what, fail in fails.items():
+            with self.subTest(what):
+                self.setUp()
+                self.made()
+                with open(usb_tidy.shadow(self.usb + TWO), "wb") as f:
+                    f.write(b"finder's")
+                before = self.all_now()
+                with fail:
+                    got = self.asked()
+                self.assertEqual(got["done"], [])
+                self.assertTrue(os.path.isfile(self.usb + TWO) and os.path.isfile(usb_tidy.shadow(self.usb + TWO)))
+                self.assertEqual(self.all_now(), before)
+                self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+
+    def test_a_song_that_cant_come_back_out_of_the_trash_keeps_its_undo(self):
+        def no_room(*a, **k):
+            raise OSError(28, "No space left on device")
+        self.made()
+        before = self.all_now()
+        with mock.patch.object(usbcopy, "trashed", no_room), mock.patch.object(usb_tidy, "rename", no_room):
+            got = self.asked()
+        self.assertEqual(got["done"], [(self.usb + TWO, self.usb + ONE)])
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"])["back"], [self.usb + TWO])
+        self.assertEqual(self.all_now(), before)
 
     # ---- an analysis nobody can read ----
 

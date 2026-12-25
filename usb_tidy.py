@@ -107,12 +107,21 @@ def trash(dest, p, d=None, rel=None, at=None):
             if at:
                 at(to)
             shutil.move(p, to)
+        except OSError:
+            continue
+        try:
             if os.path.isfile(shadow(p)):
                 shutil.move(shadow(p), shadow(to))
             usbcopy.trashed(d, dest, p, rel)
-            return to
-        except OSError:
-            continue
+        except OSError:  # (never "it couldn't be moved" of a file that is in the Trash: back it goes)
+            try:
+                rename(to, p)
+                if os.path.isfile(shadow(to)):
+                    rename(shadow(to), shadow(p))
+            except OSError:
+                pass
+            return "" if os.path.exists(p) else to
+        return to
     return ""
 
 

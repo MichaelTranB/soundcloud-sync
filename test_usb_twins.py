@@ -121,6 +121,21 @@ class Twins(unittest.TestCase):
         vip[n // 2:n // 2 + 22050] = sound(3)[:22050]  # (one bar changed)
         self.assertLess(usb_twins.proof(pcm(x), pcm(vip)), usb_twins.SAME)
 
+    def test_one_word_muted_is_another_version_however_loud_the_music(self):
+        r, pcm, x = 22050, lambda x: x[::2] * 1000, sound(secs=60)
+        t = np.arange(len(x)) / r
+        voice = np.sin(2 * np.pi * (300 + 40 * np.sin(2 * np.pi * 5 * t)) * t)
+        voice *= np.sqrt((x ** 2).mean() / (voice ** 2).mean())
+        for db, secs in ((-4, 0.47), (-7, 0.47), (-10, 0.47), (-7, 0.3), (-10, 0.3)):
+            full = x + voice * 10 ** (db / 20)
+            clean, a = full.copy(), int(18.13 * r)
+            clean[a:a + int(secs * r)] = x[a:a + int(secs * r)]
+            late = np.concatenate([np.zeros(550), clean])[:len(x)]
+            for one, other in ((full, clean), (clean, full), (full, late)):
+                with self.subTest(f"{db} dB, {secs} s"):
+                    self.assertLess(usb_twins.proof(pcm(one), pcm(other)), usb_twins.SAME)
+            self.assertGreater(usb_twins.proof(pcm(full), pcm(np.concatenate([np.zeros(550), full])[:len(x)])), 0.95)
+
     def test_a_mashup_or_vip_with_the_same_name_and_length_stays(self):
         n = len(self.x)
         for other in (self.x + 0.6 * sound(2) * (np.arange(n) > n // 2), sound(4)):
@@ -163,6 +178,89 @@ class Twins(unittest.TestCase):
     def test_a_copy_with_cues_of_its_own_stays(self):
         self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (2, 1, 1000)")
         self.stays("it has cues of its own")
+
+    def other_kind(self, ext, *how):
+        """His copy as another kind of file, listed so everywhere."""
+        now = HIS[:-4] + ext
+        RUN([swap.ffmpeg(), "-v", "error", "-nostdin", "-y", "-i", self.usb + HIS, "-map_metadata", "0", *how, self.usb + now],
+            check=True, capture_output=True)
+        os.remove(self.usb + HIS)
+        self.rb("UPDATE content SET path = :p WHERE content_id = 2", p=now)
+        with sqlite3.connect(self.mdb) as con:
+            con.execute("UPDATE Track SET path = '..' || ? WHERE id = 2", (now,))
+        con.close()
+        return now
+
+    def test_serato_cues_in_a_kind_the_crate_doesnt_read_keep_the_copy_and_none_at_all_let_it_go(self):
+        from mutagen.flac import FLAC
+        from mutagen.mp4 import MP4, MP4FreeForm
+        for ext, cued, how in ((".flac", False, ()), (".flac", True, ()), (".m4a", False, ("-c:a", "aac", "-b:a", "128k")),
+                               (".m4a", True, ("-c:a", "aac", "-b:a", "128k"))):
+            with self.subTest(f"{ext} {cued}"):
+                self.setUp()
+                his = self.other_kind(ext, *how)
+                if cued:
+                    f = (FLAC if ext == ".flac" else MP4)(self.usb + his)
+                    if ext == ".flac":
+                        f["SERATO_MARKERS_V2"] = "YXBwbGljYXRpb24="
+                    else:
+                        f["----:com.serato.dj:markersv2"] = [MP4FreeForm(b"YXBwbGljYXRpb24=")]
+                    f.save()
+                own = [[self.usb + OURS, self.usb + his]]
+                before = self.all_now()
+                with mock.patch.object(usb_twins, "listen", lambda *a: [1.0, False]):
+                    rec = usb_twins.find(self.dir, self.usb, self.crate, own[0], tool=swap.ffmpeg(), same=[], listed=lambda p: True)
+                if cued:
+                    self.assertEqual((rec["pairs"], [(p["extra"], p["why"]) for p in rec["left"]]), ([], [(his, usb_dedupe.UNREAD)]))
+                    self.assertEqual((self.merge()["n"], self.all_now()), (0, before))
+                    self.assertTrue(os.path.isfile(self.usb + his))
+                else:
+                    self.assertEqual(([p["extra"] for p in rec["pairs"]], rec["left"]), ([his], []))
+                    self.assertEqual(self.merge()["n"], 1)
+
+    def test_a_kind_nobody_knows_or_a_flac_named_mp3_counts_as_unread(self):
+        from mutagen.flac import FLAC
+        flac = self.other_kind(".flac")
+        named = self.usb + HIS
+        os.rename(self.usb + flac, named)
+        f = FLAC(named)
+        f["SERATO_MARKERS_V2"] = "YXBwbGljYXRpb24="
+        f.save()
+        self.assertEqual(usb_dedupe.serato_own(named), (usb_dedupe.UNSURE, True))
+        with open(self.usb + "/song.wma", "wb") as f:
+            f.write(b"0&\xb2u" + bytes(400))
+        self.assertEqual(usb_dedupe.serato_own(self.usb + "/song.wma"), (usb_dedupe.UNSURE, True))
+
+    def test_another_rating_or_colour_than_the_crates_copy_stays_an_empty_one_is_filled(self):
+        self.rb("UPDATE content SET rating = 5 WHERE content_id = 1")  # (his has 3)
+        self.stays("the copies have different ratings")
+        self.rb("UPDATE content SET rating = 0, color_id = 2 WHERE content_id = 1")
+        self.rb("UPDATE content SET color_id = 4 WHERE content_id = 2")
+        self.stays("the copies have different colours")
+        self.rb("UPDATE content SET color_id = 0 WHERE content_id = 1")
+        self.assertEqual((len(self.find()["pairs"]), self.merge()["n"]), (1, 1))
+        self.assertEqual(self.rb("SELECT rating, color_id FROM content WHERE content_id = 1"), [(3, 4)])
+
+    def test_a_rating_given_after_it_was_found_keeps_it(self):
+        self.find()
+        self.rb("UPDATE content SET rating = 5 WHERE content_id = 1")
+        self.assertEqual(self.merge(), {"n": 0, "left": [["Artist - Song", "the copies have different ratings"]], "why": ""})
+        self.assertTrue(os.path.isfile(self.usb + HIS))
+
+    def test_a_song_colour_of_seratos_own_isnt_lost(self):
+        from mutagen.id3 import GEOB, ID3
+        def colour(rel, rgb):
+            tags = ID3(self.usb + rel)
+            tags.delall("GEOB:" + serato.MARKERS)
+            tags.add(GEOB(encoding=0, mime="application/octet-stream", desc=serato.MARKERS,
+                          data=serato._blob([("COLOR", b"\x00" + bytes.fromhex(rgb)), ("BPMLOCK", b"\x00")])))
+            tags.save(self.usb + rel)
+        colour(HIS, "ffffff")
+        self.assertEqual(len(self.find()["pairs"]), 1)
+        colour(HIS, "cc0044")
+        self.stays("the copies have different colours")
+        colour(OURS, "cc0044")
+        self.assertEqual(len(self.find()["pairs"]), 1)
 
     def test_a_copy_with_engine_cues_stays(self):
         with sqlite3.connect(self.mdb) as con:
@@ -474,6 +572,56 @@ class Twins(unittest.TestCase):
                 rec = self.find(same=[sorted([self.usb + OURS, self.usb + HIS])])
                 self.assertEqual([p["why"] for p in rec["left"]], [why] if why else [])
                 self.assertEqual(len(rec["pairs"]), 0 if why else 1)
+
+    def test_the_usb_taken_out_right_after_undo_is_pressed_keeps_it_on_the_page(self):
+        before = self.all_now()
+        self.find()
+        self.merge()
+        real = usb_dedupe.Decks.__init__
+
+        def init(s, *a, **k):
+            os.rename(self.usb, self.usb + ".out")
+            real(s, *a, **k)
+        with mock.patch.object(usb_dedupe.Decks, "__init__", init):
+            got = usb_twins.undo(self.dir, self.usb)
+        self.assertEqual(got, {"n": 0, "gone": 0, "why": "the USB was taken out"})
+        os.rename(self.usb + ".out", self.usb)
+        self.assertEqual(usb_twins.view(self.dir, self.usb)["undo"], 1)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
+        self.assertEqual(self.all_now(), before)
+
+    def test_the_usb_taken_out_during_a_check_leaves_its_list_and_undo_as_they_were(self):
+        own = self.his_own()
+        self.find()
+        self.merge()
+        self.find(same=own, own=own)
+        was = usb_twins.record(self.dir, self.usb)
+        real = usb_dedupe.Decks.close
+
+        def close(s):
+            real(s)
+            os.rename(self.usb, self.usb + ".out")
+        with mock.patch.object(usb_dedupe.Decks, "close", close):
+            self.find(same=own, own=own)
+        os.rename(self.usb + ".out", self.usb)
+        self.assertEqual(usb_twins.record(self.dir, self.usb), was)
+        self.assertEqual((len(was["pairs"]), usb_twins.view(self.dir, self.usb)["undo"]), (1, 1))
+
+    def test_undo_clears_the_note_that_the_crate_took_its_own_copy_off(self):
+        import shutil
+        import usbcopy
+        name = "Artist - Song 2.mp3"
+        shutil.copy2(self.usb + OURS, os.path.join(self.crate, name))
+        self.find(spare=[(os.path.join(self.crate, name), self.usb + OURS)], listed=lambda p: not p.endswith(name))
+        self.assertEqual(self.merge()["n"], 2)
+        self.assertTrue(usbcopy.took(self.dir, self.crate, name))
+
+        def no_room(*a):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(usbcopy, "save", no_room):
+            self.assertEqual(usb_twins.undo(self.dir, self.usb)["why"], usb_dedupe.PARTWAY + " again")
+        self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 2, "gone": 0, "why": ""})
+        self.assertFalse(usbcopy.took(self.dir, self.crate, name))
 
     def test_undo_after_the_usbs_trash_was_emptied_says_so(self):
         self.find()

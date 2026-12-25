@@ -4,7 +4,8 @@ USB points at it, the other goes to the USB's Trash. Any USB, any user: only wha
 
   which    the copy that holds everything the others do stays (cues in rekordbox or Serato, a beat grid; Engine DJ's
            pass over), then the one the most libraries list, the one in more playlists, the shorter path. Two copies
-           with different cues or grids: nothing is touched, they are listed;
+           with different cues, grids, ratings or colours, or with cues that can't be read (Serato's in a FLAC or an
+           M4A): nothing is touched, they are listed;
   follows  rekordbox's newer library (exportLibrary.db), the older one (export.pdb), Engine DJ (m.db) and Serato
            (its crates and database V2): every playlist place, tag, play and history the other copy had passes to
            the one that stays, in the same spot (fold(): never twice in one list), then its row goes. Every library
@@ -57,6 +58,7 @@ class Halfway(RuntimeError):
 
 
 PARTWAY = "it stopped partway: with the USB in, press Undo"
+OUT = "the USB was taken out"
 
 
 def files(usb):
@@ -137,17 +139,48 @@ def anlz_read(usb, anlz):
 
 
 def serato_own(path):
-    """What a person set in Serato in the song file itself: its cues, loops and flips, and its grid."""
+    """What a person set in Serato in the song file itself: (its cues, loops and flips, and its grid, whether any of
+    them are its own); UNSURE for a file nobody here can tell it of."""
     import serato
     try:
-        got = serato.saved(path) or {}
+        got = serato.saved(path)
+        with open(path, "rb") as f:
+            head = f.read(8)
+        if got is None or not got and (head[:4] in (b"fLaC", b"OggS") or head[4:] == b"ftyp"):  # (or one named .mp3)
+            unsure = head[:3] == b"ID3" or not serato_free(path)
+        else:
+            unsure = serato.MARKERS not in got and "Serato Markers_" in got
+        if unsure:
+            return UNSURE, True  # (its cues in a form serato.py doesn't read)
+        got = got or {}
         own = [(n, bytes(d)) for n, d in got.get(serato.MARKERS) or () if n in ("CUE", "LOOP", "FLIP")]
         grid = got.get(serato.GRID) or b""
         return (repr((sorted(own), grid)) if own or grid[2:6] not in (b"", bytes(4)) else ""), bool(own)
     except Exception:  # (tags that can't be read hold something nobody can tell)
-        return "unreadable", True
+        return UNSURE, True
 
 
+def serato_free(path):
+    """Is there surely nothing of Serato's in this file? (FLAC, M4A and Ogg keep it in tags of their own, which
+    serato.py doesn't read; a kind not known here may hold it anywhere.)"""
+    import mutagen
+    from mutagen import flac, mp4, oggflac, oggopus, oggvorbis
+    f = mutagen.File(path)
+    return isinstance(f, (flac.FLAC, mp4.MP4, oggvorbis.OggVorbis, oggopus.OggOpus, oggflac.OggFLAC)) and \
+        not any("serato" in str(k).lower() for k in (f.tags or {}).keys())
+
+
+def serato_colour(path):
+    """The colour given to the song in Serato ("" for none: white)."""
+    import serato
+    try:
+        got = [bytes(d)[1:4].hex() for n, d in (serato.saved(path) or {}).get(serato.MARKERS) or () if n == "COLOR"]
+    except Exception:  # (serato_own() says so)
+        return ""
+    return got[0] if got and got[0] != "ffffff" else ""
+
+
+UNSURE = "unreadable"
 UNREAD = "its cues couldn't be read"
 
 
@@ -186,6 +219,14 @@ class Library:
         now = {i: o for i, o in self.lists.items() if o}
         if set(self.rows) != set(rows) or now != {i: o for i, o in lists.items() if o}:
             raise RuntimeError(f"{self.name} didn't read back as expected")
+
+    def marked(self, key):
+        """{"ratings", "colours": what a person gave this song here}, only those given."""
+        r = self.rows.get(key)
+        return {w: v for w, v in zip(("ratings", "colours"), self.gave(r)) if v} if r else {}
+
+    def gave(self, row):
+        return ()
 
     def touched(self, moves):
         """The lists holding a copy that goes: {id: its order now}."""
@@ -269,6 +310,9 @@ class Rekordbox(Library):
         import engine
         self.run(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join(':' + c for c in row)})",
                  **{c: engine._uncell(v) for c, v in row.items()})
+
+    def gave(self, row):
+        return self.marks(row["id"])
 
     def marks(self, c):
         return list(self.run("SELECT rating, color_id FROM content WHERE content_id = :c", c=c).fetchone())
@@ -389,10 +433,14 @@ class Older(Library):
                 k = f"#{t}"
             text = lambda n: nfc(pdb.read(p.d, at_ + p.u16(at_ + 0x5E + 2 * n))[0])
             edits = text(3)  # (a number as text; None where rekordbox left it out)
-            self.rows[k] = {"id": t, "title": text(17), "anlz": text(14), "edits": int(edits) if edits.isdigit() else None}
+            self.rows[k] = {"id": t, "title": text(17), "anlz": text(14), "edits": int(edits) if edits.isdigit() else None,
+                            "marks": (p.d[at_ + 0x59], p.d[at_ + 0x58])}
             at[t] = k
         self.names = {str(i): r["name"] for i, r in pdb.tree(p).items() if not r["folder"]}
         self.lists = {str(i): [at.get(r[1], f"#{r[1]}") for r in sorted(rows)] for i, rows in pdb.entries(p).items()}
+
+    def gave(self, row):
+        return row["marks"]
 
     def aside(self, saved, name, stamp):
         self.saved = os.path.join(saved, f"export-{name}-{stamp}.pdb")
@@ -538,6 +586,9 @@ class EngineDJ(Library):
         same = lambda ls: {i: sorted(o) if i in self.broken else o for i, o in ls.items() if o}
         if set(self.rows) != set(rows) or same(self.lists) != same(lists):
             raise RuntimeError(f"{self.name} didn't read back as expected")
+
+    def gave(self, row):
+        return self.con.execute("SELECT rating FROM Track WHERE id = ?", (row["id"],)).fetchone()
 
     def own(self, i):
         """(the cues and loops someone set on this row, its beat grid) as Engine DJ keeps them; "" for none."""
@@ -719,8 +770,10 @@ class Serato(Library):
         self.read()
 
     def version(self):
+        def stop(e):  # (a folder that can't be read, or a USB taken out, is never "no crates")
+            raise e
         out = {}
-        for r, _, fs in os.walk(self.path):
+        for r, _, fs in os.walk(self.path, onerror=stop):
             for f in fs:
                 if (f.endswith(".crate") or f == "database V2") and not f.startswith("._"):
                     with open(os.path.join(r, f), "rb") as h:
@@ -896,8 +949,26 @@ def look(decks, path):
     cues, grid, unread = anlz_read(usb, anlz) if anlz else (set(), b"", False)
     beat = eng.own(eng.rows[k]["id"]) if eng and k in eng.rows else ("", "")
     n, lists = decks.held(k)
+    own = serato_own(path)[0]
     return {"cues": frozenset(cues | (rb.cues(row["id"]) if row else set())), "grid": grid, "engine": beat[0],
-            "beat": beat[1], "serato": serato_own(path)[0], "in": n, "lists": lists, "unread": unread}
+            "beat": beat[1], "serato": own, "in": n, "lists": lists, "unread": unread or own == UNSURE}
+
+
+def clash(decks, extra, keeper, have):
+    """Why both have to stay: a rating or colour given to each, and not the same ("" when none is: an empty one is
+    filled in). Asked last, of a pair that may go otherwise. have: what each copy that stays has by then, with what
+    the others that go to it gave it."""
+    e, k = (low(p[len(decks.usb):]) for p in (extra, keeper))
+    now = have.get(k) or {l.name: l.marked(k) for l in decks.all}
+    more = {l.name: l.marked(e) for l in decks.all}
+    for name, all_ in more.items():
+        for what, v in all_.items():
+            if now[name].get(what, v) != v:
+                return f"the copies have different {what}"
+    if serato_colour(extra) not in ("", serato_colour(keeper)):  # (kept in the file itself: never written into another)
+        return "the copies have different colours"
+    have[k] = {name: {**more[name], **now[name]} for name in now}
+    return ""
 
 
 def copies(decks, group):
@@ -931,18 +1002,19 @@ def merge(dir, usb, pairs, check, alike=(), who=None, begun=None):
     import usb_tidy
     import usbsongs
     out, who = {"done": [], "unsure": [], "why": "", "undo": ""}, who or usbsongs.ident(usb)
-    other = lambda: usbsongs.ident(usb) != who
+    other = lambda: pulled(usb, who)
     with held(dir, "Making a song twice on the USB one", out) as ok:
         if not ok or not pairs:
             return out
         decks, key = Decks(dir, usb), lambda p: low(p[len(usb):])
         try:
             out["why"] = decks.why
-            go, was, stays = [], {}, {key(k) for _, k in pairs}
+            go, was, have, stays = [], {}, {}, {key(k) for _, k in pairs}
             for e, k in pairs if not decks.why else ():
                 was[e] = seen(e), seen(k)
                 why = check(decks, e, k) or decks.unfit(key(e), key(k)) or \
-                    ("another copy points at it" if key(e) in stays or key(e) in {key(x) for x, _ in go} else "")
+                    ("another copy points at it" if key(e) in stays or key(e) in {key(x) for x, _ in go} else "") or \
+                    clash(decks, e, k, have)
                 if why:
                     out["unsure"].append((e, why))
                 else:
@@ -981,7 +1053,7 @@ def merge(dir, usb, pairs, check, alike=(), who=None, begun=None):
             try:
                 for e, k in go:  # only now: the libraries point at the copy that stays
                     if other():  # (nothing more is touched: what is left is put back with Undo)
-                        stay.update({x: "the USB was taken out" for x, _ in go if x not in dict(out["done"])})
+                        stay.update({x: OUT for x, _ in go if x not in dict(out["done"])})
                         break
                     fit = same(e, k) and (key(e) not in twins or same_sound(e, k))
                     to = fit and usb_tidy.trash(*((home, e, dir) if e.startswith(home + "/") else
@@ -1113,6 +1185,13 @@ def there(usb, pairs):
     return any(os.path.isfile(usb + x) for p in pairs for x in (p["trash"], p["extra"]) if x)
 
 
+def pulled(usb, who):
+    """Is the stick known as who (usbsongs.ident()) out by now, or another one in its place? (One without The Crate's
+    folder is known by its name alone, in or out.)"""
+    import usbsongs
+    return usbsongs.ident(usb) != who or not os.path.isdir(usb)
+
+
 def standing(dir, usb, clear=False):
     """The Undos of this USB that can still bring a song back, newest first. clear: the others (the USB's Trash was
     emptied) are no longer kept."""
@@ -1126,7 +1205,7 @@ def standing(dir, usb, clear=False):
         if u and u.d.get("usb") == usbsongs.ident(usb):
             if there(usb, u.d["pairs"]):
                 out.append(u)
-            elif clear:
+            elif clear and not pulled(usb, u.d["usb"]):  # (still in: they are gone, not out of reach)
                 u.drop()
     return sorted(out, key=lambda u: -u.d["when"])
 
@@ -1157,8 +1236,10 @@ def put_back(decks, parts, keys):
 
 def undo(dir, usb, name):
     """Puts back what a merge made one: each file from the USB's Trash, its row, its playlist places. Returns {"back":
-    [file], "gone": [file] (no longer in the Trash), "why"}."""
+    [file], "gone": [file] (no longer in the Trash), "why"}. Its Undo is kept unless every one is back or gone."""
+    import place
     import usb_tidy
+    import usbcopy
     import usbsongs
     out = {"back": [], "gone": [], "why": ""}
     with held(dir, "Putting the older copies back", out) as ok:
@@ -1169,6 +1250,11 @@ def undo(dir, usb, name):
             out["why"] = "that merge was on another USB" if u else "its Undo is no longer kept"
             return out
         moved, back, decks = [], [], None
+        out_ = lambda: pulled(usb, u.d["usb"])
+
+        def still():
+            if out_():
+                raise RuntimeError(OUT)
 
         def move(a, b):
             os.makedirs(os.path.dirname(b), exist_ok=True)
@@ -1183,21 +1269,24 @@ def undo(dir, usb, name):
                 at, bin_ = usb + p["extra"], usb + p["trash"] if p["trash"] else ""
                 if not os.path.lexists(at):
                     if not bin_ or not os.path.isfile(bin_):
+                        still()  # (nothing is there with the USB out: that isn't gone)
                         out["gone"].append(at)
                         continue
-                    move(bin_, at)
                     moved.append((bin_, at))
+                    move(bin_, at)
                 back.append(p)
+            still()
             put_back(decks, u.d["parts"], {low(p["extra"]) for p in back})
         except Halfway as e:  # (some libraries list them again: the files stay, and its Undo with them)
             print(e, file=sys.stderr)
             out.update(back=[], gone=[], why=PARTWAY + " again")
             return out
         except BaseException as e:
-            out.update(back=[], gone=[], why=str(e) or type(e).__name__)
+            out.update(back=[], gone=[], why=OUT if out_() else str(e) or type(e).__name__)
             try:
                 for a, b in reversed(moved):
-                    move(b, a)
+                    if os.path.lexists(b) or out_():
+                        move(b, a)
             except OSError:
                 out["why"] = PARTWAY + " again"
             if not isinstance(e, Exception):
@@ -1205,6 +1294,15 @@ def undo(dir, usb, name):
             return out
         finally:
             decks and decks.close()
-        out["back"] = [usb + p["extra"] for p in back]
+        out["back"], home = [usb + p["extra"] for p in back], place.folder(usb, dir)
+        try:
+            for p in out["back"]:
+                if p.startswith(home + "/"):
+                    usbcopy.back(dir, home, p)
+            still()
+        except (OSError, RuntimeError) as e:  # (its Undo stays: pressed again it finds each one back, and ends)
+            print(e, file=sys.stderr)
+            out.update(back=[], gone=[], why=PARTWAY + " again")
+            return out
         u.drop()  # (each one is back, or its file is gone for good)
         return out

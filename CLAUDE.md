@@ -410,8 +410,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   while rekordbox, Engine DJ and Serato are closed and no library changed since it was read (`Decks.still`, asked again
   right before the write). The Undo is on disk and on the page before the first library is written, and each Trash
   place before its file moves (`Undo.going`): a merge or an Undo cut short (USB pulled, killed) says so and one Undo
-  finishes it. Different cues on the copies, an analysis file that can't be read, cues or a grid of his on the older
-  copy, or a library listing only the one that would go: they stay, listed with why. Try a change on copies first:
+  finishes it; the stick is asked for again (`pulled`) before anything counts as gone. Different cues, ratings or colours
+  on the copies, an analysis file or Serato tag that can't be read (FLAC, M4A), cues or a grid of his on the older copy,
+  or a library listing only the one that would go: they stay, listed with why. Try a change on copies first:
   `tools/rehearse_usb_doubles.py`. Analysis files no USB library
   names, untouched an hour, go to the USB's Trash ("Stray analysis files"); The Crate's lists must hold the same
   count in every deck library and no "Pop (1)" copy may be left ("Playlists", fixed by the next deck run). `gig` in
