@@ -261,6 +261,63 @@ class Searched(unittest.TestCase):
         soulseek.missed(self.d, self.music, "soulseek-pass.log")
         self.assertEqual(soulseek.load_missed(self.d)[LINK][1:], (5, 1000))
 
+    def test_a_song_there_whose_other_ways_had_no_turn_is_searched_them_next(self):
+        """The time was up after its own search ("All downloads failed"): its miss was forgotten, so its other
+        spellings were never searched again."""
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, 1000)
+        soulseek.prepare(self.d, self.music)
+        self.assertIn(("Levity", "Toxic"), self.searched())
+        self.ended(q, said="All downloads failed")
+        shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+        soulseek.missed(self.d, self.music, "soulseek-pass.log")
+        self.assertLess(soulseek.next_look(soulseek.load_missed(self.d)[LINK]), time.time())  # (no wait)
+        self.assertNotIn("looks again on", soulseek.progress(self.d, False)[LINK][1])
+        soulseek.prepare(self.d, self.music)
+        self.assertIn(("Levity", "Toxic"), self.searched())
+        # every way tried, and still only there: no miss left, its own name every sync
+        ways = [soulseek.query(*w) for w in self.others()]
+        self.ended(q, *ways, said="All downloads failed")
+        shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+        soulseek.missed(self.d, self.music, "soulseek-pass.log")
+        self.assertNotIn(LINK, soulseek.load_missed(self.d))
+
+    def test_each_pass_is_read_with_its_own_searches(self):
+        """Two songs whose names print the same: the first got its file in the lossless pass, so the MP3 pass
+        searched the second under that name, and the first pass's result was put down to it."""
+        one, two = "https://soundcloud.com/x/one", "https://soundcloud.com/x/two"
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"Foo - Bar - Song\t{two}\t\t200\n")
+        with open(os.path.join(self.d, "soulseek-lossless.tsv"), "w") as f:
+            f.write(f"{one}\tFoo\tBar - Song\t1\n")
+        with open(os.path.join(self.d, soulseek.SEARCHED), "w") as f:
+            f.write(f"{two}\tFoo\tBar - Song\t1\n")
+        first = "[001] SongJob: failed [No search results]: Foo - Bar - Song\n"
+        for name, text in (("soulseek-lossless.log", first), ("soulseek-pass.log", first), ("soulseek-run.log", first * 2)):
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(text)
+        self.assertEqual(set(soulseek.outcomes(self.d, "soulseek-lossless.log")), {one})
+        self.assertEqual(set(soulseek.outcomes(self.d, "soulseek-pass.log")), {two})
+        soulseek.missed(self.d, self.music, "soulseek-lossless.log", "soulseek-pass.log")
+        self.assertNotIn(two, soulseek.load_missed(self.d))  # (only one of the two passes searched it)
+
+    def test_what_a_stopped_run_had_reached_still_counts_after_its_log_is_cleared(self):
+        """The Mac went off right after a song came in: the next Search now clears the log before it is read."""
+        with open(os.path.join(self.d, soulseek.SEARCHED), "w") as f:
+            f.write("https://soundcloud.com/someone/plain\tSomeone\tPlain Song\t1\n")
+        with open(os.path.join(self.d, soulseek.STARTED), "w") as f:
+            f.write("Someone,Plain Song\n")
+        line = "[001] SongJob: succeeded: Someone - Plain Song\n"
+        with open(os.path.join(self.d, soulseek.BEFORE), "w") as f:
+            f.write(line)
+        open(os.path.join(self.d, "soulseek-pass.log"), "w").close()
+        self.assertEqual(soulseek.reached(self.d), {("Someone", "Plain Song")})
+        with open(os.path.join(self.d, soulseek.TURN), "w") as f:
+            f.write("Artist,Title\nSomeone,Plain Song\n")
+        self.assertEqual(soulseek.reached(self.d, True), set())  # (a turn's own lines only)
+        soulseek.prepare(self.d, self.music)
+        self.assertFalse(os.path.exists(os.path.join(self.d, soulseek.BEFORE)))  # (read once, never the next run's)
+
     def test_a_search_whose_name_begins_anothers_never_takes_its_result(self):
         self.assertEqual(soulseek.which({"A - Song": 1, "A - Song: Remix": 2}, "A - Song: Remix"), "A - Song: Remix")
         self.assertEqual(soulseek.which({"A - Song": 1, "A - Song: Remix": 2}, "A - Song: Remix: joe\\x.mp3"),

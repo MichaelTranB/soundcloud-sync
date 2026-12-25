@@ -574,6 +574,15 @@ class EmptyQueue(unittest.TestCase):
         except FileNotFoundError:
             return []
 
+    def test_a_stopped_runs_log_is_kept_until_it_is_read(self):
+        with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+            f.write("[001] SongJob: succeeded: Someone - Plain Song\n")
+        open(os.path.join(self.d, ".soulseek-again"), "w").close()
+        self.assertEqual(len(self.run_now()), 1)
+        with open(os.path.join(self.d, soulseek.BEFORE)) as f:
+            self.assertIn("Someone - Plain Song", f.read())
+        self.assertEqual(os.path.getsize(os.path.join(self.d, "soulseek-pass.log")), 0)
+
     def test_an_empty_queue_is_removed_and_searches_nothing(self):
         open(os.path.join(self.d, searchname.QUEUE), "w").close()
         self.assertEqual(self.run_now(), [])

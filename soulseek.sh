@@ -212,6 +212,7 @@ if [ "$(rows)" -gt 0 ]; then
     echo lossless >"$DIR/.soulseek-pass"  # the pass going now, for the page (searchname.status)
     RESULT="lossless pass: $(pass --format flac,wav,aiff,aif,alac --pref-format flac,wav,aiff,aif)"
     cp "$DIR/soulseek-run.log" "$DIR/soulseek-lossless.log"
+    cp "$DIR/soulseek-searched.tsv" "$DIR/soulseek-lossless.tsv"  # what it searched: the MP3 pass writes its own
     LOGS=(soulseek-lossless.log)
     prep
   fi

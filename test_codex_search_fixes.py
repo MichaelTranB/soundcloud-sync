@@ -187,6 +187,13 @@ class Pass(unittest.TestCase):
         self.assertLess(sh.index('echo mp3 >"$DIR/.soulseek-pass"'), sh.index("320 MP3 pass: $(pass"))
         self.assertIn('rm -f "$CONF" "$DIR/.soulseek-pass"', sh)
 
+    def test_the_lossless_passs_searches_are_kept_before_the_next_ones_are_written(self):
+        with open(os.path.join(HERE, "soulseek.sh")) as f:
+            sh = f.read()
+        kept = sh.index('cp "$DIR/soulseek-searched.tsv" "$DIR/soulseek-lossless.tsv"')
+        self.assertLess(sh.index("lossless pass: $(pass"), kept)
+        self.assertLess(kept, sh.index("\n    prep\n", kept))
+
 
 class FreeRow(unittest.TestCase):
     def test_a_song_with_a_free_link_stays_on_free_links_while_searched(self):
@@ -199,7 +206,8 @@ class FreeRow(unittest.TestCase):
 class Ignored(unittest.TestCase):
     def test_the_search_records_are_never_committed(self):
         for f in ("soulseek-searched.tsv", "soulseek-searched.tsv.tmp", "soulseek-also.tsv", ".searchname.lock",
-                  "soulseek-asked.json.ab12", "soulseek-names.tsv.ab12", ".soulseek-pass"):
+                  "soulseek-asked.json.ab12", "soulseek-names.tsv.ab12", ".soulseek-pass", soulseek.GONE,
+                  soulseek.GONE + ".tmp", "soulseek-lossless.tsv", soulseek.BEFORE):
             r = subprocess.run(["git", "-C", HERE, "check-ignore", "-q", "--no-index", f])
             self.assertEqual(r.returncode, 0, f)
 

@@ -18,6 +18,8 @@ if python3 "$DIR/searchname.py" take "$DIR" 2>/dev/null; then
 elif [ ! -e "$DIR/.soulseek-again" ]; then
   exit 0
 fi
+# (what a run that stopped early had in it is kept for soulseek.py prepare: a song it got still counts)
+cat "$DIR/soulseek-pass.log" >>"$DIR/soulseek-before.log" 2>/dev/null
 : >"$DIR/soulseek-pass.log"  # from here the page shows it as looking on Soulseek
 "$DIR/soulseek.sh"
 python3 "$DIR/searchname.py" ended "$DIR" 2>/dev/null  # each song's result shows for an hour from now
