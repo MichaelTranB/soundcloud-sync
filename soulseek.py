@@ -6,6 +6,7 @@
   soulseek.py record  DIR SLSK   updates DIR/soulseek.tsv (SoundCloud link, name, file) from sockseek's index
   soulseek.py turn    DIR SLSK N  writes DIR/soulseek-turn.csv, what the pass's turn N (1 or 2) searches, and prints
                                  how many (turn)
+  soulseek.py tally   DIR SLSK   prints how many songs the pass got, and how many it looked for
   soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
   soulseek.py banned  DIR SLSK   prints sockseek's options that keep thrown-back files from being taken again
 
@@ -545,16 +546,29 @@ def turn(d, slsk, n):
     written, only for tracks still to get by then. All at once, a track already got was searched and fetched again
     under each other spelling, and the looser ones brought other songs (Dec 24: one song four times, three wrong
     ones). Writes this turn's to TURN, in the pass's order; returns how many."""
-    ran = searched(d) or {}
-    other = {(a, t): link for link, (_, alt) in ran.items() for a, t in alt}
+    head, rows = in_pass(d)
     left = {r[0] for r in to_get(d)} - {g[0] for g in load_got(d)}
-    with open(os.path.join(d, "soulseek.csv"), newline="") as f:
-        head, *rows = csv.reader(f)
-    mine = [r for r in rows if ((tuple(r[:2]) in other) == (n == 2)) and (n == 1 or other[tuple(r[:2])] in left)]
+    mine = [r for r, link, way in rows if way == n and (link in left or not isinstance(link, str))]
     with open(os.path.join(d, TURN + ".tmp"), "w", newline="") as f:
         csv.writer(f).writerows([head, *mine])
     os.replace(os.path.join(d, TURN + ".tmp"), os.path.join(d, TURN))
     return len(mine)
+
+
+def in_pass(d):
+    """soulseek.csv, the pass's searches: its first line, and [(row, the link it is for, 1: its own search, 2:
+    another way to write it)]. A row whose song isn't known (none, as prepare() writes them) is searched as its own."""
+    whose = {(a, t): (link, way) for link, ways in (searched(d) or {}).items()
+             for way, asks in enumerate(ways, 1) for a, t in asks}
+    with open(os.path.join(d, "soulseek.csv"), newline="") as f:
+        head, *rows = csv.reader(f)
+    return head, [(r, *whose.get(tuple(r[:2]), (tuple(r[:2]), 1))) for r in rows]
+
+
+def tally(d, slsk):
+    """(songs the pass got, songs it looked for): prepare() leaves out the ones there already."""
+    songs = {link for _, link, _ in in_pass(d)[1]}
+    return len(songs & {g[0] for g in load_got(d)}), len(songs)
 
 
 def query(artist, title):
@@ -1645,7 +1659,7 @@ def progress(d, live):
     out = {}
     for link, name, artist, title, _ in to_get(d):
         state, reason = (now.get(link) or ("queued", "")) if link in queued else done.get(link, ("", ""))
-        if state == "failed" and link in more:
+        if state in ("failed", "succeeded") and link in more:  # (succeeded, and still to get: its file was thrown back)
             state = "queued"
         m = miss.get(link)
         if m and m[0] != query(artist, title):
@@ -1673,7 +1687,7 @@ def progress(d, live):
     return out
 
 if __name__ == "__main__":
-    if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn") or (
+    if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn", "tally") or (
             len(sys.argv) > 4 and sys.argv[1] not in ("missed", "turn")) or (
             sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"])):
         sys.exit(__doc__)
@@ -1681,6 +1695,8 @@ if __name__ == "__main__":
         print("\n".join(banned(sys.argv[2])))
     elif sys.argv[1] == "turn":
         print(turn(sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    elif sys.argv[1] == "tally":
+        print(*tally(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "missed":
         missed(sys.argv[2], sys.argv[3], *sys.argv[4:])
     else:

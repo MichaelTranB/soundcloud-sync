@@ -160,6 +160,19 @@ class Searched(unittest.TestCase):
             return soulseek.progress(self.d, True)[LINK][0]
         self.assertEqual(shown(q), "queued")
         self.assertEqual(shown(q, *ways), "missing")
+        # its first file was thrown back, and its other spellings are still to come: waiting, not missing
+        with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+            f.write(f"[001] SongJob: succeeded: {q}\n")
+        self.assertEqual(soulseek.progress(self.d, True)[LINK][0], "queued")
+
+    def test_a_pass_counts_songs_not_the_ways_they_were_searched(self):
+        """One song searched three ways and got read "got 1 of 4"."""
+        self.missed(LINK, "Britney Spears - Toxic (Levity Remix)", 7, time.time() - 60)
+        soulseek.prepare(self.d, self.music)
+        self.assertGreater(len(self.searched()), 2)
+        self.assertEqual(soulseek.tally(self.d, self.music), (0, 2))
+        soulseek.save_got(self.d, [[LINK, "Levity - Britney Spears - Toxic (Levity Remix)", "x.flac"]])
+        self.assertEqual(soulseek.tally(self.d, self.music), (1, 2))
 
     def index(self, *rows):
         with open(os.path.join(self.music, ".index.sldl"), "w", newline="") as f:

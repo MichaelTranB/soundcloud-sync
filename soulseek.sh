@@ -111,15 +111,18 @@ search() {
 get() {
   rm -f "$TIMEUP"
   : >"$DIR/soulseek-pass.log"
-  local rc=0 back=0 runs=0 turn
+  local rc=0 back=0 runs=0 turn rows bad=""
   for turn in 1 2; do
-    local rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn 2>>"$LOG")"
+    rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn 2>>"$LOG")" || { bad=1; break; }
     (( ${rows:-0} > 0 )) || continue
     local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
     if (( left > 0 && left <= WINDOW )); then
       (( turn > 1 && $(date +%s) + left >= UNTIL )) && { touch "$TIMEUP"; break; }
       # (the page shows the wait: "Waiting to search… (Soulseek limit)", searchname.status)
       echo $(( $(date +%s) + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"
+      # (a song that came in some other way during the wait, a download picked up, isn't searched for any more)
+      rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn 2>>"$LOG")" || { bad=1; break; }
+      (( ${rows:-0} > 0 )) || continue
     fi
     runs=$(( runs + 1 ))
     search "$@"
@@ -135,15 +138,15 @@ get() {
     { [ -e "$TIMEUP" ] || (( rc > 128 )) || grep -q -i -E "$CRASHED" "$DIR/soulseek-pass.log"; } && break
   done
   cat "$DIR/soulseek-pass.log" >>"$DIR/soulseek-run.log"
-  # sockseek writes one "SongJob: succeeded" line per track it got (a failed try on one peer is only a [warn]).
-  local n=$(( $(wc -l < "$DIR/soulseek.csv") - 1 ))
-  local got=$(( $(grep -c '\] SongJob: succeeded:' "$DIR/soulseek-pass.log") - back ))
+  # Songs, not searches: one song's other ways to write it are no more songs, found or not (soulseek.py tally).
+  local songs=($(python3 "$DIR/soulseek.py" tally "$DIR" "$SLSK" 2>>"$LOG"))
+  local got=${songs[1]:-0} n=${songs[2]:-0}
   if [ -e "$TIMEUP" ]; then
-    echo "stopped at its time limit after getting $(( got > 0 ? got : 0 )) of $n; the rest are looked for next sync"
+    echo "stopped at its time limit after getting $got of $n; the rest are looked for next sync"
   elif (( rc > 128 )) || grep -q -i -E "$CRASHED" "$DIR/soulseek-pass.log"; then
-    echo "FAILED (sockseek crashed after getting $(( got > 0 ? got : 0 )) of $n), see soulseek-run.log"
-  elif (( runs > 0 && $(grep -c 'Job List: ' "$DIR/soulseek-pass.log") >= runs )); then
-    echo "got $(( got > 0 ? got : 0 )) of $n$( [ "$back" -gt 0 ] && echo " ($back thrown back: not the playlist's song)")"
+    echo "FAILED (sockseek crashed after getting $got of $n), see soulseek-run.log"
+  elif [ -z "$bad" ] && (( $(grep -c 'Job List: ' "$DIR/soulseek-pass.log") >= runs )); then
+    echo "got $got of $n$( [ "$back" -gt 0 ] && echo " ($back thrown back: not the playlist's song)")"
   else
     echo "FAILED, see soulseek-run.log"
   fi

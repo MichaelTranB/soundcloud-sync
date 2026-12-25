@@ -155,8 +155,16 @@ if sys.argv[1] == "prepare":
     open(os.path.join(d, "soulseek.csv"), "w").write("artist,title\nNobody,Noise\n")
 elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for it)
     more = os.path.join(d, "bin", "second-turn")
-    print(1 if sys.argv[4] == "1" or os.path.exists(more) else 0)
+    asked = open(os.path.join(d, "bin", "turns"), "a+")
+    asked.write(sys.argv[4])
+    asked.seek(0)
+    if sys.argv[4] == "2" and os.path.exists(os.path.join(d, "bin", "turn-breaks")):
+        sys.exit("no list")
+    come = os.path.exists(os.path.join(d, "bin", "comes-in-the-wait")) and asked.read().count("2") > 1
+    print(1 if sys.argv[4] == "1" or (os.path.exists(more) and not come) else 0)
     open(os.path.join(d, "soulseek-turn.csv"), "w").write("artist,title\nNobody,Noise " + sys.argv[4] + "\n")
+elif sys.argv[1] == "tally":
+    print(0, 1)
 elif sys.argv[1] == "missed":
     open(os.path.join(d, "missed-args"), "w").write(" ".join(sys.argv[4:]))
 '''
@@ -282,6 +290,24 @@ class Passes(unittest.TestCase):
         self.assertEqual(len(calls), 2)  # (run again, with the exact searches only)
         self.assertIn("--desperate", calls[0])
         self.assertNotIn("--desperate", calls[1])
+
+    def test_a_second_turn_whose_list_cant_be_made_is_a_failed_pass(self):
+        """It was left out without a word, and the pass said it had looked for everything."""
+        calls, missed = self.run_sh(True, sock=self.TWICE + 'touch "$B/turn-breaks"\necho "Job List: "\n',
+                                    env_more={"SLSK_WINDOW": "1"})
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(missed)
+        with open(os.path.join(self.dir, "soulseek.log")) as f:
+            self.assertIn("320 MP3 pass: FAILED, see soulseek-run.log", f.read())
+
+    def test_a_song_that_came_in_during_the_wait_is_not_searched_again(self):
+        calls, missed = self.run_sh(True, sock=self.TWICE + 'touch "$B/comes-in-the-wait"\n'
+                                    'echo "[1] SongJob: searching: A - B"\necho "Job List: "\n',
+                                    env_more={"SLSK_WINDOW": "2"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(missed, ["soulseek-pass.log"])
+        with open(os.path.join(self.dir, "bin", "turns")) as f:
+            self.assertEqual(f.read(), "122")  # its list is made again once the wait is over
 
     def test_out_of_memory_is_a_crash_and_is_tried_again(self):
         """It says only "Out of memory." (Dec 23): the pass read as finished, so songs it never reached weren't
