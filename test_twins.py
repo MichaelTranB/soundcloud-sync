@@ -118,6 +118,32 @@ class Find(unittest.TestCase):
         got = self.pairs([song("a/X - Song.mp3", "X", "Y - Song", 200.0), song("b/X - Song.mp3", "X", "Song", 200.0)], {"a/X - Song.mp3": 1, "b/X - Song.mp3": 1})
         self.assertEqual(got, [])  # (another artist's name in front: "Y - Song" stays as it is)
 
+    def test_one_song_got_twice_is_not_a_question_whatever_its_name(self):
+        """"Uploader - Artist - Song (X Flip)" twice, the second one "(download)", with the same tags."""
+        n, t, who = "HEYZ - Imogen Heap - Hide And Seek", "Hide And Seek (HEYZ Flip)", "Imogen Heap, HEYZ"
+
+        def two(a, b, ta=t, tb=t, aa=who, ab=who, lb=172.1):
+            return self.pairs([song(a, aa, ta, 172.1, bitrate=320, mtime=1), song(b, ab, tb, lb, bitrate=320, mtime=2)], {a: 1, b: 1})
+        a = n + " (HEYZ Flip).mp3"
+        self.assertEqual(two(a, n + " (HEYZ Flip) (download).mp3"), [(a, n + " (HEYZ Flip) (download).mp3", "sure")])
+        self.assertEqual(two(a, n + " (HEYZ Flip) (download 2).mp3")[0][2], "sure")
+        self.assertEqual(two(a, "b/" + a)[0][2], "sure")
+        self.assertNotEqual(two(a, n + " (HEYZ Flip) (download).mp3", lb=174.5)[0][2], "sure")  # 2.4 seconds apart
+        for name, got in {
+            "another name": two(n + " (Flip).mp3", n + ".mp3", "Hide And Seek", "Hide And Seek"),
+            "a VIP": two(n + " (VIP).mp3", n + ".mp3", "Hide And Seek", "Hide And Seek"),
+            "another uploader": two(n + " (Flip).mp3", "Nurko - Imogen Heap - Hide And Seek (Flip).mp3", "Hide And Seek (Flip)", "Hide And Seek (Flip)", ab="Imogen Heap, Nurko"),
+            "another uploader, one artist": two(n + " (Flip).mp3", "Nurko - Imogen Heap - Hide And Seek (Flip).mp3", "Hide And Seek (Flip)", "Hide And Seek (Flip)", "Imogen Heap", "Imogen Heap"),
+            "a clean cut": two(n + " Clean (HEYZ Flip).mp3", a),
+            "an instrumental": two(n + " Instrumental (HEYZ Flip).mp3", a),
+            "two remixers": two("Justice - Justice - Skrillex Remix (Radio Edit).mp3", "Justice - Justice - Tiesto Remix (Radio Edit).mp3", "Justice", "Justice", "Justice", "Justice"),
+            "another artist": two("HEYZ - Drake - Gold (HEYZ Flip).mp3", "HEYZ - Kiiara - Gold (HEYZ Flip).mp3", "Gold (HEYZ Flip)", "Gold (HEYZ Flip)", "Drake, HEYZ", "Kiiara, HEYZ"),
+            "one name, other tags": two(a, "b/" + a, tb="Hide And Seek (HEYZ Flip) [VIP]"),
+            "one name, another artist": two(a, "b/" + a, ab="HEYZ"),
+        }.items():
+            with self.subTest(name):
+                self.assertNotIn("sure", [w for _, _, w in got])
+
     def test_a_copy_with_your_cues_is_asked_before_it_goes(self):
         f = {"X - Song.mp3": 1, "X - Song.flac": 1}
         got = twins.find("", "", [song("X - Song.mp3", "X", "Song", 200.0, bitrate=320), song("X - Song.flac", "X", "Song", 200.2)], f, {"X - Song.mp3"})

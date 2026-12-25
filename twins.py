@@ -29,6 +29,7 @@ FILE = "twins.json"  # {"merged": [{keep, gone, link, trash, size, at}], "ask": 
 SURE, NEAR = 1.0, 3.0  # seconds apart: the same song for sure, or a question
 LOSSLESS = (".flac", ".aiff", ".aif", ".wav")
 GUESTS = re.compile(r"\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]", re.I)
+COPY = re.compile(r" \(download(?: \d+)?\)$")
 TAIL = re.compile(r"\s+-\s+(.+)$")  # Spotify's "Song - X Remix"
 
 
@@ -280,6 +281,14 @@ def _named(s):
     return _who(stem.partition(" - ")[2] or stem) == _who(_bare(s))
 
 
+def _twice(a, b):
+    """One name and one set of tags on both files, but for the "(download)" a second copy gets (freedl.py): the same
+    song got twice, whatever its name says. ("Uploader - Artist - Song (X Flip)" reads as Spotify's "Song - X Remix".)"""
+    name = lambda s: unicodedata.normalize("NFC", COPY.sub("", os.path.splitext(os.path.basename(s["rel"]))[0])).casefold()
+    tags = lambda s: (s.get("artist"), s.get("title"))
+    return name(a) == name(b) and tags(a) == tags(b) and all(tags(a))
+
+
 def grade(s):
     """How good a copy is: lossless first, then bitrate."""
     ext = os.path.splitext(s["rel"])[1].lower()
@@ -301,7 +310,7 @@ def _same(a, b):
     gap = abs(a["length"] - b["length"])
     if _kind(a) != _kind(b):  # "Song" and "Song (Instrumental)", "(Extended Mix)" and "(Club Mix)", "Radio Edit"
         return "the names say different versions" if gap <= NEAR else ""
-    if not (_named(a) and _named(b)):  # its name says another version than its tags: maybe a wrong file, not a twin
+    if not (_named(a) and _named(b) or _twice(a, b)):  # its name says another version than its tags: maybe a wrong file, not a twin
         return "one file's name says another version than the song in it" if gap <= NEAR else ""
     if gap <= SURE:
         return "sure"
