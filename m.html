@@ -2407,7 +2407,8 @@ window.ownLists = (() => {
   addEventListener('online', () => load());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) fresh(5000); });
   setInterval(() => { if (document.hidden) return; if (ops.some(mine)) send(); else if (document.body.classList.contains('pls')) fresh(110e3); }, 30000);
-  return {has, can: () => !off, look, over, change, send, load, fresh, songOf, known: () => known, waiting: () => busy ? 0 : ops.filter(mine).length,
+  // (known: read, and whose they are, which comes with the songs)
+  return {has, can: () => !off, look, over, change, send, load, fresh, songOf, known: () => known && !!songs.length, waiting: () => busy ? 0 : ops.filter(mine).length,
     reset: () => { base = seen = raw = null; off = false; },
     newId: () => [...crypto.getRandomValues(new Uint8Array(6))].map(x => x.toString(16).padStart(2, '0')).join('')};
 })();
