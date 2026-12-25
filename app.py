@@ -6472,7 +6472,7 @@ def usb_weekly(now=None):
 def sync_fix_usb():
     """Send to decks: with your main USB or one you keep up to date plugged in, the plug-in run now (usb.sh: the copy,
     the decks' libraries in step, then the full check and its repairs, for each of them, Syncs when plugged in off
-    too); without Main, the decks' libraries on this Mac as well (dj.py, and its check)."""
+    too); without Main, or while a sync runs, the decks' libraries as well (dj.py, and its check)."""
     main = usb_plugged()
     if (main or usb_mine()) and not rebuilding():
         if usb_copy():  # (a copy running now, one nobody pressed may have left an off USB alone: yours runs after it)
@@ -6480,8 +6480,9 @@ def sync_fix_usb():
         else:
             subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if main:
+        if main and not sync_running():
             return
+    # (songs still coming in: usb.sh only copies then, so the decks are brought in step here, your waiting cues too)
     dj_run(0, press=True)
 
 

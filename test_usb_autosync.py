@@ -394,6 +394,17 @@ class ReviewFixes(Twins):
         self.assertIn(("usb.sh", "1"), got)  # (its copy and decks: your press reaches every USB of yours)
         self.assertIn(("dj", True), got)  # (and the Mac's own libraries, Main being out)
 
+    def test_send_to_decks_during_a_sync_brings_the_decks_too(self):
+        # (usb.sh only copies while songs are still coming in: the cues waiting would stay behind with a "sent")
+        import app
+        with mock.patch.object(app, "usb_plugged", lambda: self.a):
+            with mock.patch.object(app, "sync_running", lambda: True):
+                got, _ = self.started("sync_fix_usb")
+            self.assertEqual(got, [("usb.sh", "1"), ("dj", True)])
+            with mock.patch.object(app, "sync_running", lambda: False):
+                got, _ = self.started("sync_fix_usb")
+            self.assertEqual(got, [("usb.sh", "1")])  # (no sync: usb.sh runs the decks itself, once)
+
     def test_a_yes_reaches_that_usb_alone(self):
         with mock.patch("usb_ask.answer", lambda *a: None):
             got, out = self.started("usb_answer", True, B)
