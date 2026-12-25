@@ -107,6 +107,8 @@
   #macFirst b { flex: 1 1 12rem; min-width: 0; font-size: 1rem; }
   #macWhy { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 99px; font-size: 13px; color: var(--dim); }
   #macWhy[hidden] { display: none; }
+  #macPick { margin: 6px 0 6px auto; }
+  .macRow:has(> #macPick:not([hidden])) > #macLine { white-space: normal; }  /* (two lines beside the button, as in the footer) */
   #notes, #asks, #joins, #safe { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   #safeList { margin: 4px 0; max-height: 50vh; overflow: auto; font-size: 13px; }
   #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -242,7 +244,7 @@
     <div id="plRows"></div>
   </div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
-  <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
+  <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button><button class="go" id="macPick" type="button" hidden>Choose your songs</button></div>
   <footer class="bar">
     <div class="grow dim one" id="store" role="status">…</div>
     <button id="later" hidden>Not now</button>
@@ -533,7 +535,7 @@ async function loadSongs() {
   taken = await kv('taken', {});
   const me = d && d.cloud ? costNote() : null;
   await takeSongs(d);
-  if (me) me.then(m => { macLine(m); pickAsk(m); }).catch(() => {});  // (once the list says it's the cloud)
+  if (me) me.then(m => { pickAsk(m); macLine(m); }).catch(() => {});  // (once the list says it's the cloud)
   loadLists();
 }
 async function takeSongs(d) {
@@ -700,29 +702,32 @@ $('#asks').onclick = async e => {
 // hour and it hadn't finished, to open it. While it sends, the list comes fresh as songs arrive, so saving takes them.
 // Songs chosen for this phone the cloud has no sound for yet (coming, counted by storeLine) can only come from the Mac:
 // the line says how many and to keep the Mac on (or open it), with a "?" to the help.
-let macBusy = false, macAway = false, macN = -1, macOn = false, macAt = 0, macMe = null, coming = 0;
+let macBusy = false, macAway = false, macN = -1, macOn = false, macOwed = false, macAt = 0, macMe = null, coming = 0;
 const many = n => Number(n || 0).toLocaleString('en-US');
 function macLine(me) {
   const told = !!me; if (me) macMe = me; else me = macMe;  // (storeLine asks again with the last word from the cloud)
   const m = me && me.mac, el = $('#macLine');
   if (!me || HOME !== 'the cloud' || !('mac' in me)) return;
-  const late = !m || m.ago > 1800, n = coming;
+  const ask = choice === null && songs.length > 0;  // (not answered yet: the Mac sends no sound, so none is coming; one button asks)
+  const late = !m || m.ago > 1800, n = ask ? 0 : coming;
   const names = !!(m && m.sending && !m.N), more = !!m && (m.n < m.N || names);  // (names: before "Which songs?" is answered the Mac sends the list and counts none)
   const away = macAway = (m ? late && (m.sending || !m.n) && more : !songs.length) || (late && n > 0);
   macBusy = !away && ((more && m.sending) || n > 0);
   el.textContent = n > 0 ? (away ? `${many(n)} ${n === 1 ? 'song waits' : 'songs wait'} on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
-    : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? 'Your Mac is sending your songs' + (names ? '' : `: ${many(m.n)} of ${many(m.N)}`) : '';
+    : away ? (ask ? '' : 'Open The Crate on your Mac to send your songs') : macBusy ? 'Your Mac is sending your songs' + (names ? '' : `: ${many(m.n)} of ${many(m.N)}`) : '';
   const first = !m && !songs.length && !n;  // (no Mac yet: one step, not a line about a Mac it hasn't got)
   $('#macFirst').hidden = !first; if (first) el.textContent = '';
-  el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0);
-  // (word from the cloud: the list again when more is up, while only names come, once the Mac is done, and until it has songs)
+  el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0); $('#macPick').hidden = !ask;
+  // (word from the cloud: the list again when more is up, while only names come, once the Mac is done, and until it has songs.
+  // The word counts as heard once its list is here: a list that failed is owed, and asked for again)
   if (told && m) {
-    if (!songs.length || (macN >= 0 && (m.n !== macN || m.sending !== macOn || (names && !late)))) { listAt = listTry = 0; freshList(); }
-    macN = m.n; macOn = m.sending;
+    const heard = () => { macN = m.n; macOn = m.sending; macOwed = false; };
+    macOwed = macOwed || !songs.length || (macN >= 0 && (m.n !== macN || m.sending !== macOn || (names && !late)));
+    if (macOwed) { listAt = listTry = 0; freshList().then(() => { if (listAt) heard(); }); } else heard();
   }
 }
-async function macCheck() {  // (online, while the Mac sends or is away or no songs are here yet: the cloud asked at most once a minute)
-  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway || !songs.length) || Date.now() - macAt < 60e3) return;
+async function macCheck() {  // (online, while the Mac sends or is away, a list is owed or no songs are here yet: the cloud asked at most once a minute)
+  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway || macOwed || !songs.length) || Date.now() - macAt < 60e3) return;
   macAt = Date.now();
   const me = await api('/api/me').catch(() => null);
   if (me) macLine(me);
@@ -772,6 +777,7 @@ async function pickDue() {
 }
 $('#pick').oninput = pickState;
 $('#acctSongs').onclick = () => { $('#acct').close(); openPick(); };
+$('#macPick').onclick = () => openPick();
 $('#pickSave').onclick = async () => {
   const b = $('#pickSave'), all = $('#pick [value=all]').checked;
   const body = all ? {all: true} : {lists: [...document.querySelectorAll('#pickLists input:checked')].map(x => x.value)};
@@ -779,7 +785,7 @@ $('#pickSave').onclick = async () => {
   try {
     const r = await api('/api/account/songs', body);
     choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
-    $('#pick').close(); fill();
+    $('#pick').close(); storeLine(); fill();
   } catch (x) {
     b.disabled = false; b.textContent = 'Save';
     toast(x.status ? x.message : 'That needs the cloud: try again online.');
@@ -1159,7 +1165,10 @@ const fillOn = async () => { const v = await kv('fill', null); return v === null
 // "Which songs on this phone?" (the cloud's answer, kept for offline): undefined where it's never asked (the Mac's own
 // page, an older cloud: all songs), null before it's answered (nothing saved yet), {all: true} or {lists: [names]}
 let choice;
-const askedChoice = async () => { if (choice === undefined) choice = await kv('choice', undefined); return choice; };
+const askedChoice = async () => {  // (the cloud's answer, come while the kept one was read, stands)
+  if (choice === undefined) { const c = await kv('choice', undefined); if (choice === undefined) choice = c; }
+  return choice;
+};
 // the songs chosen, by their playlists (the decks' lists, or the synced playlist by name); null: all of them
 function chosenSongs(c) {
   if (!c || c.all) return null;
