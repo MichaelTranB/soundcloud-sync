@@ -2961,18 +2961,17 @@ def stick_id(usb):
         return ""
 
 
-def held_elsewhere(dir, rels, src=None, volumes=None, lost=None, anew=()):
+def held_elsewhere(dir, rels, src=None, volumes=None, lost=None):
     """The songs of rels whose start isn't to be measured anew (dj_analyze.settled), because another app's cues or grid
     went by the start they have. By app, never pad by pad (nothing notes who set a pad): every song where The Crate
     has ever worked with Serato (serato_used); a song Traktor or VirtualDJ has, by the notes or in its library now, as
     it is or under a name it had before (dj.moves: its cue notes don't follow a rename); a song whose grid came from
     Engine DJ, or is kept there as you set it, with no measured start there. Where the notes of cues are lost, a song
     with a cue in any library that's there (cued), which is put in lost too (a set): the next run has notes again, and
-    they won't say what the lost ones did, so dj_analyze keeps that hold with the song. (anew: songs you had worked out
-    again since such a hold, so lost notes alone don't hold them.) When it can't tell (a note or a library can't be
-    read), all of them; it is asked again on the next run."""
+    they won't say what the lost ones did, so dj_analyze keeps that hold with the song. When it can't tell (a note or
+    a library can't be read), all of them; it is asked again on the next run."""
     try:
-        return _held_elsewhere(dir, rels, src, volumes, set() if lost is None else lost, set(anew))
+        return _held_elsewhere(dir, rels, src, volumes, set() if lost is None else lost)
     except Exception as e:
         print(f"no start measured anew: {e!r}"[:300], file=sys.stderr)
         return set(rels)
@@ -3028,7 +3027,7 @@ def cued(src, rels, volumes=None):
     return out
 
 
-def _held_elsewhere(dir, rels, src, volumes, lost, anew):
+def _held_elsewhere(dir, rels, src, volumes, lost):
     import dj, gridedit, mp3clock, safesync
     state, asks = None, {}
     try:
@@ -3070,9 +3069,8 @@ def _held_elsewhere(dir, rels, src, volumes, lost, anew):
         every = sorted({n for names in left.values() for n in names})
         which = lambda found: {r for r, names in left.items() if found & set(names)}  # noqa: E731
         if missing:  # (first: another app's library that can't be read below takes none of these away)
-            mine = which(cued(src, every, volumes))
-            lost |= mine
-            out |= mine - anew
+            lost |= which(cued(src, every, volumes))
+            out |= lost
         for kind in OTHERS or otherdj.active(dir):
             have = otherdj.read_cues(kind, otherdj.library(kind), src, every, lambda r: 0.0)
             there = which({r for r, h in have.items() if h["cues"] or h["reserved"]})

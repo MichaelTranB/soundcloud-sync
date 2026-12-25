@@ -224,37 +224,32 @@ def early(path, c):
 
 
 def holds(cache):
-    """{song: since when} its start is kept as it is because the notes of its cues were lost ("held", settled())."""
-    since = lambda t: t if isinstance(t, (int, float)) else 0  # noqa: E731
-    return {r: since(c["held"]) for r, c in cache.items() if isinstance(c, dict) and c.get("held")}
+    """The songs whose start is kept as it is because the notes of their cues were lost ("held", settled())."""
+    return {r for r, c in cache.items() if isinstance(c, dict) and c.get("held")}
 
 
 def holding(dir, cache, src, rels):
-    """({song of rels: since when it is held}, the ones held no more): by its own note, or the one of a name it had
-    before (dj.moves) or of a copy that went for it (twins.passes), still in the cache on the first run after that.
-    Only Redo auto cues lets a song go ("anew", smartedit), asked for after the hold."""
-    had = holds(cache)
+    """The songs of rels held so: by their own note, or the one of a name they had before (dj.moves) or of a copy that
+    went for them (twins.passes), still in the cache on the first run after that. For good, Redo auto cues or not: a
+    new start under cues that stay as they are (yours, or The Crate's on a deck) would move them."""
+    import cues, dj, twins
+    had, was = {cues.nfc(r) for r in holds(cache)}, {}
     if not had:
-        return {}, set()
-    import cues, dj, smartedit, twins
-    was, asked = {}, {}
+        return set()
     try:
         for to in (dj.moves(dir, src), twins.passes(dir)):
             for old, new in to.items():
                 was.setdefault(cues.nfc(new), []).append(cues.nfc(old))
-        asked = {r: s.get("anew") for r, s in smartedit.view(dir)["songs"].items() if isinstance(s, dict)}
-    except Exception as e:  # (a note that can't be read: each song goes by its own hold, and none is let go)
+    except Exception as e:  # (a note that can't be read: each song goes by its own hold)
         print(f"holds: {e!r}"[:300], file=sys.stderr)
-    by, on, off = {cues.nfc(r): t for r, t in had.items()}, {}, set()
+    out = set()
     for rel in rels:
         names = [cues.nfc(rel)]
         for name in names:  # (it grows: each name it had, and the ones before)
             names += [n for n in was.get(name, ()) if n not in names]
-        since = [by[n] for n in names if n in by]
-        if since:
-            t = asked.get(rel)
-            off.add(rel) if isinstance(t, (int, float)) and t > max(since) else on.update({rel: max(since)})
-    return on, off
+        if had & set(names):
+            out.add(rel)
+    return out
 
 
 def settled(jobs, cache, dir, volumes):
@@ -267,12 +262,12 @@ def settled(jobs, cache, dir, volumes):
     if not ask:
         return jobs
     import cues
-    on, off = holding(dir, cache, jobs[0][0], ask)
-    rest, lost, held, out = [r for r in ask if r not in on], set(), set(on), []
+    lost, out = holding(dir, cache, jobs[0][0], ask), []
+    held, rest = set(lost), [r for r in ask if r not in lost]
     if rest:
-        held |= cues.held_elsewhere(dir, rest, jobs[0][0], volumes, lost, off)
-    for rel, t in {**{r: time.time() for r in lost - off}, **on}.items():
-        cache[rel] = {**(cache.get(rel) or {}), "held": t}
+        held |= cues.held_elsewhere(dir, rest, jobs[0][0], volumes, lost)
+    for rel in lost:
+        cache[rel] = {**(cache.get(rel) or {}), "held": True}
     kept = cues.load(os.path.join(dir, "dj-tempo.json"), {}) if held else {}
     for root, rel, had, home, gid, redo, near in jobs:
         if rel in held:
@@ -289,7 +284,7 @@ def mark(path, was, now):
     """Notes the start of a song whose big cover hid it ("far": seconds; was: the song's note before), so its cues in
     Serato, Traktor and VirtualDJ go by it from the first run on (cues.starts). No other song has it. One whose file
     has none any more (made lossless again) keeps it as "left": its old rekordbox row's times went by it
-    (rekordbox.lag). A hold (settled()) stays with the song until its start is measured."""
+    (rekordbox.lag). A hold (settled()) stays with the song, unless its file is one whose start was never hidden."""
     import beats
     grid = now.get("grid") or {}
     now.pop("held", None)

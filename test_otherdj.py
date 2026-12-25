@@ -976,30 +976,23 @@ class HeldStart(Synced):
             self.assertEqual(measure(self.dir, self.src, rels("new.mp3") + ["h.mp3"], self.vols)[0],
                              {"b.aiff": 0.0, "h.mp3": 0.0, "new.mp3": LEAD})
 
-    def test_only_redo_auto_cues_lets_it_go(self):
-        put(os.path.join(self.dir, "smart-cues.json"), json.dumps({"songs": {"c.mp3": {
-            "v": smartcues.VERSION, "points": [{"id": 1, "s": 30.0, "label": "Drop"}]}}}))
-        redo = lambda op="redo": smartedit.queue(self.dir, {"op": op, "files": ["c.mp3"]})  # noqa: E731
-        redo()  # (asked for before the notes were lost: the hold is newer)
-        self.held_on()
-        with self.without():
-            self.kept()
-            redo(), redo("unredo")
-            self.kept()
-            redo()
-        self.kept()  # (Traktor is there, and has it: that holds it still)
-        with self.without():
-            self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": LEAD}, ["c.mp3"]))
-            self.assertEqual((self.saved(), self.measured()), (set(), ({"b.aiff": 0.0, "c.mp3": LEAD}, [])))
-
-    def test_a_redo_lets_it_go_after_it_was_taken_too(self):
-        """(A start that couldn't be measured in the run of the redo is measured in a later one.)"""
-        self.held_on()
-        for since, want in ((1.0, 0.0), ("x", 0.0), (None, 0.0), (time.time() + 60, LEAD)):
-            put(os.path.join(self.dir, "smart-cues.json"), json.dumps({"songs": {"c.mp3": {"anew": since}, "b.aiff": None}}))
-            with self.without():
-                self.assertEqual(self.measured()[0]["c.mp3"], want, since)
-        self.assertIn("anew", smartcues.KEEP)
+    def test_redo_auto_cues_leaves_the_hold(self):
+        """A redo often puts nothing new (its cues are on a deck, or yours are there): with a new start under them, every
+        cue would be asked about once Traktor is back, and your Go would move them in rekordbox."""
+        for ops in (["redo"], ["redo", "unredo"], ["redo", "redo"]):
+            for there in ({}, {"done": ["mac"]}, {"off": True}):
+                with self.subTest(ops=ops, there=there):
+                    self.held_on()
+                    put(os.path.join(self.dir, "smart-cues.json"), json.dumps({"songs": {"c.mp3": {
+                        "v": smartcues.VERSION, "points": [{"id": 1, "s": 30.0, "label": "Drop"}], **there}}}))
+                    for op in ops:
+                        smartedit.queue(self.dir, {"op": op, "files": ["c.mp3"]})
+                    with self.without():
+                        for _ in range(2):
+                            self.kept()
+                            self.assertEqual(self.go(), ("", []))
+                    self.still(self.ALL, self.RB)
+                    self.assertEqual(self.saved(), {"c.mp3"})
 
     def test_a_hold_that_isnt_for_lost_notes_is_never_kept(self):
         """Its notes there, or Traktor's library can't be read: a new song is measured once it can."""
