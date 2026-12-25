@@ -149,6 +149,14 @@ class Settings(unittest.TestCase):
         # slskd's own daily limit (its MiB, per person in 0.26.2) as a second stop: never more than the day's cap
         mb = c["transfers"]["upload"]["limits"]["daily"]["megabytes"]
         self.assertTrue(0 < mb * 2**20 <= slskshare.limit(slskshare.DAILY))
+        # Every number whole: slskd ends at once on "4593.0" (Dec 24: sharing had never started).
+        def numbers(x):
+            for v in x.values() if isinstance(x, dict) else x if isinstance(x, list) else ():
+                yield from numbers(v)
+            if isinstance(x, (int, float)):
+                yield x
+        for n in numbers(json.loads(json.dumps(c))):
+            self.assertIsInstance(n, int)
         self.assertTrue(c["transfers"]["upload"]["speed_limit"] > 0)
         self.assertFalse(c["remote_configuration"])
         self.assertFalse(c["remote_file_management"])
@@ -323,6 +331,194 @@ class Sharing(unittest.TestCase):
         self.sh.not_before = 0
         self.sh.step()
         self.assertTrue(self.sh.running())
+
+    def test_one_that_keeps_ending_is_said_as_a_problem(self):
+        """Dec 24: it ended at every start for days, and the page said "trying again soon"."""
+        self.stub(exits=True)
+        said = []
+        for _ in range(slskshare.KEEPS_FAILING):
+            self.go()
+            self.sh.step()
+            for _ in range(100):
+                if not self.sh.running():
+                    break
+                time.sleep(0.02)
+            self.sh.step()
+            said.append(self.sh.state["state"])
+        self.assertEqual(said, ["waiting"] * (slskshare.KEEPS_FAILING - 1) + ["error"])
+        self.assertGreater(self.sh.not_before, time.time() + slskshare.GAP - 5)  # (and still tried again later)
+
+    def test_other_failures_are_not_counted_as_it_ending(self):
+        """Two tries with no internet, then one end of its own: a wait, not a problem yet."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.sh._failed()
+        self.go()
+        self.sh.step()
+        for _ in range(100):
+            if not self.sh.running():
+                break
+            time.sleep(0.02)
+        self.sh.step()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
+    def ends_once(self):
+        """It starts, and ends by itself."""
+        self.go()
+        self.sh.step()
+        for _ in range(100):
+            if not self.sh.running():
+                break
+            time.sleep(0.02)
+        self.sh.step()
+
+    def test_the_problem_is_said_again_after_a_search(self):
+        """A search while it waited to try again left "a search is going" on the page, up to an hour after it ended."""
+        self.stub(exits=True)
+        for n, state in ((1, "waiting"), (slskshare.KEEPS_FAILING - 1, "error")):
+            for _ in range(n):
+                self.ends_once()
+            again = self.sh.not_before
+            with mock.patch.object(slskshare, "busy", return_value=1):
+                self.sh.step()
+                self.assertEqual(self.sh.state["state"], "paused")
+            self.sh.step()
+            self.assertEqual((self.sh.state["state"], self.sh.state["until"]), (state, int(again)))
+            self.assertEqual(self.sh.not_before, again)  # (and it is tried again no sooner, and no later)
+            self.assertFalse(self.sh.running())
+
+    def test_a_start_that_never_ran_it_is_not_said_as_it_ending(self):
+        """No sign-in saved any more, after it ended again and again: that is what the page says, turn after turn."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING):
+            self.ends_once()
+        self.assertEqual(self.sh.state["state"], "error")
+        self.creds = ("", "")
+        self.go()
+        self.sh.step()
+        said = self.sh.state["state"]
+        self.assertNotIn(said, ("error", "waiting"))
+        for _ in range(2):
+            self.sh.step()
+            self.assertEqual((self.sh.state["state"], self.sh.ends), (said, 0))
+
+    def test_a_kick_between_two_ends_starts_the_count_again(self):
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        self.stub("Disconnected from the Soulseek server: Kicked from server.")
+        self.go()
+        self.sh.step()
+        self.settle()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("kicked", 0))
+        self.assertGreaterEqual(self.sh.not_before - time.time(), slskshare.KICKED - 5)
+        self.stub(exits=True)
+        self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
+    def test_one_that_signed_in_starts_the_count_again_whatever_stopped_it(self):
+        """The day's limit reached as it signed in: it ran, so the endings before it aren't in a row with the next."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        self.stub()
+        self.logged_in = True
+        self.go()
+        self.sh.step()
+        with mock.patch.object(self.sh, "count_uploads", return_value=slskshare.limit(self.sh.daily)):
+            self.settle()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("capped", 0))
+        self.stub(exits=True)
+        with mock.patch.object(slskshare, "_tomorrow", return_value=0):
+            self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
+    def test_a_try_stopped_for_a_search_starts_the_count_again(self):
+        """A search came while it was still signing in: it was stopped on purpose, so the endings before it aren't in a
+        row with the next. One that came between two tries (nothing running) leaves the count as it was."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        with mock.patch.object(slskshare, "busy", return_value=True):
+            self.sh.step()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("paused", slskshare.KEEPS_FAILING - 1))
+        self.stub()
+        self.go()
+        self.sh.step()
+        self.assertTrue(self.sh.running())
+        with mock.patch.object(slskshare, "busy", return_value=True):
+            self.sh.step()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("paused", 0))
+        self.stub(exits=True)
+        self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
+    def test_one_a_search_ended_itself_starts_the_count_again(self):
+        """The loop hadn't stopped it within the search's wait, so pause() ended it: seen as ending by itself once the
+        search was over, a third in a row, and the page said there was a problem."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        for during in (True, False):  # (the loop answers again while the search goes on, or only once it is over)
+            self.sh.ends = slskshare.KEEPS_FAILING - 1
+            self.stub()
+            self.go()
+            self.sh.step()
+            self.assertTrue(self.sh.running())
+            threading.Thread(target=self.sh.proc.wait, daemon=True).start()  # (reaped as it ends, so it is seen gone)
+            with mock.patch.object(slskshare, "_is_slskd", return_value=True):  # (the stand-in is a sleep by now)
+                slskshare.pause(self.dir, os.getpid(), wait=0)
+            self.assertFalse(self.sh.running())
+            fails = self.sh.fails
+            if during:
+                self.sh.step()
+                self.assertEqual(self.sh.state["state"], "paused")
+            slskshare.unclaim(self.dir, os.getpid())
+            self.sh.step()
+            self.assertEqual((self.sh.state["state"], self.sh.ends, self.sh.fails), ("paused", 0, fails))
+            self.assertLess(self.sh.not_before - time.time(), slskshare.GAP + 1)  # (tried again soon)
+        self.stub(exits=True)
+        self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
+    def test_one_a_search_ends_while_its_uploads_are_counted_starts_the_count_again(self):
+        """The loop was already stopping it for the search, waiting to hear its last uploads, when pause() ended it."""
+        self.stub()
+        self.go()
+        self.sh.step()
+        self.assertTrue(self.sh.running())
+        self.sh.ends = slskshare.KEEPS_FAILING - 1
+
+        def ended():
+            self.sh.proc.kill()
+            self.sh.proc.wait(5)
+        with mock.patch.object(self.sh, "count_uploads", side_effect=ended):
+            self.sh.stop("paused")
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("paused", 0))
+
+    def test_one_an_earlier_run_left_and_this_one_ends_starts_the_count_again(self):
+        """The Crate started again while slskd was still signing in, after others that ended by themselves: ending
+        that one is on purpose, so the next to end by itself is the first in a row. The wait it had stays. One that
+        was gone already leaves the count as it was."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        with open(os.path.join(self.dir, slskshare.PIDF), "w") as f:
+            f.write("999999")
+        sh = self.sharer()
+        sh.clear_stale()
+        self.assertEqual(sh.ends, slskshare.KEEPS_FAILING - 1)
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "slskd"])  # (as ps shows it)
+        threading.Thread(target=left.wait, daemon=True).start()  # (reaped as it ends, so it is seen gone)
+        self.addCleanup(lambda: left.poll() is None and left.kill())
+        with open(os.path.join(self.dir, slskshare.PIDF), "w") as f:
+            f.write(str(left.pid))
+        time.sleep(0.2)  # (the stand-in is running as slskd)
+        sh = self.sharer()
+        waits = sh.not_before
+        sh.clear_stale()
+        self.assertEqual((sh.ends, sh.not_before), (0, waits))
+        self.assertEqual(self.sharer().ends, 0)  # (kept, whatever ends The Crate next)
 
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
@@ -2394,8 +2590,26 @@ class FakeServer:
                 pass
 
 
-@unittest.skipUnless(os.environ.get("CRATE_SLSKD"), "set CRATE_SLSKD=<path to slskd> to run the real slskd")
+def real():
+    """(slskd, its checksum) to run against FakeServer on this Mac, never Soulseek's own: the one CRATE_SLSKD names, or
+    The Crate's, only while it is still the copy soulseek-share.sh checked and noted (managed())."""
+    if os.environ.get("CRATE_SLSKD"):
+        with open(os.environ["CRATE_SLSKD"], "rb") as f:
+            return os.environ["CRATE_SLSKD"], hashlib.sha256(f.read()).hexdigest()
+    for app in (HERE, os.path.expanduser("~/soundcloud-sync")):
+        if slskshare.managed(slskshare.SLSKD, app):
+            with open(os.path.join(app, slskshare.DIGEST)) as f:
+                return slskshare.SLSKD, f.read().split()[0]
+    return None, None
+
+
 class RealSlskd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binary, cls.sum = real()
+        if not cls.binary:
+            raise unittest.SkipTest("slskd isn't on this computer (soulseek-share.sh gets it)")
+
     def run_mode(self, mode, until):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
@@ -2409,9 +2623,11 @@ class RealSlskd(unittest.TestCase):
             for f in ("a.mp3", "b.flac", "Sub/c.wav"):
                 st = os.stat(os.path.join(music, f))
                 fh.write(f"{f}\t{st.st_size}\t{int(st.st_mtime)}\t1\n")
+        with open(os.path.join(d, slskshare.DIGEST), "w") as fh:
+            fh.write(self.sum)
         srv = FakeServer(mode)
         self.addCleanup(srv.close)
-        sh = slskshare.Sharer(d, music, lambda: True, binary=os.environ["CRATE_SLSKD"],
+        sh = slskshare.Sharer(d, music, lambda: True, binary=self.binary,
                               server=("127.0.0.1", srv.port))
         self.addCleanup(sh.stop)
         with mock.patch.object(slskshare, "keychain", lambda: ("crate-test", "not-a-password")):
