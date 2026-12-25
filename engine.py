@@ -19,14 +19,18 @@ The library is the SQLite file <USB>/Engine Library/Database2/m.db that the deck
 Never touches the music files, and never takes a track out, with one exception: a row in The Crate's own folder whose
 file The Crate itself took off the USB (a song you threw back; usbcopy.py), which a deck would only show as missing.
 A file you moved or renamed there is found by its size (and name) and its row follows it, cues and all; one that
-can't be found keeps its row, with a PROBLEM line in the log.
+can't be found keeps its row, with a PROBLEM line in the log. A row that was the deck's own first (below) goes back to
+the deck's file in both cases, while that is on the USB.
 The same song listed twice (Dec 22: Engine DJ read a rekordbox export in, its own copies under /Contents, then The
 Crate brought the same songs for its folder): a song new to the library whose copy the deck already has, with no
-grid, cue or loop of its own, gets no second row: The Crate's lists use the deck's row, whose own columns stay as they
-are. One listed twice already is never made one on a sync: copies_of() lists them (a dry run), merge_copies() makes
-the ones you pick one (backed up first) and unmerge() puts one back. Before any change
-the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the library version it knows
-(3.x); anything else is left alone with a line in the log. Standard library only."""
+grid, cue or loop of its own, gets no second row: the deck's row becomes The Crate's (Dec 25: pointed at The Crate's
+file, the same row in every list that holds it), so it gets its grid, waveform and cues as any row of The Crate's; the
+deck's own file stays where it is, and is noted (dj-lists-written.json, "deck_was"): when The Crate's file goes, the
+row points at it again and leaves only The Crate's lists. One used before that the deck has since analysed, played or
+been given a cue on is used as it is, nothing in it changed. One listed twice already is never made one on a sync:
+copies_of() lists them (a dry run), merge_copies() makes the ones you pick one (backed up first) and unmerge() puts one
+back. Before any change the library file is copied to the Mac (dj-backups/, the last 20 kept). Works only on the
+library version it knows (3.x); anything else is left alone with a line in the log. Standard library only."""
 import base64, hashlib, json, math, os, shutil, sqlite3, struct, subprocess, tempfile, time, unicodedata, zlib
 import urllib.parse
 
@@ -429,11 +433,14 @@ def chain(rows):
 
 
 def bare(qc, lp, beat):
-    """A row with nothing of its own: no beat grid, no hot cue, no loop (a blob that can't be read counts as some)."""
+    """A row with nothing of its own: no beat grid, no hot cue, no main cue he set, no loop (a blob that can't be read
+    counts as some)."""
     if beat:
         return False
     try:
         import cues
+        if qc and any(cues.quick_parse(qc)[1][8:9]):  # (Engine's mark on a main cue set by hand)
+            return False
         return not cues.engine_cues(qc, lp, 44100.0)
     except Exception:
         return False
@@ -472,10 +479,12 @@ def played_onto(mine, theirs):
     return out
 
 
-def deck_rows(con, inside, skip=()):
+def deck_rows(con, inside, skip=(), given=()):
     """The deck's own rows (outside The Crate's folders, inside: their "../Folder/" starts; none streamed), by their
     base title: {base: [(id, song, bare, path)]}; bare: not analysed, never played, and no grid, cue or loop of its
-    own. The song has its file's size too ("size")."""
+    own. One The Crate had before (given: their ids) may be analysed and played too, but never hold only a cue of
+    yours: a row not analysed gets The Crate's cues with its grid, over yours. The song has its file's size too
+    ("size")."""
     import twins
     out = {}
     for i, p, t, a, n, done, beat, qc, lp, size, *played in con.execute(
@@ -486,17 +495,26 @@ def deck_rows(con, inside, skip=()):
             continue
         s = {**_song(p, t, a, n), "size": size}
         if twins._base(s):
-            out.setdefault(twins._base(s), []).append((i, s, not done and not any(played) and bare(qc, lp, beat), p))
+            free = (done or bare(qc, lp, beat)) if i in given else \
+                (not done and not any(played) and bare(qc, lp, beat))
+            out.setdefault(twins._base(s), []).append((i, s, free, p))
     return out
+
+
+# What tells of a row's file: kept of a deck's own row made The Crate's, for when The Crate's file goes again. When the
+# row was added too, which nothing here changes: on a copied USB (the same library id) the row may be another song's.
+DECK_FILE = ("path", "filename", "fileType", "fileBytes", "bitrate", "dateCreated", "isMetadataImported",
+             "pdbImportKey", "dateAdded")
 
 
 def deck_copy(deck, r, usb, was=None, taken=(), known=None):
     """The deck's own row for its copy of a song The Crate is about to add (r: its row's columns), or None: the one
     used for it before (was: by its name, or the name it had; the deck may have analysed it since, and he set cues on
-    it), else one that is the same song for sure (twins.py's rule: the same title and version, an artist shared,
-    lengths within a second) and bare. Never one taken by another song, or whose file isn't on the USB (usb). The one
-    used before only while it is still the file it was first used for (known: _file(); its tags may change with a
-    rename): a row the deck has since pointed at another file, or one whose file changed size and length, is not."""
+    it: write() makes it The Crate's only while it has nothing of its own, _free()), else one that is the same song for
+    sure (twins.py's rule: the same title and version, an artist shared, lengths within a second) and bare. Never one
+    taken by another song, or whose file isn't on the USB (usb). The one used before only while it is still the file it
+    was first used for (known: [its path, size, length] then; its tags may change with a rename): a row the deck has
+    since pointed at another file, or one whose file changed size and length, is not."""
     import twins
     if was is not None and was not in taken and _used(deck, was, usb, known):
         return was
@@ -506,12 +524,15 @@ def deck_copy(deck, r, usb, was=None, taken=(), known=None):
     return min(got) if got else None
 
 
-def _file(deck, tid):
-    """What a deck row's file was when The Crate first used the row: [its path, size, length], or None."""
+def _free(deck, tid, r):
+    """The path of a deck row that may become The Crate's (r: its row's columns): still bare, and as long as The
+    Crate's file (the one used before is taken by its file, whatever it is called), or None."""
+    import twins
     for rows in deck.values():
-        for i, o, _, p in rows:
-            if i == tid:
-                return [p, o.get("size"), o.get("length")]
+        for i, o, free, p in rows:
+            if i == tid and free and o["length"] and r["length"] and \
+                    abs(float(o["length"]) - float(r["length"])) <= twins.SURE:
+                return p
     return None
 
 
@@ -522,9 +543,9 @@ def _used(deck, was, usb, known):
 
 
 def _still(o, p, known):
-    """The deck's row (o, its path p, from deck_rows) is still the file The Crate first used it for (known: _file()),
-    whatever its tags are now: the same path, and the same size or length (a tag written into the file changes its
-    size only). One with no file kept is not (every row used has its file kept with it)."""
+    """The deck's row (o, its path p, from deck_rows) is still the file The Crate first used it for (known: [its path,
+    size, length] then), whatever its tags are now: the same path, and the same size or length (a tag written into the
+    file changes its size only). One with no file kept is not (every row used has its file kept with it)."""
     import twins
     if not known:
         return False
@@ -1103,9 +1124,15 @@ def write(usb, songs, lists, backups, mine=()):
         ids, added, by_deck, ready = {}, 0, 0, 0
         fresh, forget, hold = set(), set(), set()
         cued, made = set(), set()  # (the rows whose cues this write puts in, and the rows it makes: engineseen.ours)
+        adopted, returned = set(), 0  # (the deck's own bare rows made The Crate's, and how many went back to its file)
+        deck_was = {i: d for i, d in (lib.get("deck_was") or {}).items() if int(i) in sizes}  # ({row: DECK_FILE's, as
+        # they were on the deck's own row}: each one made The Crate's, now or before)
+        given = {int(i) for i, d in deck_was.items() if d.get("back") or int(i) in ours}  # (back at the deck's file
+        # since: give_back(); an Undo takes that note back, but The Crate's own grid is still on the row)
         looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
-        deck, reused, reused_was = None, {}, lib.get("deck_rows") or {}  # (the deck's own copies used: deck_copy())
-        files_was, files = lib.get("deck_files") or {}, {}  # (each one's file when first used: _file())
+        deck, reused, reused_was = None, {}, lib.get("deck_rows") or {}  # (the deck's own copies used as they are, from
+        # before a bare one became The Crate's: deck_copy())
+        files_was, files = lib.get("deck_files") or {}, {}  # (each one's file when first used: [path, size, length])
         claimed = {k: v for k, v in reused_was.items() if k in coming}  # (each kept for its song: never another's)
         was_covers, seen_covers, art_ids = covers_of(backups), {}, {}
 
@@ -1171,6 +1198,33 @@ def write(usb, songs, lists, backups, mine=()):
                             "WHERE id=?", (r["path"], r["filename"], r["fileType"], r["fileBytes"], r["bitrate"], have[old][0]))
                 have[r["path"]] = have.pop(old)
             pic, pic_was = cover(usb, usb_file, s.get("at") or s["rel"], was_covers, seen_covers)
+            if r["path"] not in have:
+                # the deck's own copy of this song, with nothing of its own (Engine DJ read a rekordbox export in): no
+                # second row (the deck would list it twice); that row becomes The Crate's, at its file, then goes on
+                # as one of its rows below. One used before that has something of its own now is used as it is
+                if deck is None:
+                    deck = deck_rows(con, inside_of(usb), given=given)
+                names = (s["rel"], s.get("was"))  # (the one used before follows the song through a rename)
+                keyed = reused_was.get(s["rel"]) or (reused_was.get(s["was"]) if s.get("was") else None)
+                twin = deck_copy(deck, r, usb, keyed, set(ids.values()) | {v for k, v in claimed.items() if k not in names},
+                                 files_was.get(str(keyed)))
+                free = _free(deck, twin, r) if twin else None
+                if free:  # (what tells of the file, as on a new row; its rating, and its place in your lists, stay)
+                    deck_was[str(twin)] = dict(zip(DECK_FILE, con.execute(
+                        f"SELECT {', '.join(DECK_FILE)} FROM Track WHERE id=?", (twin,)).fetchone()))
+                    con.execute("UPDATE Track SET path=?, filename=?, fileType=?, fileBytes=?, bitrate=COALESCE(?, bitrate), "
+                                "dateCreated=?, isMetadataImported=1, pdbImportKey=0 WHERE id=?",
+                                (r["path"], r["filename"], r["fileType"], r["fileBytes"], r["bitrate"],
+                                 s.get("mtime") or now, twin))
+                    have[r["path"]] = have.pop(nfc(free), (twin, False))
+                    sizes[twin] = r["fileBytes"]
+                    adopted.add(twin)
+                    if keyed != twin:
+                        fresh.add(twin)  # (new to The Crate's lists)
+                elif twin:  # (only ever the one used before)
+                    ids[s["rel"]] = reused[s["rel"]] = twin
+                    files[str(twin)] = files_was.get(str(twin))
+                    continue
             if r["path"] in have:
                 tid, done = have[r["path"]]
                 ids[s["rel"]] = tid
@@ -1191,8 +1245,9 @@ def write(usb, songs, lists, backups, mine=()):
                 old = con.execute(f"SELECT {', '.join(cols)} FROM Track WHERE id=?", (tid,)).fetchone()
                 fixed = naming.follows(s, old[cols.index("title")], old[cols.index("artist")])
                 diff = {c: r[c] for c, o in zip(cols, old) if r[c] != o and not (r[c] in (None, "") and o in (None, ""))
-                        and not (c not in ("genre", "bpm", "bpmAnalyzed") and r[c] in (None, ""))  # (a tempo
-                        # The Crate isn't sure of any more is taken back: the deck finds its own on load)
+                        and not (r[c] in (None, "") and (c not in ("genre", "bpm", "bpmAnalyzed") or str(tid) in
+                                                         deck_was))  # (a tempo The Crate isn't sure of any more is
+                        # taken back: the deck finds its own on load; never the deck's, on a row that was its own)
                         and not (done and c in EMPTY and o not in (None, "", 0) and c not in fixed)
                         and c not in (s.get("hand") or ())}  # a name you typed in Engine DJ stays (rownames.py)
                 if diff:
@@ -1205,24 +1260,6 @@ def write(usb, songs, lists, backups, mine=()):
                     if to is not None:
                         con.execute("UPDATE Track SET comment=? WHERE id=?", (to, tid))
                         wrote[s["rel"]] = to
-                continue
-            # the deck's own copy of this song, with nothing of its own (Engine DJ read a rekordbox export in): no
-            # second row (the deck would list it twice); The Crate's lists use the deck's row, whose own columns
-            # stay as the deck has them
-            if deck is None:
-                deck = deck_rows(con, inside_of(usb))
-            names = (s["rel"], s.get("was"))  # (the one used before follows the song through a rename)
-            keyed = reused_was.get(s["rel"]) or (reused_was.get(s["was"]) if s.get("was") else None)
-            twin = deck_copy(deck, r, usb, keyed, set(ids.values()) | {v for k, v in claimed.items() if k not in names},
-                             files_was.get(str(keyed)))
-            if twin:
-                ids[s["rel"]] = reused[s["rel"]] = twin
-                # (the file kept only when the row was the one used before: one taken again as a bare copy of the
-                # same song, its file changed since, has its file now kept)
-                files[str(twin)] = files_was[str(twin)] if keyed == twin and \
-                    _used(deck, twin, usb, files_was.get(str(twin))) else _file(deck, twin)
-                if keyed != twin:
-                    fresh.add(twin)  # (new to The Crate's lists)
                 continue
             if not r["comment"] and s.get("energy_tag"):
                 r["comment"] = wrote[s["rel"]] = s["energy_tag"]
@@ -1260,8 +1297,31 @@ def write(usb, songs, lists, backups, mine=()):
         # left some other way (moved, renamed or deleted by hand) is looked for by its size and name and its row
         # follows it; one not found keeps its row and its playlists (said once in the log). Only rows of that
         # folder, never a song of your own or a friend's, and only while the folder and some of its songs are seen.
+        # A row that was the deck's own first never goes with The Crate's file: it goes back to the deck's (deck_has).
         gone, followed, missing, swap = 0, 0, [], {}
         merged, put_back, crate_lists = None, [], None  # (deck copies made one with a row of The Crate's: merge_copies())
+
+        def deck_has(tid):
+            """The deck's own file (its path) of a row made The Crate's, while that is on the USB; else "" (also when
+            the note is another row's: a copied USB)."""
+            was = deck_was.get(str(tid)) or {}
+            mine = was.get("dateAdded") == con.execute("SELECT dateAdded FROM Track WHERE id=?", (tid,)).fetchone()[0]
+            return nfc(was["path"]) if was and mine and file_there(usb, was["path"]) else ""
+
+        def give_back(tid, p, at):
+            """The Crate's file of a row that was the deck's own is gone (p, at in its folder): the row is at the deck's
+            file again, its places in your lists, rating and cues as they are; it leaves only The Crate's lists. False
+            when that file is gone too, or the deck has it in another row by now."""
+            q = deck_has(tid)
+            if not q or q in have:
+                return False
+            con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in DECK_FILE)} WHERE id=?",
+                        (*[deck_was[str(tid)][c] for c in DECK_FILE], tid))
+            deck_was[str(tid)]["back"] = 1  # (it may be The Crate's again, whatever is on it by then: given)
+            have[q] = have.pop(p)
+            _folded("engine", usb, gone=tid, drop=os.path.join(place.folder(usb), at))  # (as a song only taken out)
+            return True
+
         if on_usb and os.path.isdir(place.folder(usb)):
             live, inside, found, stays = set(ids.values()), nfc(f"../{music}/"), None, None
             for p, (tid, _) in list(have.items()):
@@ -1276,6 +1336,10 @@ def write(usb, songs, lists, backups, mine=()):
                     if keep in coming and keep not in ids:  # one of the same song twice whose kept copy isn't on
                         hold.add(tid)  # the USB yet: its row waits for it, so nothing you gave it is lost
                         continue
+                    k = ids.get(keep)
+                    if not (k and k != tid) and give_back(tid, p, at):
+                        returned += 1
+                        continue
                     if merged is None:
                         merged = {}
                         for u, rec in _merged(app).items():
@@ -1288,7 +1352,9 @@ def write(usb, songs, lists, backups, mine=()):
                         back.append((_put_back(con, uuid, x, onto[0] if onto else None), x))
                         _folded("engine", usb, live=back[-1][0], new=True)  # (all of it: the merge's own undone)
                         put_back.append((u, _uncell(x["track"].get("id")), tid))
-                    k = ids.get(keep)
+                    again = have.get(deck_has(tid))
+                    if again and not back:  # (the deck read its own file in again since: that row takes over)
+                        back.append((again[0], {}))
                     if back and not (k and k != tid):  # (and what you gave it since: your lists, cues, rating)
                         if crate_lists is None:
                             crate_lists = _crate_lists(con, lib)
@@ -1307,6 +1373,7 @@ def write(usb, songs, lists, backups, mine=()):
                     con.execute("DELETE FROM PlaylistEntity WHERE trackId=? AND databaseUuid=?", (tid, uuid))
                     con.execute("DELETE FROM Track WHERE id=?", (tid,))  # (its cues and grid go with it: the schema's rule)
                     del have[p]
+                    deck_was.pop(str(tid), None)
                     forget.add(tid)
                     gone += 1
                     continue
@@ -1322,10 +1389,17 @@ def write(usb, songs, lists, backups, mine=()):
                     hold.add(tid)  # (its lists stay as they are until the song is seen there again)
                     followed += 1
                     continue
+                if give_back(tid, p, at):
+                    returned += 1
+                    continue
                 hold.add(tid)
                 missing.append(at)
         new_missing = sorted(set(missing) - set(lib.get("missing", [])))
         lib["missing"] = sorted(missing)
+        if deck_was:
+            lib["deck_was"] = deck_was
+        else:
+            lib.pop("deck_was", None)
         # The Crate's folder of playlists: made once (not again if you deleted it), then each list inside it kept in
         # step with what you did there (ledger.py): your additions, removals, order and deleted lists stay.
         wanted = [(nfc(n), [ids[s["rel"]] for s in items if s["rel"] in ids]) for n, items in lists]
@@ -1365,21 +1439,30 @@ def write(usb, songs, lists, backups, mine=()):
         if bad:
             con.execute("ROLLBACK")
             raise RuntimeError(f"the change didn't add up ({len(bad)} loose links); the library was left as it was")
+        noted = ledger.one(app, key)
+        if adopted:  # (just before: a run stopped after the commit still knows the deck's files)
+            ledger.keep(app, key, {**noted, "deck_was": deck_was})
         pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
         try:
             con.execute("COMMIT")
         except Exception:
             energy.unpend(app, key, wrote, pend)  # (not written: taken back)
+            if adopted:
+                ledger.keep(app, key, noted)
             raise
         ok = con.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":
             con.close()
             restore(saved, db)
             energy.unpend(app, key, wrote, pend)  # (put back as it was: none of them is there)
+            if adopted:
+                ledger.keep(app, key, noted)
             raise RuntimeError("the library didn't pass its check after the change; put back as it was")
         ledger.keep(app, key, lib)  # what The Crate put where, once it is in the library (never before)
         energy.mark(app, key, wrote)
-        engineseen.ours(app, usb, cued, fresh=made & cued)  # (The Crate's own cues: never a deck's edit)
+        # (The Crate's own cues: never a deck's edit; a row made The Crate's had none, whenever Engine DJ read it in;
+        # one it had before keeps the time noted for its cues)
+        engineseen.ours(app, usb, cued | adopted, fresh=made & cued, at=dict.fromkeys(adopted - given, 0.0))
         if put_back:  # (each one put back: no longer for Undo; one left over is harmless, Undo skips a row that's back)
             data = _merged(app)
             for u, i, k in put_back:
@@ -1393,6 +1476,8 @@ def write(usb, songs, lists, backups, mine=()):
         total = len(ids)
         return (f"{total} tracks in the library ({added} new, {ready} analysed by The Crate, {by_deck} by the deck), "
                 f"{lists_now} playlists in \"{FOLDER}\"" + (f"; {gone} taken out (no longer on the USB)" if gone else "")
+                + (f"; {len(adopted)} of the deck's own rows now The Crate's" if adopted else "")
+                + (f"; {returned} back to the deck's own file (The Crate's is gone)" if returned else "")
                 + (f"; {followed} followed to where you moved or renamed them" if followed else "")
                 + (f"; {len(wrote)} energy rating{'s' if len(wrote) != 1 else ''} written" if wrote else "") + said(new_missing))
     except Exception:
