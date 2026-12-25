@@ -311,7 +311,7 @@ def _said(F, parts, a0, full=3.0):
 
 def phase(F, parts, a0=0.0, full=3.0):
     """Bars after 1.1 that the 8-bar lines start at, 0 to 7: counted from where the song's drops really hit, as
-    Michael cues (Dec 19: "it hsodu lread the wave forms and be abel to actually tell where teh drop is ... the real
+    you cue them (Dec 19: "it hsodu lread the wave forms and be abel to actually tell where teh drop is ... the real
     drop woudl be likely at the first very tall peak form. as well as take in the 8 bar froms"; Dec 17: "each queue
     has to be like a factor of 8 apart"). Each drop is a vote for the line it lands on: where rekordbox calls parts
     drops (each one after a part that isn't) and where the waveform's bass jumps to full (rises(); a fake drop, its
@@ -875,7 +875,7 @@ def lift(bass, L):
 
 
 def drop_line(b, off=0, bass=None, heard=(), end=None):
-    """The 8-bar line (bars from 1.1, counted from off; off a list: the song's own lines, starts()) a part at bar b belongs on (Michael, Dec 17 and 20: every
+    """The 8-bar line (bars from 1.1, counted from off; off a list: the song's own lines, starts()) a part at bar b belongs on (Dec 17 and 20: every
     cue on the lines; a Drop where the bass really hits off them, a dubstep or fake drop, goes on its line and the
     hit keeps a Drop Hit): its own when it's on one; else the nearer of the two around it, or the other where the
     bass steps up LIFT dB more there (bass: bar -> dB, a Drop's); on a tie the one a fresh look hears a drop nearer (heard: its
