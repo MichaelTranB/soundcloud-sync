@@ -6,6 +6,12 @@ from unittest import mock
 import cueedit, dj, friend, gridedit, health, soulseek, swap
 
 
+def setUpModule():  # no song is fetched to be listened to in here (test_streamheard.py)
+    p = mock.patch.object(soulseek.streamheard, "of", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 def noise(path, secs=8, lead=0.0, seed=1):
     """A WAV of noise (the same noise for the same seed), with lead seconds of silence in front."""
     r = random.Random(seed)

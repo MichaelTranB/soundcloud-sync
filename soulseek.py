@@ -5,6 +5,7 @@
                                  removes a Soulseek copy once the artist's own file has landed in the music folder
   soulseek.py record  DIR SLSK   updates DIR/soulseek.tsv (SoundCloud link, name, file) from sockseek's index
   soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
+  soulseek.py listen  DIR SLSK   listens to a few files kept before new ones were (listen_kept)
   soulseek.py banned  DIR SLSK   prints sockseek's options that keep thrown-back files from being taken again
   soulseek.py part    DIR SLSK HOW FILE   writes FILE, the searches of soulseek.csv this pass still has to make one way
                                  (HOW: turn, loose, short, late or last, see part()); only its first line when there are none
@@ -57,6 +58,7 @@ FAKE_TRIES = 2
 from audio import FAKE  # (how a fake's reason starts)
 import ignore  # "Don't get this song": never looked for
 import okmark  # songs you marked OK: not doubted again
+import streamheard  # is it the song by its sound
 # Words that don't say which song it is.
 FILLER = set("the and with feat featuring free download remix flip edit bootleg vip rework mashup refix original mix "
              "version extended radio prod official audio".split())
@@ -1306,6 +1308,101 @@ def dump(d, name, what):
     os.replace(tmp, os.path.join(d, name))
 
 
+SOUND = "it doesn't sound like the playlist's song"  # (how a file listened to and found wrong is noted)
+HEARD = "soulseek-heard.json"  # link -> [the peer's file, how much of the song it holds (null: couldn't be told), when]
+HEAR_DAYS = 7  # one that couldn't be told (no internet, a private track) is tried again after this
+HEAR_MOST = 20  # kept files listened to in a sync: SoundCloud turns away who asks for a hundred at once, and a sync isn't
+#   held up for long
+HEAR_SECS = 600  # no more are started past this, of new files either (they're kept, as when it can't be told)
+
+
+def whose(artist, title, remote, path=""):
+    """Is it this song's by its own names: the version's maker for a remix, else the artist, on the peer's file name or
+    in its tags? (The folders say nothing: Soulseek matches a searched word anywhere in the path. Without path the tags
+    aren't read: a kept file's are the app's own by then.)"""
+    who = maker(title)[0]
+    on = [remote.replace("\\", "/").rsplit("/", 1)[-1], *(inside(path)[1:] if path else ())]
+    return has_all(who, words(who), on) if words(who) else named_on(artist, on)
+
+
+def load_heard(d):
+    try:
+        with open(os.path.join(d, HEARD)) as f:
+            got = json.load(f)
+        return {k: v for k, v in got.items() if isinstance(v, list) and len(v) == 3} if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def hear(d, todo):
+    """todo: (link, file) -> the peer's name for it. How much of the song's own sound on SoundCloud each file holds
+    (streamheard.py), noted so none is listened to twice. Each song is fetched first, a few seconds: never called with
+    the list locked. Three in a row that couldn't be told (no internet, SoundCloud turning us away), or HEAR_SECS gone:
+    the rest wait for the next time."""
+    if not todo:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+    out, left, end = {}, list(todo), time.monotonic() + HEAR_SECS
+    with ThreadPoolExecutor(3) as ex:
+        while left and time.monotonic() < end:
+            now, left = left[:3], left[3:]
+            out.update(zip(now, ex.map(lambda x: streamheard.of(d, *x), now)))
+            if len(now) == 3 and all(out[x] is None for x in now):
+                break
+    heard, now = load_heard(d), int(time.time())
+    heard.update({x[0]: [todo[x], part, now] for x, part in out.items()})
+    try:
+        dump(d, HEARD, heard)
+    except OSError as e:  # (a full disk: only that they're listened to again)
+        print(f"what was listened to couldn't be noted: {e}")
+    return out
+
+
+def listen(d, slsk):
+    """The new files whose names don't say they're the song's, listened to (hear): sockseek searches a title, so
+    another remix, the original, or another artist's song of that name and length comes back too, and once the
+    playlist's name is on it nothing shows it."""
+    done, src, ran = finished(slsk), sources(d), searched(d)
+    held = {os.path.realpath(r[2]) for r in load_got(d) + rows_of(d, "free.tsv", 3) + rows_of(d, "library.tsv", 3)}
+    fine, other, todo = okmark.paths(d), {}, {}
+    for r in (alsos(d) if ran is None else ()):
+        other.setdefault(r[0], []).append((r[1], r[2]))
+    for link, name, artist, title, _ in to_get(d):
+        if "soundcloud.com/" not in link or ran is not None and link not in ran:
+            continue
+        mine, alt = (ran or {}).get(link, ([], []))
+        if mine:
+            artist, title = mine[0]
+        for a, t in [(artist, title)] + (alt if ran is not None else other.get(link, [])):
+            k = (a.lower(), t.lower())
+            p, remote = done.get(k), src.get(k, ("", ""))[1]
+            if p and os.path.exists(p) and os.path.realpath(p) not in held | fine and not whose(
+                    artist, title, remote, p):
+                todo[link, p] = remote
+    return hear(d, todo)
+
+
+def listen_kept(d, slsk=""):
+    """The same, once, of the files kept before this check was: one that doesn't sound like its song is only marked
+    (suspects), the page asks before it goes. Once a sync, after its searches (soulseek.sh); never for a Search now,
+    where somebody is waiting for one song."""
+    heard, came, names, fine = load_heard(d), load_from(d), load_names(d), okmark.paths(d)
+    now, todo, got = time.time(), {}, load_got(d)
+    for link, name, path in got:
+        remote, old = came.get(path, ("", ""))[1], heard.get(link)
+        if len(todo) >= HEAR_MOST:
+            break
+        if "soundcloud.com/" not in link or not os.path.exists(path) or os.path.realpath(path) in fine or \
+                old and old[0] == remote and (old[1] is not None or now - old[2] < HEAR_DAYS * 86400) or \
+                whose(*(names[link][:2] if link in names else split(name)), remote):
+            continue
+        todo[link, path] = remote
+    hear(d, todo)
+    links = {g[0] for g in got}
+    if any(k not in links for k in load_heard(d)):  # (thrown back since, or off the list)
+        dump(d, HEARD, {k: v for k, v in load_heard(d).items() if k in links})
+
+
 def check_all(d, slsk):
     """Looks once at every Soulseek file already kept (the ones from before this check, and any that changed). A file
     that doesn't look like its playlist song is only marked: the page shows it and asks before it's thrown back."""
@@ -1363,7 +1460,11 @@ def sounds_wrong(d):
 def suspects(d):
     """file -> why, for the kept files that don't look like, or don't sound like, their playlist song. Not the ones
     you marked OK on the page (okmark.py): they are neither shown nor thrown back by themselves."""
-    out = sounds_wrong(d)
+    out, heard, came = sounds_wrong(d), load_heard(d), load_from(d)
+    for link, _, path in load_got(d) if heard else ():
+        v = heard.get(link)
+        if v and v[1] is not None and v[1] < streamheard.OTHER and v[0] == came.get(path, ("", ""))[1]:
+            out[path] = SOUND
     out.update({p: v[2] for p, v in load_checked(d).items() if isinstance(v, list) and len(v) >= 3 and v[2]})
     fine = okmark.paths(d)
     return {p: why for p, why in out.items() if os.path.exists(p) and os.path.realpath(p) not in fine}
@@ -1579,6 +1680,7 @@ def record(d, slsk):
     """Adds what sockseek got to soulseek.tsv and takes those tracks off to-buy.tsv (got once, never again). First
     each new file is looked at (judge): one that isn't the playlist's song is thrown back and its track stays on
     the list."""
+    heard = listen(d, slsk)
     done = finished(slsk)
     with locked(d):  # with the page's "Wrong or bad file" (bad): one writer at a time
         got = load_got(d)
@@ -1655,6 +1757,10 @@ def record(d, slsk):
                         flipped or not (set(_toks(title)) - FILLER) & set(_toks(by[p][1]))) and not titled(
                         title, [at[1].replace("\\", "/").rsplit("/", 1)[-1], inside(p)[2]]):
                     why = f"{title} isn't named on it"[:160]
+                # its names don't say it's this song's, and it holds next to nothing of the song's own sound
+                part = heard.get((link, p))  # (None: not listened to, or it couldn't be told)
+                if not why and not ok and part is not None and part < streamheard.OTHER:
+                    why = SOUND
                 if why and throw_back(d, p, link, "check", why, at, usb=True):  # (harmless if it never reached the USB)
                     print(f"thrown back, not the playlist's song: {os.path.basename(p)} ({why})")
                     continue
@@ -1823,7 +1929,7 @@ def progress(d, live):
 
 if __name__ == "__main__":
     # how many arguments each takes after DIR and SLSK (missed: any number of logs)
-    more = {"prepare": 0, "record": 0, "banned": 0, "part": 2, "crashed": 2}
+    more = {"prepare": 0, "record": 0, "listen": 0, "banned": 0, "part": 2, "crashed": 2}
     do, args = "".join(sys.argv[1:2]), sys.argv[2:]
     if len(args) < 2 or (do != "missed" and more.get(do) != len(args) - 2):
         sys.exit(__doc__)
@@ -1834,4 +1940,4 @@ if __name__ == "__main__":
     elif do == "crashed":
         sys.exit(0 if crashed(args[0], args[2], int(args[3])) else 1)
     else:
-        {"prepare": prepare, "record": record, "missed": missed}[do](*args)
+        {"prepare": prepare, "record": record, "listen": listen_kept, "missed": missed}[do](*args)

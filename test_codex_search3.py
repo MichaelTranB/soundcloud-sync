@@ -14,6 +14,12 @@ from test_codex_search2 import ONE, page
 from test_searchname import index, song, tsv
 
 
+def setUpModule():  # no song is fetched to be listened to in here (test_streamheard.py)
+    p = mock.patch.object(soulseek.streamheard, "of", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 class Joined(unittest.TestCase):
     """Written joined in one and apart in the other, whichever side and however many words; never initials."""
     def test_either_way_round(self):

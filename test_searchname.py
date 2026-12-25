@@ -19,6 +19,12 @@ LINK = "https://soundcloud.com/budigod/kpop"
 NAME = "budigod - Eric Reprid - KPOP"
 
 
+def setUpModule():  # no song is fetched to be listened to in here (test_streamheard.py)
+    p = mock.patch.object(soulseek.streamheard, "of", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 def tsv(d, name, *rows):
     with open(os.path.join(d, name), "w") as f:
         f.writelines("\t".join(map(str, r)) + "\n" for r in rows)

@@ -52,6 +52,12 @@ TABLE = [
 ]
 
 
+def setUpModule():  # no song is fetched to be listened to in here (test_streamheard.py)
+    p = mock.patch.object(soulseek.streamheard, "of", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 class Also(unittest.TestCase):
     def test_every_naming_case(self):
         for (artist, title), want in TABLE:
