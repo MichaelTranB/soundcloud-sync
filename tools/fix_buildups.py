@@ -2,8 +2,8 @@
 
 Michael: "it makes no sense to do build up 1 3 bars before drop 1". Songs cued before the Dec 17 8-bar rule and the
 Dec 19 Build-up rule kept Build-ups 3, 4, 6 or 7 bars before their Drops, and a song on a deck is never worked out
-again (smartedit.on_deck). A Drop The Crate put off the 8-bar lines (a fake drop's real hit, "Let's Get It
-Started"'s Drop 2 on 39.1) first goes on its line (41.1: the nearer, or the one the waveform's bass steps up on),
+again (smartedit.on_deck). A Drop The Crate put off the song's lines (a fake drop's real hit) first goes on its line
+(the nearer, or the one the waveform's bass steps up on; the lines smartcues.starts() hears),
 where it was kept as its Drop Hit when a pad is free. This moves each such Build-up The Crate put, still exactly as it put it, to 8 bars before
 its Drop's line (16 when it sat nearer 16; the line before a Drop hit 1 to 3 bars late), with its bar in the name
 ("Build-up 1 (17.1)"), in rekordbox, the Prime 4's Engine library and the USB's rekordbox library, the shared cues

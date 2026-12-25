@@ -704,8 +704,12 @@ class Phrased(unittest.TestCase):
         self.assertTrue(all((b - 1) % 8 == 0 for b, _ in self.labels(song)), self.labels(song))
 
     def test_fake_out_keeps_the_line_and_the_hit(self):
-        """The bass holds back 2 bars: the cue stays on the line (Drop 1) and the real hit gets its own cue."""
+        """The sound is cut for 2 bars: the cue stays on the line (Drop 1) and the real hit gets its own cue."""
         song = self.song([(18, 32), (56, 80)], hit=18)
+        got = self.labels(song)  # (no cut, only a build that goes on over the line: the drop is where the bass comes in)
+        self.assertIn((19.0, "Drop 1"), got)
+        self.assertIn((11.0, "Build-up 1"), got)
+        song["F"][16:18, 0] = -26
         got = self.labels(song)
         self.assertIn((17.0, "Drop 1"), got)
         self.assertIn((19.0, "Drop 1 Hit"), got)

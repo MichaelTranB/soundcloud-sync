@@ -1454,8 +1454,8 @@ class Lines(unittest.TestCase):
         F[:, 0] = -12
         for a, b in full:
             F[a:b, 1], F[a:b, 0] = 0.0, -6
-        for d in dips:  # (the sub-bass drops out for a bar or two: a fake drop)
-            F[d, 1], F[d, 0] = -30, -14
+        for d in dips:  # (the sound is cut for a bar or two where the drop should land: a fake drop)
+            F[d, 1], F[d, 0] = -30, -17
         return {"F": F, "at": [2.0 * i for i in range(n + 1)], "parts": []}
 
     def bars(self, pts):
@@ -1466,6 +1466,10 @@ class Lines(unittest.TestCase):
         b = self.bars(pts)
         self.assertEqual((b["Drop 1"], b["Drop 1 Hit"], b["Build-up 1"]), (33.0, 35.0, 25.0))
         self.assertEqual(smartcues.off_lines(pts, 0.0, 2.0), [])
+        s = self.song(96, [(34, 64), (72, 96)])  # (nothing at all happens on 33: the drop is where the bass comes in)
+        b2 = self.bars(smartcues.phrased(s, {"number": True}))
+        self.assertEqual((b2["Drop 1"], b2["Build-up 1"], b2["Drop 2"]), (35.0, 27.0, 73.0))
+        self.assertNotIn("Drop 1 Hit", b2)
         self.assertTrue(all((x - 1) % 8 == 0 for l, x in b.items() if not l.endswith("Hit")))
 
     def test_lines_count_from_1_1_when_the_first_bar_heard_is_later(self):
