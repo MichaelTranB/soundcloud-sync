@@ -1086,6 +1086,14 @@ def _imports(dir, came=None):
         return []
 
 
+def _all_lists(dir, st, decks, came=None):
+    """The decks' playlists and the SoundCloud ones, for the phone's choice (either can be chosen on it, by name; two
+    of one name: the songs of both): None while the decks' couldn't be read."""
+    if decks is None or not st.get("imports"):
+        return decks
+    return decks + [{"name": p["name"], "files": [i for i in p["items"] if isinstance(i, str)]} for p in _imports(dir, came)]
+
+
 def _send_lists(dir, st, decks, came=None):
     """The decks' playlists up (and the SoundCloud ones as they are there, with the songs still on their way, once the
     cloud takes them), when they changed here or in the cloud (another Mac's, or one that left), or a week
@@ -1264,7 +1272,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                 except Exception:
                     pass
             rows, had = listing.get("songs") or [], load(dir)
-            _, aud, _ = _audible(st, rows, decks, had.get("media") or {})
+            _, aud, _ = _audible(st, rows, _all_lists(dir, st, decks, came), had.get("media") or {})
             progress(dir, had.get("sent") or {}, [r["f"] for r in rows if aud(r["f"])], False, had.get("media") or {})
         except CloudError as e:
             if e.status == 401:
@@ -1306,7 +1314,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
     # the sound only for the songs the phone chose (an older cloud says nothing: all); before a choice, details only. A
     # song no longer chosen has its sound taken out of the cloud (never the Mac's file), unless that can't be sure (a
     # playlist not found) or too many would go at once with the choice unchanged (a list half read): logged, kept
-    choice, aud, (want, sure, up) = _audible(st, rows, decks, media)
+    choice, aud, (want, sure, up) = _audible(st, rows, _all_lists(dir, st, decks, came), media)
     missing_said = c.get("missing_said")
     drop = {rel for rel in up if rel in server and rel in here and not (want is None or rel in want)} if audio else set()
     had = sum(1 for rel in up if rel in server)

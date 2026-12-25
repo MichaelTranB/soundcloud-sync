@@ -1,0 +1,87 @@
+// The phone's own playlists (m.html ownLists): a change is there at once, kept while there is no signal, sent when there
+// is, by the account that made it; what the account answers is taken with the changes not sent yet on top.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const html = readFileSync(new URL('../../m.html', import.meta.url), 'utf8');
+const cut = (from, to) => { const i = html.indexOf(from), j = html.indexOf(to, i); assert.ok(i >= 0 && j > i, from); return html.slice(i, j); };
+const code = cut('const LISTS_MAX', '</script>') + cut('window.ownLists = ', '</script>') + '\nreturn window.ownLists;';
+const tick = () => new Promise(r => setTimeout(r, 5));
+
+function phone(server, store = {}, acct = 'a') {
+  const said = [], win = {}, at = {};
+  // (one object store of IndexedDB, as far as opsTx goes)
+  const db = Promise.resolve({transaction: () => {
+    const t = {objectStore: () => ({get: k => { const r = {result: store[k]}; queueMicrotask(() => { r.onsuccess(); setTimeout(() => t.oncomplete()); }); return r; }, put: (v, k) => { store[k] = structuredClone(v); }})};
+    return t; }});
+  const g = {acct, songs: ['A/1.mp3', 'A/2.mp3', 'A/3.mp3', 'A/4.mp3'].map(f => ({f})), imports: [], lists: null, choice: null, me: null, on: true};
+  const names = ['window', 'db', 'kv', 'put', 'api', 'toast', 'g', 'document', 'addEventListener', 'setInterval', 'fillFilter', 'refreshNet', 'render', 'persist', 'full', 'fill', 'online', 'enc'];
+  const body = `let acct = g.acct, songs = g.songs, imports = g.imports, lists = g.lists, choice = null, me = null, isOn = true, skew = 0;
+    const clone = v => JSON.parse(JSON.stringify(v == null ? null : v)), rid = () => Math.random().toString(36).slice(2), mine = e => !e.who || e.who === acct;
+    const stamp = rows => Math.max(Date.now() / 1000, ...rows.map(e => (e.t || 0) + 0.001));
+    g.switch = a => { acct = a; }; g.now = () => ({lists, choice});\n` + code;
+  const own = new Function(...names, body)(win, db, async (k, d) => store[k] ?? d, async (s, v, k) => { store[k] = structuredClone(v); },
+    server, t => said.push(t), g, {hidden: false, body: {classList: {contains: () => false}}, querySelector: () => null, addEventListener() {}}, (k, f) => { at[k] = f; }, () => 0,
+    () => {}, () => {}, () => {}, () => {}, () => false, () => {}, () => {}, encodeURIComponent);
+  return {own, store, said, g, at};
+}
+const gone = () => { throw new TypeError('Failed to fetch'); };
+const refuse = status => { const e = new Error('No.'); e.status = status; throw e; };
+
+test('with no signal: made, filled, ordered and renamed at once, kept, then sent in order when it is back', async () => {
+  let up = false; const got = [];
+  const server = async (path, body) => { if (!up) gone(); got.push(body); return {v: 'v1', who: 'a', done: body.ops.map(o => o.id), no: [],
+    lists: [{id: 'abcdef012345', name: 'Set', usb: true, t: 5, items: ['A/3.mp3', 'A/1.mp3']}]}; };
+  const p = phone(server), id = 'abcdef012345';
+  await p.own.change({op: 'create', list: id, name: 'New', items: ['A/1.mp3', 'A/2.mp3']});
+  await p.own.change({op: 'add', list: id, items: ['A/3.mp3']});
+  await p.own.change({op: 'move', list: id, keys: ['A/3.mp3'], after: '', at: 0});
+  await p.own.change({op: 'remove', list: id, keys: ['A/2.mp3']});
+  await p.own.change({op: 'rename', list: id, name: 'Set'});
+  await tick();
+  assert.deepEqual([p.own.look()[0].name, p.own.look()[0].items], ['Set', ['A/3.mp3', 'A/1.mp3']]);
+  assert.equal(p.own.waiting(), 5);
+  const again = phone(server, p.store);  // (the page closed and opened again, still no signal)
+  await again.own.send();
+  assert.deepEqual(again.own.look()[0].items, ['A/3.mp3', 'A/1.mp3']);
+  up = true; await again.own.send();
+  assert.deepEqual(got[0].ops.map(o => o.op), ['create', 'add', 'move', 'remove', 'rename']);
+  assert.ok(got[0].ops.every((o, i, a) => !('who' in o) && (!i || o.t > a[i - 1].t)));
+  assert.deepEqual([again.own.waiting(), again.store.mylistops, again.store.mylists.v], [0, [], 'v1']);
+});
+
+test('one the cloud will never take is dropped and said, and holds up none of the others', async () => {
+  const sent = [];
+  const p = phone(async (path, body) => { if (body.ops.some(o => o.name === 'Bad')) refuse(400); sent.push(...body.ops.map(o => o.name)); return {v: 'v', who: 'a', done: body.ops.map(o => o.id), no: [], lists: []}; });
+  p.store.mylistops = ['One', 'Bad', 'Two'].map((name, i) => ({id: 'o' + i, who: 'a', t: i + 1, op: 'create', list: '00000' + i + 'a', name, items: []}));
+  await p.own.send();
+  assert.deepEqual([sent, p.store.mylistops, p.said], [['One', 'Two'], [], ['No.']]);
+});
+
+test("another account's changes stay for it, and its playlists are never shown", async () => {
+  const p = phone(async () => gone(), {mylists: {who: 'b', v: 'x', lists: [{id: 'bbbbbb', name: "B's", t: 1, items: []}]},
+    mylistops: [{id: 'o', who: 'b', t: 9, op: 'create', list: 'cccccc', name: 'B too', items: []}]});
+  await p.own.send();
+  assert.deepEqual([p.own.look(), p.own.has(), p.own.waiting()], [[], false, 0]);
+  assert.equal(p.store.mylistops.length, 1);
+  p.g.switch('b');
+  assert.deepEqual([p.own.look().map(l => l.name), p.own.waiting()], [['B too', "B's"], 1]);
+});
+
+test('only what changed comes back: taken in its place, a new one first, a deleted one out; "same" changes nothing', async () => {
+  const L = (id, name) => ({id, name, usb: true, t: 1, items: ['A/1.mp3']}); let answer = {v: 'v2', who: 'a', part: true, gone: ['aaaaaa'], done: ['o'], no: [], lists: [L('bbbbbb', 'B2'), L('dddddd', 'D'), L('eeeeee', 'E')]};
+  const p = phone(async () => answer, {mylists: {who: 'a', v: 'v1', lists: [L('aaaaaa', 'A'), L('bbbbbb', 'B'), L('cccccc', 'C')]},
+    mylistops: [{id: 'o', who: 'a', t: 1, op: 'usb', on: true, list: 'bbbbbb'}]});
+  await p.own.send();
+  assert.deepEqual(p.own.look().map(l => l.name), ['E', 'D', 'B2', 'C']);
+  answer = {v: 'v2', who: 'a', same: true}; await p.own.load();
+  assert.deepEqual([p.own.look().length, p.store.mylists.v], [4, 'v2']);
+});
+
+test("the decks' lists carry yours as they are now: renamed, off the USB too, a renamed file in its place", async () => {
+  const p = phone(async () => gone(), {mylists: {who: 'a', v: 'v1', lists: [{id: 'aaaaaa', name: 'New name', usb: false, t: 1, items: [{rel: 'A/2.mp3', was: 'A/2.wav'}, {url: 'u', title: 'T'}, 'A/9.mp3', 'A/1.mp3']}]}});
+  await p.own.send();
+  assert.deepEqual(p.own.over([{name: 'All songs', files: []}, {name: 'My playlists / Old name', files: ['A/1.mp3']}]),
+    [{name: 'All songs', files: []}, {name: 'My playlists / New name', label: 'New name', mine: 'aaaaaa', files: ['A/2.mp3', 'A/1.mp3']}]);
+});

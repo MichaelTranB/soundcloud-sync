@@ -719,16 +719,20 @@ class Fixes(Temp):
         self.assertIn("until you press Add to genre on one.", page)
         self.assertNotIn("song.apart ? 'Add to playlist'", page)
 
-    def test_the_phone_says_only_that_the_mac_is_away(self):
+    def test_the_phones_playlists_need_no_mac(self):
         ph = read("m.html")
-        part = ph[ph.index("function paint() {", ph.index("// My playlists")):]
-        part = part[:part.index("\n  }\n")]
-        self.assertIn("$('#mlNew').hidden = off", part)
-        self.assertIn("$('#mlF').hidden = !!adding || off", part)
-        self.assertIn("if (off) { $('#mlRows').innerHTML = ''; return say(AWAY); }", part)
-        self.assertLess(part.index("if (off)"), part.index("No playlists yet."))
-        self.assertIn("const AWAY = 'Your playlists open when your Mac is reachable.';", ph)
-        self.assertIn("#mlNew[hidden]", ph)
+        self.assertNotIn("open when your Mac is reachable", ph)
+        self.assertNotIn("mlSheet", ph)  # (one Playlists screen, not a second list of yours)
+        part = ph[ph.index("window.ownLists = "):]
+        self.assertEqual(part.count("'/m/api/my-playlists'"), 1)  # (only a link is read by the Mac itself)
+        self.assertIn("api('/m/api/lists', {who, v:", part)
+        for id in ("plAdd", "plEdit", "plMore", "plNew", "plRename", "plUsb", "plKeep", "plCopy", "plDel", "addTo", "acctMl"):
+            self.assertIn(f'id="{id}"', ph)
+            self.assertIn(f"$('#{id}').onclick", part)
+        self.assertIn("if (!sure) { sure = true;", part)  # (Delete asks first)
+
+    def test_the_mac_page_has_the_usb_button(self):
+        self.assertIn("op: 'usb'", read("mylists.js") + read("dj.html"))
 
 
 def run(code):

@@ -418,6 +418,8 @@ const open = () => new Promise(ok => on.fetch({request: {method: 'GET', url: 'ht
   assert.strictEqual(kept['/m/'], NEW);                       // ...and its late answer kept for next time
   answer = async () => ({ok: true, fresh: true, clone() { return this; }});
   assert.ok((await open()).fresh);                            // the Mac there: the newest page
+  for (const status of [500, 503, 429]) { answer = async () => ({ok: false, status}); assert.ok((await open()).fresh); }  // no page in it: the one kept
+  answer = async () => ({ok: false, status: 404}); assert.strictEqual((await open()).status, 404);
   console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });
 """
