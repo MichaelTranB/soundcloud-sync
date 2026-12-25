@@ -440,6 +440,10 @@ def follow(dir, src, old, new):
     except OSError:
         return
     soulseek.save_got(dir, [[link, name, at(p)] for link, name, p in soulseek.load_got(dir)])
+    import freedl
+    freedl.carry(dir, "free.tsv", at)  # a free download, and a library copy that counts as another link's song
+    with soulseek.locked(dir, ".library.lock"):
+        freedl.carry(dir, freedl.LIBRARY, at)
     came = soulseek.load_from(dir)
     if any(at(p) != p for p in came):
         soulseek.save_from(dir, {at(p): v for p, v in came.items()})

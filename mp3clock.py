@@ -219,7 +219,7 @@ def save(dir, data):
 
 
 NOT_YET = "not analysed in rekordbox on this Mac yet"
-V = 4  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
+V = 5  # (how it's measured: a song that couldn't be, under an older way, is measured again once)
 
 
 def in_rekordbox(why):
@@ -284,10 +284,18 @@ def clocks(dir, src, songs, budget=120.0, more=False):
                 again = True
         if not same or again or (ext and (old.get("ext") != now["ext"] or old.get("why") == NOT_YET
                                           or (old.get("why") or old.get("said")) and old.get("v", 1) < V
-                                          or more and old.get("why") == DISPUTED)):
+                                          or more and old.get("why") == DISPUTED)
+                                  or not ext and old.get("why") == NOT_YET and old.get("v", 1) < V):
             if not ext:
-                if not kept:
-                    old = dict(now, why=NOT_YET)
+                if not kept:  # (rekordbox hasn't analysed it: the start its header says, until it has)
+                    try:
+                        now.setdefault("audio", audio(path))
+                        head = header(path)
+                    except OSError:
+                        continue
+                    d = expected(head) if head else 0
+                    old = dict(now, d=d, rate=head["rate"], off=d / head["rate"], said=1, was=NOT_YET, v=V) if head \
+                        else dict(now, why=NOT_YET, v=V)
                     data[rel], changed = old, True
             elif time.time() > end:
                 if not kept:

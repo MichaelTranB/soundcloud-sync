@@ -121,6 +121,30 @@ class Engine(unittest.TestCase):
             self.assertTrue(gridedit.same(gridedit.norm(bpm, t * 1000), gridedit.norm(g["bpm"], ms_of(g))))
         self.assertIsNone(engine.beat_read(b"\0\0\0\0junk"))
 
+    def test_the_decks_bar_1_is_rekordboxs(self):
+        """A song starting partway through a bar: its bar 1 on the deck is the first full bar, as in rekordbox."""
+        for first, bar in ((0.1, 0), (0.1, 1), (0.1, 2), (0.1, 3)):  # (the first beat's place in its bar)
+            g = dict(G, bpm=120.0, first=first, bar=bar, lead=0.0)
+            raw = engine.beat_blob(g, 44100, 20 * 44100)[0]
+            at, n, count, _ = struct.unpack("<dqii", raw[25:49])
+            end, last = struct.unpack("<dq", raw[49:65])
+            zero = at / 44100 + 4 * 0.5  # (beat 0: bar 1 on the deck)
+            down = [t for t, k in beats.times(g, "engine") if k == 1][0]
+            self.assertEqual((n, count), (-4, last + 4))
+            self.assertAlmostEqual(zero, down, places=6)
+            self.assertLessEqual(at, 0.1 * 44100)  # (the grid still starts before the song's first beat)
+            self.assertAlmostEqual((end - at) / 44100, (last + 4) * 0.5, places=6)
+
+    def test_a_first_beat_a_hair_before_the_mp3s_start_in_engine(self):
+        """rekordbox's 1.1 is 50 ms into it, on Engine's clock just before 0: still the deck's bar 1, not the next."""
+        g = dict(G, bpm=120.0, first=-0.028, bar=0, lead=0.048, eng=0.0512)
+        self.assertEqual((beats.times(g)[0][1], beats.times(g, "engine")[0][1]), (1, 2))
+        at = struct.unpack("<dq", engine.beat_blob(g, 44100, 20 * 44100)[0][25:41])
+        zero = at[0] / 44100 + 4 * 0.5
+        self.assertEqual(at[1], -4)
+        self.assertAlmostEqual(zero, beats.one(g) - 0.0512, places=6)
+        self.assertLess(zero, 0)
+
 
 class Serato(unittest.TestCase):
     def test_tag_round_trip_in_the_spare_room(self):

@@ -78,7 +78,9 @@ def rename(dir, src):
                 continue
             done.append((os.path.relpath(a, src), os.path.relpath(b, src)))
     if done:
-        noted(dir, src, done, "a USB can't hold some signs in a name")
+        import soulseek
+        with soulseek.locked(dir):  # (free.tsv and soulseek.tsv are rewritten: a song noted meanwhile is never lost)
+            noted(dir, src, done, "a USB can't hold some signs in a name")
     return done
 
 

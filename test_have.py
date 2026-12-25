@@ -284,6 +284,61 @@ class Have(unittest.TestCase):
         self.assertEqual([r[2] for r in freedl.library(self.d)], [to])
         self.assertEqual(self.left(), [REMIX])
 
+    def test_a_song_turned_into_an_mp3_keeps_its_notes(self):
+        def put(name, text):
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(text)
+        at = lambda rel: os.path.join(self.music, rel)
+        for rel in ("In\u00e9z.mp3", "JL/Two.mp3", "Three.wav", "Four.wav"):
+            os.makedirs(os.path.dirname(at(rel)), exist_ok=True)
+            with open(at(rel), "wb") as f:
+                f.write(b"x")
+        put("dj-converted.tsv", "In\u00e9z.wav\tIn\u00e9z.mp3\t/kept\t2026-12-25\nTwo.wav\tTwo.mp3\t/kept\t2026-12-25\n"
+                                "Three.wav\tThree.mp3\t/kept\t2026-12-24\nThree.mp3\tThree.wav\t/kept\t2026-12-25\n"
+                                "Four.wav\tFour.mp3\t/kept\t2026-12-24\nGone.wav\tGone.mp3\t/kept\t2026-12-24\n")
+        put("dj-moved.tsv", "Two.mp3\tJL/Two.mp3\n")
+        free = [("a", "In\u00e9z.wav", "In\u00e9z.mp3"), ("b", "Two.wav", "JL/Two.mp3"), ("c", "Three.mp3", "Three.wav"),
+                ("d", "Four.wav", "Four.wav"), ("e", "Gone.wav", "Gone.wav"), ("f", "Never noted.wav", "Never noted.wav")]
+        put("free.tsv", "".join(f"{l}\tn\t{at(rel)}\n" for l, rel, _ in free) + "an odd line\n")
+        put("library.tsv", f"g\tn\t{at('Ine' + chr(0x301) + 'z.wav')}\n")  # the same name, its accent stored the other way
+        put("to-buy.tsv", "")  # nothing left to get: the notes are still put right
+        freedl.have(self.d, self.music)
+        with open(os.path.join(self.d, "free.tsv")) as f:
+            self.assertEqual(f.read(), "".join(f"{l}\tn\t{at(now)}\n" for l, _, now in free) + "an odd line\n")
+        self.assertEqual(freedl.library(self.d), [("g", "n", at("In\u00e9z.mp3"))])
+
+    def test_a_repaired_note_takes_its_song_off_the_list(self):
+        # tobuy.py read library.tsv while the note still named the .wav: the song went on the list again
+        os.makedirs(os.path.join(self.music, "JL"))
+        p = self.song("JL/You Got Me.mp3", 154.4)
+        with open(os.path.join(self.d, "library.tsv"), "w") as f:
+            f.write(f"{COSTA}\tCOSTA - You Got Me\t{p[:-4]}.wav\n")
+        with open(os.path.join(self.d, "dj-converted.tsv"), "w") as f:
+            f.write("JL/You Got Me.wav\tJL/You Got Me.mp3\t/kept\t2026-12-25\n")
+        self.assertEqual(freedl.have(self.d, self.music), [])  # nothing new: it was got before
+        self.assertEqual([r[2] for r in freedl.library(self.d)], [p])
+        self.assertEqual(self.left(), [REMIX])
+
+    def test_a_song_noted_while_a_name_is_made_safe_for_a_usb_is_never_lost(self):
+        # usbsafe.rename rewrites free.tsv; a download that ends right then adds its row to it
+        import threading, usbsafe
+        os.utime(self.song("Who?.mp3", 100), (1, 1))  # (a file still being written is left alone)
+        with open(os.path.join(self.d, "free.tsv"), "w") as f:
+            f.write(f"old\tn\t{os.path.join(self.music, 'Who?.mp3')}\n")
+        noted, late = usbsafe.noted, []
+        def slow(d, src, done, why):  # the other download tries to write its row in the middle of the rewrite
+            late.append(threading.Thread(target=freedl.record, args=(d, [("new", "n", "/new.mp3")])))
+            late[0].start()
+            late[0].join(0.3)
+            self.assertTrue(late[0].is_alive())  # it waits its turn
+            noted(d, src, done, why)
+        with mock.patch.object(usbsafe, "noted", slow):
+            usbsafe.rename(self.d, self.music)
+        late[0].join(10)
+        with open(os.path.join(self.d, "free.tsv")) as f:
+            rows = [l.split("\t")[0] for l in f]
+        self.assertEqual(rows, ["old", "new"])
+
     def test_another_take_of_the_same_song_never_counts(self):
         for take in ("Instrumental", "Acapella", "Live", "Clean"):
             self.song(f"COSTA - You Got Me ({take}).mp3", 154)

@@ -71,6 +71,39 @@ class Lib(Base):
         songs = songs or [self.song]
         return engine.write(self.usb, songs, [("All songs", songs)], self.backups)
 
+    def test_rows_already_there_get_rekordboxs_bar_count_and_keep_their_cues(self):
+        import beats
+        g = {"bpm": 120.0, "first": 0.1, "bar": 1, "lead": 0.0, "secs": 20, "rate": 44100, "samples": 20 * 44100}
+        song = {**self.song, "grid": g, "grid_dir": self.dir}
+        new = engine.beat_blob
+
+        def before(g, rate, samples):  # (as it counted: the short bar was bar 1)
+            raw, t0 = new(g, rate, samples)
+            k = beats.times(g, "engine")[0][1]
+            if k == 1:
+                return raw, t0
+            P, out = 60 / g["bpm"] * rate, raw[:17]
+            for o in (17, 17 + 8 + 48):
+                m = [list(struct.unpack("<dqii", raw[o + 8 + 24 * i:o + 32 + 24 * i])) for i in (0, 1)]
+                m[0][0], m[0][2], m[1][1] = m[0][0] - 4 * P, m[0][2] + 4, m[1][1] + 4
+                out += raw[o:o + 8] + b"".join(struct.pack("<dqii", *x) for x in m)
+            return out + raw[len(out):], t0
+        engine.beat_blob = before
+        try:
+            self.write([song])
+        finally:
+            engine.beat_blob = new
+        tid, was = self.q("SELECT trackId, beatData FROM PerformanceData")[0]
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE PerformanceData SET quickCues=? WHERE trackId=?", (b"yours", tid))
+        con.close()
+        self.write([song])
+        self.assertEqual(self.q("SELECT trackId, quickCues FROM PerformanceData"), [(tid, b"yours")])
+        now = self.q("SELECT beatData FROM PerformanceData")[0][0]
+        self.assertNotEqual(now, was)
+        self.assertEqual(now, engine.pack(new(g, 44100, 20 * 44100)[0]))
+        self.assertAlmostEqual(engine.beat_read(now)[1] - engine.beat_read(was)[1], 2.0)  # (one bar, no beat moved)
+
     def crate_list(self):
         """The Crate's own list "All songs" (in its folder), by row."""
         return [t for (t,) in self.q("SELECT e.trackId FROM PlaylistEntity e JOIN Playlist p ON p.id = e.listId "

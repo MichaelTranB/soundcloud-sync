@@ -377,8 +377,15 @@ def yours(dir, rel, strict=False):
         if k in crates or c.get("end") is None and any(  # (a loop is yours: The Crate puts none)
                 abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
             continue
-        out.append(dict(c, pad=k))
+        out.append(unnamed(state, rel, dict(c, pad=k)))
     return out
+
+
+def unnamed(state, rel, cue):
+    """A cue of yours ({..., "pad"}) without the name The Crate gave it (cuename.py): the spot is yours, the part is
+    its own guess, never something to learn from."""
+    gave = (((state.get("labels") or {}).get(rel) or {}).get("gave") or {}).get(cue["pad"])
+    return {k: v for k, v in cue.items() if k != "name"} if gave and gave[1] == cue.get("name") else cue
 
 
 WEIGHT = 3  # a song you marked counts as this many of the others with cues of yours
@@ -406,7 +413,7 @@ def others(dir, skip=()):
         have = {k: c for k, c in have.items() if isinstance(c, dict) and isinstance(c.get("ms"), (int, float))}
         song = songs.get(rel) if isinstance(songs.get(rel), dict) else {}
         crate = cues.smart_crates(rel, song, twins(rel), "mac", have, state)
-        mine = [dict(c, pad=k) for k, c in have.items() if k not in crate]
+        mine = [unnamed(state, rel, dict(c, pad=k)) for k, c in have.items() if k not in crate]
         if any(kinds(c.get("name"), code(c.get("color"))) & PARTS for c in mine):
             out[rel] = mine
     return out
