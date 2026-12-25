@@ -1127,6 +1127,10 @@ def pause(dir, pid, wait=30):
         if _now() >= end:
             if _is_slskd(p):
                 Sharer._end(p)
+                try:  # (its id kept no more: Sharer.taken() knows it didn't end by itself)
+                    os.remove(os.path.join(dir, PIDF))
+                except OSError:
+                    pass
             return
         time.sleep(0.5)
 
@@ -1430,6 +1434,10 @@ class Sharer:
     def running(self):
         return bool(self.proc and self.proc.poll() is None)
 
+    def taken(self):
+        """pause() ended it for a search, this loop not having stopped it in time (only stop() and pause() drop PIDF)."""
+        return self.proc is not None and not self.running() and not os.path.exists(os.path.join(self.dir, PIDF))
+
     # -- watching it
     def api(self, path):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/v0/{path}", headers={"X-API-Key": self.key})
@@ -1635,6 +1643,10 @@ class Sharer:
     def _step(self):
         with self.lock:
             pause = busy(self.dir) or self.held
+            if self.taken():
+                self.ends = 0  # (stopped on purpose, not ending by itself: _failed())
+                self.stop("paused")
+                self.not_before = max(self.not_before, _now() + 10)
             if self.want() and not pause and sent_today(self.dir) >= limit(self.daily):
                 if self.running():
                     self.stop("capped", until=int(_tomorrow()))

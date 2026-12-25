@@ -453,6 +453,34 @@ class Sharing(unittest.TestCase):
         self.ends_once()
         self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
 
+    def test_one_a_search_ended_itself_starts_the_count_again(self):
+        """The loop hadn't stopped it within the search's wait, so pause() ended it: seen as ending by itself once the
+        search was over, a third in a row, and the page said there was a problem."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        for during in (True, False):  # (the loop answers again while the search goes on, or only once it is over)
+            self.sh.ends = slskshare.KEEPS_FAILING - 1
+            self.stub()
+            self.go()
+            self.sh.step()
+            self.assertTrue(self.sh.running())
+            threading.Thread(target=self.sh.proc.wait, daemon=True).start()  # (reaped as it ends, so it is seen gone)
+            with mock.patch.object(slskshare, "_is_slskd", return_value=True):  # (the stand-in is a sleep by now)
+                slskshare.pause(self.dir, os.getpid(), wait=0)
+            self.assertFalse(self.sh.running())
+            fails = self.sh.fails
+            if during:
+                self.sh.step()
+                self.assertEqual(self.sh.state["state"], "paused")
+            slskshare.unclaim(self.dir, os.getpid())
+            self.sh.step()
+            self.assertEqual((self.sh.state["state"], self.sh.ends, self.sh.fails), ("paused", 0, fails))
+            self.assertLess(self.sh.not_before - time.time(), slskshare.GAP + 1)  # (tried again soon)
+        self.stub(exits=True)
+        self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
     def test_one_an_earlier_run_left_and_this_one_ends_starts_the_count_again(self):
         """The Crate started again while slskd was still signing in, after others that ended by themselves: ending
         that one is on purpose, so the next to end by itself is the first in a row. The wait it had stays. One that
