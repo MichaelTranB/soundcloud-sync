@@ -16,7 +16,7 @@ import hypeddit
 import safety
 from file_convert import BATCH_NAME, is_single
 import soulseek
-from soulseek import CUT, locked, split, version_words
+from soulseek import CUT, locked, split, untag, version_words
 from audio import info, top_quality
 
 MAX = 2_000_000_000  # bytes; nothing an artist gives away is bigger
@@ -304,7 +304,7 @@ def same_title(name, base, tag_title=""):
     file's own name after any " - ", or the title written inside it, must match. `name`: one of readings()."""
     pieces = base.split(" - ")
     tries = [" - ".join(pieces[i:]) for i in range(len(pieces))] + ([tag_title] if tag_title else [])
-    there = {(title_parts(r), version_of(r)) for t in tries for r in readings(t)}
+    there = {(title_parts(r), version_of(r)) for t in tries for r in readings(untag(t))}
     want = split(name)[1]
     return bool(title_parts(want)) and (title_parts(want), version_of(want)) in there
 
