@@ -3394,6 +3394,7 @@ def dj_state():
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm, {s["rel"] for s in lib}),
+                    "older": redo_older(sm, {s["rel"] for s in lib}),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
@@ -4162,12 +4163,14 @@ REDO = "cue-redo.json"  # the last Redo auto cues: {"t", "files": the songs it m
 
 
 def redo_songs(body):
-    """Redo auto cues' songs: every song ("all"), the ticked ones ("files") or a playlist's ("list": its name, as
-    the decks have it). None when there's no such choice."""
+    """Redo auto cues' songs: every song ("all"), the ticked ones ("files"), a playlist's ("list": its name, as the
+    decks have it) or the untouched ones whose auto cues come from older rules ("older"). None: no such choice."""
     have = [s["rel"] for s in dj.library(DIR, OUT)]
     scope, ok = body.get("scope"), set(have)
     if scope == "all":
         return have
+    if scope == "older":
+        return redo_untouched(smartedit.view(DIR), have)
     if scope == "files" and isinstance(body.get("files"), list):
         return [r for r in dict.fromkeys(body["files"]) if isinstance(r, str) and r in ok]
     if scope == "list" and isinstance(body.get("list"), str):
@@ -4265,6 +4268,31 @@ def redo_undo():
             json.dump(rec, f, ensure_ascii=False)
         os.replace(os.path.join(DIR, REDO + ".tmp"), os.path.join(DIR, REDO))
     return said
+
+
+_older = {}  # redo_older's last answer, by the files it came from
+
+
+def redo_untouched(sm, rels):
+    """The songs of rels "Redo untouched songs" takes (smartedit.untouched, the style learnt for each now)."""
+    import smartcues
+    return smartedit.untouched(sm, rels, jload("cues-seen.json"), smartcues.tags(DIR, rels))
+
+
+def redo_older(sm, have):
+    """How many songs "Redo untouched songs" would take now, for its button (the page asks often: counted once per
+    change of its files)."""
+    def at(name):
+        try:
+            st = os.stat(os.path.join(DIR, name))
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+    key = (DIR, smartedit.VERSION, len(have), at(smartedit.FILE), at(smartedit.EDITS), at("cues-seen.json"), at(cuelearn.FILE), at(cuelearn.STYLE))
+    if _older.get("key") != key:
+        n = len(redo_untouched(sm, sorted(have)))
+        _older.update(key=key, n=n)
+    return _older["n"]
 
 
 def redo_state(sm, have=None):

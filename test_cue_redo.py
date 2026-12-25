@@ -99,7 +99,7 @@ class Redo(unittest.TestCase):
             self.assertIn("Build-up (9.1)", names)
         self.assertEqual(json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True), his_before)
         after = smartcues.load(self.dir)["songs"]
-        self.assertEqual(json.dumps({k: v for k, v in after["his.mp3"].items() if k != "re"}, sort_keys=True),
+        self.assertEqual(json.dumps({k: v for k, v in after["his.mp3"].items() if k not in ("re", "rst")}, sort_keys=True),
                          json.dumps({k: v for k, v in json.loads(his_song).items() if k != "re"}, sort_keys=True))
         for p in (mac, usb):  # pure.mp3, all The Crate's: moved on both libraries
             names = self.by_name(p, "pure.mp3")
@@ -177,6 +177,7 @@ class Redo(unittest.TestCase):
         self.assertEqual(json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True), decks)
         got = smartcues.load(self.dir)["songs"]["his.mp3"]
         self.assertEqual(got.pop("re"), smartedit.VERSION)
+        self.assertEqual(got.pop("rst"), "")  # (looked at with the built-in style: smartedit.older)
         self.assertEqual(json.dumps(got, sort_keys=True), song)
 
     def test_a_cue_of_his_moved_by_an_older_version_stays(self):
@@ -198,6 +199,7 @@ class Redo(unittest.TestCase):
         self.sync([mac, usb])
         got = smartcues.load(self.dir)["songs"]["his.mp3"]
         self.assertEqual(got.pop("re"), smartedit.VERSION)
+        self.assertEqual(got.pop("rst"), "")  # (looked at with the built-in style: smartedit.older)
         self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(before, sort_keys=True))
 
     def test_every_crate_cue_moved_in_one_library_makes_them_all_his(self):

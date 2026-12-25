@@ -210,6 +210,67 @@ class Scopes(Songs):
         self.assertIsNone(self.count({"scope": "files"}))
         self.assertIsNone(self.count({}))
 
+    def rules(self, n):
+        """The Crate's rules raised by n, for the rest of the test (every module reads VERSION where it is)."""
+        for m in (smartedit, smartcues):
+            p = mock.patch.object(m, "VERSION", smartedit.VERSION + n if m is smartedit else smartcues.VERSION + n)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def older(self):
+        got = app.redo_count({"scope": "older"})
+        n = app.redo_older(smartedit.view(self.dir), set(self.rels))
+        self.assertEqual(n, got["n"] + got["yours"])  # (the button's number is the confirm's)
+        return sorted(got["files"] + got["yours_files"])
+
+    def test_untouched_songs_with_older_cues_are_offered_and_only_they_are_redone(self):
+        """Michael, Dec 25: "every time we learn ... we just redo on songs that need ... songs that I haven't touched"."""
+        mac, usb = self.mixed()
+        self.assertEqual(self.older(), [])  # (nothing learnt since: no button)
+        smartedit.REDO_ON_DECK = False  # (as in the app: raised rules alone never redo a song on a deck)
+        self.rules(1)
+        self.assertEqual(self.older(), ["mix.mp3", "pure.mp3"])  # (never his.mp3, pad.mp3 or off.mp3)
+        for _ in range(2):  # (a run moves "v" on, the cues as they were: still offered)
+            self.sync([mac, usb])
+        self.assertEqual(self.older(), ["mix.mp3", "pure.mp3"])
+        before = self.decks([mac, usb])
+        self.new[3] = {"s": at(49), "label": "Breakdown"}  # (the new rules put it elsewhere)
+        self.assertIsNone(app.redo_do({"scope": "older", "unused": True, "yours": True}))
+        self.sync([mac, usb])
+        after = self.decks([mac, usb])
+        for n in after:
+            self.assertEqual([r for r in self.rels if after[n][r] != before[n][r]], ["mix.mp3", "pure.mp3"])
+        self.assertEqual(self.older(), [])  # (done: the button goes)
+        self.assertEqual(app.redo_do({"scope": "older", "unused": True, "yours": True}), "No songs with auto cues there.")
+        self.assertIsNone(self.undo())
+        self.assertEqual(self.decks([mac, usb]), before)
+
+    def test_a_style_learnt_since_offers_the_songs_cued_with_another(self):
+        mac, usb = self.mixed()
+        smartedit.REDO_ON_DECK = False
+        with mock.patch.object(smartcues, "learnt", return_value={"start": True}):
+            data = smartcues.load(self.dir)
+            for r in self.rels:  # (as cues worked out with no style learnt are kept; none on pure.mp3: from before)
+                data["songs"][r].pop("rst", None), data["songs"][r].pop("pst", None)
+                if r != "pure.mp3":
+                    data["songs"][r]["pst"] = ""
+            smartcues.save(self.dir, data)
+            app._older.clear()
+            self.assertEqual(self.older(), ["mix.mp3"])
+            self.assertIsNone(app.redo_do({"scope": "older", "unused": True, "yours": True}))
+            self.sync([mac, usb])
+            app._older.clear()
+            self.assertEqual(self.older(), [])  # (redone with it, whether or not a cue moved: not offered again)
+            self.sync([mac, usb])
+            self.assertEqual(self.older(), [])
+
+    def test_the_button_is_there_only_when_there_is_something_to_redo(self):
+        html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
+        draw = html[html.index("function drawSmart()"):html.index("const more = songMenu('smart-cues'")]
+        self.assertIn("if (how !== 'off' && !(R && !R.undone && R.left)) {", draw)
+        self.assertIn("if (old) $('smSay').append(", draw)
+        self.assertIn("redoCues({ scope: 'older' })", draw)
+
     def test_the_redo_marks_the_counted_songs_and_undo_before_it_runs_unmarks_them(self):
         mac, usb = self.mixed()
         self.assertIsNone(app.redo_do({"scope": "list", "list": "Dubstep"}))

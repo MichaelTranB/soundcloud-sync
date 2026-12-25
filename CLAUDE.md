@@ -351,6 +351,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   inside the normal deck run (USB in, rekordbox closed, backups first): `dj.relearn` first runs Learn (marked songs
   ×`cuelearn.WEIGHT` + every song with a part cue of his, `cuelearn.others`), then `smartcues.rerun` moves only the
   unlocked ones (`cues.smart_lock`); new parts go in empty pads (`fill`) only where no cue is his. Tests: `test_cue_redo.py`.
+  A song on a deck is never redone by a raised VERSION alone (`REDO_ON_DECK`): the page's button **Redo N untouched
+  songs** (`redo_older`, scope `older`) offers every song made by older rules or an older learnt style (`re`, `rst`) that
+  holds no cue of his; his press and its confirm start it, with Undo. Tests: `test_redo_auto.py`, `test_redo_guard.py`.
   **8-bar lines, every auto cue:** each sits on bar 1+8k from 1.1, the first downbeat with the grid carried back to the start (`smartcues.carried`, as `smartedit.bar` and the Cue Editor count; or 4 bars on, for a whole song whose
   changes all sit there: `phase`); off-line parts snap to the nearest line (tie: the heard change), clashes keep the
   more important cue and move the other one line (Build-up back, else on) or drop it (`smartcues.lines`); the check is

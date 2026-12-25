@@ -644,6 +644,26 @@ def redo_groups(data, rels, seen=None, now=None):
     return todo, yours, kept
 
 
+def older(song, tag=None):
+    """The song's auto cues come from before what The Crate knows now: worked out before VERSION was last raised ("re";
+    "v" and "st" move on by themselves for a song on a deck, its cues as they were, smartcues.find), or with another
+    style than the one learnt since (tag: smartcues.tags; "rst", its last redo's, else "pst")."""
+    if not song.get("points"):
+        return False
+    was = song.get("rst", song.get("pst"))
+    return int(song.get("re") or 0) < VERSION or isinstance(tag, str) and isinstance(was, str) and was != tag
+
+
+def untouched(data, rels, seen=None, tags=None):
+    """The songs "Redo untouched songs" takes (Dec 25): auto cues from before what The Crate knows now (older) and none
+    of yours on them, on a deck or not (redo_groups' first two groups), in the order of rels."""
+    songs, tags = data.get("songs") or {}, tags or {}
+    todo, yours, _ = redo_groups(data, [r for r in rels if isinstance(songs.get(r), dict)
+                                        and older(songs[r], tags.get(r))], seen)
+    pick = set(todo + yours)
+    return [r for r in rels if r in pick]
+
+
 def redo_pick(data, rels, seen=None):
     """Redo auto cues on these songs: (the ones it works out again, the ones left as they are as they are yours:
     redo_groups' yours and kept)."""
