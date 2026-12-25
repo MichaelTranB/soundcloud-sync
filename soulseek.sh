@@ -76,6 +76,9 @@ SEARCHED="$DIR/.soulseek-searched"
 # search asked for by name (SLSK_ONLY: a few songs, someone is waiting for them) stands in line for 5 minutes; a
 # sync, with hundreds of songs, keeps the 30 seconds.
 STALE=(); [ -n "$SLSK_ONLY" ] && STALE=(--max-stale-time 300000)
+# One song at a time (--concurrent-jobs 1), so nobody is ever asked for more than one file at once. With several
+# songs going together, two people who had six of them between them were asked for all six, each under up to seven
+# spellings, in the same moment: they turned them down ("Too many files") and none came (Dec 23).
 get() {
   rm -f "$TIMEUP"
   local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
@@ -87,7 +90,7 @@ get() {
   "$SOCKSEEK" "$DIR/soulseek.csv" --input-type csv --config "$CONF" \
     -o "$SLSK" --index-path "$SLSK/.index.sldl" --name-format '{sartist( - )stitle|slsk-filename}' \
     --strict-title --length-tol 5 "${LOOSE[@]}" --no-skip-existing --no-progress "${BAN[@]}" \
-    --searches-per-time 34 --searches-renew-time "$WINDOW" --concurrent-searches 2 "${SHARE_ARGS[@]}" "${STALE[@]}" \
+    --searches-per-time 34 --searches-renew-time "$WINDOW" --concurrent-searches 2 --concurrent-jobs 1 "${SHARE_ARGS[@]}" "${STALE[@]}" \
     "$@" >"$DIR/soulseek-pass.log" 2>&1 &
   local pid=$!
   # Searches are noted as they happen (a run stopped or killed midway still made them), not only when it ends.

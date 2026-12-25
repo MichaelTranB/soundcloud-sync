@@ -214,6 +214,15 @@ class Passes(unittest.TestCase):
         for c in self.run_sh(env_more={"SLSK_ONLY": ""})[0]:  # a sync, with hundreds of songs
             self.assertNotIn("--max-stale-time", c)
 
+    def test_nobody_is_asked_for_two_files_at_once(self):
+        """Six songs from the same two people, asked for all together, were all turned down (Dec 23)."""
+        for env in ({}, {"SLSK_ONLY": "/songs-asked-for"}):
+            calls, _ = self.run_sh(env_more=env)
+            self.assertEqual(len(calls), 2)
+            for c in calls:
+                self.assertIn("--concurrent-jobs 1 ", c)
+                self.assertEqual(c.count("--concurrent-jobs"), 1)
+
     def test_searches_stay_under_soulseeks_limit_across_passes(self):
         # Soulseek bars a name that searches too fast (~30 min): 34 searches per window, and a pass that searched
         # makes the next one wait out the window (SLSK_WINDOW, 220 s for real).

@@ -31,6 +31,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a file another track holds is never taken, and a second file for one track goes to the Trash. A file counts only for the track its run searched it for, by the name searched (`soulseek-searched.tsv`); one found by its title alone must name the artist. Into the music folder with everything else (no folder of its own; `soulseek.py`
   `flatten` moves an older `From Soulseek/` in once (`soulseek-flattened`: never again), noting each move in `soulseek-moved.tsv` so the records, the
   decks' libraries and the USB copy follow instead of doubling). The artist's own file replaces it when it arrives (the copy to the Trash).
+  One song at a time (`--concurrent-jobs 1`): nobody is asked for two files at once, or they turn them all down.
   Sign-in: `soulseek-login.sh` once (Keychain `soundcloud-sync-soulseek`). Searches: at most 34 per 220 seconds,
   also between passes and runs (`.soulseek-searched`; Soulseek bars a name that searches faster, ~30 min).
 - **Sharing while The Crate is open (`slskshare.py`, slskd from `soulseek-share.sh`: pinned, checksum checked, its
