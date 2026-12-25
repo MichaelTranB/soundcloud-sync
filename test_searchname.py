@@ -236,6 +236,8 @@ class RightSong(unittest.TestCase):
                 rows = list(csv.reader(f))[1:]
             with open(os.path.join(self.d, soulseek.STARTED), "w", newline="") as f:
                 csv.writer(f).writerows(rows)
+            with open(os.path.join(self.d, "soulseek-pass.log"), "a") as f:  # (and sockseek came to each)
+                f.writelines(f"[001] SongJob: searching: {soulseek.query(*r[:2])}\n" for r in rows)
         except FileNotFoundError:
             pass  # (no run in this test)
         stand = [mock.patch.object(soulseek, "check_all"), mock.patch.object(soulseek, "strays"),

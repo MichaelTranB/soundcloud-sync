@@ -73,6 +73,7 @@ TURN = "soulseek-turn.csv"  # the searches of the turn going now (turn)
 SEARCHED = "soulseek-searched.tsv"
 STARTED = "soulseek-started.csv"  # the searches handed to sockseek since the last prepare (soulseek.sh, just before it
 # starts), written as TURN is: a file counts only for a search that was really made
+GONE = "soulseek-gone-through.tsv"  # link, when: searched every way by a whole sync, and there but not downloaded (missed)
 KIND = r"remix|flip|edit|bootleg|vip|rework|mashup|refix"
 CATALOGUE = re.compile(r"\s*[(\[]\s*[A-Za-z]{0,6}\d{2,}[A-Za-z]?\s*[)\]]")  # "(JADŪ282)", "[ABC001]"
 
@@ -400,6 +401,33 @@ def started(d):
         return None
 
 
+def reached(d, turn=False):
+    """The searches of started() that sockseek came to, by what it said in the pass's log (turn: of the turn just over,
+    TURN, alone): one the time was up for before it began never brought a file, whatever an earlier run left there."""
+    made = started(d)
+    if turn:
+        with open(os.path.join(d, TURN), newline="") as f:
+            made = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
+    if made is None:
+        return None
+    label = {query(a, t): (a, t) for a, t in made}
+    came, over = set(), False
+    try:
+        with open(os.path.join(d, "soulseek-pass.log"), errors="replace") as f:
+            for line in f:
+                if turn and over:
+                    came, over = set(), False  # (another turn's lines begin: only the last one's count)
+                if line.startswith(TURN_OVER):
+                    over = True
+                m = JOB.search(line)
+                lab = m and which(label, m.group(3).rstrip("\n"))
+                if lab is not None:
+                    came.add(label[lab])
+    except OSError:
+        pass
+    return came
+
+
 def run_asked(d):
     """(link, artist, title) for every search the latest run made, as that run made it (searched()): a search is
     the track's it was made for, never another track's that once shared the words (ALSO keeps every way ever
@@ -471,7 +499,10 @@ def prepare(d, slsk):
     flatten(d, slsk)  # files from the time Soulseek had a folder of its own join the rest, once
     follow(d, slsk)  # a got song the Library Manager moved (into the Liked Songs folder, say) keeps its record
     record(d, slsk)  # a track sockseek got in a run that stopped early counts before anything is searched again
-    rows = to_get(d)
+    # one searched every way last sync and still not downloaded goes after the ones the time was up for, the longest ago
+    # first: the same few at the front would otherwise use up every sync's time
+    through = gone_through(d)
+    rows = sorted(to_get(d), key=lambda r: through.get(r[0], 0))
     wanted = {link for link, *_ in rows}
     mine = ours(d, slsk)  # Soulseek's own files sit in the same folder: none of them is "the original"
     originals = {norm(os.path.splitext(f)[0]): os.path.join(slsk, f) for f in sorted(os.listdir(slsk))
@@ -558,7 +589,8 @@ def prepare(d, slsk):
           + (f"; {later} not on Soulseek lately, looked for later" if later else ""))
 
 
-BATCH = 20  # songs whose other ways are gone through at a time
+BATCH = 3  # songs whose other ways are gone through at a time: two rounds of them fit one wait for Soulseek's search
+# limit (soulseek.sh WINDOW: 34 searches, five a way), so the shortest time a pass leaves for this still finishes some
 
 
 def turn(d, slsk, n):
@@ -677,6 +709,11 @@ def outcomes(d, log, ended=None):
     return out
 
 
+def gone_through(d):
+    """link -> when a whole sync last searched it every way without getting it, though somebody has it (GONE)."""
+    return {link: float(at) for link, at in rows_of(d, GONE, 2) if re.fullmatch(r"\d+", at)}
+
+
 def missed(d, slsk, *logs):
     """After this sync's passes: a track whose every search came back empty is counted as missed (looked for
     again later, see WAIT_DAYS); one found, or there but not downloaded, is searched again every sync. With logs
@@ -684,7 +721,7 @@ def missed(d, slsk, *logs):
     limit leaves the rest as they were, and the next sync searches them first."""
     rows = {link: query(artist, title) for link, name, artist, title, _ in to_get(d)}
     old, now = load_missed(d), time.time()
-    new = {}
+    new, through = {}, {link: at for link, at in gone_through(d).items() if link in rows}
     res = outcomes(d, "soulseek-run.log")
     each, ends = [], [set() for _ in logs]
     for log, end in zip(logs, ends):
@@ -695,11 +732,14 @@ def missed(d, slsk, *logs):
         mine = ran.get(link, ([], []))[0]
         if mine:  # put down to the name this run searched, not one given since (that one gets its own fresh look: due)
             q = query(*mine[0])
-        if link in res and res[link] != empty:
-            continue  # found, or there but not downloaded: searched again every sync
         # (every way it was to be searched: a pass stopped before its second turn (turn) tried only its own)
         ways = {query(a, t) for part in ran.get(link, ([], [])) for a, t in part}
-        if link in res and all(link in o for o in each) and all(ways <= end for end in ends):
+        whole = link in res and all(link in o for o in each) and all(ways <= end for end in ends)
+        if link in res and res[link] != empty:
+            if whole:
+                through[link] = now
+            continue  # found, or there but not downloaded: searched again every sync
+        if whole:
             n = old[link][1] + 1 if link in old and old[link][0] == q else 1
             new[link] = (q, n, now)
         elif link in old:
@@ -709,13 +749,16 @@ def missed(d, slsk, *logs):
         f.write(SEARCH)
         f.writelines(f"{link}\t{q}\t{n}\t{int(t)}\n" for link, (q, n, t) in new.items())
     os.replace(tmp, os.path.join(d, "soulseek-missed.tsv"))
+    with open(os.path.join(d, GONE + ".tmp"), "w") as f:
+        f.writelines(f"{link}\t{int(at)}\n" for link, at in through.items())
+    os.replace(os.path.join(d, GONE + ".tmp"), os.path.join(d, GONE))
 
 
 def got_links(d, slsk):
     """SoundCloud links of every track Soulseek has got: recorded ones and, during a run, ones sockseek just
     finished (so the page never shows a track as both downloaded and still to get)."""
     links = {g[0] for g in load_got(d)}
-    done, tried = finished(slsk), started(d)
+    done, tried = finished(slsk), reached(d)
     return links | {link for link, artist, title in run_asked(d) if (artist.lower(), title.lower()) in done
                     and (tried is None or (artist, title) in tried)}
 
@@ -1073,7 +1116,7 @@ def sources(d):
     """(artist, title) of a search -> (peer, the peer's file), from sockseek's "succeeded" lines of the last passes:
     per search, not per track, so a file is judged by what its own search found (finished() is keyed the same)."""
     label = {query(artist, title): (artist.lower(), title.lower())
-             for link, artist, title in [r[:3] for r in rows_of(d, SEARCHED, 4)] + asked(d)}
+             for link, artist, title in asked(d) + [r[:3] for r in rows_of(d, SEARCHED, 4)]}  # (the run's own win)
     out = {}
     for log in ("soulseek-run.log", "soulseek-pass.log"):
         try:
@@ -1491,12 +1534,9 @@ def late_ignored(d, done, got):
 def record(d, slsk, turn=False):
     """Adds what sockseek got to soulseek.tsv and takes those tracks off to-buy.tsv (got once, never again). First
     each new file is looked at (judge): one that isn't the playlist's song is thrown back and its track stays on
-    the list. Only a search that was made brings anything (STARTED; turn: the ones of the turn just over, TURN), never
+    the list. Only a search that was made brings anything (reached(); turn: the ones of the turn just over, TURN), never
     a file an earlier run left under a spelling this one has yet to come to."""
-    done, tried = finished(slsk), started(d)
-    if turn:
-        with open(os.path.join(d, TURN), newline="") as f:
-            tried = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
+    done, tried = finished(slsk), reached(d, turn)
     if tried is not None:
         tried = {(a.lower(), t.lower()) for a, t in tried}
         done = {k: p for k, p in done.items() if k in tried}

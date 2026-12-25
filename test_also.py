@@ -4,7 +4,7 @@
 
 Temp folders stand in; the file check (soulseek.judge) and the tag reader (soulseek.inside) are replaced, so no
 sound is decoded, nothing of yours is read or written and the real Trash is never touched."""
-import csv, os, shutil, tempfile, time, unittest
+import csv, os, re, shutil, tempfile, time, unittest
 from unittest import mock
 
 import searchname, soulseek
@@ -118,6 +118,12 @@ class Searched(unittest.TestCase):
         with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
             f.writelines(f"[001] SongJob: failed [{said}]: {n}\n" for n in names)
 
+    def said(self, *names, over=False):
+        """sockseek came to these searches (over: soulseek.sh's line after the turn too)."""
+        with open(os.path.join(self.d, "soulseek-pass.log"), "a") as f:
+            f.writelines(f"[001] SongJob: searching: {n}\n" for n in names)
+            f.write((soulseek.TURN_OVER + "\n") if over else "")
+
     def turn(self, n):
         count = soulseek.turn(self.d, self.music, n)
         with open(os.path.join(self.d, soulseek.TURN), newline="") as f:
@@ -218,6 +224,7 @@ class Searched(unittest.TestCase):
             self.turn(1)
             self.ended(q, "Someone - Plain Song")
             self.assertIn(("Levity", "Toxic"), self.others())
+            self.said("Levity - Toxic")
             soulseek.prepare(self.d, self.music)  # now it was searched: a file its own turn never took in still counts
         self.assertIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
 
@@ -333,8 +340,49 @@ class Searched(unittest.TestCase):
             self.assertNotIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
             while ("Levity", "Toxic") not in self.turn(2):
                 pass
+            self.said("Someone - Else", over=True)
+            soulseek.record(self.d, self.music, True)  # (the time was up before sockseek came to it)
+            self.assertNotIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
+            self.said("Levity - Toxic", over=True)
+            self.said("Someone - Else", over=True)
+            soulseek.record(self.d, self.music, True)  # (searched in an earlier turn, not in this one)
+            self.assertNotIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
+            self.said("Levity - Toxic", over=True)
             soulseek.record(self.d, self.music, True)
         self.assertIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
+
+    def test_songs_searched_every_way_go_after_the_ones_the_time_was_up_for(self):
+        """The first few on the list, there but never downloaded, used up every sync's time and the rest never had a turn."""
+        songs = [("https://soundcloud.com/x/%d" % i, "Artist %d" % i, "Song %d" % i) for i in range(4)]
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.writelines(f"{a} - {t}\t{link}\t\t204\n" for link, a, t in songs)
+        def sync(tried):
+            soulseek.prepare(self.d, self.music)
+            order = [a for a, _ in self.searched()]
+            self.ended(*(f"{a} - {t}" for _, a, t in songs if a in tried), said="All downloads failed")
+            shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+            soulseek.missed(self.d, self.music, "soulseek-pass.log")
+            return order
+        self.assertEqual(sync(["Artist 0", "Artist 1"]), ["Artist 0", "Artist 1", "Artist 2", "Artist 3"])
+        self.assertEqual(sync(["Artist 2"]), ["Artist 2", "Artist 3", "Artist 0", "Artist 1"])
+        self.assertEqual(sync([])[0], "Artist 3")
+
+    def test_a_few_songs_always_finish_in_the_time_left(self):
+        """Two rounds fit what soulseek.sh may search between two waits, at up to five searches a way."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(soulseek.__file__)), "soulseek.sh")) as f:
+            most = int(re.search(r"--searches-per-time (\d+)", f.read()).group(1))
+        self.assertLessEqual(2 * 5 * soulseek.BATCH, most)
+
+    def test_the_peer_goes_to_the_search_this_run_made(self):
+        """Two searches print the same: the one the run made, never the one it left out."""
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write("Foo - Bar - Song\thttps://soundcloud.com/a/1\t\t204\nx - y\thttps://soundcloud.com/a/2\t\t204\n")
+        with open(os.path.join(self.d, soulseek.SEARCHED), "w") as f:
+            f.write("https://soundcloud.com/a/1\tFoo\tBar - Song\t1\n")
+        with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
+            f.write("SongJob: succeeded: Foo - Bar - Song: peer1\\Music\\a.flac\n")
+        with mock.patch.object(soulseek, "asked", return_value=[("https://soundcloud.com/a/2", "Foo - Bar", "Song")]):
+            self.assertEqual([k for k in soulseek.sources(self.d)], [("foo", "bar - song")])
 
     def test_a_pass_counts_songs_not_the_ways_they_were_searched(self):
         """One song searched three ways and got read "got 1 of 4"."""
@@ -349,6 +397,7 @@ class Searched(unittest.TestCase):
         if searched:
             with open(os.path.join(self.d, soulseek.STARTED), "a", newline="") as f:
                 csv.writer(f).writerows([artist, title] for _, artist, title in rows)
+            self.said(*(soulseek.query(artist, title) for _, artist, title in rows))
         with open(os.path.join(self.music, ".index.sldl"), "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["filepath", "artist", "title", "state"])
