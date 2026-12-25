@@ -40,14 +40,15 @@ def _mp3(f, size):
             if z - a > 227 and _at(f, z - 227, 4) == b"TAG+":
                 z -= 227
             continue
-        t = _at(f, z - 32, 32)
+        t, to = _at(f, z - 32, 32), z
         if t[:8] == b"APETAGEX":
             n, flags = struct.unpack("<I", t[12:16])[0], struct.unpack("<I", t[20:24])[0]
-            z -= n + (32 if flags >> 31 else 0)
+            to = z - n - (32 if flags >> 31 else 0)
         elif t[-9:] == b"LYRICS200" and t[-15:-9].isdigit():
-            z -= int(t[-15:-9]) + 15
-        else:
+            to = z - int(t[-15:-9]) - 15
+        if not a <= to < z:  # (no such tag, or its size is broken: what is there counts as sound)
             break
+        z = to
     s = _at(f, a, 2)
     if len(s) < 2 or s[0] != 0xFF or s[1] & 0xE0 != 0xE0:
         return None

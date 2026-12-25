@@ -3038,7 +3038,7 @@ def dupes_now(lib, sm):
             eng = (eng[0], [c for c in eng[1] if "/" + c["deck_file"] not in two["extras"]])
         return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [], engine=eng) + (
             [{"id": "twins", "where": "twins"} |
-             {k: two[k] for k in ("n", "names", "left", "undo", "bytes", "usb", "sure")}] if two else [])
+             {k: two[k] for k in ("n", "names", "extras", "left", "undo", "bytes", "usb", "sure")}] if two else [])
     except Exception as e:  # (one list never takes the page down: the log says why)
         log_line(f"DUPES PROBLEM: {type(e).__name__}: {e}")
         return []
@@ -3066,7 +3066,7 @@ def twins_post(how, shown=None):
     and its Undo ("unno") at once. shown: the row as the page had it when Merge was confirmed ({"usb", "sure"}):
     nothing else is touched."""
     import usb_twins
-    usb, there = usb_plugged(), decks_open()
+    usb, there = usb_plugged(), decks_open(DECK_APPS)
     if how not in ("merge", "undo", "no", "unno"):
         return "Nothing to do."
     if not usb:
@@ -3107,7 +3107,7 @@ def twins_post(how, shown=None):
         left = [f"{a} ({w})" for a, w in got.get("left") or []]
         if why:
             log_line(f"DUPES PROBLEM: songs twice on the USB: {why}"[:300])
-        _dupes_job.update(running=False, n=got.get("n", 0), at=time.time(), why=why,
+        _dupes_job.update(running=False, n=got.get("n", 0), gone=got.get("gone", 0), at=time.time(), why=why,
                           left="; ".join(left[:4]) + ("…" if len(left) > 4 else ""))
     threading.Thread(target=follow_it, daemon=True).start()
     return None
@@ -3139,9 +3139,9 @@ _dupes_job = {}  # Merge all safe ones: {"running", "done", "of", "n", "left"} (
 BUSY = "The Crate is updating your songs: try again once it's done."
 
 
-def decks_open():
-    """rekordbox or Engine DJ, when open: a merge waits for it to close (dupes.wait)."""
-    return next((a for a in ("rekordbox", "Engine DJ") if a in apps_open()), "")
+def decks_open(which=("rekordbox", "Engine DJ")):
+    """rekordbox or Engine DJ, when open: a merge waits for it to close (dupes.wait). which: ask about these."""
+    return next((a for a in which if a in apps_open()), "")
 
 
 def dupes_locked(work, follow=True):

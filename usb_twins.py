@@ -73,7 +73,7 @@ def view(dir, usb):
     import usbsongs
     rec = record(dir, usb)
     pairs = offered(rec, usb)
-    last, kept, no = undoable(rec, usb), set(rec.get("kept") or []), set(rec.get("no") or [])
+    last, kept, no = undoable(dir, rec, usb), set(rec.get("kept") or []), set(rec.get("no") or [])
     left = [[p["name"], p["why"]] for p in rec.get("left") or [] if p["extra"] not in no and os.path.isfile(usb + p["extra"])]
     if not (pairs or left or last):
         return None
@@ -103,9 +103,19 @@ def keep_both(dir, usb, on=True):
         health.settled(dir, "twins")
 
 
-def undoable(rec, usb):
-    return next((u for u in reversed(rec.get("undos") or [])
-                 if any(os.path.isfile(usb + (p.get("trash") or p["extra"])) for p in u["pairs"])), None)
+def undoable(dir, rec, usb):
+    """The last merge that can still be put back. One cut short never noted here where its files went: its Undo knows."""
+    import usb_dedupe as ud
+    for u in reversed(rec.get("undos") or []):
+        if not os.path.isfile(os.path.join(dir, ud.SAVED, u["name"])):
+            continue
+        if any("trash" not in p for p in u["pairs"]):
+            own = ud.Undo.load(dir, u["name"])
+            at = {p["extra"]: p["trash"] for p in own.d["pairs"]} if own else {}
+            u = u | {"pairs": [p | {"trash": at[p["extra"]]} for p in u["pairs"] if p["extra"] in at]}
+        if ud.there(usb, u["pairs"]):
+            return u
+    return None
 
 
 # ---- the same recording? ----
@@ -176,6 +186,8 @@ def why_not(decks, extra, keeper):
     if why:
         return why
     x, y = ud.look(decks, extra), ud.look(decks, keeper)
+    if x["unread"] or y["unread"]:
+        return ud.UNREAD
     if x["cues"] or x["engine"] or ud.serato_own(extra)[1]:
         return "it has cues of its own"
     if x["serato"]:
@@ -186,13 +198,15 @@ def why_not(decks, extra, keeper):
         why = tempos(*(gridedit.pqtz_of(b"PMAI" + struct.pack(">I", 8) + i["grid"]) for i in (x, y)))
         if why:
             return why
-    rb, eng = decks["rekordbox"], decks["Engine DJ"]
+    rb, eng = decks["rekordbox"] or decks["export.pdb"], decks["Engine DJ"]
     if rb and e in rb.rows:  # (rekordbox counts each change to a song's analysis: more than his others have)
         if not hasattr(decks, "usual"):
             ours = ud.low(place.folder(decks.usb, decks.dir)[len(decks.usb):]) + "/"
-            decks.usual = Counter(r["edits"] for q, r in rb.rows.items() if not q.startswith(ours)).most_common(1)[0][0]
-        if rb.rows[e]["edits"] > decks.usual:
-            return "its beat grid was changed in rekordbox"
+            n = Counter(r["edits"] for q, r in rb.rows.items() if not q.startswith(ours) and r["edits"] is not None)
+            decks.usual = n.most_common(1)[0][0] if n else None
+        n = rb.rows[e]["edits"]
+        if decks.usual is not None and (x["grid"] if n is None else n > decks.usual):  # (None: export.pdb can leave it out)
+            return "its beat grid was changed in rekordbox" if n else "its beat grid may have been changed in rekordbox"
     if x["beat"]:
         grids = [eng.con.execute("SELECT beatData FROM PerformanceData WHERE trackId = ?", (eng.rows[q]["id"],))
                  .fetchone()[0] for q in (e, k)]
@@ -303,7 +317,7 @@ def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers
         rec.update(label=os.path.basename(usb.rstrip("/")), at=int(time.time()), proofs=proofs, todo=len(todo), left=left,
                    pairs=[p for p in pairs if there(p["extra"])],
                    **{k: [e for e in rec.get(k) or [] if there(e)] for k in ("kept", "no")})
-        rec["undos"] = [u for u in rec.get("undos") or [] if undoable({"undos": [u]}, usb)]
+        rec["undos"] = [u for u in rec.get("undos") or [] if undoable(dir, {"undos": [u]}, usb)]
     return change(dir, usb, keep)
 
 
@@ -354,16 +368,28 @@ def merge(dir, usb, shown, step=lambda done, of: None):
             return ud.CHANGED if decks.held(ud.low(e[len(usb):]))[0] else ""
         if how != "copy":
             return why_not(decks, e, k)
-        two, no = ud.copies(decks, [k, e])
-        return no[0][1] if no else "" if two == [(e, k)] else ud.CHANGED
-    got = ud.merge(dir, usb, [(e, usb + p["keeper"]) for e, p in pairs.items()], check,
-                   {e for e, p in pairs.items() if p["how"] != "sound"}, who)
+        # (all that go to this one, together: two of them may have been given different cues since)
+        two, no = ud.copies(decks, [k, *(x for x, p in pairs.items() if p["how"] == "copy" and usb + p["keeper"] == k)])
+        return "" if (e, k) in two else dict(no).get(e, ud.CHANGED)
+    began = []
+
+    def begun(undo):  # (before anything is written: a merge cut short has its Undo on the page)
+        began.append(undo.name)
+        change(dir, usb, lambda rec: rec.setdefault("undos", []).append({"name": undo.name, "at": int(time.time()),
+               "pairs": [pairs[usb + p["extra"]] for p in undo.d["pairs"]]}), who)
+    try:
+        got = ud.merge(dir, usb, [(e, usb + p["keeper"]) for e, p in pairs.items()], check,
+                       {e for e, p in pairs.items() if p["how"] != "sound"}, who, begun)
+    except Exception as x:
+        print(f"{type(x).__name__}: {x}", file=sys.stderr)
+        got = {"done": [], "unsure": [], "undo": "", "why": f"every library was put back as it was ({type(x).__name__})"}
     done, left = {e for e, _ in got["done"]}, dict(got["unsure"])
-    if done or left:
+    if done or left or began:
         u = ud.Undo.load(dir, got["undo"]) if got["undo"] else None
         bins = {usb + p["extra"]: p["trash"] for p in u.d["pairs"]} if u else {}
 
         def settle(rec):
+            rec["undos"] = [u for u in rec.get("undos") or [] if u["name"] not in began]
             rec["pairs"] = [p for p in rec.get("pairs") or [] if usb + p["extra"] not in done | set(left)]
             rec["left"] = (rec.get("left") or []) + [
                 {"extra": pairs[e]["extra"], "name": pairs[e]["name"], "why": w} for e, w in left.items()]
@@ -371,7 +397,8 @@ def merge(dir, usb, shown, step=lambda done, of: None):
                 rec.setdefault("undos", []).append({"name": got["undo"], "at": int(time.time()), "pairs": [
                     pairs[e] | {"trash": bins[e]} for e in sorted(bins)]})
         change(dir, usb, settle, who)
-        health.settled(dir, "twins")
+        if done or left:
+            health.settled(dir, "twins")
     return {"n": len(done), "left": [[pairs[e]["name"], w] for e, w in left.items()], "why": got["why"]}
 
 
@@ -380,7 +407,7 @@ def undo(dir, usb):
     import usb_dedupe as ud
     if not may(dir, usb, "Undo"):
         return {"n": 0, "gone": 0, "why": "this isn't your main USB"}
-    u = undoable(record(dir, usb), usb)
+    u = undoable(dir, record(dir, usb), usb)
     if not u:
         return {"n": 0, "gone": 0, "why": "the USB's Trash was emptied"}
     got = ud.undo(dir, usb, u["name"])
@@ -406,5 +433,5 @@ if __name__ == "__main__":
         tell(said)
     except Exception as e:
         print(f"{type(e).__name__}: {e}", file=sys.stderr)
-        tell({"n": 0, "left": [], "why": f"every library was put back as it was ({type(e).__name__})"})
+        tell({"n": 0, "left": [], "why": f"it stopped partway ({type(e).__name__})"})
         sys.exit(1)

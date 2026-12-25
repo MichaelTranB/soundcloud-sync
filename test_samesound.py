@@ -1,7 +1,7 @@
 """Two files with the same sound under different tags (samesound.py): small made-up files, no player needed.
 
     python3 -m unittest test_samesound"""
-import os, random, struct, sys, tempfile, unittest
+import os, random, signal, struct, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import samesound  # noqa: E402
@@ -93,6 +93,21 @@ class Same(unittest.TestCase):
                         ("lyrics", SOUND + b"LYRICSBEGIN" + b"la" * 20 + b"000051LYRICS200" + b"TAG" + bytes(125))):
             with self.subTest(name):
                 self.assertTrue(self.one(a, id3(b"TIT2 other") + SOUND, ".mp3"))
+
+    def test_a_tag_behind_with_a_broken_size_never_hangs(self):
+        end = lambda size: b"APETAGEX" + struct.pack("<4I", 2000, size, 1, 0) + bytes(8)
+        for name, tail in (("ape, no size", end(0)), ("ape, too big", end(1 << 31)), ("lyrics, below nothing", b"-00015LYRICS200")):
+            with self.subTest(name):
+                def late(*_):
+                    raise AssertionError("still reading")
+                old = signal.signal(signal.SIGALRM, late)
+                signal.alarm(5)
+                try:
+                    self.assertTrue(self.one(SOUND + tail, id3(b"TIT2 other") + SOUND + tail, ".mp3"))
+                    self.assertFalse(self.one(SOUND + tail, OTHER + tail + b"TAG" + bytes(125), ".mp3"))
+                finally:
+                    signal.alarm(0)
+                    signal.signal(signal.SIGALRM, old)
 
     def test_mp3_sound_that_starts_elsewhere_is_not_the_same(self):  # (what iTunes keeps about the gap in front)
         gap = lambda n: id3(b"COMM\0engiTunSMPB\0 00000000 00000%s 00000588 0000000000A1B2C3" % n)

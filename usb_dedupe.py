@@ -10,20 +10,24 @@ USB points at it, the other goes to the USB's Trash. Any USB, any user: only wha
            the one that stays, in the same spot (fold(): never twice in one list), then its row goes. Every library
            is copied aside first and read back before any is kept; anything not as expected puts every one back and
            both files stay;
-  when     only when the person says so (the Duplicates list's one Merge: usb_twins.py), while rekordbox and Engine
-           DJ are closed, under the decks' lock. Each file is looked at again just before it moves: one that changed
-           meanwhile stays, with its rows and places put back, and on another stick nothing moves;
-  undo     each merge keeps its own (usb-dedupe-saved/undo-*.json): undo() puts every file, row, place, cue and
-           beat grid back as it was, while the USB's Trash isn't emptied.
+  when     only when the person says so (the Duplicates list's one Merge: usb_twins.py), while rekordbox, Engine DJ
+           and Serato are closed, under the decks' lock. Asked again just before anything is written: with one of
+           them open by then, or a library changed since it was read, nothing is. Each file is looked at again just
+           before it moves: one that changed meanwhile stays, with its rows and places put back, and on another
+           stick nothing moves;
+  undo     each merge keeps its own (usb-dedupe-saved/undo-*.json), whole before the first library is written and
+           each file's place in the Trash noted before it moves: undo() puts every file, row, place, cue and beat
+           grid back as it was, also after a merge cut short, while the USB's Trash isn't emptied.
 
 Run from usb_twins.py in the analyser's Python."""
-import base64, contextlib, json, os, shutil, sqlite3, struct, subprocess, time, unicodedata, urllib.parse, zlib
+import base64, contextlib, json, os, shutil, sqlite3, struct, subprocess, sys, time, unicodedata, urllib.parse, zlib
 
 import decklock
 import rekordbox_pdb as pdb
 
 SAVED = "usb-dedupe-saved"
 PLAYS = 12  # export.pdb's table of what was played: (track, history list, place)
+APPS = ("Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their process names; rekordbox: rekordbox_usb.running)
 
 
 def nfc(s):
@@ -40,9 +44,19 @@ def open_now():
     import rekordbox_usb
     if rekordbox_usb.running():
         return "rekordbox is open"
-    if subprocess.run(["pgrep", "-x", "Engine DJ"], capture_output=True).returncode == 0:
-        return "Engine DJ is open"
-    return ""
+    return next((f"{a} is open" for a in APPS
+                 if subprocess.run(["pgrep", "-x", a], capture_output=True).returncode == 0), "")
+
+
+class Refused(RuntimeError):
+    """Nothing was written: a DJ app was opened, or a library changed, since it was read."""
+
+
+class Halfway(RuntimeError):
+    """Cut short while the libraries were being written, and not every one could be put back (the USB was pulled)."""
+
+
+PARTWAY = "it stopped partway: with the USB in, press Undo"
 
 
 def files(usb):
@@ -100,20 +114,26 @@ def unfold(now, before, moves, back):
 # ---- what a copy holds ----
 
 def anlz_read(usb, anlz):
-    """(the cues in a song's analysis files, its beat grid as rekordbox keeps it)."""
+    """(the cues in a song's analysis files, its beat grid as rekordbox keeps it, whether one of them is there but
+    can't be read: nobody can tell what it holds)."""
     import cues
     import rekordbox_usb
-    out, grid = set(), b""
+    out, grid, bad = set(), b"", False
     for part in ("DAT", "EXT"):
         try:
             with open(usb + anlz[:-3] + part, "rb") as f:
                 data = f.read()
-            grid = grid or (rekordbox_usb.part(data, b"PQTZ") if data[:4] == b"PMAI" else b"")
+            if data[:4] != b"PMAI":
+                raise ValueError("not an analysis file")
+            grid = grid or rekordbox_usb.part(data, b"PQTZ")
             got = cues.anlz_cues(data)
+        except FileNotFoundError:
+            continue
         except (OSError, ValueError, struct.error, IndexError, KeyError):
+            bad = True
             continue
         out |= {(k, repr(v)) for k, v in got.items()} if isinstance(got, dict) else {(k, "") for k in got}
-    return out, grid
+    return out, grid, bad
 
 
 def serato_own(path):
@@ -128,9 +148,14 @@ def serato_own(path):
         return "unreadable", True
 
 
+UNREAD = "its cues couldn't be read"
+
+
 def choose(info):
     """(the copy that stays, "") or (None, why): it has to hold everything the others do, or be able to take it
     (Engine DJ's cues and grid pass over: the very same sound), and no two may hold different ones."""
+    if any(i.get("unread") for i in info.values()):
+        return None, UNREAD
     for what in ("cues", "serato", "engine", "grid", "beat"):
         if len({i[what] for i in info.values() if i[what]}) > 1:
             return None, "the copies hold different " + ("beat grids" if what in ("grid", "beat") else "cues")
@@ -146,8 +171,14 @@ def choose(info):
 
 class Library:
     """One deck library on the USB: rows {key: {"id", ...}} and lists {its id, as text: [key, ...]}, read by read().
-    fold() and unfold() write what is asked without keeping it; keep() keeps it, back() puts everything back."""
-    why, tried, dirty, saved = "", False, False, None
+    fold() and unfold() write what is asked without keeping it; keep() keeps it, back() puts everything back. first:
+    version() just before it was read."""
+    why, tried, dirty, saved, first = "", False, False, None, None
+
+    def changed(self, aside=False):
+        """Someone else wrote it since it was read. aside: its copy was made since (which may touch a file's time)."""
+        now = self.version()
+        return now[0] != self.first[0] if aside else now != self.first
 
     def expect(self, rows, lists):
         """Reads the library back: these songs and these lists, and nothing else."""
@@ -192,11 +223,15 @@ class Rekordbox(Library):
         self.path, self.rbu, self.db = path, rbu, rbu.opened(path)
         self.run = lambda sql, **kw: self.db.session.execute(text(sql), kw)
         try:
+            self.first = self.version()
             self.has = {t for (t,) in self.run("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
             self.read()
         except BaseException:
             self.close()
             raise
+
+    def version(self):  # (sqlite's own count of what others wrote, and the file, were another put in its place)
+        return self.run("PRAGMA data_version").scalar(), seen(self.path)
 
     def read(self):
         self.rows, self.twice, at = {}, set(), {}
@@ -336,9 +371,13 @@ class Older(Library):
 
     def __init__(self, dir, usb, path, look=False):
         self.path = path
-        with open(path, "rb") as f:
-            self.data = f.read()
+        self.first = self.version()
+        self.data = self.first[0]
         self.read()
+
+    def version(self):
+        with open(self.path, "rb") as f:
+            return (f.read(),)
 
     def read(self):
         p = pdb.Pdb(self.data)
@@ -349,7 +388,8 @@ class Older(Library):
                 self.twice.add(k)
                 k = f"#{t}"
             text = lambda n: nfc(pdb.read(p.d, at_ + p.u16(at_ + 0x5E + 2 * n))[0])
-            self.rows[k] = {"id": t, "title": text(17), "anlz": text(14)}
+            edits = text(3)  # (a number as text; None where rekordbox left it out)
+            self.rows[k] = {"id": t, "title": text(17), "anlz": text(14), "edits": int(edits) if edits.isdigit() else None}
             at[t] = k
         self.names = {str(i): r["name"] for i, r in pdb.tree(p).items() if not r["folder"]}
         self.lists = {str(i): [at.get(r[1], f"#{r[1]}") for r in sorted(rows)] for i, rows in pdb.entries(p).items()}
@@ -371,6 +411,16 @@ class Older(Library):
             for _, _, pg, r, _ in old[len(order):]:
                 p.drop(pg, r)
 
+    def marks(self, p, ids, to=None):
+        """{one of these tracks: [its colour, its rating]}; to: these put there instead."""
+        out = {}
+        for pg, i, at, t, _ in list(pdb.tracks(p)):
+            if t in ids:
+                out[t] = list(p.d[at + 0x58:at + 0x5A])
+                if to and t in to:
+                    p.rewrite(pg, i, at, bytes(p.d[at:at + 0x58]) + bytes(to[t]))
+        return out
+
     def played(self, p):
         for pg, i, at in p.rows(PLAYS) if PLAYS in p.tables else ():
             yield (pg, i, at, *struct.unpack_from("<3I", p.d, at))
@@ -386,9 +436,19 @@ class Older(Library):
                 plays.setdefault(t, []).append([h, n])
                 p.rewrite(pg, i, at, struct.pack("<3I", to[t][2], h, n))
         self.write(p, {i: fold(o, moves) for i, o in was.items()})
+        marks = self.marks(p, {i for e, k, i in to.values()} | set(to))
+        for i in out["keepers"].values():
+            i["was"] = marks[i["id"]]
+        for e, k in moves:  # (its rating and colour, where the one that stays has none)
+            c = self.rows[k]["id"]
+            marks[c] = [a or b for a, b in zip(marks[c], marks[self.rows[e]["id"]])]
+        for i in out["keepers"].values():
+            i["now"] = marks[i["id"]]
+        self.marks(p, set(marks), {i["id"]: i["now"] for i in out["keepers"].values() if i["now"] != i["was"]})
         for pg, i, at, t, _ in list(pdb.tracks(p)):
             if t in to:
                 out["rows"].append({"key": to[t][0], "keeper": to[t][1], "id": t, "plays": plays.get(t, []),
+                                    "anlz": self.rows[to[t][0]]["anlz"],
                                     "row": base64.b64encode(bytes(p.d[at:at + p.size(pg, at)])).decode()})
                 p.drop(pg, i)
         self.data, self.dirty = p.done(), bool(moves)
@@ -409,6 +469,10 @@ class Older(Library):
                 if was == keeper and [h, n] in r["plays"]:
                     p.rewrite(pg, i, at, struct.pack("<3I", t, h, n))
             rows[r["key"]] = self.rows[r["key"]] = {"id": t}
+        own = {rows[now_of[k]]["id"]: i for k, i in part["keepers"].items() if now_of[k] in rows and
+               all(e in back for e, o in part["moves"] if o == k)}
+        now = self.marks(p, own)
+        self.marks(p, own, {t: i["was"] for t, i in own.items() if now[t] == i["now"] != i["was"]})
         lists = {**self.lists, **want}
         self.write(p, {i: o for i, o in want.items() if o != self.lists.get(i, [])})
         self.data, self.dirty = p.done(), True
@@ -436,6 +500,7 @@ class EngineDJ(Library):
                                    isolation_level=None)
         try:
             self.con.execute("PRAGMA foreign_keys=ON")
+            self.first = self.version()
             info = self.con.execute("SELECT uuid, schemaVersionMajor FROM Information").fetchone()
             if not info or info[1] != 3:
                 self.why = f"this Engine library is version {info[1] if info else '?'}; The Crate knows version 3"
@@ -445,6 +510,9 @@ class EngineDJ(Library):
         except BaseException:
             self.close()
             raise
+
+    def version(self):
+        return self.con.execute("PRAGMA data_version").fetchone()[0], seen(self.path)
 
     def read(self):
         import engine
@@ -645,13 +713,19 @@ class Serato(Library):
     rows, twice = {}, set()  # (a crate names its songs by their place: there is no row to give up)
 
     def __init__(self, dir, usb, path, look=False):
-        self.path, self.data, self.new = path, {}, {}
-        for r, _, fs in os.walk(path):
+        self.path, self.new = path, {}
+        self.first = self.version()
+        self.data = self.first[0]
+        self.read()
+
+    def version(self):
+        out = {}
+        for r, _, fs in os.walk(self.path):
             for f in fs:
                 if (f.endswith(".crate") or f == "database V2") and not f.startswith("._"):
                     with open(os.path.join(r, f), "rb") as h:
-                        self.data[os.path.relpath(os.path.join(r, f), path)] = h.read()
-        self.read()
+                        out[os.path.relpath(os.path.join(r, f), self.path)] = h.read()
+        return (out,)
 
     def where(self, i):
         return "pfil" if os.path.basename(i) == "database V2" else "ptrk"
@@ -750,9 +824,17 @@ class Decks:
         return said([l.name for l in self.all if e in l.rows and k not in l.rows], "only this copy") or \
             said([l.name for l in self.all if {e, k} & l.twice], "it twice")
 
+    def still(self, aside=False):
+        """Raises Refused unless every library may be written now, and is as it was read."""
+        why = open_now() or next((f"{'rekordbox' if l.name == 'export.pdb' else l.name}'s library changed meanwhile: "
+                                  "try again" for l in self.all if l.changed(aside)), "")
+        if why:
+            raise Refused(why)
+
     def write(self, change, kept=None):
         """change(library) for each one, kept only once every one reads back right (kept(what they returned), if
-        given, just before); else each is as it was, or put back from its copy."""
+        given, just before); else each is as it was, or put back from its copy (Halfway: one couldn't be)."""
+        self.still()
         saved, name = os.path.join(self.dir, SAVED), os.path.basename(self.usb.rstrip("/"))
         os.makedirs(saved, exist_ok=True)
         stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
@@ -764,6 +846,7 @@ class Decks:
             parts = {l.name: change(l) for l in self.all}
             if kept:
                 kept(parts)
+            self.still(aside=True)
             for l in self.all:
                 if l.dirty:
                     l.tried = True
@@ -774,9 +857,10 @@ class Decks:
                 try:
                     l.back()
                 except Exception as e:  # (the others are put back all the same)
-                    bad.append(f"{l.name} ({e})")
+                    if l.tried:  # (else it was never kept: it is as it was)
+                        bad.append(f"{l.name} ({e})")
             if bad:
-                raise RuntimeError(f"couldn't be put back: {', '.join(bad)}; the copies are in {saved}")
+                raise Halfway(f"couldn't be put back: {', '.join(bad)}; the copies are in {saved}")
             raise
         return parts
 
@@ -809,11 +893,11 @@ def look(decks, path):
     rb, old, eng = decks["rekordbox"], decks["export.pdb"], decks["Engine DJ"]
     row = rb.rows.get(k) if rb else None
     anlz = (row or old and old.rows.get(k) or {}).get("anlz")  # (an older stick has the older library alone)
-    cues, grid = anlz_read(usb, anlz) if anlz else (set(), b"")
+    cues, grid, unread = anlz_read(usb, anlz) if anlz else (set(), b"", False)
     beat = eng.own(eng.rows[k]["id"]) if eng and k in eng.rows else ("", "")
     n, lists = decks.held(k)
     return {"cues": frozenset(cues | (rb.cues(row["id"]) if row else set())), "grid": grid, "engine": beat[0],
-            "beat": beat[1], "serato": serato_own(path)[0], "in": n, "lists": lists}
+            "beat": beat[1], "serato": serato_own(path)[0], "in": n, "lists": lists, "unread": unread}
 
 
 def copies(decks, group):
@@ -836,11 +920,13 @@ def seen(p):
         return None
 
 
-def merge(dir, usb, pairs, check, alike=(), who=None):
+def merge(dir, usb, pairs, check, alike=(), who=None, begun=None):
     """pairs: [(extra, keeper)] (absolute paths) a person asked to make one; check(decks, extra, keeper): why this one
     may not be, "" when it may, asked just before anything is written; alike: the extras that are the very same sound
-    as their keeper (read once more right before each goes); who: the stick they are on (usbsongs.ident()). Returns {"done": [(extra, keeper)], "unsure":
-    [(file, why)], "why": "", "undo": its Undo's name}: why says why nothing was written at all."""
+    as their keeper (read once more right before each goes); who: the stick they are on (usbsongs.ident());
+    begun(its Undo): called just before the first library is written. Returns {"done": [(extra, keeper)], "unsure":
+    [(file, why)], "why": "", "undo": its Undo's name}: why says why nothing was written at all, or (with an undo)
+    that it stopped partway. It raises only when every library is as it was."""
     import place
     import usb_tidy
     import usbsongs
@@ -873,8 +959,21 @@ def merge(dir, usb, pairs, check, alike=(), who=None):
             if decks["Serato"]:
                 decks["Serato"].paths = {key(k): nfc(k[len(usb):]).lstrip("/") for _, k in go}
             keep = Undo.fresh(dir, usb, go)
+
+            def kept(parts):
+                keep.start(parts)
+                if begun:
+                    begun(keep)
             try:
-                decks.write(lambda l: l.fold(moves, twins), keep.start)
+                decks.write(lambda l: l.fold(moves, twins), kept)
+            except Halfway as x:  # (some libraries point at the copy that stays, some don't: both files are there)
+                print(x, file=sys.stderr)
+                out.update(unsure=[], why=PARTWAY, undo=keep.name)
+                return out
+            except Refused as x:
+                keep.drop()
+                out.update(unsure=[], why=str(x))
+                return out
             except BaseException:
                 keep.drop()
                 raise
@@ -886,14 +985,19 @@ def merge(dir, usb, pairs, check, alike=(), who=None):
                         break
                     fit = same(e, k) and (key(e) not in twins or same_sound(e, k))
                     to = fit and usb_tidy.trash(*((home, e, dir) if e.startswith(home + "/") else
-                                                (os.path.join(usb, "PIONEER"), e)))
+                                                (os.path.join(usb, "PIONEER"), e)), at=lambda to, e=e: keep.going(e, to))
                     if to:
                         out["done"].append((e, k))
-                        keep.trashed(e, to)
+                        keep.trashed(e[len(usb):], to[len(usb):])
                     else:
                         stay[e] = "it couldn't be moved" if fit else CHANGED
+            except Exception as x:  # (every library is right: the rest of the files, or their rows, are left to Undo)
+                print(f"{type(x).__name__}: {x}", file=sys.stderr)
+                out["why"] = PARTWAY
+                return out
             finally:
-                keep.save()
+                with contextlib.suppress(OSError):  # (what going() wrote down holds the same)
+                    keep.save()
             out["unsure"] += list(stay.items())
             if stay and not other():  # (their rows and places back, as if they had never been in it)
                 decks.close()
@@ -928,7 +1032,8 @@ def same_sound(a, b):
 
 class Undo:
     """What a merge took away, kept until it is put back or the USB's Trash is emptied:
-    {"usb", "label", "when", "pairs": [{"extra", "keeper", "trash"}] (places on the USB), "parts": {library: ...}}."""
+    {"usb", "label", "when", "pairs": [{"extra", "keeper", "trash"}] (places on the USB), "parts": {library: ...}}.
+    Beside it while the files move, a line for each place in the Trash (going()): a merge cut short left those."""
 
     def __init__(self, dir, name):
         self.path, self.name, self.d = os.path.join(dir, SAVED, name), name, {}
@@ -952,7 +1057,14 @@ class Undo:
                 me.d = json.load(f)
         except (OSError, ValueError):
             pass
-        return me if isinstance(me.d, dict) and me.d.get("pairs") else None
+        if not isinstance(me.d, dict) or not me.d.get("pairs"):
+            return None
+        with contextlib.suppress(OSError), open(me.path + ".going") as f:
+            for line in f:
+                with contextlib.suppress(ValueError):  # (the last one may be cut short: its file never moved)
+                    e, to = json.loads(line)
+                    me.trashed(e, to)
+        return me
 
     def start(self, parts):
         self.d["parts"] = parts
@@ -960,14 +1072,19 @@ class Undo:
 
     def save(self):
         with open(self.path + ".tmp", "w") as f:
-            json.dump(self.d, f)
+            f.write(json.dumps(self.d))
             f.flush()
             os.fsync(f.fileno())
         os.replace(self.path + ".tmp", self.path)
+        self.gone(".going")
 
     def drop(self):
-        if os.path.exists(self.path):
-            os.remove(self.path)
+        self.gone("")
+        self.gone(".going")
+
+    def gone(self, end):
+        if os.path.exists(self.path + end):
+            os.remove(self.path + end)
 
     def without(self, keys):
         """These were put back already: no longer in it."""
@@ -977,10 +1094,23 @@ class Undo:
             part["rows"] = [r for r in part["rows"] if r["key"] not in keys]
         self.save() if self.d["pairs"] else self.drop()
 
+    def going(self, extra, to):
+        """This file is about to move there."""
+        with open(self.path + ".going", "a") as f:
+            f.write(json.dumps([extra[len(self.usb):], to[len(self.usb):]]) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
     def trashed(self, extra, to):
         for p in self.d["pairs"]:
-            if p["extra"] == extra[len(self.usb):]:
-                p["trash"] = to[len(self.usb):] if to else ""
+            if p["extra"] == extra:
+                p["trash"] = to
+
+
+def there(usb, pairs):
+    """One of these files is still there: in the Trash, or in its own place (never moved, or an Undo cut short had
+    put it back)."""
+    return any(os.path.isfile(usb + x) for p in pairs for x in (p["trash"], p["extra"]) if x)
 
 
 def standing(dir, usb, clear=False):
@@ -994,7 +1124,7 @@ def standing(dir, usb, clear=False):
     out = []
     for u in (Undo.load(dir, n) for n in names):
         if u and u.d.get("usb") == usbsongs.ident(usb):
-            if any(os.path.isfile(usb + (p["trash"] or p["extra"])) for p in u.d["pairs"]):
+            if there(usb, u.d["pairs"]):
                 out.append(u)
             elif clear:
                 u.drop()
@@ -1003,20 +1133,23 @@ def standing(dir, usb, clear=False):
 
 def analysis_kept(dir, usb, clear=False):
     """The analysis files (without their ending) a standing Undo still needs: never cleared as nobody's."""
-    return {nfc(usb + (c.get("analysisDataFilePath") or "")[:-4]).casefold() for u in standing(dir, usb, clear)
-            for r in (u.d["parts"].get("rekordbox") or {}).get("rows", ()) for c in r["tables"]["content"]}
+    rows = lambda u, name: (u.d["parts"].get(name) or {}).get("rows", ())  # (an older stick has export.pdb alone)
+    return {nfc(usb + a[:-4]).casefold() for u in standing(dir, usb, clear) for a in
+            [c.get("analysisDataFilePath") for r in rows(u, "rekordbox") for c in r["tables"]["content"]] +
+            [r["anlz"] for r in rows(u, "export.pdb")] if a}
 
 
 def put_back(decks, parts, keys):
     """The rows and places these extras had, in every library again (parts: an Undo's)."""
-    used, got = {0}, {}
+    used, got = {0: {""}}, {}
     for l in decks.all:
-        used |= {r["id"] for r in l.rows.values()} if l.name in ("rekordbox", "export.pdb") else set()
+        for q, r in l.rows.items() if l.name in ("rekordbox", "export.pdb") else ():
+            used.setdefault(r["id"], set()).add(q)
 
-    def given(key, was):  # (rekordbox's two libraries give a song the same number)
+    def given(key, was):  # (rekordbox's two libraries give a song the same number: one may still have its row)
         if key not in got:
-            got[key] = was if was not in used else max(used) + 1
-            used.add(got[key])
+            got[key] = was if used.get(was, {key}) == {key} else max(used) + 1
+            used.setdefault(got[key], set()).add(key)
         return got[key]
     if keys:
         decks.write(lambda l: parts.get(l.name) and l.unfold(parts[l.name], keys, given))
@@ -1056,12 +1189,19 @@ def undo(dir, usb, name):
                     moved.append((bin_, at))
                 back.append(p)
             put_back(decks, u.d["parts"], {low(p["extra"]) for p in back})
+        except Halfway as e:  # (some libraries list them again: the files stay, and its Undo with them)
+            print(e, file=sys.stderr)
+            out.update(back=[], gone=[], why=PARTWAY + " again")
+            return out
         except BaseException as e:
-            for a, b in reversed(moved):
-                move(b, a)
+            out.update(back=[], gone=[], why=str(e) or type(e).__name__)
+            try:
+                for a, b in reversed(moved):
+                    move(b, a)
+            except OSError:
+                out["why"] = PARTWAY + " again"
             if not isinstance(e, Exception):
                 raise
-            out.update(back=[], gone=[], why=str(e) or type(e).__name__)
             return out
         finally:
             decks and decks.close()

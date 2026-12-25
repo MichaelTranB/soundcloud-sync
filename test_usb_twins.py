@@ -372,6 +372,109 @@ class Twins(unittest.TestCase):
         self.assertEqual(used("usb_twins.merge("), set())
         self.assertEqual(used('"usb_twins.py"'), {"app.py"})  # (the button's own process: app.twins_post)
 
+    def test_three_of_the_same_given_different_cues_since_all_stay(self):
+        C = "/Contents/B/1777 - Mine.mp3"
+        own = self.his_own()
+        saved(self.usb + C, sound(7), "192k", title="Mine", artist="B", comment="three")
+        os.utime(self.usb + C, (1.7e9, 1.7e9))
+        own[0].append(self.usb + C)
+        self.rb("DELETE FROM cue")
+        self.rb("INSERT INTO content (content_id, title, path, length) VALUES (6, 'Mine', :p, 20)", p=C)
+        con = sqlite3.connect(self.mdb)
+        con.execute("INSERT INTO Track (id, path, filename) VALUES (6, '..' || ?, 'f')", (C,))
+        con.execute("DELETE FROM PerformanceData")
+        con.commit()
+        rec = self.find(same=own, own=own)
+        two = [p["extra"] for p in rec["pairs"] if p["how"] == "copy"]
+        self.assertEqual(len(two), 2)
+        ids = {self.A: 4, self.B: 5, C: 6}
+        for n, e in enumerate(two):  # (each alone could go: the one that stays has no cue)
+            con.execute("INSERT INTO PerformanceData (trackId, quickCues) VALUES (?, ?)", (ids[e], bytes([n + 1])))
+        con.commit()
+        con.close()
+        got = self.merge()
+        self.assertEqual((got["n"], [w for _, w in got["left"]]), (1, ["the copies hold different cues"] * 2))
+        self.assertTrue({self.A, self.B, C} <= set(self.on_it()))
+
+    def killed(self, moved):
+        """Merge pressed, and The Crate killed (no clean-up runs) just before its first file moved, or just after."""
+        import usb_tidy
+        real = usb_tidy.trash
+
+        def trash(*a, **k):
+            if moved:
+                real(*a, **k)
+            os._exit(9)
+        pid = os.fork()
+        if not pid:
+            try:
+                with mock.patch.object(usb_tidy, "trash", trash):
+                    self.merge()
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+
+    def test_killed_on_the_way_its_undo_is_on_the_page_and_puts_it_all_back(self):
+        self.find()
+        before, files = self.all_now(), self.on_it()
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                self.killed(moved)
+                self.assertNotEqual(self.all_now(), before)  # (the libraries were written by then)
+                self.assertEqual(os.path.isfile(self.usb + HIS), not moved)
+                self.assertEqual(usb_twins.view(self.dir, self.usb)["undo"], 1)
+                self.assertEqual(len(usb_dedupe.standing(self.dir, self.usb, clear=True)), 1)  # (the next check)
+                self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
+                self.assertEqual((self.all_now(), self.on_it()), (before, files))
+                self.assertEqual(usb_twins.view(self.dir, self.usb)["undo"], 0)
+
+    def test_the_usb_pulled_out_while_its_libraries_are_written_says_so_and_keeps_undo(self):
+        self.find()
+        before, files = self.all_now(), self.on_it()
+
+        def gone(l):
+            os.rename(self.usb, self.usb + ".out")
+            raise OSError(6, "Device not configured")
+        with mock.patch.object(usb_dedupe.Serato, "keep", gone):
+            got = self.merge()
+        os.rename(self.usb + ".out", self.usb)
+        self.assertEqual(got, {"n": 0, "left": [], "why": "it stopped partway: with the USB in, press Undo"})
+        self.assertEqual(usb_twins.view(self.dir, self.usb)["undo"], 1)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["n"], 1)
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    def test_a_library_that_cant_be_written_says_all_is_as_it_was_and_leaves_no_undo(self):
+        self.find()
+        before = self.all_now()
+        with mock.patch.object(usb_dedupe.Serato, "keep", side_effect=OSError("read only")):
+            self.assertEqual(self.merge()["why"], "every library was put back as it was (OSError)")
+        self.assertEqual(self.all_now(), before)
+        self.assertEqual({k: usb_twins.view(self.dir, self.usb)[k] for k in ("n", "undo")}, {"n": 1, "undo": 0})
+        self.assertEqual(usb_twins.record(self.dir, self.usb)["undos"], [])
+
+    def test_an_analysis_that_cant_be_read_stays(self):
+        self.rb("UPDATE content SET analysisDataFilePath = '/PIONEER/USBANLZ/P02/0002/ANLZ0000.DAT' WHERE content_id = 2")
+        p = os.path.join(self.usb, "PIONEER", "USBANLZ", "P02", "0002", "ANLZ0000.DAT")
+        os.makedirs(os.path.dirname(p))
+        open(p, "w").close()
+        self.stays("its cues couldn't be read")
+
+    def test_a_grid_changed_in_rekordbox_stays_with_only_the_older_library_too(self):
+        os.remove(self.lib)
+        real, grids = usb_dedupe.look, {OURS: usb_dedupe_grid(140), HIS: usb_dedupe_grid(140)}
+        look = lambda decks, p: real(decks, p) | {"grid": grids[p[len(self.usb):]]}
+        more = {i: f"/Contents/{i}.mp3" for i in range(20, 24)}
+        for usual, his, why in ((3, 3, ""), (3, 5, "its beat grid was changed in rekordbox"),
+                                (3, None, "its beat grid may have been changed in rekordbox"), (None, None, "")):
+            with self.subTest(usual=usual, his=his), mock.patch.object(usb_dedupe, "look", look):
+                n = {i: {"anlzCount": str(usual or "")} for i in more} | {2: {"anlzCount": str(his or "")}}
+                with open(self.pdbf, "wb") as f:
+                    f.write(base.older({1: OURS, 2: HIS, 9: "/Contents/Other.mp3"} | more,
+                                       {1: ("Warmup", [1, 2]), 2: ("Peak", [2, 9])}, more=n))
+                rec = self.find(same=[sorted([self.usb + OURS, self.usb + HIS])])
+                self.assertEqual([p["why"] for p in rec["left"]], [why] if why else [])
+                self.assertEqual(len(rec["pairs"]), 0 if why else 1)
+
     def test_undo_after_the_usbs_trash_was_emptied_says_so(self):
         self.find()
         self.merge()

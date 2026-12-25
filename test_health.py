@@ -1075,7 +1075,7 @@ class Banner(unittest.TestCase):
         with open(os.path.join(self.dir, usb_twins.FILE), "w") as f:
             json.dump({usbsongs.ident(usb): {"pairs": two, "left": [
                 {"extra": "/Contents/c.mp3", "name": "A - c", "why": "cues of yours on it"}]} | more}, f)
-        for p in (mock.patch.object(app, "usb_plugged", lambda: usb), mock.patch.object(app, "decks_open", lambda: ""),
+        for p in (mock.patch.object(app, "usb_plugged", lambda: usb), mock.patch.object(app, "decks_open", lambda *a: ""),
                   mock.patch.dict(app._twins_seen, key=None, got=None), mock.patch.dict(app._dupes_job, clear=True)):
             p.start()
             self.addCleanup(p.stop)
@@ -1106,12 +1106,14 @@ class Banner(unittest.TestCase):
         with mock.patch.object(app, "engine_copies", lambda: (self.dir, engine_too)), \
                 mock.patch.object(dupes, "groups", lambda *a, engine: got.append(engine) or []):
             self.assertEqual(app.dupes_now({}, {}), [{"id": "twins", "where": "twins", "n": 2, "names": ["A - a", "A - b"],
+                                                      "extras": ["/Contents/a.mp3", "/Contents/b.mp3"],
                                                       "left": [["A - c", "cues of yours on it"]], "undo": 0,
                                                       "bytes": 2000000, "usb": usbsongs.ident(self.usb), "sure": mock.ANY}])
         self.assertEqual(got, [(self.dir, engine_too[1:])])  # (one that row covers isn't there twice)
 
     def test_merging_older_copies_runs_on_its_own_and_says_how_it_went(self):
         import app, io, usb_twins
+        decks_open = app.decks_open
         usb, ran, told = self.older(), [], []
         shown = {k: usb_twins.view(self.dir, usb)[k] for k in ("usb", "sure")}
         ask = {"twins": "merge", "shown": shown}
@@ -1139,12 +1141,16 @@ class Banner(unittest.TestCase):
             lines[:] = [{"done": 1, "of": 2}]  # (it died on the way)
             self.assertIsNone(app.dj_post("/api/dj/dupes", {"twins": "undo"}))
             self.assertEqual((j["running"], j["n"], j["back"], j["why"]), (False, 0, True, "it stopped partway"))
+            lines[:] = [{"n": 1, "gone": 2, "why": ""}]  # (two of them were no longer in its Trash)
+            self.assertIsNone(app.dj_post("/api/dj/dupes", {"twins": "undo"}))
+            self.assertEqual((j["n"], j["gone"]), (1, 2))
             ran.clear()
             j["running"] = True
             self.assertEqual(app.dj_post("/api/dj/dupes", ask), app.BUSY)
             j["running"] = False
-            with mock.patch.object(app, "decks_open", lambda: "rekordbox"):
-                self.assertIn("Quit rekordbox", app.dj_post("/api/dj/dupes", ask))
+            for a in ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite"):
+                with mock.patch.object(app, "decks_open", decks_open), mock.patch.object(app, "apps_open", lambda: {a}):
+                    self.assertIn(f"Quit {a}", app.dj_post("/api/dj/dupes", ask))
             with mock.patch.object(app, "usb_plugged", lambda: ""):
                 self.assertIn("Plug in your USB", app.dj_post("/api/dj/dupes", ask))
             self.assertEqual(app.dj_post("/api/dj/dupes", {"twins": "rm"}), "Nothing to do.")

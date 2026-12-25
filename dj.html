@@ -2264,7 +2264,8 @@ const dupN = all => all.reduce((n, g) => n + (g.where === 'twins' ? g.n + g.left
 async function twinsAsk() {
   const g = (S.dupes || []).find(g => g.where === 'twins');
   if (!g || !g.n) return say('Plug in your USB first.', true);
-  const list = el('ul', { className: 'ceAskList dupAsk' }, ...g.names.map(n => el('li', {}, el('b', { textContent: '✓' }), n)));
+  const list = el('ul', { className: 'ceAskList dupAsk' }, ...g.names.map((n, i) => el('li', { title: g.extras[i] }, el('b', { textContent: '✓' }), n,
+    el('span', { textContent: ' · ' + g.extras[i].split('/').slice(-2).join('/') }))));
   if (!await askFirst({ title: 'Merge ' + many(g.n, 'song') + ' on your USB?', text: many(g.n, 'extra file') + ' (' + size(Math.max(1, Math.round(g.bytes / 1e6))) + ') ' + (g.n === 1 ? 'goes' : 'go') + ' to the USB\'s Trash. Your cues, beat grids and playlists stay.',
     list, note: 'Emptying that Trash frees the space. Until then, Undo is in Duplicates.', yes: 'Merge ' + num(g.n) })) return;
   if (await post('/api/dj/dupes', { twins: 'merge', shown: { usb: g.usb, sure: g.sure } })) { say('Merging started.'); view = DUPES; draw(); }
@@ -2284,6 +2285,7 @@ function dupJob() {
   if (!j) return '';
   if (j.running) return el('span', { className: 'dupJob' }, el('span', { className: 'spin' }), (j.back ? 'Putting back' : 'Merging') + (j.of ? ' ' + num(Math.min(j.done + 1, j.of)) + ' of ' + num(j.of) : '…') + ' · keep The Crate open');
   return el('span', { className: 'dupJob' + (j.left || j.why ? ' bad' : '') }, (j.n ? (j.back ? 'Put back ' : 'Merged ') + many(j.n, 'song') + '.' : j.back ? 'Nothing put back.' : 'Nothing merged.')
+    + (j.gone ? ' ' + many(j.gone, 'song') + (j.gone === 1 ? ' is' : ' are') + ' no longer in the USB\'s Trash.' : '')
     + (j.why ? ' ' + j.why.charAt(0).toUpperCase() + j.why.slice(1) + '.' : '') + (j.left ? ' Left as they were: ' + j.left : ''));
 }
 function dupName(text, small, k, isOpen) {

@@ -658,6 +658,39 @@ class MoveToBar(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "needs node")
+class DoublesOnTheUsb(unittest.TestCase):
+    """The Merge confirm says which file goes to the USB's Trash (its folder and name), not only the song."""
+    def run_js(self, body):
+        page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        lines = [l for n in ("const num =", "const size =", "const many =") for l in page.splitlines() if l.startswith(n)]
+        code = """
+let S = {}, view = '', asked = null; const DUPES = 'd', say = () => {}, draw = () => {}, post = async () => false;
+const askFirst = async o => { asked = o; return false; };
+const text = e => typeof e === 'string' ? e : (e.textContent || '') + (e.kids || []).map(text).join('');
+function el(tag, props = {}, ...kids) { return { tag, ...props, kids }; }
+%s
+%s
+(async () => { %s })();
+""" % ("\n".join(lines), page[page.index("async function twinsAsk()"):page.index("async function dupAll(")]
+            + page[page.index("function dupJob()"):page.index("function dupName(")], body)
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        return json.loads(r.stdout)
+
+    def test_the_confirm_shows_the_file_that_goes_beside_each_song(self):
+        got = self.run_js("""S = { dupes: [{ where: 'twins', n: 2, bytes: 9e6, left: [], names: ['Ann - One', 'Bo - Two'],
+  extras: ['/Contents/Ann/1405 - One.mp3', '/Two.mp3'] }] }; await twinsAsk();
+console.log(JSON.stringify(asked.list.kids.map(l => [text(l), l.title])));""")
+        self.assertEqual(got, [["✓Ann - One · Ann/1405 - One.mp3", "/Contents/Ann/1405 - One.mp3"], ["✓Bo - Two · /Two.mp3", "/Two.mp3"]])
+
+    def test_undo_says_how_many_its_trash_no_longer_had(self):
+        got = self.run_js("""const said = [0, 1, 2].map(gone => { S = { dupesJob: { back: true, n: 3, gone } }; return text(dupJob()); });
+console.log(JSON.stringify(said));""")
+        self.assertEqual(got, ["Put back 3 songs.", "Put back 3 songs. 1 song is no longer in the USB's Trash.",
+                               "Put back 3 songs. 2 songs are no longer in the USB's Trash."])
+
+
+@unittest.skipUnless(NODE, "needs node")
 class MoveHere(unittest.TestCase):
     """Michael, Dec 20: B "Build-up 1 (22.1)", the waveform moved to 17.1: right-click B (or Move here, ⌃M) and it is
     B "Build-up 1 (17.1)", same colour, on the beat as a new cue lands; Undo puts it back."""

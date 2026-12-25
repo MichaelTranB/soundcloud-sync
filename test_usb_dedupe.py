@@ -25,8 +25,12 @@ except ImportError:
 ONE, TWO = "/Contents/Artist/1405 - Song.mp3", "/Contents/Artist/1665 - Song.mp3"
 
 
-def older(tracks, lists, plays=()):
-    """A small export.pdb: tracks {id: path}, lists {id: (name, [track, ...])}, plays [(track, history list, place)]."""
+THREE = "/Contents/Artist/1777 - Song.mp3"
+
+
+def older(tracks, lists, plays=(), more={}):
+    """A small export.pdb: tracks {id: path}, lists {id: (name, [track, ...])}, plays [(track, history list, place)],
+    more {track: what else its row says}."""
     n, page = 20, pdb.PAGE
     d = bytearray(page * (2 * n + 1))
     struct.pack_into("<6I", d, 0, 0, page, n, 2 * n + 1, 5, 1)
@@ -38,7 +42,7 @@ def older(tracks, lists, plays=()):
         struct.pack_into("<I", d, first * page + 0x2C, 0x03FFFFFF)
     p = pdb.Pdb(bytes(d))
     for i, path in tracks.items():
-        p.add(pdb.TRACKS, lambda shift: pdb.track_row({"id": i, "path": path, "title": "Song", "fileName": "x"}, shift))
+        p.add(pdb.TRACKS, lambda shift: pdb.track_row({"id": i, "path": path, "title": "Song", "fileName": "x"} | more.get(i, {}), shift))
     for i, (name, songs) in lists.items():
         p.add(pdb.TREE, lambda shift: pdb.tree_row({"parent": 0, "seq": i, "id": i, "folder": 0, "name": name}, shift))
         for at, t in enumerate(songs, 1):
@@ -267,6 +271,165 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertTrue(os.path.isfile(self.usb + ONE) and os.path.isfile(self.usb + TWO))
         self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])  # (nothing was made one: no Undo of it)
+
+    # ---- someone else at the libraries meanwhile, a USB pulled out, The Crate killed ----
+
+    def test_a_dj_app_opened_while_the_songs_were_read_stops_it(self):
+        self.made(cues_one=(1000,))
+        before, open_ = self.state(), []
+        run = lambda cmd, **k: mock.Mock(returncode=0 if cmd[-1] in open_ else 1)
+        with mock.patch.object(rekordbox_usb, "running", lambda: "rekordbox" in open_), \
+                mock.patch.object(usb_dedupe.subprocess, "run", run):
+            for app in ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite"):
+                with self.subTest(app):
+                    open_.clear()
+                    got = self.asked(check=lambda *a: open_.append(app) or "")
+                    self.assertEqual((got["done"], got["unsure"], got["why"], got["undo"]), ([], [], f"{app} is open", ""))
+                    self.assertEqual(self.state(), before)
+        self.assertTrue(os.path.isfile(self.usb + TWO))
+        self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+
+    def write_too(self, lib):
+        """Another program puts a new song in this library."""
+        if lib == "export.pdb":
+            with open(self.pdbf, "wb") as f:
+                f.write(older({1: ONE, 2: TWO, 9: "/Contents/Other.mp3", 30: "/Contents/New.mp3"},
+                              {1: ("Warmup", [1, 2, 30]), 2: ("Peak", [2, 9])}))
+        elif lib == "Serato":
+            with open(os.path.join(self.ser, "Subcrates", "Warmup.crate"), "wb") as f:
+                f.write(serato.crate([TWO.lstrip("/"), "Contents/Other.mp3", "Contents/New.mp3"]))
+        elif lib == "Engine DJ":
+            con = sqlite3.connect(self.mdb, timeout=1)
+            con.execute("INSERT INTO Track (id, path, filename) VALUES (30, '../Contents/New.mp3', 'n')")
+            con.commit()
+            con.close()
+        else:
+            self.rb("INSERT INTO content (content_id, title, path) VALUES (30, 'New', '/Contents/New.mp3')")
+        return ""
+
+    def test_a_library_someone_else_wrote_meanwhile_is_never_written_over(self):
+        real = usb_dedupe.Undo.start
+        for lib in ("rekordbox", "export.pdb", "Engine DJ", "Serato"):
+            for late in (False, True):  # (while the songs were read, and once the new libraries were ready to be kept)
+                if late and lib in ("rekordbox", "Engine DJ"):  # (sqlite lets nobody else in by then)
+                    continue
+                with self.subTest(lib, late=late):
+                    self.setUp()
+                    self.made(cues_one=(1000,))
+                    was, now = self.all_now(), []
+                    other = lambda: self.write_too(lib) or now.append(self.all_now())
+                    with mock.patch.object(usb_dedupe.Undo, "start", lambda u, p: (real(u, p), late and other())):
+                        got = self.asked(check=lambda *a: "" if late else other() or "")
+                    self.assertEqual((got["done"], got["why"]), ([], f"{'rekordbox' if lib == 'export.pdb' else lib}'s "
+                                                                     "library changed meanwhile: try again"))
+                    self.assertEqual(self.all_now(), now[0])
+                    self.assertNotEqual(now[0], was)
+                    self.assertTrue(os.path.isfile(self.usb + TWO))
+                    self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+                    self.assertEqual(len(self.asked()["done"]), 1)  # (and the next press does it)
+
+    def test_the_usb_pulled_out_while_the_libraries_are_written_keeps_its_undo(self):
+        for lib in (usb_dedupe.Rekordbox, usb_dedupe.Older, usb_dedupe.EngineDJ, usb_dedupe.Serato):
+            for kept in (False, True):  # (before that one was kept, and just after)
+                with self.subTest(lib.__name__, kept=kept):
+                    self.setUp()
+                    self.made(cues_two=(3000,))
+                    self.tagged()
+                    before, real = self.all_now(), lib.keep
+
+                    def gone(l):
+                        if kept:
+                            real(l)
+                        os.rename(self.usb, self.usb + ".out")
+                        raise OSError(6, "Device not configured")
+                    with mock.patch.object(lib, "keep", gone):
+                        got = self.asked()
+                    os.rename(self.usb + ".out", self.usb)
+                    self.assertEqual((got["done"], got["unsure"], got["why"]), ([], [], usb_dedupe.PARTWAY))
+                    self.assertTrue(os.path.isfile(self.usb + ONE) and os.path.isfile(self.usb + TWO))
+                    self.assertEqual([u.name for u in usb_dedupe.standing(self.dir, self.usb, clear=True)], [got["undo"]])
+                    self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"]),
+                                     {"back": [self.usb + TWO], "gone": [], "why": ""})
+                    self.assertEqual(self.all_now(), before)
+
+    def test_an_undo_with_the_usb_pulled_out_can_be_pressed_again(self):
+        self.made(cues_two=(3000,))
+        before, name = self.all_now(), self.asked()["undo"]
+
+        def gone(l):
+            os.rename(self.usb, self.usb + ".out")
+            raise OSError(6, "Device not configured")
+        with mock.patch.object(usb_dedupe.Serato, "keep", gone):
+            got = usb_dedupe.undo(self.dir, self.usb, name)
+        os.rename(self.usb + ".out", self.usb)
+        self.assertEqual((got["back"], got["why"]), ([], usb_dedupe.PARTWAY + " again"))
+        self.assertEqual([u.name for u in usb_dedupe.standing(self.dir, self.usb, clear=True)], [name])
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
+        self.assertEqual(self.all_now(), before)
+
+    def test_an_undo_killed_once_the_file_was_back_is_still_offered_and_finishes(self):
+        self.made(cues_two=(3000,))
+        before, name = self.all_now(), self.asked()["undo"]
+        for p in usb_dedupe.Undo.load(self.dir, name).d["pairs"]:
+            os.rename(self.usb + p["trash"], self.usb + p["extra"])
+        self.assertEqual([u.name for u in usb_dedupe.standing(self.dir, self.usb, clear=True)], [name])
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
+        self.assertEqual(self.all_now(), before)
+        self.assertTrue(os.path.isfile(self.usb + TWO))
+
+    # ---- a stick with only the older rekordbox library ----
+
+    def older_only(self, more):
+        """more: what each song's row says too, by its number."""
+        self.made()
+        os.remove(self.lib)
+        shutil.rmtree(os.path.join(self.usb, "Engine Library"))
+        shutil.rmtree(self.ser)
+        with open(self.pdbf, "wb") as f:
+            f.write(older({1: ONE, 2: TWO, 9: "/Contents/Other.mp3"}, {1: ("Warmup", [1, 2]), 2: ("Peak", [2, 9])}, more=more))
+
+    def marks(self):
+        with open(self.pdbf, "rb") as f:
+            p = pdb.Pdb(f.read())
+        return {t: tuple(p.d[at + 0x58:at + 0x5A]) for _, _, at, t, _ in pdb.tracks(p)}
+
+    def test_older_library_alone_the_copys_analysis_is_kept_while_its_undo_stands(self):
+        self.older_only({2: {"anlz": "/PIONEER/USBANLZ/P02/0002/ANLZ0000.DAT"}})
+        name = self.asked()["undo"]
+        kept = {(self.usb + "/PIONEER/USBANLZ/P02/0002/ANLZ0000").casefold()}
+        self.assertEqual(usb_dedupe.analysis_kept(self.dir, self.usb), kept)
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
+        self.assertEqual(usb_dedupe.analysis_kept(self.dir, self.usb), set())
+
+    def test_older_library_alone_the_rating_and_colour_pass_over_and_undo_takes_them_back(self):
+        for one, two, now in (({}, {"color": 4, "rating": 3}, (4, 3)), ({"rating": 5}, {"color": 4, "rating": 3}, (4, 5)),
+                              ({"color": 1, "rating": 5}, {}, (1, 5))):
+            with self.subTest(now):
+                self.setUp()
+                self.older_only({1: one, 2: two})
+                before, marks = self.older_now(), self.marks()
+                name = self.asked()["undo"]
+                self.assertEqual(self.marks(), {1: now, 9: (0, 0)})
+                self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
+                self.assertEqual((self.older_now(), self.marks()), (before, marks))
+
+    # ---- an analysis nobody can read ----
+
+    def test_an_analysis_that_cant_be_read_keeps_both(self):
+        self.made(cues_one=(1000,))
+        self.rb("UPDATE content SET analysisDataFilePath = '/PIONEER/USBANLZ/P02/0002/ANLZ0000.DAT' WHERE content_id = 2")
+        self.assertEqual(usb_dedupe.anlz_read(self.usb, "/PIONEER/USBANLZ/P02/0002/ANLZ0000.DAT"), (set(), b"", False))
+        d = os.path.join(self.usb, "PIONEER", "USBANLZ", "P02", "0002")
+        os.makedirs(d)
+        for name, data in (("ANLZ0000.DAT", b""), ("ANLZ0000.EXT", b"\0" * 4096)):
+            with self.subTest(name):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+                before = self.state()
+                self.assertEqual({w for _, w in self.go()["unsure"]}, {"its cues couldn't be read"})
+                self.assertEqual(self.state(), before)
+                os.rename(os.path.join(d, name), os.path.join(self.t, name))
+        self.assertEqual(len(self.go()["done"]), 1)
 
     def test_engine_cues_that_differ_keep_both(self):
         self.made()
