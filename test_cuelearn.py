@@ -150,7 +150,7 @@ class Again(unittest.TestCase):
                          is_open=lambda: False, bars=bars)
 
     def worked_out(self, pts):
-        smartcues.points = lambda path, pssi=None, step=None: {"points": [dict(p) for p in pts], "bar": 1.875,
+        smartcues.points = lambda path, pssi=None, step=None, **k: {"points": [dict(p) for p in pts], "bar": 1.875,
                                                                "lead": 0, "from": "sound"}
 
     def again(self, pts):  # (you asked, in the Cue Editor, for both songs)
@@ -253,7 +253,7 @@ class Again(unittest.TestCase):
         smartcues.save(self.dir, {"songs": {r: {"points": [dict(p) for p in PTS], "bar": 1.875, "v": smartcues.VERSION,
                                                 "size": 0, "rb": False} for r in ("a.mp3",)}})
         seen = []
-        smartcues.points = lambda path, pssi=None, step=None: seen.append(step) or {
+        smartcues.points = lambda path, pssi=None, step=None, **k: seen.append(step) or {
             "points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "from": "sound"}
         smartcues.find(self.dir, self.src, ["a.mp3"], {})
         self.assertEqual(seen, [])  # nothing learnt: nothing to do
@@ -550,7 +550,7 @@ class Learning(unittest.TestCase):
                 with open(os.path.join(d, cuelearn.FILE), "w") as f:
                     json.dump({"step": {"gap": 8}}, f)
                 self.assertEqual(smartcues.fresh(d, d, "a.mp3")["points"], new["points"])
-                pt.assert_called_once_with(os.path.join(d, "a.mp3"), ("e", "d"), smartcues.learnt(d))
+                pt.assert_called_once_with(os.path.join(d, "a.mp3"), ("e", "d"), smartcues.learnt(d), own=mock.ANY)
             self.assertEqual(smartcues.load(d)["songs"]["a.mp3"], stored)  # (nothing saved)
 
     def test_replace_after_learn_on_a_cued_song_works_it_out_again(self):
@@ -894,6 +894,29 @@ class Phrased(unittest.TestCase):
         self.assertEqual(got["down"], 0.0)  # (1.1 is half a bar before rekordbox's first downbeat at 1 s)
         drop = next(p for p in got["points"] if p["label"] == "Drop 1")
         self.assertEqual(smartedit.bar(got, drop["s"]), "17.1")
+
+    def test_your_own_cues_say_which_1_1_is_right(self):
+        """rekordbox's first phrase half a bar early, your 1.1 cue on rekordbox's own bar 1 ("Levity - Postman",
+        Dec 24): the auto cues count from your 1.1, never two beats before it."""
+        def got(*own):
+            song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
+            song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
+            with mock.patch.object(smartcues, "analyse", return_value=song):
+                out = smartcues.points("x.mp3", step={"number": True}, own=lambda: own)
+            return out["down"], next(p["s"] for p in out["points"] if p["label"] == "Drop 1")
+        self.assertEqual(got(1.02), (1.0, 33.0))  # (on rekordbox's bar 1: its bars hold)
+        self.assertEqual(got(1.02, 17.0, 32.0), (1.0, 33.0))  # (most of yours on its bars)
+        self.assertEqual(got(0.0)[0], 0.0)  # (yours half a bar before: as rekordbox's first phrase)
+        self.assertEqual(got()[0], 0.0)  # (none of yours: as before)
+        self.assertEqual(got(1.0, 2.0)[0], 0.0)  # (one each way: as before)
+        self.assertEqual(got(1.5)[0], 0.0)  # (on neither)
+
+    def test_your_cues_unreadable_change_nothing(self):
+        song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
+        self.assertIs(smartcues.by_yours(song, lambda: 1 / 0), song)
+        self.assertIs(smartcues.by_yours(song, None), song)
+        plain = self.song([(16, 32)], parts=[(0, "Intro"), (16, "Drop")])  # (no half bar: yours aren't even read)
+        self.assertIs(smartcues.by_yours(plain, lambda: 1 / 0), plain)
 
     def test_free_grid_still_there(self):
         song = self.song([(16, 32), (56, 80)])

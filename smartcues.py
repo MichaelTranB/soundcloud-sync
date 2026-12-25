@@ -114,6 +114,33 @@ def anchor(parts):
     return 0.0
 
 
+def by_yours(song, own):
+    """Where rekordbox's first phrase starts half a bar early (anchor()), your own cues say which 1.1 is right: more
+    of them on rekordbox's bars than half a bar off them, and its bars are the song's, so bar 1 is its first downbeat
+    (Michael, Dec 24: "Postman", "Ur Alive" and 90 more had your 1.1 cue there and auto cues two beats before it and
+    before the drop). None of yours, or as many each way: as anchor() has it. own: gives your cues' seconds on
+    rekordbox's clock, asked for only then."""
+    parts, at = song.get("parts") or [], song["at"]
+    if own is None or not anchor(parts) or len(at) < 2:
+        return song
+    try:
+        near = [((float(s) - float(at[0])) / (float(at[1]) - float(at[0]))) % 1 for s in own()]
+    except Exception:  # (your cues can't be read just now)
+        return song
+    on = sum(x <= 0.125 or x >= 0.875 for x in near)  # (within half a beat, as smartedit.start_tol)
+    if on <= sum(0.375 <= x <= 0.625 for x in near):
+        return song
+    return carried(dict(song, parts=[(0.0, parts[0][1])] + [q for q in parts[1:] if q[0] > 0]))
+
+
+def yours_at(dir, rel):
+    """by_yours()'s own: your cues in the song, in seconds, read when they are needed."""
+    def read():
+        import cuelearn
+        return [c["ms"] / 1000 for c in cuelearn.yours(dir, rel)]
+    return read
+
+
 def _change(F, x):
     """How much the bass and the loudness change at bar x (4 bars each side, by their median)."""
     n, i = len(F), int(np.ceil(x - 1e-6))
@@ -936,12 +963,12 @@ def place(song, step=None):
     return merge(names, [at[c] for c in cuts], st["number"])
 
 
-def points(path, pssi=None, step=None, grid=None):
+def points(path, pssi=None, step=None, grid=None, own=None):
     """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "down": the first
     downbeat (bar 1), "lead": rekordbox's clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi:
-    (ext, dat), rekordbox's analysis files for the song; grid: its settled grid (analyse()). The parts start on
-    downbeats."""
-    song = analyse(path, pssi, grid)
+    (ext, dat), rekordbox's analysis files for the song; grid: its settled grid (analyse()); own: your cues in it
+    (by_yours()). The parts start on downbeats."""
+    song = by_yours(analyse(path, pssi, grid), own)
     pts = place(song, step)
     if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2
                                                                   or p["label"] == "Start" for p in pts):
@@ -1294,7 +1321,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
             step = learnt(dir, rel)
         except Exception:
             step = {}
-        got = points(path, pssi, step, **on(grids(dir).get(rel), path))
+        got = points(path, pssi, step, own=yours_at(dir, rel), **on(grids(dir).get(rel), path))
     except Exception:
         return None
     if hold:  # (its drops stay: Michael's rule on the cues as they are, ruled())
@@ -1344,7 +1371,8 @@ def fresh(dir, src, rel):
             have.get("pgs", "") == gridtag(grids(dir).get(rel), path):
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     import cuelearn
-    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel), os.path.join(src, rel)))
+    return points(path, cuelearn.pssi_of(src, [rel]).get(rel), step, own=yours_at(dir, rel),
+                  **on(grids(dir).get(rel), path))
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None):
@@ -1436,7 +1464,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
-                    got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
+                    got = points(path, pssi.get(rel), step, own=yours_at(dir, rel), **on(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
             if got is not None and phrases and got.get("from") != "rekordbox":  # (its phrases unreadable now)
@@ -1487,7 +1515,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             changed = True
             continue
         try:
-            got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
+            got = points(path, pssi.get(rel), step, own=yours_at(dir, rel), **on(grid.get(rel), path))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         keep = {k: v for k, v in have.items() if k in KEEP}

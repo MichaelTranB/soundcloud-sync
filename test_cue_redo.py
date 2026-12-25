@@ -30,7 +30,7 @@ class Redo(unittest.TestCase):
         cues.apply = fake_apply
         self.new = [{"s": at(1), "label": "Intro"}, {"s": at(9), "label": "Build-up"}, {"s": at(17), "label": "Drop"},
                     {"s": at(41), "label": "Breakdown"}]
-        smartcues.points = lambda path, pssi=None, step=None, grid=None: {
+        smartcues.points = lambda path, pssi=None, step=None, **k: {
             "points": [dict(p) for p in self.new], "bar": round(BAR, 4), "lead": 0, "from": "sound",
             "down": DOWN}
 

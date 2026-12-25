@@ -716,7 +716,7 @@ class Upgrade(unittest.TestCase):
         self.old = cues.gather, cues.apply, smartcues.points
         cues.apply = fake_apply
         self.new = [{"s": self.DOWN, "label": "Intro"}, {"s": round(self.DOWN + 16 * self.BAR, 3), "label": "Drop"}]
-        smartcues.points = lambda path, pssi=None, step=None, grid=None: {
+        smartcues.points = lambda path, pssi=None, step=None, **k: {
             "points": [dict(p) for p in self.new], "bar": round(self.BAR, 4), "lead": 0, "from": "rekordbox",
             "down": self.DOWN}
 
