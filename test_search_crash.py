@@ -177,7 +177,9 @@ class OneSongTooMany(Sync):
 
     def test_a_new_name_gets_a_fresh_look(self):
         self.sync(["Big Girlfriend"])
-        for r in self.sync(["Big Girlfriend"], busy=[self.CRASH]):
+        runs = self.sync(["Big Girlfriend"], busy=[self.CRASH])
+        self.assertIn(self.CRASH, [x for r in runs for x in r["labels"]])
+        for r in runs:
             self.assertEqual("--desperate" in r["args"], self.CRASH not in r["labels"])
         searchname.save(self.d, link(self.CRASH), "LEVELTRONICS", "Another Girlfriend")
         runs = self.sync()
