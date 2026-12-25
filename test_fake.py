@@ -153,6 +153,10 @@ STUB_PY = r'''import os, sys
 d = sys.argv[2]
 if sys.argv[1] == "prepare":
     open(os.path.join(d, "soulseek.csv"), "w").write("artist,title\nNobody,Noise\n")
+elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for it)
+    more = os.path.join(d, "bin", "second-turn")
+    print(1 if sys.argv[4] == "1" or os.path.exists(more) else 0)
+    open(os.path.join(d, "soulseek-turn.csv"), "w").write("artist,title\nNobody,Noise " + sys.argv[4] + "\n")
 elif sys.argv[1] == "missed":
     open(os.path.join(d, "missed-args"), "w").write(" ".join(sys.argv[4:]))
 '''
@@ -190,7 +194,8 @@ class Passes(unittest.TestCase):
         # (its exit status isn't read by sync.sh, and is 1 when the last grep finds no problem)
         subprocess.run(["zsh", os.path.join(d, "soulseek.sh")], env=env, capture_output=True, timeout=60)
         calls = open(os.path.join(bin_, "sockseek-args")).read().splitlines()
-        return calls, open(os.path.join(d, "missed-args")).read().split()
+        missed = os.path.join(d, "missed-args")  # (not written after a failed pass: nothing counts as missed)
+        return calls, open(missed).read().split() if os.path.exists(missed) else None
 
     def test_best_looks_for_lossless_first(self):
         calls, logs = self.run_sh()
@@ -246,6 +251,29 @@ class Passes(unittest.TestCase):
         with open(os.path.join(self.dir, "bin", "seen-live")) as f:
             self.assertEqual(f.read().split(), ["yes", "yes"])
 
+    TWICE = ('#!/bin/sh\nB="$(dirname "$0")"\necho "$@" >>"$B/sockseek-args"\ntail -1 "$1" >>"$B/asked"\n'
+             'date +%s >>"$B/sockseek-times"\ntouch "$B/second-turn"\n')
+
+    def test_each_pass_asks_for_other_spellings_in_a_second_turn(self):
+        """All of a song's spellings went in one go: one found was fetched again under each of the others (Dec 24)."""
+        calls, _ = self.run_sh(True, sock=self.TWICE + 'echo "[1] SongJob: searching: A - B"\necho "Job List: "\n',
+                               env_more={"SLSK_WINDOW": "3"})
+        self.assertEqual(len(calls), 2)
+        with open(os.path.join(self.dir, "bin", "asked")) as f:
+            self.assertEqual(f.read().split("\n")[:2], ["Nobody,Noise 1", "Nobody,Noise 2"])
+        with open(os.path.join(self.dir, "bin", "sockseek-times")) as f:
+            t = [int(x) for x in f.read().split()]
+        self.assertGreaterEqual(t[1] - t[0], 2)  # (its searches wait out the first turn's, as between passes)
+        with open(os.path.join(self.dir, "soulseek-run.log")) as f:
+            self.assertEqual(f.read().count("SongJob: searching:"), 2)  # both turns are in the run's log, once each
+
+    def test_a_second_turn_that_never_started_is_a_failed_pass(self):
+        _, missed = self.run_sh(True, sock=self.TWICE + '[ "$(grep -c . "$B/asked")" -gt 1 ] || echo "Job List: "\n',
+                                env_more={"SLSK_WINDOW": "1"})
+        self.assertIsNone(missed)
+        with open(os.path.join(self.dir, "soulseek.log")) as f:
+            self.assertIn("320 MP3 pass: FAILED, see soulseek-run.log", f.read())
+
     def crashes_once(self, last):
         """A sockseek that has listed its songs, then stops by itself the first time it runs."""
         sock = ('#!/bin/sh\nB="$(dirname "$0")"\necho "$@" >>"$B/sockseek-args"\necho "Job List: "\n'
@@ -259,6 +287,9 @@ class Passes(unittest.TestCase):
         """It says only "Out of memory." (Dec 23): the pass read as finished, so songs it never reached weren't
         searched that night."""
         self.crashes_once('echo "Out of memory."')
+
+    def test_an_unhandled_cli_error_is_a_crash_and_is_tried_again(self):
+        self.crashes_once('echo "[error] Unhandled CLI error"')
 
     def test_a_crash_that_says_nothing_is_tried_again(self):
         self.crashes_once("kill -ABRT $$")

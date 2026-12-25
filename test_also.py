@@ -113,6 +113,54 @@ class Searched(unittest.TestCase):
         self.assertNotIn(("Levity", "Toxic"), self.searched())
         self.assertNotIn(("Britney Spears", "Toxic (Levity Remix)"), self.searched())
 
+    def turn(self, n):
+        count = soulseek.turn(self.d, self.music, n)
+        with open(os.path.join(self.d, soulseek.TURN), newline="") as f:
+            rows = [(r["Artist"], r["Title"]) for r in csv.DictReader(f)]
+        self.assertEqual(count, len(rows))
+        return rows
+
+    def test_other_spellings_wait_for_the_second_turn_and_only_for_songs_still_missing(self):
+        """Every spelling at once fetched one song four times and brought three wrong ones (Dec 24)."""
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, time.time() - 60)
+        soulseek.prepare(self.d, self.music)
+        self.assertEqual(self.turn(1), [("Britney Spears", "Toxic (Levity Remix)"), ("Someone", "Plain Song")])
+        second = self.turn(2)
+        self.assertIn(("Levity", "Toxic"), second)
+        self.assertEqual(sorted(self.turn(1) + second), sorted(self.searched()))
+        p = os.path.join(self.music, "Toxic.flac")
+        with open(p, "wb") as f:
+            f.write(b"x")
+        soulseek.save_got(self.d, [[LINK, "Levity - Britney Spears - Toxic (Levity Remix)", p]])
+        self.assertEqual(self.turn(2), [])  # got in the first turn: never searched again under another spelling
+
+    def test_a_pass_stopped_before_its_second_turn_is_no_miss(self):
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 1, 1000)
+        soulseek.prepare(self.d, self.music)
+        ways = [soulseek.query(*w) for w in self.turn(2)]
+        def log(*names):
+            for name in ("soulseek-run.log", "soulseek-pass.log"):
+                with open(os.path.join(self.d, name), "w") as f:
+                    f.writelines(f"[001] SongJob: failed [No search results]: {n}\n" for n in names)
+            soulseek.missed(self.d, self.music, "soulseek-pass.log")
+            return soulseek.load_missed(self.d)[LINK]
+        self.assertEqual(log(q)[1:], (1, 1000))  # only its own spelling was reached: as it was, searched next sync
+        self.assertEqual(log(q, *ways)[1], 2)
+
+    def test_a_song_with_a_second_turn_to_come_still_shows_as_waiting(self):
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, time.time() - 60)
+        soulseek.prepare(self.d, self.music)
+        ways = [soulseek.query(*w) for w in self.turn(2)]
+        def shown(*names):
+            with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+                f.writelines(f"[001] SongJob: failed [No search results]: {n}\n" for n in names)
+            return soulseek.progress(self.d, True)[LINK][0]
+        self.assertEqual(shown(q), "queued")
+        self.assertEqual(shown(q, *ways), "missing")
+
     def index(self, *rows):
         with open(os.path.join(self.music, ".index.sldl"), "w", newline="") as f:
             w = csv.writer(f)

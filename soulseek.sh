@@ -79,22 +79,20 @@ STALE=(); [ -n "$SLSK_ONLY" ] && STALE=(--max-stale-time 300000)
 # One song at a time (--concurrent-jobs 1), so nobody is ever asked for more than one file at once. With several
 # songs going together, two people who had six of them between them were asked for all six, each under up to seven
 # spellings, in the same moment: they turned them down ("Too many files") and none came (Dec 23).
-get() {
-  rm -f "$TIMEUP"
-  local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
-  # (the page shows the wait: "Waiting to search… (Soulseek limit)", searchname.status)
-  (( left > 0 && left <= WINDOW )) && { echo $(( $(date +%s) + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"; }
+# One turn's searches; returns sockseek's own exit status.
+search() {
+  local before=$(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log" 2>/dev/null)
   # Never the same wrong file twice: the people whose file you threw back aren't asked again, and the ones whose
   # file the check threw back come last (soulseek-wrong.tsv, kept by soulseek.py).
   local BAN=(${(f)"$(python3 "$DIR/soulseek.py" banned "$DIR" "$SLSK" 2>>"$LOG")"})
-  "$SOCKSEEK" "$DIR/soulseek.csv" --input-type csv --config "$CONF" \
+  "$SOCKSEEK" "$DIR/soulseek-turn.csv" --input-type csv --config "$CONF" \
     -o "$SLSK" --index-path "$SLSK/.index.sldl" --name-format '{sartist( - )stitle|slsk-filename}' \
     --strict-title --length-tol 5 "${LOOSE[@]}" --no-skip-existing --no-progress "${BAN[@]}" \
     --searches-per-time 34 --searches-renew-time "$WINDOW" --concurrent-searches 2 --concurrent-jobs 1 "${SHARE_ARGS[@]}" "${STALE[@]}" \
-    "$@" >"$DIR/soulseek-pass.log" 2>&1 &
+    "$@" >>"$DIR/soulseek-pass.log" 2>&1 &
   local pid=$!
   # Searches are noted as they happen (a run stopped or killed midway still made them), not only when it ends.
-  ( n=0
+  ( n=$before
     while kill -0 $pid 2>/dev/null; do
       (( $(date +%s) >= UNTIL )) && { touch "$TIMEUP"; kill -TERM $pid; break; }
       m=$(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log" 2>/dev/null)
@@ -105,16 +103,38 @@ get() {
   wait $pid
   local rc=$?
   kill $watch 2>/dev/null
-  grep -q 'SongJob: searching:' "$DIR/soulseek-pass.log" && date +%s >"$SEARCHED"
+  (( $(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log") > before )) && date +%s >"$SEARCHED"
+  return $rc
+}
+# Each pass goes in two turns (soulseek.py turn): every song under its own name, then the other ways to write it only
+# for songs still missing, so a song already got is never fetched again under its next spelling.
+get() {
+  rm -f "$TIMEUP"
+  : >"$DIR/soulseek-pass.log"
+  local rc=0 back=0 runs=0 turn
+  for turn in 1 2; do
+    local rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn 2>>"$LOG")"
+    (( ${rows:-0} > 0 )) || continue
+    local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
+    if (( left > 0 && left <= WINDOW )); then
+      (( turn > 1 && $(date +%s) + left >= UNTIL )) && { touch "$TIMEUP"; break; }
+      # (the page shows the wait: "Waiting to search… (Soulseek limit)", searchname.status)
+      echo $(( $(date +%s) + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"
+    fi
+    runs=$(( runs + 1 ))
+    search "$@"
+    rc=$?
+    # Before anything counts as got: a file that isn't real audio (or that the virus scan flags) goes to Quarantine.
+    python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"
+    # Then each file is looked at itself (its real length, the song named inside it): sockseek's own title and
+    # length checks only see what the other person's computer says about a file. One that isn't the playlist's song
+    # is thrown back (to the Trash) and its track stays on the list.
+    local said="$(python3 "$DIR/soulseek.py" record "$DIR" "$SLSK" 2>&1)"
+    [ -n "$said" ] && print -r -- "$said" >>"$LOG"
+    back=$(( back + $(print -r -- "$said" | grep -c '^thrown back') ))
+    { [ -e "$TIMEUP" ] || (( rc > 128 )) || grep -q -i -E "$CRASHED" "$DIR/soulseek-pass.log"; } && break
+  done
   cat "$DIR/soulseek-pass.log" >>"$DIR/soulseek-run.log"
-  # Before anything counts as got: a file that isn't real audio (or that the virus scan flags) goes to Quarantine.
-  python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"
-  # Then each file is looked at itself (its real length, the song named inside it): sockseek's own title and
-  # length checks only see what the other person's computer says about a file. One that isn't the playlist's song
-  # is thrown back (to the Trash) and its track stays on the list.
-  local said="$(python3 "$DIR/soulseek.py" record "$DIR" "$SLSK" 2>&1)"
-  [ -n "$said" ] && print -r -- "$said" >>"$LOG"
-  local back=$(print -r -- "$said" | grep -c '^thrown back')
   # sockseek writes one "SongJob: succeeded" line per track it got (a failed try on one peer is only a [warn]).
   local n=$(( $(wc -l < "$DIR/soulseek.csv") - 1 ))
   local got=$(( $(grep -c '\] SongJob: succeeded:' "$DIR/soulseek-pass.log") - back ))
@@ -122,7 +142,7 @@ get() {
     echo "stopped at its time limit after getting $(( got > 0 ? got : 0 )) of $n; the rest are looked for next sync"
   elif (( rc > 128 )) || grep -q -i -E "$CRASHED" "$DIR/soulseek-pass.log"; then
     echo "FAILED (sockseek crashed after getting $(( got > 0 ? got : 0 )) of $n), see soulseek-run.log"
-  elif grep -q 'Job List: ' "$DIR/soulseek-pass.log"; then
+  elif (( runs > 0 && $(grep -c 'Job List: ' "$DIR/soulseek-pass.log") >= runs )); then
     echo "got $(( got > 0 ? got : 0 )) of $n$( [ "$back" -gt 0 ] && echo " ($back thrown back: not the playlist's song)")"
   else
     echo "FAILED, see soulseek-run.log"
@@ -132,7 +152,7 @@ rows() { echo $(( $(wc -l < "$DIR/soulseek.csv") - 1 )); }
 LOOSE=(--desperate --artist-maybe-wrong)
 # How a sockseek that stopped by itself says so. Out of memory (or no room for one more thread) is one bare line
 # with no "Unhandled exception"; a crash that says nothing is seen by its exit status (over 128: killed by a signal).
-CRASHED='unhandled exception|^out of memory'
+CRASHED='unhandled exception|unhandled cli error|^out of memory'
 pass() {
   # A pass that crashed is run once more with only the exact searches: a one-word title searched alone ("Sugar")
   # can bring back more results than sockseek can hold, and it then stops with nothing after that track searched.
