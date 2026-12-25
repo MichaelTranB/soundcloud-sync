@@ -65,7 +65,8 @@
   .tag.tg { max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   footer { border-top: 1px solid var(--line); }
   /* one song */
-  #song { display: none; flex-direction: column; height: 100%; }
+  #song { display: none; flex-direction: column; height: 100%; overflow-y: auto; }
+  #song > * { flex-shrink: 0; }  /* (a small phone scrolls: a button is never squeezed flat) */
   body.song #song { display: flex; }
   body.song #list { display: none; }
   #wave { width: 100%; height: 164px; display: block; touch-action: none; background: #07070b; }
@@ -73,8 +74,8 @@
   #now { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; padding: 4px 12px; font-variant-numeric: tabular-nums; }
   #now b { font-size: 1.75rem; line-height: 1.1; }  /* the bar he's on, right over the playhead */
   #now #left { text-align: right; }
-  #state { padding: 0 12px 8px; }
-  #state:empty { display: none; }
+  #now span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #state:not(:empty)::before { content: " · "; }
   #gridOn[aria-pressed=true] { border-color: var(--hot); color: var(--hot); }
   #gridRow { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
   #gridRow[hidden] { display: none; }
@@ -271,7 +272,7 @@
     <button id="addTo" aria-label="Add to playlist" title="Add to playlist">+</button>
     <button id="ok" aria-label="Looks good">✓</button>
   </header>
-  <div id="now"><span id="pos" class="dim"></span><b id="barNow" aria-label="Bar"></b><span id="left" class="dim"></span></div>
+  <div id="now"><span class="dim"><span id="pos"></span><span id="state"></span></span><b id="barNow"></b><span id="left" class="dim"></span></div>
   <canvas id="wave"></canvas>
   <canvas id="over"></canvas>
   <div class="bar">
@@ -282,7 +283,6 @@
     <button id="next" aria-label="Next song"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.5 5H19v14h-2.5zM4 5l11 7L4 19z"/></svg></button>
   </div>
   <div class="loops" id="loops" role="group" aria-label="Loop"><button data-b="1" aria-label="Loop 1 beat">1</button><button data-b="2" aria-label="Loop 2 beats">2</button><button data-b="4" aria-label="Loop 4 beats">4</button><button data-b="8" aria-label="Loop 8 beats">8</button><button data-b="16" aria-label="Loop 16 beats">16</button><button data-x="0.5" aria-label="Halve the loop" disabled>½</button><button data-x="2" aria-label="Double the loop" disabled>×2</button></div>
-  <div id="state" class="dim"></div>
   <div id="gridRow" role="group" aria-label="Beat grid" hidden>
     <button data-g="down" aria-label="Bar 1.1 at the playhead">1.1 here</button>
     <button data-g="early" aria-label="Grid earlier">◀</button><button data-g="late" aria-label="Grid later">▶</button>
@@ -2147,15 +2147,13 @@ const TOP = 15, FOOT = 16;  // the close-up's own rows: cue letters above the wa
 // The beat grid, on top of the waveform (under it, a loud song hid every line): each bar's first beat bright, the other
 // beats thinner, both with a dark edge so they show on bright sound too; each bar's number in the row under the waveform
 function gridLines(x, g, a, b, X0, p, h) {
-  const pb = per(g), f = firstDown(g), k = devicePixelRatio || 1, px = v => Math.round(v * k) / k, bw = pb * p;
-  const every = [1, 2, 4, 8, 16].find(n => n * 4 * bw >= 44) || 32;  // (numbers never run into each other)
+  const pb = per(g), f = firstDown(g), k = devicePixelRatio || 1, px = v => Math.round(v * k) / k;
   x.font = '600 12px -apple-system, sans-serif'; x.textAlign = 'center';
   for (let i = Math.ceil((a - f) / pb - 4); f + i * pb <= b + 4 * pb; i++) {
     const down = i % 4 === 0, X = X0 + (f + i * pb) * p, lw = down ? 2 : 1, bar = i / 4 + 1;
-    if (!down && bw < 6) continue;
-    x.fillStyle = 'rgba(7,7,11,.6)'; x.fillRect(px(X - lw / 2) - 1, TOP, lw + 2, h - TOP - FOOT);
+    x.fillStyle = down ? 'rgba(7,7,11,.75)' : 'rgba(7,7,11,.35)'; x.fillRect(px(X - lw / 2) - 1, TOP, lw + 2, h - TOP - FOOT);
     x.fillStyle = down ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.55)'; x.fillRect(px(X - lw / 2), TOP, lw, h - TOP - FOOT + (down ? 3 : 0));
-    if (down && bar >= 1 && (bar - 1) % every === 0) { x.fillStyle = '#fff'; x.fillText(bar + '.1', X, h - 3); }
+    if (down && bar >= 1) { x.fillStyle = '#fff'; x.fillText(bar + '.1', X, h - 3); }
   }
   x.textAlign = 'start';
 }
@@ -2180,7 +2178,7 @@ function draw() {
   { // the whole song
     const [x, w, h] = size($('#over')), S = secs() || 1, p = w / S;
     if (cur.W) drawBands(x, cur.W, 0, S, 0, p, h / 2, h / 2 - 2);
-    if (cur.grid) { const st = 64 * per(cur.grid); x.fillStyle = 'rgba(255,255,255,.3)';  // (every 16 bars, as on the Mac)
+    if (cur.grid) { let st = 64 * per(cur.grid); while (st * p < 14) st *= 2; x.fillStyle = 'rgba(255,255,255,.3)';  // (every 16 bars, as on the Mac)
       for (let s = firstDown(cur.grid); s < S; s += st) x.fillRect(Math.round(s * p), 0, 1, h); }
     if (cur.loop) { x.fillStyle = LOOP_TINT; x.fillRect(cur.loop.in * p, 0, Math.max(2, (cur.loop.out - cur.loop.in) * p), h); }
     marks(x, 0, 0, p, h, false);

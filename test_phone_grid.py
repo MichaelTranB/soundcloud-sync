@@ -43,16 +43,32 @@ def look(at, w=390, grid={"bpm": 100, "t0": 0.048, "b0": 1}):
     return json.loads(r.stdout)
 
 
+def rgba(c):
+    """(red, green, blue, how solid) of a color however it is written, or None"""
+    m = re.match(r"rgba?\(([^)]*)\)$", c)
+    if m:
+        n = [float(x) for x in re.split(r"[\s,/]+", m.group(1).strip())]
+        return (*n[:3], n[3] if len(n) > 3 else 1.0)
+    h = c[1:] if re.match(r"#[0-9a-fA-F]{3,8}$", c) else ""
+    h = "".join(x * 2 for x in h) if len(h) in (3, 4) else h
+    return (*(int(h[i:i + 2], 16) for i in (0, 2, 4)), int(h[6:] or "ff", 16) / 255) if len(h) in (6, 8) else None
+
+
 def light(c):
     """How solid a white line is (0 for any other color)"""
-    m = re.match(r"rgba\(255,255,255,(\.?\d*\.?\d+)\)$", c)
-    return float(m.group(1)) if m else 0
+    v = rgba(c)
+    return v[3] if v and min(v[:3]) >= 240 else 0
+
+
+def dark(c):
+    v = rgba(c)
+    return v[3] if v and max(v[:3]) <= 40 else 0
 
 
 @unittest.skipUnless(NODE, "needs node")
 class PhoneGrid(unittest.TestCase):
     def lines(self, got):
-        return [(i, d) for i, d in enumerate(got["close"]) if d["what"] == "box" and light(d["color"])]
+        return [(i, d) for i, d in enumerate(got["close"]) if d["what"] == "box" and light(d["color"]) and d["y"]]  # (the playhead starts at the top)
 
     def test_the_lines_are_on_top_of_the_waveform(self):
         got = look(62.448)
@@ -69,6 +85,22 @@ class PhoneGrid(unittest.TestCase):
         self.assertTrue(all(d["h"] > 120 for d in lines))  # the waveform's full height
         gaps = {round(b["x"] - a["x"]) for a, b in zip(lines, lines[1:])}
         self.assertTrue(gaps <= {23, 24, 25}, gaps)  # a beat: 390 / 16
+
+    def test_every_line_has_a_dark_edge_so_it_shows_on_white_sound(self):
+        got = look(62.448)["close"]
+        for i, d in self.lines(look(62.448)):
+            under = [e for e in got[:i] if e["what"] == "box" and dark(e["color"]) and e["x"] < d["x"] and e["x"] + e["w"] > d["x"] + d["w"]]
+            self.assertTrue(under, d)
+
+    def test_a_song_whose_first_beat_is_not_a_bars_first(self):
+        beat = 0.6  # the grid's anchor is beat 3 of a bar: the next bar starts two beats after it
+        got = look(20, grid={"bpm": 100, "t0": 0.5, "b0": 3})
+        bars = [d["x"] for _, d in self.lines(got) if d["w"] == 2]
+        names = [d["x"] for d in got["close"] if d["what"] == "text" and d["middle"]]
+        want = {round(195 + (0.5 + 2 * beat + n * 4 * beat - 20) * 390 / (16 * beat)) for n in range(40)}
+        self.assertTrue(bars and names)
+        for x in [b + 1 for b in bars] + names:
+            self.assertTrue(any(abs(x - w) <= 1 for w in want), (x, sorted(want)[:12]))
 
     def test_each_bar_is_numbered_on_its_own_line(self):
         got = look(62.448)  # Drop 1, bar 27
@@ -100,11 +132,23 @@ class PhoneGrid(unittest.TestCase):
         got = look(62.448)
         xs = [d["x"] for d in got["all"] if d["what"] == "box" and light(d["color"]) == 0.3]
         self.assertEqual(len(xs), 6)  # 220 s of 38.4 s each
+        fast = look(5, w=160, grid={"bpm": 300, "t0": 0, "b0": 1})  # a song with many bars: the lines keep a gap
+        xs = [d["x"] for d in fast["all"] if d["what"] == "box" and light(d["color"]) == 0.3]
+        self.assertTrue(xs and all(b - a >= 13 for a, b in zip(xs, xs[1:])), xs)
 
     def test_the_bar_number_is_the_biggest_thing_over_the_waveform(self):
         size = re.search(r"#now b \{[^}]*font-size: ([\d.]+)rem", PHONE)
         self.assertTrue(size and float(size.group(1)) >= 1.5)
         self.assertLess(PHONE.index('id="barNow"'), PHONE.index('id="wave"'))
+        self.assertNotRegex(re.search(r'<div id="now">.*', PHONE).group(0), r"hidden|aria-label")  # (read out as its number)
+        for rule in re.findall(r"#(?:now|barNow)[^{}]*\{([^}]*)\}", PHONE):
+            self.assertNotRegex(rule, r"display:\s*none|visibility:\s*hidden|opacity:\s*0")
+
+    def test_a_small_phone_scrolls_instead_of_squeezing_the_cue_buttons(self):
+        """The new row took 25 px: on an iPhone SE the memory cues were 15 px high"""
+        self.assertRegex(PHONE, r"#song \{[^}]*overflow-y: auto")
+        self.assertRegex(PHONE, r"#song > \* \{ flex-shrink: 0; \}")
+        self.assertRegex(PHONE, r'<div id="now">.*id="state".*</div>')  # "On this phone" shares the clock's row
 
 
 if __name__ == "__main__":
