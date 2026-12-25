@@ -532,7 +532,12 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         return "path:" + p
 
     sat_at = {}  # {an older record: {a song: the places it wrote it at}}, worked out once: thousands of songs each
-    gone_off = []  # (the files The Crate took off this USB, read once)
+    off_rec = []  # (this USB's record of what The Crate put on and took off it, read once: nothing here changes it)
+
+    def off_usb():
+        if not off_rec:
+            off_rec.append(usbcopy.entry(usbcopy.load(app), place.folder(usb)) if app else {})
+        return off_rec[0]
 
     def then(k, rec):  # the song a line on an older record is now, or the line as it is (own_again()): by a place
         if k in at:
@@ -544,9 +549,8 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         for p in [k[5:]] if k.startswith("path:") else sat_at[id(rec)].get(k, []):
             if p in rel_of:  # its song is at again, or one The Crate itself took the file off
                 return rel_of[p]
-            if not gone_off:
-                gone_off.append(usbcopy.taken(app, place.folder(usb)))
-            if p.lstrip("/").startswith(roots[0]) and usbcopy.nfc(p.lstrip("/")[len(roots[0]):]) in gone_off[0]:
+            if p.lstrip("/").startswith(roots[0]) and \
+                    usbcopy.nfc(p.lstrip("/")[len(roots[0]):]) in off_usb().get("trashed", {}):
                 s = place_key(p, past=True)
                 if waits.get(p, s) in at:
                     return waits.get(p, s)
@@ -563,14 +567,14 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         if not p.lstrip("/").startswith(roots):  # (a line to a file outside The Crate's folder is his, gone or not)
             return "path:" + p
         here = p.lstrip("/")[len(roots[0]):] if p.lstrip("/").startswith(roots[0]) else ""
-        if here and app and usbcopy.took(app, place.folder(usb), here):  # The Crate itself took this file off the
+        if here and usbcopy.nfc(here) in off_usb().get("trashed", {}):  # The Crate itself took this file off the
             keep = twins.stay(handed(), here)  # USB (a song you threw back), as Engine DJ and rekordbox do: one of
             if keep in at:  # the same song twice passes its places to the copy that stays (a line waits for it
                 if keep in there and not past:  # while it isn't on the USB yet);
                     _folded("serato", usb, gone=p, live=path(at[keep]))
                 return keep if keep in there else wait(p, keep)
-            keep = follow(usbcopy.took_for(app, place.folder(usb), here))  # a spare copy taken off for a song that
-            if keep:  # stays (tidy: the same song twice, or as another kind of file) is that song;
+            keep = follow((off_usb().get("for") or {}).get(usbcopy.nfc(here), ""))  # a spare copy taken off for a
+            if keep:  # song that stays (tidy: the same song twice, or as another kind of file) is that song;
                 if keep in there and keep in at and not past:
                     _folded("serato", usb, gone=p, live=path(at[keep]))
                 return keep if keep in there else wait(p, keep)

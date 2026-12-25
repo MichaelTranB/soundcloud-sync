@@ -619,14 +619,9 @@ def back(d, dest, p):
         save(d, data)
 
 
-def taken(d, dest):
-    """The places (inside dest) of the files The Crate itself took off the USB."""
-    return entry(load(d), dest).get("trashed", {}) if d else {}
-
-
 def took(d, dest, at):
     """Did The Crate itself take the file at this place (inside dest) off the USB?"""
-    return nfc(at) in taken(d, dest)
+    return nfc(at) in entry(load(d), dest).get("trashed", {}) if d else False
 
 
 def took_for(d, dest, at):

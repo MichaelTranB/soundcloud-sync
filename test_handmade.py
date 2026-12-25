@@ -824,16 +824,21 @@ class SeratoHand(Base):
             os.makedirs(to)
             with open(os.path.join(to, ledger.FILE), "w") as fh:
                 json.dump({was: rec}, fh)
-        seen = []
+        for r in rels[:200]:  # (some he threw back: the USB's record of those is read once, not for each)
+            usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, r))
+        seen, reads, load = [], [], usbcopy.load
         real, self.se.own_again = self.se.own_again, lambda *a: seen.append(a[5])
         try:  # (the real `then` of write(), over these records)
             self.set_run(["a.mp3"])
         finally:
             self.se.own_again = real
         lib = json.loads(json.dumps(rec))  # (none of them still in the library: the slowest there is)
+        usbcopy.load = lambda d: reads.append(d) or load(d)
+        self.addCleanup(setattr, usbcopy, "load", load)
         began = time.process_time()
         real(self.dir, was, lib, [(f, rels)], [(f, rels)], seen[0])
         self.assertLess(time.process_time() - began, 3)
+        self.assertLessEqual(len(reads), 1)
         self.assertEqual(lib, rec)
 
     def test_a_line_waiting_when_the_records_were_the_old_ones_gets_its_order_back(self):
