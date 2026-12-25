@@ -162,6 +162,7 @@ elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for 
     more = os.path.join(d, "bin", "second-turn")
     asked = open(os.path.join(d, "bin", "turns"), "a+")
     asked.write(sys.argv[4])
+    open(os.path.join(d, "bin", "cut"), "a").write(" ".join(sys.argv[4:]) + "\n")
     asked.seek(0)
     if sys.argv[4] == "2" and os.path.exists(os.path.join(d, "bin", "turn-breaks")):
         sys.exit("no list")
@@ -307,14 +308,26 @@ class Passes(unittest.TestCase):
 
     def test_a_long_first_turn_leaves_time_for_the_second(self):
         """It took the whole pass: the first songs never had their other ways tried, so none was ever done with and
-        every sync began with the same songs."""
-        calls, missed = self.run_sh(True, env_more={"OTHER_WAYS": "1", "SLSK_WINDOW": "1", "SLSK_HOURS": "0.0041"},
-                                    sock='#!/bin/sh\necho x >>"$(dirname "$0")/sockseek-args"\necho "Job List: "\n'
-                                         '[ "$(grep -c . "$(dirname "$0")/sockseek-args")" -gt 1 ] || exec sleep 40\n')
+        every sync began with the same songs. The wait before the second one's searches is left out of its time too."""
+        calls, missed = self.run_sh(True, env_more=self.SHORT, sock=self.LONG + 'echo "Job List: "\n')
         self.assertEqual(len(calls), 2)
         self.assertEqual(missed, ["soulseek-pass.log"])  # (the songs both turns finished are done with for some days)
         with open(os.path.join(self.dir, "soulseek.log")) as f:
             self.assertIn("320 MP3 pass: stopped at its time limit", f.read())
+        with open(os.path.join(self.dir, "bin", "cut")) as f:
+            self.assertEqual(f.read().split("\n")[:3], ["1", "2 cut", "2 cut"])  # (it's told the first was cut short)
+
+    # 10 seconds for the pass, 4 of them the wait between two turns' searches; the first turn never ends by itself
+    SHORT = {"OTHER_WAYS": "1", "SLSK_WINDOW": "4", "SLSK_HOURS": "0.00278", "SLSK_TICK": "0.2"}
+    LONG = ('#!/bin/sh\nB="$(dirname "$0")"\necho x >>"$B/sockseek-args"\n[ "$(grep -c . "$B/sockseek-args")" -gt 1 ] || '
+            '{ echo "Job List: "; echo "[1] SongJob: searching: A - B"; exec sleep 40; }\n')
+
+    def test_a_first_turn_cut_short_never_hides_a_second_that_never_started(self):
+        calls, missed = self.run_sh(True, env_more=self.SHORT, sock=self.LONG)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(missed)
+        with open(os.path.join(self.dir, "soulseek.log")) as f:
+            self.assertIn("320 MP3 pass: FAILED, see soulseek-run.log", f.read())
 
     def test_a_pass_whose_files_couldnt_be_checked_is_a_failed_pass(self):
         calls, missed = self.run_sh(True, env_more={"OTHER_WAYS": "1", "RECORD_BREAKS": "1", "SLSK_WINDOW": "1"})

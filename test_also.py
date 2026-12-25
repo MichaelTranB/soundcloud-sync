@@ -7,7 +7,7 @@ sound is decoded, nothing of yours is read or written and the real Trash is neve
 import csv, os, shutil, tempfile, time, unittest
 from unittest import mock
 
-import soulseek
+import searchname, soulseek
 
 LINK = "https://soundcloud.com/levity/toxic"
 
@@ -113,8 +113,8 @@ class Searched(unittest.TestCase):
         self.assertNotIn(("Levity", "Toxic"), self.searched())
         self.assertNotIn(("Britney Spears", "Toxic (Levity Remix)"), self.searched())
 
-    def turn(self, n):
-        count = soulseek.turn(self.d, self.music, n)
+    def turn(self, n, cut=False):
+        count = soulseek.turn(self.d, self.music, n, cut)
         with open(os.path.join(self.d, soulseek.TURN), newline="") as f:
             rows = [(r["Artist"], r["Title"]) for r in csv.DictReader(f)]
         self.assertEqual(count, len(rows))
@@ -165,12 +165,32 @@ class Searched(unittest.TestCase):
             with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
                 f.writelines(f"[001] SongJob: failed [No search results]: {n}\n" for n in names)
             return soulseek.progress(self.d, True)[LINK][0]
+        going = os.path.join(self.d, searchname.PASS)
+        open(going, "w").close()
         self.assertEqual(shown(q), "queued")
         self.assertEqual(shown(q, *ways), "missing")
+        os.remove(going)  # the passes are over, the sync goes on to the cues and the USB: nothing is searched any more
+        self.assertEqual(shown(q), "missing")
+        open(going, "w").close()
         # its first file was thrown back, and its other spellings are still to come: waiting, not missing
         with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
             f.write(f"[001] SongJob: succeeded: {q}\n")
         self.assertEqual(soulseek.progress(self.d, True)[LINK][0], "queued")
+
+    def test_after_a_first_turn_cut_short_only_songs_it_finished_go_on_to_other_spellings(self):
+        """One whose own name was never searched got a looser file under another spelling, and was then done with."""
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, time.time() - 60)
+        soulseek.prepare(self.d, self.music)
+        ways = self.turn(2)
+        self.assertTrue(ways)
+        for said, want in (("", []), (f"[1] SongJob: searching: {q}\n", []),
+                           (f"[1] SongJob: failed [Cancelled]: {q}\n", []),
+                           (f"[1] SongJob: failed [No search results]: {q}\n", ways)):
+            with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+                f.write(said)
+            self.assertEqual((said, self.turn(2, True)), (said, want))
+            self.assertEqual(self.turn(2), ways)  # (a first turn that ran to its end: all of them)
 
     def test_a_pass_counts_songs_not_the_ways_they_were_searched(self):
         """One song searched three ways and got read "got 1 of 4"."""

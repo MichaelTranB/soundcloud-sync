@@ -541,13 +541,19 @@ def prepare(d, slsk):
           + (f"; {later} not on Soulseek lately, looked for later" if later else ""))
 
 
-def turn(d, slsk, n):
+def turn(d, slsk, n, cut=False):
     """A pass's searches (soulseek.csv) go in two turns: 1, each track's own search; 2, the other ways it can be
     written, only for tracks still to get by then. All at once, a track already got was searched and fetched again
     under each other spelling, and the looser ones brought other songs (Dec 24: one song four times, three wrong
-    ones). Writes this turn's to TURN, in the pass's order; returns how many."""
+    ones). cut: the first turn ran out of time, so only a track whose own search it finished goes on to its other
+    ways (a looser file could be taken for one whose own name was never searched). Writes this turn's to TURN, in the
+    pass's order; returns how many."""
     head, rows = in_pass(d)
     left = {r[0] for r in to_get(d)} - {g[0] for g in load_got(d)}
+    if cut:
+        ended = set()
+        outcomes(d, "soulseek-pass.log", ended)
+        left &= {link for r, link, way in rows if way == 1 and query(*r[:2]) in ended}
     mine = [r for r, link, way in rows if way == n and (link in left or not isinstance(link, str))]
     with open(os.path.join(d, TURN + ".tmp"), "w", newline="") as f:
         csv.writer(f).writerows([head, *mine])
@@ -628,7 +634,7 @@ def outcomes(d, log, ended=None):
                 lab = which(label, rest)
                 if lab is not None:
                     out.setdefault(label[lab], set()).add((m.group(1), (m.group(2) or "").lower()))
-                    if ended is not None:
+                    if ended is not None and "cancel" not in (m.group(2) or "").lower():  # (stopped, not finished)
                         ended.add(lab)
     except OSError:
         pass
@@ -1649,13 +1655,17 @@ def progress(d, live):
     # soulseek-run.log: every finished pass (of this sync while one runs, else of the last one);
     # soulseek-pass.log: the pass running now (lossless first, then 320 MP3 for what that didn't find).
     done, now = events("soulseek-run.log"), events("soulseek-pass.log", looked) if live else {}
-    queued, more = set(), set()  # more: has another way still to be searched in this pass (its second turn)
+    # more: has another way still to be searched in the pass going now (its second turn; none once the passes are over,
+    # while the same sync goes on to the cues and the USB)
+    queued, more = set(), set()
     if live:
+        import searchname
+        going = os.path.exists(os.path.join(d, searchname.PASS))
         try:
             with open(os.path.join(d, "soulseek.csv"), newline="") as f:
                 want = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
             queued = {link for link, artist, title in run_asked(d) if (artist, title) in want}
-            more = {link for link, artist, title in run_asked(d) if (artist, title) in want
+            more = {link for link, artist, title in run_asked(d) if going and (artist, title) in want
                     and query(artist, title) not in looked}
         except (OSError, KeyError):
             pass
@@ -1694,12 +1704,12 @@ def progress(d, live):
 if __name__ == "__main__":
     if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn", "tally") or (
             len(sys.argv) > 4 and sys.argv[1] not in ("missed", "turn")) or (
-            sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"])):
+            sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"], ["2", "cut"])):
         sys.exit(__doc__)
     if sys.argv[1] == "banned":
         print("\n".join(banned(sys.argv[2])))
     elif sys.argv[1] == "turn":
-        print(turn(sys.argv[2], sys.argv[3], int(sys.argv[4])))
+        print(turn(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:] == ["cut"]))
     elif sys.argv[1] == "tally":
         print(*tally(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "missed":
