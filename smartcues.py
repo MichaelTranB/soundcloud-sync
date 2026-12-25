@@ -49,6 +49,8 @@ FIRST = ("Start", "Drop 1", "Build-up 1", "Drop 2", "Build-up 2", "Intro", "Outr
          "Breakdown 2", "Breakdown 3", "Drop 1 Hit", "Drop 2 Hit", "Drop 3 Hit")  # (a Hit only on a pad left free: lines())
 PADS = 8
 from smartedit import COLORS, FIX, due, edited, upgrade  # noqa: E402,F401 (each kind's colour; cued before the fix)
+from cuelearn import learnt  # noqa: E402 (the settings learnt from your songs, a song's genre group's)
+import cueedit  # noqa: E402 (waiting: your edits not on a deck yet)
 import smartedit  # noqa: E402 (on_deck, REDO_ON_DECK)
 
 
@@ -1126,39 +1128,6 @@ def save(dir, data):
     os.replace(tmp, os.path.join(dir, FILE))
 
 
-def tags(dir, rels):
-    """{rel: the mark of the settings learnt for it now}, as find() writes it ("pst", "rst"): what
-    smartedit.older() compares a song's own with. Worked out once per genre group."""
-    import cuelearn
-    of, got = cuelearn.load(dir).get("group_of") or {}, {}
-    for rel in rels:
-        g = of.get(rel)
-        if g not in got:
-            try:
-                step = learnt(dir, rel)
-            except Exception:  # (a broken settings file: the built-in settings, as find())
-                step = {}
-            got[g] = json.dumps(step, sort_keys=True) if step else ""
-    return {rel: got[of.get(rel)] for rel in rels}
-
-
-def learnt(dir, rel=None):
-    """The settings and cue names learnt from songs you cued (cuelearn.py, Settings → Smart cues; style.json, the
-    song's genre group's when that group had songs enough): STEP's where nothing was learnt."""
-    import cuelearn
-    st, style = cuelearn.styled(dir, rel)
-    st = dict(st)
-    if style.get("number"):
-        st["number"] = True
-    if style.get("start"):  # a "1.1 Bars" cue on the first downbeat, as you put one
-        st["start"] = True
-    if style.get("nine"):  # an Intro on 9.1 (on by default too: STEP)
-        st["nine"] = True
-    if style.get("up") == 16:  # (your Build-ups 16 bars before their Drops; 8, STEP's, adds nothing to the tag)
-        st["up"] = 16
-    return st
-
-
 def remap(have, got):
     """A song worked out again whose smart cues The Crate put on the decks: each new point takes the id of the old
     one it replaces (the nearest of the same part, or another part right there), and notes where that was ("was"), so the cue The Crate
@@ -1589,6 +1558,10 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                 changed = True
             continue
         have = songs.get(rel) or {}
+        if have.get("again") is True and rel in cueedit.waiting(dir):  # (Redo auto cues: an edit of yours still on its
+            have["again"] = "mine"  # way to the decks, made before the redo was asked for or since: the song is yours)
+            songs[rel] = have
+            changed = True
         if smartedit.backfill(have):  # (worked-out points never put on its deck: into its empty pads, once)
             songs[rel] = have
             changed = True

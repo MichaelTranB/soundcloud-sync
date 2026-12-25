@@ -353,8 +353,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   ×`cuelearn.WEIGHT` + every song with a part cue of his, `cuelearn.others`), then `smartcues.rerun` moves only the
   unlocked ones (`cues.smart_lock`); new parts go in empty pads (`fill`) only where no cue is his. Tests: `test_cue_redo.py`.
   A song on a deck is never redone by a raised VERSION alone (`REDO_ON_DECK`): the page's button **Redo N untouched
-  songs** (`redo_older`, scope `older`) offers every song made by older rules or an older learnt style (`re`, `rst`) that
-  holds no cue of his; his press and its confirm start it, with Undo. Tests: `test_redo_auto.py`, `test_redo_guard.py`.
+  songs** (`redo_older`, scope `older`) offers every song made by older rules or an older learnt style (`re`, `rst`; no
+  mark = no style) that holds no cue of his, none waiting in `cue-edits.json` either (`cueedit.waiting`), and is on a
+  deck (`away`); his press and its confirm start it. Undo stamps both, so it's offered again only for something newer.
+  The page runs on a Python without numpy: nothing `dj_state` calls may import `smartcues`. Tests: `test_redo_auto.py`,
+  `test_redo_guard.py`.
   **8-bar lines, every auto cue:** each sits on bar 1+8k from 1.1, the first downbeat with the grid carried back to the start (`smartcues.carried`, as `smartedit.bar` and the Cue Editor count; or 4 bars on, for a whole song whose
   changes all sit there: `phase`); off-line parts snap to the nearest line (tie: the heard change), clashes keep the
   more important cue and move the other one line (Build-up back, else on) or drop it (`smartcues.lines`); the check is
@@ -362,7 +365,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   line, and only on a pad left free. **Style:** `cuelearn.shape` (his habits in bars and part names) per genre group
   (`cuelearn.GROUPS`, the song's main genre; under `MIN_GROUP` songs → the overall style) goes to `style.json`
   (version, updated, bars and names only: `clean`); `load_style` takes a newer `style-cloud.json`/account copy;
-  `summary` is the anonymous one to pool; `smartcues.learnt(dir, rel)` reads it.
+  `summary` is the anonymous one to pool; `cuelearn.learnt(dir, rel)` reads it.
 - **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
   Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
   0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.

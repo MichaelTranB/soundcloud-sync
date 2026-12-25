@@ -3292,6 +3292,7 @@ def dj_state():
     lib = dj.library(DIR, OUT)
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
     oks = okmark.rels(DIR)  # songs you marked OK: not called below gig quality
+    redo_at = redo_key()  # (before the files it's about are read: a change made since is counted at the next look)
     sm = smartedit.view(DIR)  # smart cues, with your edits not yet run already in
     smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     songs = [{"key": s["key"], "title": s["title"], "artist": s["artist"], "bpm": s["bpm"], "tone": s["musical_key"],
@@ -3394,7 +3395,7 @@ def dj_state():
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm, {s["rel"] for s in lib}),
-                    "older": redo_older(sm, {s["rel"] for s in lib}),
+                    "older": redo_older(sm, {s["rel"] for s in lib}, redo_at),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
@@ -4186,7 +4187,8 @@ def redo_count(body):
     rels = redo_songs(body)
     if rels is None:
         return None
-    todo, yours, kept = smartedit.redo_groups(smartedit.view(DIR), rels, jload("cues-seen.json"))
+    todo, yours, kept = smartedit.redo_groups(smartedit.view(DIR), rels, jload("cues-seen.json"),
+                                              waiting=cueedit.waiting(DIR))
     return {"n": len(todo), "yours": len(yours), "kept": len(kept), "skipped": len(yours) + len(kept),
             "files": todo, "yours_files": yours, "kept_files": kept}
 
@@ -4246,7 +4248,7 @@ def redo_undo():
     # (Dec 20: and every other song a run since the Redo worked out again, a raised VERSION's too: the Undo puts back
     # all the auto cues that went on since, never only the ticked songs, or his cues on the rest stayed replaced)
     files += sorted({r for run in runs() for r in run.get("redone") or {}} - set(files) - skip)
-    smartedit.queue(DIR, {"op": "unredo", "files": files})
+    smartedit.queue(DIR, {"op": "unredo", "files": files, "rst": cuelearn.tags(DIR, files)})
 
     def history():
         return [run for run in runs() if set(run.get("redone") or {}) & set(files)]
@@ -4275,20 +4277,25 @@ _older = {}  # redo_older's last answer, by the files it came from
 
 def redo_untouched(sm, rels):
     """The songs of rels "Redo untouched songs" takes (smartedit.untouched, the style learnt for each now)."""
-    import smartcues
-    return smartedit.untouched(sm, rels, jload("cues-seen.json"), smartcues.tags(DIR, rels))
+    return smartedit.untouched(sm, rels, jload("cues-seen.json"), cuelearn.tags(DIR, rels), cueedit.waiting(DIR))
 
 
-def redo_older(sm, have):
-    """How many songs "Redo untouched songs" would take now, for its button (the page asks often: counted once per
-    change of its files)."""
+def redo_key():
+    """What redo_older's answer comes from, as its files are now: taken before they are read."""
     def at(name):
         try:
             st = os.stat(os.path.join(DIR, name))
         except OSError:
             return None
         return st.st_mtime_ns, st.st_size
-    key = (DIR, smartedit.VERSION, len(have), at(smartedit.FILE), at(smartedit.EDITS), at("cues-seen.json"), at(cuelearn.FILE), at(cuelearn.STYLE))
+    return (DIR, smartedit.VERSION) + tuple(at(f) for f in (
+        smartedit.FILE, smartedit.EDITS, "cues-seen.json", cueedit.EDITS, cuelearn.FILE, cuelearn.STYLE, cuelearn.CLOUD))
+
+
+def redo_older(sm, have, key):
+    """How many songs "Redo untouched songs" would take now, for its button (the page asks often: counted once per
+    change of its files, key: redo_key())."""
+    key = (key, frozenset(have))
     if _older.get("key") != key:
         n = len(redo_untouched(sm, sorted(have)))
         _older.update(key=key, n=n)

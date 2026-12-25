@@ -246,11 +246,13 @@ def apply(data, ops):
                     else:
                         song.pop("sure", None)
                     n += 1
-        elif kind == "unredo":  # its Undo, for the songs not redone yet
+        elif kind == "unredo":  # its Undo, for the songs not redone yet (not offered again till something newer is
+            # learnt, as cues.undo leaves the ones that were: "re" and "rst", the style learnt then)
             for rel in files:
                 if (songs.get(rel) or {}).get("again") is True:
                     songs[rel].pop("again")
                     songs[rel].pop("sure", None)
+                    songs[rel].update(re=VERSION, rst=(op.get("rst") or {}).get(rel, ""))
                     n += 1
         elif kind == "add":
             for rel in files:
@@ -622,11 +624,12 @@ def redo_ok(song, yours=False):
     return not on_deck(song) or yours or REDO_ON_DECK or unused(song)
 
 
-def redo_groups(data, rels, seen=None, now=None):
+def redo_groups(data, rels, seen=None, now=None, waiting=()):
     """Redo auto cues' confirm (Dec 20), its songs in three: (not used yet: worked out again unless he unticks them;
     yours: auto cues on a deck, only when he ticks Yours; kept: cues of his, never in a Redo of many songs). seen:
     cues-seen.json, {rel: [[seconds, name, colour]]}, your own cues on the decks at the last run (one where the song
-    starts counts as none, none_own). Songs with no smart cues, or with them off, are in none."""
+    starts counts as none, none_own). waiting: the songs with an edit of yours not on a deck yet (cueedit.waiting).
+    Songs with no smart cues, or with them off, are in none."""
     todo, yours, kept = [], [], []
     for rel in rels:
         song = (data.get("songs") or {}).get(rel)
@@ -635,7 +638,8 @@ def redo_groups(data, rels, seen=None, now=None):
         if not on_deck(song) and (song.get("own") or not song.get("v")):  # (cues of his own, or not worked out yet)
             continue
         own = [c[0] for c in (seen or {}).get(rel) or [] if isinstance(c, list) and c and isinstance(c[0], (int, float))]
-        if not none_own(own, song["points"], song.get("down"), song.get("bar")) or not redo_ok(song, True):
+        if rel in waiting or not none_own(own, song["points"], song.get("down"), song.get("bar")) or \
+                not redo_ok(song, True):
             kept.append(rel)
         elif redo_ok(song) and (REDO_ON_DECK or unused(song, now)):
             todo.append(rel)
@@ -647,19 +651,22 @@ def redo_groups(data, rels, seen=None, now=None):
 def older(song, tag=None):
     """The song's auto cues come from before what The Crate knows now: worked out before VERSION was last raised ("re";
     "v" and "st" move on by themselves for a song on a deck, its cues as they were, smartcues.find), or with another
-    style than the one learnt since (tag: smartcues.tags; "rst", its last redo's, else "pst")."""
+    style than the one learnt since (tag: cuelearn.tags; "rst", its last redo's, else "pst"; neither, a song redone
+    before they were kept: with none learnt)."""
     if not song.get("points"):
         return False
     was = song.get("rst", song.get("pst"))
-    return int(song.get("re") or 0) < VERSION or isinstance(tag, str) and isinstance(was, str) and was != tag
+    return int(song.get("re") or 0) < VERSION or isinstance(tag, str) and (was if isinstance(was, str) else "") != tag
 
 
-def untouched(data, rels, seen=None, tags=None):
+def untouched(data, rels, seen=None, tags=None, waiting=()):
     """The songs "Redo untouched songs" takes (Dec 25): auto cues from before what The Crate knows now (older) and none
-    of yours on them, on a deck or not (redo_groups' first two groups), in the order of rels."""
+    of yours on them, on a deck or not (redo_groups' first two groups), in the order of rels. One whose decks no longer
+    have it ("away", cues.smart_start) is left out: no redo can reach its cues, so it would be offered for good."""
     songs, tags = data.get("songs") or {}, tags or {}
     todo, yours, _ = redo_groups(data, [r for r in rels if isinstance(songs.get(r), dict)
-                                        and older(songs[r], tags.get(r))], seen)
+                                        and not songs[r].get("away") and older(songs[r], tags.get(r))], seen,
+                                 waiting=waiting)
     pick = set(todo + yours)
     return [r for r in rels if r in pick]
 
