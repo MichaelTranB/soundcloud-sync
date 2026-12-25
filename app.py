@@ -3669,7 +3669,7 @@ def pad_cues(rel):
     smart = [(m["s"], smartedit.forms(sm, m["s"] + sc["shift"], m["name"])) for m in sc["smart"]]
     pads = [show(c) for c in cueedit.pads_of(truth)]  # cues The Crate set: marked on their pads
     for c in pads:
-        if c and any(abs(c["s"] - s) < 0.01 and c.get("name") in n for s, n in smart):
+        if c and c.get("end") is None and any(abs(c["s"] - s) < 0.01 and c.get("name") in n for s, n in smart):
             c["smart"] = True
     return {"pads": pads,
             "mem": sorted((show(c) for k, c in truth.items() if k.startswith("mem:") and c), key=lambda c: c["ms"]),

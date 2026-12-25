@@ -411,6 +411,19 @@ class Learning(unittest.TestCase):
             self.assertEqual(sorted(c["ms"] for c in cuelearn.yours(d, "a.mp3")), [20000, 30000])
             self.assertEqual(cuelearn.yours(d, "nothing.mp3"), [])
 
+    def test_a_loop_on_a_smart_cue_is_yours(self):
+        """The Crate puts no loops: one you made of its cue, still under its name and at its time, is yours."""
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            song = {"points": [{"id": "0", "s": 10.0, "label": "Drop 1"}], "put": ["0"], "bar": 2.0}
+            with open(os.path.join(d, smartedit.FILE), "w") as f:
+                json.dump({"songs": {"a.mp3": song}}, f)
+            cue = {"ms": 10004, "name": "Drop 1", "color": "#e62828"}  # (a hair off: known by its name and time alone)
+            truth = {"hot:A": {**cue, "end": 14000}, "hot:B": cue, "hot:C": {**cue, "end": None}}
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {"a.mp3": {"truth": truth}}}, f)
+            self.assertEqual([c["pad"] for c in cuelearn.yours(d, "a.mp3")], ["hot:A"])
+
     def test_learn_with_nothing_marked_says_so(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("Mark songs", cuelearn.run(d, d))

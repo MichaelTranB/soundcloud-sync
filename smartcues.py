@@ -1454,10 +1454,18 @@ def fresh(dir, src, rel):
         return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
-            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and \
-            ((ok := same_one(have, pssi, mine)) or ok is None and not have.get("stale")):  # (known to be from another
-        # bar 1: only once they're told to be right again)
-        return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
+            have.get("pgs", "") == gridtag(grids(dir).get(rel), path):
+        ok = same_one(have, pssi, mine)
+        if ok is None and not mine.failed:  # (the phrases missing, or your cues? only the first keeps the points)
+            try:
+                mine(have.get("lead"))
+            except Exception:
+                pass  # (mine.failed)
+        if mine.failed:
+            raise OSError("your cues can't be read just now")
+        if ok or ok is None and not have.get("stale"):  # (known to be from another bar 1: only once they're told to
+            # be right again)
+            return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     mine.failed = False
     new = points(path, pssi(), step, own=mine, **on(grids(dir).get(rel), path))
     if mine.failed:
@@ -1478,7 +1486,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
     data = data or load(dir)
     songs = data["songs"]
     first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
-    rels = sorted(rels, key=lambda r: (r not in first, not due(songs.get(r) or {})))
+    rels, wait = list(rels), None  # (wait: the first song put off; the next run goes on from it)
+    at = rels.index(data["next"]) if data.get("next") in rels else 0
+    rels = sorted(rels[at:] + rels[:at], key=lambda r: (r not in first, not due(songs.get(r) or {})))
     grid = grids(dir)
     import cuelearn, smartedit
     try:
@@ -1546,6 +1556,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             changed = True
             continue
         if late:  # (the rest next run; points your cues may say another bar 1 for go on no deck till they're
+            wait = wait or (rel if rel not in first and not due(have) else None)
             if not cued(have) and have.get("points") and not have.get("stale") and not one_bar(have):  # checked,
                 # smartedit.waiting)
                 have["stale"] = True
@@ -1652,6 +1663,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
         if tag:
             songs[rel]["st"] = tag
         changed = True
+    if wait and wait != data.get("next"):
+        data["next"], changed = wait, True
     if before is not None and before(data):
         changed = True
     if changed:
