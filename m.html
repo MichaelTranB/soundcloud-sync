@@ -2592,7 +2592,7 @@ window.plists = (() => {
       if (o.rename) { const r = await ownLists.change({op: 'rename', list: o.rename, name: v}); if (r.no) say.textContent = r.say; else $('#plAsk').close(); return; }
       if (!o.items && /^https?:\/\/\S+$/i.test(v)) return await fromLink(v, say);
       const id = ownLists.newId(), r = await ownLists.change({op: 'create', list: id, name: v, items: o.items || []}); if (r.no) { say.textContent = r.say; return; }
-      $('#plAsk').close(); if (o.items) toast('Added to ' + listClean(v) + '.'); else go(true, 'm:' + id);
+      $('#plAsk').close(); if (o.items) toast('Added to ' + (r.list ? r.list.name : listClean(v)) + '.'); else go(true, 'm:' + id);
     } finally { b.disabled = false; }
   };
   async function fromLink(url, say) {  // SoundCloud's from anywhere; the others are read by the Mac itself
