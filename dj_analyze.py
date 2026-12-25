@@ -224,22 +224,37 @@ def early(path, c):
 
 
 def settled(jobs, cache, dir, volumes):
-    """The jobs, with the start of a song another app holds cues for left as it is (cues.held_elsewhere): it isn't
-    drawn again for it, and one drawn again for another reason gets the start as it was read before."""
+    """The jobs, with the start of a song another app has left as it is (cues.held_elsewhere): it isn't drawn again for
+    it, and one drawn again for another reason (or new) gets the start as it was read before."""
     import beats
     full = {j[1]: beats.lead(os.path.join(j[0], j[1])) for j in jobs}
     ask = [j[1] for j in jobs if j[5] or full[j[1]] != beats.lead(os.path.join(j[0], j[1]), far=False)]
     if not ask:
         return jobs
     import cues
-    held, out = cues.held_elsewhere(dir, ask, volumes), []
+    held, out = cues.held_elsewhere(dir, ask, jobs[0][0], volumes), []
+    kept = cues.load(os.path.join(dir, "dj-tempo.json"), {}) if held else {}
     for root, rel, had, home, gid, redo, near in jobs:
         if rel in held:
             if redo and ("bpm" not in had or "bpm2" in had):  # (nothing else to do for it)
                 continue
-            redo, near = False, (((cache.get(rel) or {}).get("grid") or {}).get("lead") or 0) != full[rel]
+            was, e = cache.get(rel) or {}, kept.get(rel) or {}  # (e: the grid it had, where the cache was lost)
+            lead = (was.get("grid") or e.get("grid") or e.get("own") or {}).get("lead") or 0
+            redo, near = False, not was.get("far") and lead != full[rel]
         out.append((root, rel, had, home, gid, redo, near))
     return out
+
+
+def mark(path, was, now):
+    """Notes the start of a song whose big cover hid it ("far": seconds; was: the song's note before), so its cues in
+    Serato, Traktor and VirtualDJ go by it from the first run on (cues.starts). No other song has it."""
+    import beats
+    grid = now.get("grid") or {}
+    lead = grid.get("lead") if grid else was.get("far")
+    now.pop("far", None)
+    if lead and (was.get("far") or not (was.get("grid") or {}).get("lead") and beats.lead(path, far=False) != lead):
+        now["far"] = lead
+    return now
 
 
 def keep(folder):
@@ -347,7 +362,7 @@ def main():
     done = 0
     with Pool(min(6, os.cpu_count() or 2)) as pool:
         for rel, out in pool.imap_unordered(one, jobs):
-            cache[rel] = out
+            cache[rel] = mark(os.path.join(root, rel), cache.get(rel) or {}, out)
             done += 1
             print(f"{only[rel] + ' ' if rel in only else ''}{done}/{len(jobs)}  {out.get('bpm', '?')}  {out.get('key', '?')}  "
                   f"{(out.get('grid') or {}).get('bpm', '-')}  {rel}", flush=True)

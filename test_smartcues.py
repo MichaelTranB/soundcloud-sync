@@ -1907,17 +1907,25 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(smartedit.start({"own": {**g, "lead": 0.0}, "size": 0, "mtime": int(os.stat(
             os.path.join(self.src, "b.mp3")).st_mtime)}, os.path.join(self.src, "b.mp3")), {})  # (the same either way)
 
-    def test_the_start_of_smart_cues_still_to_be_worked_out_again(self):
-        """Not on a deck yet, on a grid drawn again with its start: the grid's already; on a deck: their own."""
-        late, memo = {"points": [{"id": 1, "s": 1.0}], "lead": 0.0}, cues.lead_of.__defaults__[0]
+    def test_a_start_found_behind_a_big_cover_is_the_one_everywhere(self):
+        """Marked (dj_analyze.mark): that start, whatever its smart cues or grid note. Not marked: theirs, as ever."""
+        memo = cues.lead_of.__defaults__[0]
         self.addCleanup(memo.clear)
-        for kind in ("own", "grid"):
-            memo.clear()
-            with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
-                json.dump({"a.mp3": {kind: {"lead": 0.048}}}, f)
-            for song, lead in ((late, 0.048), ({**late, "put": ["1"]}, 0.0), ({**late, "lead": 0.022}, 0.022), ({**late, "points": []}, 0.0)):
-                self.assertEqual(cues.lead_of(self.dir, "a.mp3", {"a.mp3": song}), lead, (kind, song))
-            self.assertEqual(cues.lead_of(self.dir, "a.mp3", {}), 0.048 if kind == "grid" else 0)
+        for far in (0.048, None):
+            with open(os.path.join(self.dir, "dj-analysis.json"), "w") as f:
+                json.dump({"a.mp3": {"far": far} if far else {}}, f)
+            for kind in ("own", "grid"):
+                memo.clear()
+                with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+                    json.dump({"a.mp3": {kind: {"lead": 0.022}}}, f)
+                for song, lead in ((None, 0.022 if kind == "grid" else 0), ({"lead": 0.0, "put": ["1"]}, 0.0), ({"lead": 0.022}, 0.022)):
+                    self.assertEqual(cues.lead_of(self.dir, "a.mp3", {"a.mp3": song} if song else {}), far or lead, (kind, song))
+            for lead in (0.0, 0.048):
+                gone = 38 if far or lead else 0
+                self.assertEqual(cues.smart_clock("serato", "a.mp3", lead)(4.0), 4000 - gone)
+                self.assertAlmostEqual(cues.smart_back("serato", "a.mp3", lead)(4000), 4.0 + gone / 1000)
+                self.assertEqual(cues.smart_clock("engine", "a.mp3", lead)(4.0), 4000 - (38 if lead else 0))  # (its own)
+                self.assertEqual(cues.smart_clock("mac", "a.mp3", lead)(4.0), 4000)
 
     def test_not_cued_with_its_own_grid_drawn_again_is_worked_out_again(self):
         """Points worked out before The Crate knew the MP3's start (its lead), and its own grid drawn again with it: they

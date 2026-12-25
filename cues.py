@@ -31,6 +31,7 @@ NOT_ENGINE = (".mp3", ".m4a", ".mp4", ".aac")  # their time starts differently i
 # Each such song's start, measured (mp3clock.py): {rel: seconds to add to Engine's time for rekordbox's}. A song in
 # here is kept in step with Engine on that exact clock; the rest of NOT_ENGINE stays apart (WHY says why, by name).
 CLOCK, WHY = {}, {}
+STARTS = {}  # {rel: seconds}: the start of each MP3 whose big cover hid it (starts())
 KIND = {0: 1, 1: 2, 2: 3, 3: 5, 4: 6, 5: 7, 6: 8, 7: 9}  # rekordbox's Kind for hot cue A..H (4 is an active loop)
 SLOT = {k: i for i, k in KIND.items()}
 # Engine's own pad colours when none was picked (slots 1-2 as seen on a Prime 4, the rest libdjinterop's standard).
@@ -1339,29 +1340,49 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     return add, left
 
 
+def starts(dir, seen=[None]):
+    """STARTS as The Crate's own analysis has it (dj_analyze.mark), read again when that changed. Serato, Traktor and
+    VirtualDJ go by it from the first run on: whatever start is noted for the song's smart cues, and before its grid
+    is settled (lead_of), a cue there stays on the same sound."""
+    at, now = os.path.join(dir or "", "dj-analysis.json"), None
+    try:
+        st = os.stat(at) if dir else None
+        now = st and (at, st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+    if now is None or now != seen[0]:
+        got = load(at, {}) if now else {}
+        far = {rel: c.get("far") for rel, c in (got.items() if isinstance(got, dict) else ()) if isinstance(c, dict)}
+        STARTS.clear()
+        STARTS.update({n: s for rel, s in far.items() if isinstance(s, (int, float)) and s for n in (rel, nfc(rel))})
+        seen[0] = now
+    return STARTS
+
+
+def ahead(rel, lead):
+    """Seconds Serato (and Engine, as long as its start isn't measured) starts an MP3 before rekordbox: where ffmpeg
+    does, 10 ms later (the old guess); rekordbox later by the encoder's lead (beats.py)."""
+    import beats
+    return lead - beats.ENGINE_MP3 if lead and os.path.splitext(rel)[1].lower() in NOT_ENGINE else 0.0
+
+
 def smart_clock(place, rel, lead):
     """Seconds on rekordbox's clock to this place's milliseconds. An Engine MP3 whose start is measured (CLOCK) is
-    read on rekordbox's clock already (never before Engine's time 0); else Engine and Serato start an MP3 where
-    ffmpeg does (Engine 10 ms later, the old guess); rekordbox later by the encoder's lead (beats.py)."""
-    import beats
+    read on rekordbox's clock already (never before Engine's time 0); else Engine and Serato start it earlier
+    (ahead). lead: its start as noted; Serato's is the one found behind a big cover, where there is one (STARTS)."""
     if place == "engine" and rel in CLOCK:
         lo = first(rel)
         return lambda s: max(int(round(s * 1000)), lo)
-    if place in ("engine", "serato") and os.path.splitext(rel)[1].lower() in NOT_ENGINE and lead:
-        shift = lead - beats.ENGINE_MP3
-        return lambda s: int(round((s - shift) * 1000))
-    return lambda s: int(round(s * 1000))
+    shift = ahead(rel, STARTS.get(rel, lead) if place == "serato" else lead) if place in ("engine", "serato") else 0.0
+    return lambda s: int(round((s - shift) * 1000))
 
 
 def smart_back(place, rel, lead):
     """This place's milliseconds to seconds on rekordbox's clock (smart_clock the other way)."""
-    import beats
     if place == "engine" and rel in CLOCK:
         return lambda ms: ms / 1000
-    if place in ("engine", "serato") and os.path.splitext(rel)[1].lower() in NOT_ENGINE and lead:
-        shift = lead - beats.ENGINE_MP3
-        return lambda ms: ms / 1000 + shift
-    return lambda ms: ms / 1000
+    shift = ahead(rel, STARTS.get(rel, lead) if place == "serato" else lead) if place in ("engine", "serato") else 0.0
+    return lambda ms: ms / 1000 + shift
 
 
 def smart_ours(song, place, rel, cues, named=None, resave=True):
@@ -1429,8 +1450,8 @@ def smart_marks(song, place, rel, resave=True):
         return []
     tos = [smart_clock(place, rel, song.get("lead", 0))]
     if place == "engine" and rel in CLOCK:  # (put there on the old guessed clock, before its start was measured)
-        old = smart_clock("serato", rel, song.get("lead", 0))
-        tos.append(lambda s: old(s + CLOCK[rel]))
+        old = ahead(rel, song.get("lead", 0))
+        tos.append(lambda s: int(round((s + CLOCK[rel] - old) * 1000)))
     if resave and rel in CLOCK:  # (and where a deck puts them when it saves the song's cues again: later by its start)
         tos.append(lambda s: resave_ms(rel, s))
     looks = [song.get("look")] + list(song.get("looks") or []) + [None]  # (names it gave under your earlier phrase names)
@@ -2159,6 +2180,7 @@ def smart_serato(dir, src, usb, rels, data, marks, problems, mine=lambda rel, mo
     if not usb or not os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):
         return
     import layout, place, serato, seratoswap, smartedit
+    starts(dir)
     name = serato_name(usb)
     folder = place.folder(usb, dir)
     there = layout.places(folder, rels)
@@ -2440,17 +2462,16 @@ def pad_take(dir, taken, writes, done, failed=(), tried=None, hist=()):
 
 
 def lead_of(dir, rel, songs, memo={}):
-    """How much later rekordbox starts an MP3/M4A than ffmpeg (beats.py): the smart cues' note, else the grid's. (Smart
-    cues still to be worked out again on the start their grid has now, smartedit.relead: the grid's already.)"""
-    import smartedit
-    song = songs.get(rel) or {}
-    lead, late = song.get("lead"), bool(song.get("points")) and not song.get("lead") and not smartedit.on_deck(song)
-    if lead is None or late:
+    """How much later rekordbox starts an MP3/M4A than ffmpeg (beats.py): the start found behind a big cover (starts),
+    else the smart cues' note, else the grid's."""
+    if starts(dir).get(rel):
+        return STARTS[rel]
+    lead = (songs.get(rel) or {}).get("lead")
+    if lead is None:
         if dir not in memo:
             memo.clear()
             memo[dir] = load(os.path.join(dir, "dj-tempo.json"), {})
-        e = memo[dir].get(rel) or {}
-        lead = (e.get("grid") or late and e.get("own") or {}).get("lead") or 0
+        lead = ((memo[dir].get(rel) or {}).get("grid") or {}).get("lead") or 0
     return lead
 
 
@@ -2479,6 +2500,7 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
     hold: {rel: {key: cue}} (smart_pending): old smart cues not to be put on a copy that hasn't got them."""
     failed = set() if failed is None else failed
     hold, over, wait = hold or {}, over or {}, wait or {}
+    starts(dir)
     here = (serato_name(usb)
             if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else None)
     extra = {}
@@ -2595,6 +2617,7 @@ def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
     if not here or FOLLOW:  # (a USB you keep up to date only follows: never taken for an edit)
         return {}
     import layout, place, serato
+    starts(dir)
     folder = place.folder(usb, dir)
     state.pop("seratoRead", None)  # (the old marks: each copy is read once more, for its starting point)
     read = state.setdefault("seratoAt", {}).setdefault(here, {})
@@ -2815,6 +2838,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
             problems.append(f"rekordbox on this Mac couldn't be read: {e} (the cue redo waits until it can "
                             "be, and so do new auto cues)")
             unread.add("mac") if unread is not None else None
+    starts(dir)
     CLOCK.clear()
     WHY.clear()
     if usb and os.path.isdir(usb):
@@ -2932,65 +2956,68 @@ def stick_id(usb):
         return ""
 
 
-def held_elsewhere(dir, rels, volumes=None):
-    """The songs of rels whose start isn't to be measured anew (dj_analyze.settled), because another app keeps cues
-    for them that went by the start they have: Traktor or VirtualDJ has the song, a cue of theirs or Serato's waits
-    for your Go, or a Serato copy (as last noted, or on a USB plugged in) has a pad that isn't one of The Crate's
-    smart cues as it put them. (Nothing notes who set any other pad: it may be one you set there.) When it can't tell
-    (that USB is out, a file can't be read) the song is held too, and asked about again on the next run."""
+def held_elsewhere(dir, rels, src=None, volumes=None):
+    """The songs of rels whose start isn't to be measured anew (dj_analyze.settled), because another app's cues or grid
+    went by the start they have. By app, never pad by pad (nothing notes who set a pad): every song where The Crate
+    has ever worked with Serato (serato_used); a song Traktor or VirtualDJ has, now or under a name it had before
+    (dj.moves: its cue notes don't follow a rename); a song whose grid came from Engine DJ, or is kept there as you
+    set it, with no measured start there. When it can't tell (a note can't be read), all of them; it is asked again on
+    the next run."""
     try:
-        return _held_elsewhere(dir, rels, volumes)
+        return _held_elsewhere(dir, rels, src, volumes)
     except Exception as e:
         print(f"no start measured anew: {e!r}"[:300], file=sys.stderr)
         return set(rels)
 
 
-def _held_elsewhere(dir, rels, volumes):
-    import safesync, serato, smartedit, usbroles
-    at = os.path.join(dir, "cues-state.json")
-    state = load(at, None)
-    if not isinstance(state, dict):
-        if os.path.exists(at):
-            return set(rels)
-        state = {}
-    part = lambda d, k: d.get(k) if isinstance(d, dict) and isinstance(d.get(k), dict) else {}  # noqa: E731
-    tracks, seen, songs = part(state, "tracks"), part(state, "otherRead"), part(smartedit.load(dir), "songs")
-    waits = {nfc(q["rel"]) for q in safesync.held(dir) if any(
-        s.get("app") in ("Traktor", "VirtualDJ", "Serato") for s in [q["win"], *q["lose"]])}
-    out = {r for r in rels if nfc(r) in waits or any(k in part(tracks, nfc(r)) for k in OTHER)
-           or any(nfc(r) in (seen[p] or ()) for p in seen)}
-    left, sticks = [r for r in rels if r not in out], []
-    for name, usb in usbroles.plugged(volumes) if left else ():  # (each USB Serato has used: the names its copies'
-        if os.path.isfile(os.path.join(usb, "_Serato_", "database V2")):  # cues are noted under, dj.label; its folder)
-            uid, folder = stick_id(usb), place.folder(usb, dir)
-            tag = part(usbroles.load(dir)["sticks"], uid).get("tag")
-            sticks.append(({f"serato@{n}" for n in (name, uid, tag) if n}, folder,
-                           layout.places(folder, [nfc(r) for r in left])))
+SERATO_NOTES = ("cues-state.json", "smart-cues.json", "cues-history.json", "grid-edits.json", "grid-carry.json")
 
-    def pads_set(raw):
-        rel = nfc(raw)
-        song = part(songs, rel) or part(songs, raw)
 
-        def others(pads):  # (a pad there that isn't a smart cue The Crate put)
-            hot = {f"hot:{LETTERS[int(i)]}": v for i, v in pads.items() if v and int(i) < 8}
-            return len(smart_ours(song, "serato", rel, hot) if song else ()) < len(hot)
-        noted = {n: v or {} for n, v in part(tracks, rel).items() if n.startswith("serato@")}
-        if any(others(v) for v in noted.values()) or set(noted) - {n for names, _, _ in sticks for n in names}:
-            return True
-        for names, folder, there in sticks:
-            copy = os.path.join(folder, there.get(rel, rel))
-            have = serato.cues(copy) if os.path.isfile(copy) else None
-            if have is not None and (others(have) or any(v and not have.get(int(i)) for n in names & set(noted)
-                                                         for i, v in noted[n].items())):  # (or one taken off there)
-                return True
-        return False
-    for r in left:
+def serato_used(dir, volumes=None):
+    """Has The Crate ever worked with Serato here: a USB of Serato's is plugged in, Serato is your main app, or a note
+    of cues or grids names one of its USBs (one that's out keeps its cues)?"""
+    import dj, usbroles
+    if dj._saved(dir).get("mainApp") == "serato" or any(os.path.isfile(os.path.join(usb, "_Serato_", "database V2"))
+                                                        for _, usb in usbroles.plugged(volumes)):
+        return True
+    for name in SERATO_NOTES:
         try:
-            if pads_set(r):
-                out.add(r)
-        except Exception:  # (odd, or its copy can't be read)
-            out.add(r)
-    return out
+            with open(os.path.join(dir, name), errors="replace") as f:
+                if '"serato@' in f.read():
+                    return True
+        except FileNotFoundError:
+            pass
+    return False
+
+
+def _held_elsewhere(dir, rels, src, volumes):
+    import dj, gridedit, mp3clock, safesync
+    at = os.path.join(dir, "cues-state.json")
+    state, asks = load(at, None), {}
+    for q in safesync.held(dir):  # {app: the songs whose cues there wait for your Go}
+        for s in [q["win"], *q["lose"]]:
+            asks.setdefault(s.get("app"), set()).add(nfc(q["rel"]))
+    if "Serato" in asks or serato_used(dir, volumes) or not isinstance(state, dict) and os.path.exists(at):
+        return set(rels)
+    part = lambda d, k: d.get(k) if isinstance(d, dict) and isinstance(d.get(k), dict) else {}  # noqa: E731
+    tracks, seen = part(state, "tracks"), part(state, "otherRead")
+    edits, carried, clocks = gridedit.load(dir), gridedit._read(dir, gridedit.CARRY), mp3clock.load(dir)
+    was = {}
+    for old, new in dj.moves(dir, src).items():
+        was.setdefault(new, []).append(old)
+
+    def held(rel):
+        names = [nfc(rel)]
+        for name in names:  # (it grows: each name it had, and the ones before)
+            names += [n for n in was.get(name, ()) if n not in names]
+        if any(n in asks.get(a, ()) for n in names for a in ("Traktor", "VirtualDJ")) or any(
+                k in part(tracks, n) for n in names for k in OTHER) or any(n in (seen[p] or ()) for n in names for p in seen):
+            return True
+        clock = part(clocks, rel) or part(clocks, nfc(rel))
+        return ("off" not in clock or bool(clock.get("why"))) and any(
+            '"engine@' in json.dumps([e.get("by"), e.get("from"), e.get("keep")])
+            for n in [rel, *names] for e in (part(edits, n), part(carried, n)))
+    return {r for r in rels if held(r)}
 
 
 def undoable(hist):
@@ -3320,6 +3347,7 @@ def serato_reader(dir, usb, rels):
         none.failed = set()
         return none
     import layout, place, serato
+    starts(dir)
     folder = place.folder(usb, dir)
     there = layout.places(folder, rels)
 

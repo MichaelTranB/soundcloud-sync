@@ -172,7 +172,7 @@ class BigCover(unittest.TestCase):
         self.assertEqual(drawn, [("big.mp3", 44100, f"{0:016x}")])  # (in the same folder, and not a second time)
         with open(note) as f:
             now = json.load(f)
-        self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
+        self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "far": 0.048, "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
         self.assertEqual(now, cache)
 
     def test_a_song_another_app_holds_cues_for_keeps_its_start(self):
@@ -192,13 +192,20 @@ class BigCover(unittest.TestCase):
             job, cache = (d, "a.mp3", had, d, "e" * 16, redo, False), {"a.mp3": now}
             asked = []
             for held in (True, False):
-                def ask(dir, rels, volumes):
-                    asked.append((dir, rels, volumes))
+                def ask(dir, rels, src, volumes):
+                    asked.append((dir, rels, src, volumes))
                     return set(rels) if held else set()
                 with mock.patch.object(cues, "held_elsewhere", ask):
                     out = dj_analyze.settled([job], cache, d, "/v")
                 self.assertEqual(out, [job] if not held else [job[:5] + want] if want else [], (had, now, held))
-            self.assertEqual(asked, [(d, ["a.mp3"], "/v")] * 2)
+            self.assertEqual(asked, [(d, ["a.mp3"], d, "/v")] * 2)
+        fresh = (d, "a.mp3", None, d, "", False, False)
+        for cache, tempo_, near in (({}, {}, True), ({}, {"grid": {"lead": 0.048}}, False), ({}, {"own": {"lead": 0.048}}, False),
+                                    ({"a.mp3": {**whole, "far": 0.048}}, {}, False)):  # (measured before: it stays so)
+            with open(os.path.join(d, "dj-tempo.json"), "w") as f:
+                json.dump({"a.mp3": tempo_}, f)
+            with mock.patch.object(cues, "held_elsewhere", lambda dir, rels, src, volumes: set(rels)):
+                self.assertEqual(dj_analyze.settled([fresh], cache, d, "/v"), [fresh[:6] + (near,)], (cache, tempo_))
         with mock.patch.object(cues, "held_elsewhere", mock.Mock(side_effect=AssertionError("asked"))):
             with open(os.path.join(d, "b.mp3"), "wb") as f:
                 f.write(bytes(4000))
@@ -209,6 +216,33 @@ class BigCover(unittest.TestCase):
                 mock.patch.object(dj_analyze, "third", lambda p: None):
             self.assertEqual([dj_analyze.draw(os.path.join(d, "a.mp3"), 44100, os.path.join(d, "g"), "f" * 16, near)["grid"]["lead"]
                               for near in (True, False)], [0.0, 0.048])
+
+    def test_only_a_start_found_behind_a_cover_is_marked(self):
+        """dj_analyze.mark, for cues.starts: Serato, Traktor and VirtualDJ go by it. An MP3 read right all along isn't."""
+        import cues, dj_analyze
+        from test_otherdj import big
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        big(os.path.join(d, "big.mp3"))
+        with open(os.path.join(d, "big.mp3"), "rb") as f, open(os.path.join(d, "right.mp3"), "wb") as to:
+            to.write(f.read()[10 + (1 << 20):])
+        g = lambda lead, **k: {"grid": {**G, "lead": lead}, **k}  # noqa: E731
+        for rel, was, now, far in (
+                ("big.mp3", {}, g(0.048), 0.048), ("big.mp3", g(0.0), g(0.048), 0.048),  # (new; and measured anew)
+                ("big.mp3", {}, g(0.0), None), ("big.mp3", g(0.0), g(0.0), None),  # (left as it was read before)
+                ("big.mp3", g(0.048, far=0.048), g(0.048, far=0.048), 0.048), ("big.mp3", g(0.048, far=0.048), g(0.048), 0.048),
+                ("big.mp3", {"far": 0.048}, {"grid_error": "x"}, 0.048), ("big.mp3", g(0.048), g(0.048), None),
+                ("right.mp3", {}, g(0.048), None), ("right.mp3", g(0.0), g(0.048), None),
+                ("right.mp3", g(0.048, far=0.048), g(0.048), 0.048), ("right.mp3", g(0.048, far=0.048), g(0.0, far=0.048), None)):
+            self.assertEqual(dj_analyze.mark(os.path.join(d, rel), was, dict(now)).get("far"), far, (rel, was, now))
+        note = os.path.join(d, "dj-analysis.json")
+        for n, (data, want) in enumerate((({"e\u0301.mp3": {"far": 0.048}, "b.mp3": {}, "c.mp3": None, "d.mp3": {"far": "x"}},
+                                           {"e\u0301.mp3": 0.048, "\u00e9.mp3": 0.048}), ([], {}), ({"b.mp3": {"far": 0.022}}, {"b.mp3": 0.022}))):
+            with open(note, "w") as f:
+                json.dump(data, f)
+            self.assertEqual(cues.starts(d), want)
+        os.remove(note)
+        self.assertEqual((cues.starts(d), cues.starts(None)), ({}, {}))
 
     def test_a_run_tells_it_where_the_usbs_are(self):
         import dj

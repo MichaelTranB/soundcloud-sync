@@ -8,7 +8,7 @@ import io, json, os, shutil, sys, tempfile, time, unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
 
-import beats, cues, dj_analyze, otherdj, safesync
+import beats, cues, dj, dj_analyze, otherdj, safesync, smartcues
 from test_smartcues import Fake, fake_apply
 
 LEAD = 0.048  # an MP3's encoder lead (LAME): rekordbox starts it 48 ms later than ffmpeg
@@ -800,6 +800,44 @@ class HeldStart(Synced):
         self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": 0.0}, ["c.mp3"]))
         self.still(self.ALL, self.RB)
 
+    def test_it_keeps_its_start_under_a_new_name(self):
+        """(Its cue notes don't follow a rename: they're found under the names it had, one before the other.)"""
+        self.fresh()
+        self.kept()
+        moved = ""
+        for was, now in (("c.mp3", "e.mp3"), ("e.mp3", "f.mp3"), ("f.mp3", "c.mp3")):  # (and back again)
+            os.rename(self.path(was), self.path(now))
+            moved += f"{was}\t{now}\n"
+            put(os.path.join(self.dir, "dj-moved.tsv"), moved)
+            dj.follow(self.dir, self.src)
+            self.assertEqual(measure(self.dir, self.src, ["b.aiff", now], self.vols), ({"b.aiff": 0.0, now: 0.0}, []))
+
+    def test_traktor_first_used_after_it_was_measured(self):
+        """Its cues are the same sound in rekordbox from the first run on: with The Crate's own grid alone, and when
+        smart cues or rekordbox's grid come later."""
+        self.write_nml([self.entry("b.aiff")])
+        self.mac.have["c.mp3"]["cues"] = {"hot:A": {"ms": 4000}}
+        self.go()
+        self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": LEAD}, ["c.mp3"]))
+
+        def note(name, d):
+            put(os.path.join(self.dir, name), json.dumps(d))
+            cues.lead_of.__defaults__[0].clear()
+        note("dj-tempo.json", {"c.mp3": {"own": {"lead": LEAD}}})
+        self.write_nml([self.entry("b.aiff"), self.entry("c.mp3")])
+        self.go()
+        self.assertEqual(self.traktor(), [("0", 3962.0, 0.0)])
+        self.edit("0", START="5000.000000")
+        self.go()
+        smart = lambda **k: {"songs": {"c.mp3": {"v": smartcues.VERSION, "points": [{"id": 1, "s": 30.0, "label": "Drop"}], **k}}}  # noqa: E731
+        for n in (None, ("smart-cues.json", smart(lead=LEAD)), ("smart-cues.json", smart(lead=0.0, put=[1])),
+                  ("dj-tempo.json", {"c.mp3": {"grid": {"lead": LEAD}}})):
+            if n:
+                note(*n)
+            for _ in range(2):
+                self.assertEqual((self.go(), self.traktor(), self.rekordbox()["hot:A"]["ms"]), (("", []), [("0", 5000.0, 0.0)], 5038), n)
+        self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": LEAD}, []))  # (its start stays)
+
     def test_an_odd_note_never_stops_a_run(self):
         self.fresh()
         note = os.path.join(self.dir, "cues-state.json")
@@ -810,16 +848,17 @@ class HeldStart(Synced):
                            ('{"otherRead": {"traktor": {"c.mp3": 1}}}', True), ('{"otherRead": {"traktor": null}}', False), ('{"otherRead": {"traktor": 5}}', True)):
             put(note, text)
             with mock.patch("builtins.print"):
-                self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.vols), {"c.mp3"} if held else set(), text)
+                self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.src, self.vols), {"c.mp3"} if held else set(), text)
         os.remove(note)
-        self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.vols), set())
-        for win, lose, held in (("Traktor", "rekordbox", True), ("rekordbox", "VirtualDJ", True), ("rekordbox", "Serato", True),
-                                ("rekordbox", "Engine DJ", False)):  # (a question that waits, nothing noted yet)
+        self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.src, self.vols), set())
+        for win, lose, held in (("Traktor", "rekordbox", {"c.mp3"}), ("rekordbox", "VirtualDJ", {"c.mp3"}),
+                                ("rekordbox", "Serato", {"b.aiff", "c.mp3"}),  # (Serato is used: every song)
+                                ("rekordbox", "Engine DJ", set())):  # (a question that waits, nothing noted yet)
             ask = {"rel": "c.mp3", "win": {"app": win}, "lose": [{"app": lose}]}
             with mock.patch.object(safesync, "held", lambda d, ask=ask: [ask]):
-                self.assertEqual(cues.held_elsewhere(self.dir, ["b.aiff", "c.mp3"], self.vols), {"c.mp3"} if held else set(), (win, lose))
+                self.assertEqual(cues.held_elsewhere(self.dir, ["b.aiff", "c.mp3"], self.src, self.vols), held, (win, lose))
         with mock.patch.object(safesync, "held", lambda d: [None]), mock.patch("builtins.print"):
-            self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.vols), {"c.mp3"})  # (it can't tell)
+            self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.src, self.vols), {"c.mp3"})  # (it can't tell)
 
 
 class Detection(Base):
