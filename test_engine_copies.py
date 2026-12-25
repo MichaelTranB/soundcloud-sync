@@ -19,6 +19,8 @@ DECK = "../Contents/Emrys/CyberStep/CyberStep.mp3"
 PADS = struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8
 EMPTY = engine.pack(PADS + struct.pack(">dBd", 0, 0, 0))
 MAIN = engine.pack(PADS + struct.pack(">dBd", 44100, 1, 44100))  # (only a main cue, one he set)
+HOT = engine.pack(struct.pack(">q", 8) + b"\2Hi" + struct.pack(">d", 88200) + b"\xff\1\2\3" + PADS[21:]
+                  + struct.pack(">dBd", 0, 0, 0))  # (a hot cue he set, "Hi" on pad A)
 
 
 class Lib(Base):
@@ -371,6 +373,120 @@ class Copies(Lib):
                     self.is_the_decks(deck, was, friday)
                 self.tearDown()
                 self.setUp()
+
+    def test_the_row_given_back_is_taken_again_after_an_undo(self):
+        """Its note says it went back to the deck's file ("back") until it is The Crate's again. An Undo puts the
+        note back with the rest: without The Crate's file the row stays the deck's, and The Crate's grid on it tells."""
+        import safesync
+        self.song.update(grid=self.GRID, grid_dir=self.dir)
+        with mock.patch.object(safesync, "apps_open", lambda: []), \
+                mock.patch.dict(os.environ, {"CRATE_SAFESYNC_IN": "1"}):
+            deck, was, friday = self.taken_over()
+
+            def back():
+                return self.ledger()["deck_was"][str(deck)].get("back")
+            self.assertIsNone(back())
+            mark = safesync.begin(self.dir, self.tmp)
+            file = self.trash()
+            self.write([self.other])
+            sid = safesync.end(self.dir, mark, self.tmp)
+            self.assertEqual(back(), 1)
+            self.write([self.other])
+            self.assertEqual(back(), 1)
+            self.assertEqual(safesync.undo(self.dir, sid, self.tmp)[0], "")
+            self.is_the_decks(deck, was, friday)
+            os.rename(file, os.path.join(self.usb, self.MINE[3:]))
+            self.write([self.song, self.other])
+            self.assertEqual((self.at(self.MINE), self.q("SELECT count(*) FROM Track")), ([(deck,)], [(2,)]))
+            self.assertIsNone(back())
+            # the sync that took it again undone: the deck's row once more, and its note with it
+            self.trash()
+            self.write([self.other])
+            self.analysed(deck)
+            os.rename(file, os.path.join(self.usb, self.MINE[3:]))
+            mark = safesync.begin(self.dir, self.tmp)
+            self.write([self.song, self.other])
+            sid = safesync.end(self.dir, mark, self.tmp)
+            self.assertEqual((self.row(deck)["path"], back()), (self.MINE, None))
+            self.assertEqual(safesync.undo(self.dir, sid, self.tmp)[0], "")
+            self.assertEqual((self.row(deck)["path"], back()), (DECK, 1))
+            self.write([self.song, self.other])
+            self.assertEqual((self.at(self.MINE), self.q("SELECT count(*) FROM Track")), ([(deck,)], [(2,)]))
+            self.assertEqual(self.q("SELECT beatData, quickCues FROM PerformanceData WHERE trackId=?", deck),
+                             [(b"his grid", b"HIS CUES")])
+
+    def left_alone(self, deck, cues=HOT):
+        """The deck's row, not analysed but with a cue of his, stays as it is: The Crate's song gets its own row."""
+        self.do("UPDATE PerformanceData SET quickCues=? WHERE trackId=?", cues, deck)
+        was = self.row(deck), self.q("SELECT * FROM PerformanceData WHERE trackId=?", deck)
+        for _ in range(2):
+            self.write([{**self.song, "grid": self.GRID, "grid_dir": self.dir}])
+            self.assertEqual((self.row(deck), self.q("SELECT * FROM PerformanceData WHERE trackId=?", deck)), was)
+            self.assertEqual((was[0]["path"], self.bass()), (DECK, ["CyberStep.mp3"]))
+            self.assertEqual(len(self.at(self.MINE)), 1)
+
+    def test_a_cue_set_on_the_row_given_back_is_never_written_over(self):
+        """Not analysed when it went back (the song had no grid yet), and the song returns with one."""
+        deck = self.deck_row(DECK)
+        self.put("Someone - Else.mp3", 2)
+        other = {"rel": "Someone - Else.mp3", "title": "Else", "artist": "Someone", "length": 205.0}
+        self.write([self.song, other])
+        file = self.trash()
+        self.write([other])
+        self.assertEqual(self.row(deck)["path"], DECK)
+        os.rename(file, os.path.join(self.usb, self.MINE[3:]))
+        self.left_alone(deck)
+
+    def test_a_run_stopped_before_the_row_was_made_the_crates_leaves_his_cue(self):
+        """The row's note is kept just before the change is: a run stopped in between leaves the note, not the row."""
+        deck = self.deck_row(DECK)
+        with mock.patch.object(engine.energy, "pending", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.write()
+        self.assertEqual((self.row(deck)["path"], list(self.ledger()["deck_was"])), (DECK, [str(deck)]))
+        self.left_alone(deck)
+
+    def copied(self):
+        """The USB's library and /Contents as they are now, for another USB: a copied one has the same library id, so
+        the same record on the Mac. Returns what plugs the other one of the two in."""
+        kept = os.path.join(self.tmp, "copied")
+        for d in ("Engine Library", "Contents"):
+            if os.path.isdir(os.path.join(self.usb, d)):
+                shutil.copytree(os.path.join(self.usb, d), os.path.join(kept, d))
+
+        def plug():
+            for d in os.listdir(kept):
+                here, there = os.path.join(self.usb, d), os.path.join(kept, d)
+                os.rename(here, here + ".away")
+                os.rename(there, here)
+                os.rename(here + ".away", there)
+        return plug
+
+    def test_a_copied_usb_keeps_the_cue_he_set_on_its_own_row(self):
+        """The row made The Crate's on one USB, his cue on the same row of the other: that one isn't The Crate's."""
+        deck = self.deck_row(DECK)
+        plug = self.copied()
+        self.write()
+        self.assertEqual(self.row(deck)["path"], self.MINE)
+        plug()
+        self.assertEqual(self.row(deck)["path"], DECK)
+        self.left_alone(deck)
+
+    def test_a_copied_usbs_row_of_another_song_never_goes_to_the_decks_file(self):
+        """The same row id is another song's there, one The Crate added: thrown back, it goes as any of The Crate's."""
+        plug = self.copied()
+        file = self.put("Someone - Else.mp3", 2)
+        self.write([{"rel": "Someone - Else.mp3", "title": "Else", "artist": "Someone", "length": 205.0}])
+        plug()
+        deck, _, _ = self.taken_over()
+        plug()
+        self.assertEqual(self.at("../SoundCloud Sync/Someone - Else.mp3"), [(deck,)])
+        self.assertEqual(self.ledger()["deck_was"][str(deck)]["path"], DECK)
+        self.assertTrue(os.path.isfile(os.path.join(self.usb, DECK[3:])))
+        os.rename(file, os.path.join(self.tmp, "else.mp3"))
+        engine.usbcopy.trashed(self.dir, engine.place.folder(self.usb), file)
+        self.assertIn("1 taken out", self.write([self.song]))
+        self.assertEqual(self.q("SELECT path, title FROM Track"), [(self.MINE, "CyberStep")])
 
     def test_both_files_gone_the_row_goes_as_any_of_the_crates(self):
         deck, _, _ = self.taken_over()

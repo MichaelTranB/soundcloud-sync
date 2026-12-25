@@ -482,7 +482,8 @@ def played_onto(mine, theirs):
 def deck_rows(con, inside, skip=(), given=()):
     """The deck's own rows (outside The Crate's folders, inside: their "../Folder/" starts; none streamed), by their
     base title: {base: [(id, song, bare, path)]}; bare: not analysed, never played, and no grid, cue or loop of its
-    own, or one The Crate had before (given: their ids), whatever is on it. The song has its file's size too
+    own. One The Crate had before (given: their ids) may be analysed and played too, but never hold only a cue of
+    yours: a row not analysed gets The Crate's cues with its grid, over yours. The song has its file's size too
     ("size")."""
     import twins
     out = {}
@@ -494,14 +495,16 @@ def deck_rows(con, inside, skip=(), given=()):
             continue
         s = {**_song(p, t, a, n), "size": size}
         if twins._base(s):
-            free = i in given or (not done and not any(played) and bare(qc, lp, beat))
+            free = (done or bare(qc, lp, beat)) if i in given else \
+                (not done and not any(played) and bare(qc, lp, beat))
             out.setdefault(twins._base(s), []).append((i, s, free, p))
     return out
 
 
-# What tells of a row's file: kept of a deck's own row made The Crate's, for when The Crate's file goes again.
+# What tells of a row's file: kept of a deck's own row made The Crate's, for when The Crate's file goes again. When the
+# row was added too, which nothing here changes: on a copied USB (the same library id) the row may be another song's.
 DECK_FILE = ("path", "filename", "fileType", "fileBytes", "bitrate", "dateCreated", "isMetadataImported",
-             "pdbImportKey")
+             "pdbImportKey", "dateAdded")
 
 
 def deck_copy(deck, r, usb, was=None, taken=(), known=None):
@@ -1124,7 +1127,8 @@ def write(usb, songs, lists, backups, mine=()):
         adopted, returned = set(), 0  # (the deck's own bare rows made The Crate's, and how many went back to its file)
         deck_was = {i: d for i, d in (lib.get("deck_was") or {}).items() if int(i) in sizes}  # ({row: DECK_FILE's, as
         # they were on the deck's own row}: each one made The Crate's, now or before)
-        given = {int(i) for i in deck_was}
+        given = {int(i) for i, d in deck_was.items() if d.get("back") or int(i) in ours}  # (back at the deck's file
+        # since: give_back(); an Undo takes that note back, but The Crate's own grid is still on the row)
         looked, wrote = energy.Look(app, key, usb=True), {}  # (energy.py: "Energy N"; an Engine DJ library is a USB's)
         deck, reused, reused_was = None, {}, lib.get("deck_rows") or {}  # (the deck's own copies used as they are, from
         # before a bare one became The Crate's: deck_copy())
@@ -1298,9 +1302,11 @@ def write(usb, songs, lists, backups, mine=()):
         merged, put_back, crate_lists = None, [], None  # (deck copies made one with a row of The Crate's: merge_copies())
 
         def deck_has(tid):
-            """The deck's own file (its path) of a row made The Crate's, while that is on the USB; else ""."""
-            q = (deck_was.get(str(tid)) or {}).get("path")
-            return nfc(q) if file_there(usb, q) else ""
+            """The deck's own file (its path) of a row made The Crate's, while that is on the USB; else "" (also when
+            the note is another row's: a copied USB)."""
+            was = deck_was.get(str(tid)) or {}
+            mine = was.get("dateAdded") == con.execute("SELECT dateAdded FROM Track WHERE id=?", (tid,)).fetchone()[0]
+            return nfc(was["path"]) if was and mine and file_there(usb, was["path"]) else ""
 
         def give_back(tid, p, at):
             """The Crate's file of a row that was the deck's own is gone (p, at in its folder): the row is at the deck's
@@ -1311,6 +1317,7 @@ def write(usb, songs, lists, backups, mine=()):
                 return False
             con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in DECK_FILE)} WHERE id=?",
                         (*[deck_was[str(tid)][c] for c in DECK_FILE], tid))
+            deck_was[str(tid)]["back"] = 1  # (it may be The Crate's again, whatever is on it by then: given)
             have[q] = have.pop(p)
             _folded("engine", usb, gone=tid, drop=os.path.join(place.folder(usb), at))  # (as a song only taken out)
             return True
