@@ -1639,25 +1639,32 @@ def part_color(v, song, look=None, looks=(), tpl=None):
                  if (c := smartedit.part_color(v.get("name") or "", look, looks, t))), None)
 
 
-def tint(rel, song, truth, before, state, look=None, looks=(), tpl=None):
+def tint_free(rel, song, truth, asked=False):
+    """The cues a sync may give their part's colour (tint): The Crate's own still as it put them, and all of them in
+    a song you just asked to redo. Yours otherwise only on your click, never by a sync (None: any)."""
+    return None if asked else {k for k, pid in smart_ours(song, "mac", rel, truth).items() if pid is not None}
+
+
+def tint(rel, song, truth, before, state, look=None, looks=(), tpl=None, only=None):
     """Gives each hot cue named after a part (smartedit.part_color: The Crate's names, your "1.1Bars") the part's
     colour in the shared cues (merge() takes it everywhere), where it has none or only what a deck gave it (undeck):
     a colour you picked stays, and so does every cue's place, name and pad. before: the shared cues before this run's
-    own steps. Kept in state["tint"] {rel: {"gave": [ms], "leave": [ms]}}: a colour you take off again stays off
-    ("gave"), and so does one an Undo took off ("leave", undo_run). Returns the cues coloured, {key: [ms, colour]}."""
+    own steps; only: the cues it may touch (tint_free). Kept in state["tint"] {rel: {"gave": [ms], "leave": [ms]}}: a
+    colour you take off again stays off ("gave"), and so does one an Undo took off ("leave", undo_run). Returns the
+    cues coloured, {key: [ms, colour]}."""
     import smartedit
     note, out = (state.get("tint") or {}).get(rel) or {}, {}
 
     def noted(what, ms):
         return any(abs(ms - m) <= smartedit.NEAR_MS for m in note.get(what) or ())
     for key, v in truth.items():
-        want = part_color(v, song, look, looks, tpl) if v and letter(key) >= 0 else None
+        want = part_color(v, song, look, looks, tpl) if v and letter(key) >= 0 and (only is None or key in only) else None
         if not want:
             continue
         was = before.get(key) or {}
         was = was if was.get("ms") == v["ms"] else v  # (smart_fix may have
         # given The Crate's own its colour already: the same step, for Undo)
-        if was.get("color") == want or undeck(key, was.get("color")) not in (None, want) or \
+        if was.get("color") and code(was) == code({"color": want}) or undeck(key, was.get("color")) not in (None, want) or \
                 v.get("color") not in (was.get("color"), want):
             continue
         if noted("leave", v["ms"]) or not was.get("color") and noted("gave", v["ms"]):
@@ -3769,7 +3776,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             if (rel in redone or refilled or rel in morder) and rel not in pads:  # (the redo's pads, a refill's, in order:
                 smart_reorder(rel, song, places, truth, writes, True)  # yours keep theirs)
             if rel not in pads and rel not in mfix and not FOLLOW:  # (a part's cue in the part's colour, never a
-                got = tint(rel, song, truth, before, state, data.get("look"), data.get("looks"), tpl)  # deck's)
+                got = tint(rel, song, truth, before, state, data.get("look"), data.get("looks"), tpl,  # deck's)
+                           tint_free(rel, song, truth, rel in redone))
                 if got:
                     tinted[rel] = got
             if snap:  # (what The Crate's own steps did to it after the fix, as its smart cues, its waiting parts in

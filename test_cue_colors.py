@@ -7,6 +7,7 @@ Run with the private Python:
 
 Libraries are in memory (test_smartcues.Fake) and temp folders: nothing of yours is read or written."""
 import json, os, tempfile, unittest
+from unittest import mock
 
 import bartag, cues, smartcues, smartedit
 from test_smartcues import Fake, fake_apply
@@ -67,8 +68,10 @@ class Tint(unittest.TestCase):
         if song:
             smartcues.save(self.dir, {"songs": {REL: song}, "since": 0, "bars": True})
 
-    def sync(self, look=None):
-        return cues.sync(self.dir, self.src, self.usb, rels=[REL], is_open=lambda: False, keep=True, look=look)
+    def sync(self, asked=True):
+        """asked: as in a song he asked to redo, whose cues may all take their colours (tint_free)."""
+        with mock.patch.object(cues, "tint_free", (lambda *a: None) if asked else cues.tint_free):
+            return cues.sync(self.dir, self.src, self.usb, rels=[REL], is_open=lambda: False, keep=True)
 
     def file(self, f):
         return cues.load(os.path.join(self.dir, f), None)
@@ -110,6 +113,15 @@ class Tint(unittest.TestCase):
         self.held(2)["hot:A"]["color"] = cues.ENGINE_DEFAULT[0]
         self.sync(), self.sync()
         self.assertEqual([self.colors(i)["A"] for i in range(3)], [GREEN] * 3)
+
+    def test_a_sync_by_itself_leaves_your_cues_as_they_are(self):
+        """Your "1.1Bars" in its pad's colour, a part you marked and named: only a redo or your click colours them."""
+        was = {"hot:A": {"ms": 48, "name": "1.1Bars", "color": cues.DECK_DEFAULT[0]},
+               "hot:B": {"ms": 9000, "name": "Drop 1 (5.1)"}, "hot:G": {"ms": 36000, "name": "Outro (17.1)", "color": "#c45fff"}}
+        self.seed(was)
+        self.sync(asked=False)
+        self.assertEqual(self.truth(), was)
+        self.assertIsNone(self.file("cues-history.json"))
 
     def test_yours_stay(self):
         """A colour you picked, another name, a memory cue and a cue with no name: as they are."""
@@ -154,7 +166,7 @@ class Tint(unittest.TestCase):
         """The Outro a deck saved in its own purple is still The Crate's (it was taken for your colour and kept)."""
         song = self.outro()
         self.assertEqual(cues.smart_lock(REL, song, self.places, self.truth()), set())
-        self.sync()
+        self.sync(asked=False)  # (The Crate's own: put right by any sync)
         self.assertEqual([self.colors(i)["G"] for i in range(3)], [PURPLE] * 3)
 
     def test_undo_stands_for_the_crates_own_too(self):

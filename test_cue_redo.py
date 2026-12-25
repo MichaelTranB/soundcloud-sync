@@ -377,7 +377,8 @@ class Redo(unittest.TestCase):
         two ways); it comes off, and his stays (review: GRiZ, FUNKONAUT)."""
         mac, usb = self.placed()
         mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(1) * 1000), "name": "1.1Bars"}
-        self.sync([mac, usb])
+        self.sync([mac, usb]), self.sync([mac, usb])
+        self.assertIsNone(mac.cues("pure.mp3")["hot:H"].get("color"))  # (his: a sync leaves it as it is)
         self.due()
         self.new[0] = {"s": at(1), "label": "Start"}
         self.sync([mac, usb])
@@ -385,6 +386,8 @@ class Redo(unittest.TestCase):
             there = [v["name"] for v in p.cues("pure.mp3").values() if v and abs(v["ms"] - at(1) * 1000) <= 150]
             self.assertEqual(there, ["1.1Bars"], (p.name, p.cues("pure.mp3")))
             self.assertIn("Build-up (9.1)", self.by_name(p, "pure.mp3"))
+            self.assertEqual(next(v["color"] for v in p.cues("pure.mp3").values() if v["name"] == "1.1Bars"),
+                             "#28e214")  # (the redo gives it the start's green)
 
     def test_no_crate_cue_of_a_part_within_8_bars_of_his(self):
         """His own Breakdown on 43.1: The Crate's doesn't go to 41.1, two bars from it (review: Disco Lines, Swim)."""

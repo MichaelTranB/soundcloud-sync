@@ -475,8 +475,9 @@ def upgrade(song):
             and not song.get("off") and (song.get("v") or 0) < FIX and not edited(song))
 
 
-VERSION = 7  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: once, every song's
-# smart cues still as The Crate put them are worked out again with the settings learnt (redo_due()); yours never move
+VERSION = 8  # smartcues.VERSION (kept here: dj.py and app.py read it without numpy). Raised: a song on no deck is worked
+# out again; one on a deck stays as it is (on_deck) till you redo it. A song's "re" below it (or none) says its cues
+# were worked out before; "v" doesn't (a sync brings that one up to date on every song)
 
 
 def his(song, p):
