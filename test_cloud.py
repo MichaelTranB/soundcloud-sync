@@ -264,6 +264,37 @@ class Cloud(unittest.TestCase):
         run()
         self.assertEqual(self.fake.lists, decks)
 
+    def test_the_playlists_go_before_the_first_songs_once_a_run(self):
+        """The phone asks "Which songs?" once the first songs are up: all the playlists are there to pick from."""
+        self.connect()
+        self.fake.choice = None
+        decks = [{"name": "House", "files": ["song.aiff"]}, {"name": "Techno", "files": ["two.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        sent = lambda: [c[1] for c in self.fake.calls if c[1] in ("/api/mac/lists", "/api/mac/songs")]
+        run()
+        self.assertEqual(sent(), ["/api/mac/lists", "/api/mac/songs"])
+        self.assertEqual(self.fake.lists, decks)
+        # (before the choice the Mac counts no songs, so the phone never goes by the count alone: test_phone_fill.py)
+        self.assertEqual({(p["n"], p["N"]) for p in self.fake.progress}, {(0, 0)})
+        decks = decks[:1]
+        run()  # (no song to send: still sent)
+        self.assertEqual(sent(), ["/api/mac/lists", "/api/mac/songs", "/api/mac/lists"])
+        self.assertEqual(self.fake.lists, decks)
+
+    def test_playlists_the_cloud_refuses_never_hold_up_the_songs(self):
+        self.connect()
+        api, tried = cloud.api, []
+
+        def refuses(dir, method, path, *a, **k):
+            if path == "/api/mac/lists":
+                tried.append(len(self.fake.songs))
+                raise cloud.CloudError("bad request", 400)
+            return api(dir, method, path, *a, **k)
+        with mock.patch.object(cloud, "api", refuses):
+            cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: [{"name": "House", "files": ["song.aiff"]}])
+        self.assertEqual(tried, [0, 2])  # (before the songs, and again after them)
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
+
     def test_tag_names_go_once_with_the_playlists_so_a_rename_rewrites_no_song(self):
         """A song row carries only its tags' ids (ti); their names go with the playlists: a renamed tag is one write,
         not every song it is on (the cloud's daily writes)."""
@@ -1114,7 +1145,7 @@ const el = (tag, props = {}, ...kids) => Object.assign({tag, kids: [], append(..
 const box = el('div'), $ = () => box, calls = [], said = [], S = {cloud: {url: 'https://crate.test/'}}, toast = m => said.push(m);
 let fail = false, copied = null, asked = null, clip = true, tables = 0;
 const drawAdmin = () => { tables++; };
-const cloudCall = async b => { if (fail) throw new Error('Try again.'); calls.push(b); return {name: 'Sam', mailed: false}; };
+const cloudCall = async b => { if (fail) throw Object.assign(new Error('Try again.'), {status: fail}); calls.push(b); return {name: 'Sam', mailed: false}; };
 const navigator = {clipboard: {writeText: async t => { if (!clip) throw new Error('no'); copied = t; }}}, prompt = (m, l) => { asked = l; };
 const setTimeout = () => 0, clearTimeout = () => {};
 """ + fn + r"""
@@ -1122,9 +1153,11 @@ const setTimeout = () => 0, clearTimeout = () => {};
   const out = {}, text = r => r.kids.map(k => k.textContent);
   drawJoins([{id: 'a', name: 'Sam', email: 'sam@example.com'}, {id: 'b', name: 'Kim', email: 'kim@example.com', existing: true}]);
   const [sam, kim] = box.kids; out.rows = [text(sam), text(kim)];
-  fail = true; await sam.kids[1].onclick(); out.failed = [said, sam.kids[1].disabled]; fail = false;
+  fail = 503; await sam.kids[1].onclick(); out.failed = [[...said], sam.kids[1].disabled, !!sam.gone]; fail = false;
   await sam.kids[1].onclick(); out.yes = text(sam);
   await kim.kids[2].onclick(); out.no = !!kim.gone; out.calls = calls; out.tables = tables;
+  drawJoins([{id: 'c', name: 'Lee', email: 'lee@example.com'}]); const [lee] = box.kids;
+  fail = 404; await lee.kids[1].onclick(); out.answered = [!!lee.gone, said.length]; fail = false;   // (answered on the phone: said, and the row goes)
   drawJoins(undefined); out.none = box.kids.length;
   const b = {textContent: 'Invite a friend'}; await invite(b); out.invite = [b.textContent, copied];
   clip = false; await invite({}); out.asked = asked;
@@ -1135,7 +1168,8 @@ const setTimeout = () => 0, clearTimeout = () => {};
         self.assertIsNotNone(out, r.stderr)
         self.assertEqual(out["rows"], [["Sam asked to join · sam@example.com", "Approve", "Decline"],
                                        ["Kim asked to join · kim@example.com · existing account", "Approve", "Decline"]])
-        self.assertEqual(out["failed"], [["Try again."], False])
+        self.assertEqual(out["failed"], [["Try again."], False, False])
+        self.assertEqual(out["answered"], [True, 2])
         self.assertEqual((out["yes"], out["no"], out["none"]), (["Sam · let in"], True, 0))
         self.assertEqual(out["calls"], [{"call": "join", "op": "approve", "id": "a"}, {"call": "users"},  # (the people table, read again)
                                         {"call": "join", "op": "decline", "id": "b"}])

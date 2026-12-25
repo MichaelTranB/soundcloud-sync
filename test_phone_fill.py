@@ -388,7 +388,8 @@ class PhoneFill(unittest.TestCase):
     def test_which_songs_is_asked_once_and_saved_in_the_cloud(self):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertIn('<b>Which songs on this phone?</b>', html)
+        self.assertIn('<b>Which songs on this phone?</b><button data-close aria-label="Close">', html)
+        self.assertNotIn("$('#pick').oncancel", html)  # (Esc closes it, as every sheet)
         i = html.index("function pickNames(")
         fn = html[i:html.index("$('#joins').onclick", i)]
         js = (r"""
@@ -399,7 +400,8 @@ let shows = 0, boxes = [];
 const $ = sel => mk(sel);
 const document = {querySelectorAll: sel => sel === '#pick [name=pick]' ? [Object.assign($('#pick [value=all]'), {value: 'all'}), Object.assign($('#pick [value=lists]'), {value: 'lists'})]
   : sel.startsWith('#pickLists input') ? boxes.filter(b => !sel.endsWith(':checked') || b.checked) : [],
-  querySelector: sel => boxes.find(b => b.checked) || null};
+  querySelector: sel => sel === 'body.song' ? (inSong ? {} : null) : boxes.find(b => b.checked) || null};
+let inSong = false;
 const esc = s => String(s), put = async (st, v, k) => { kvs[k] = v; }, toast = () => {};
 let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], choice, me = null, filled = 0, isOn = true, broke = false;
 const loadLists = async () => {}, fill = () => { filled++; };
@@ -412,14 +414,17 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
   choice = undefined;
   const had = songs; songs = []; await pickAsk({name: 'Pat', choice: null}); out.empty = [shows, choice];   // (nothing sent yet: nothing to choose)
   songs = had; choice = undefined;
-  await pickAsk({name: 'Pat', choice: null}); out.first = [shows, $('#pick').open, $('#pickX').hidden, $('#pickSave').disabled, pickNames()];
+  await pickAsk({name: 'Pat', choice: null}); out.first = [shows, $('#pick').open, $('#pickSave').disabled, pickNames()];
   await pickAsk({name: 'Pat', choice: null}); out.again = shows;   // (already open: once)
-  let stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }}); out.noEscape = stopped;
+  const names = () => $('#pickLists').innerHTML.match(/value="[^"]*"/g).length;
+  lists.push({name: 'Techno'}); await pickDue(); out.more = names();   // (more playlists in, nothing ticked: drawn too)
   $('#pick [value=lists]').checked = true; boxes = [{value: 'JL 🐉', checked: true}, {value: 'House', checked: false}]; pickState();
   out.ready = $('#pickSave').disabled;
-  broke = true; await $('#pickSave').onclick(); stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }});
-  out.failed = [$('#pickX').hidden, stopped, $('#pick').open];   // (Save failed: it can be closed, asked again next time)
-  broke = false;
+  lists.push({name: 'Garage'}); await pickDue(); out.ticked = names();   // (one ticked: left as it is)
+  broke = true; await $('#pickSave').onclick(); out.failed = [$('#pick').open, $('#pickSave').disabled]; broke = false;
+  $('#pick').close(); await pickDue(); out.closed = [shows, $('#pick').open];   // (closed: not again until the app opens next)
+  pickLoose = false; inSong = true; await pickDue(); out.inSong = shows; inSong = false;   // (never over a song being edited)
+  await pickDue(); out.back = shows;
   await $('#pickSave').onclick();
   out.saved = [posted, choice, kvs.choice, $('#pick').open, filled];
   choice = {lists: ['JL 🐉', 'Old name']}; await openPick(); out.missing = $('#pickLists').innerHTML;   // (renamed on the Mac)
@@ -431,11 +436,12 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
         self.assertEqual(out["old"], [0, True])
         self.assertEqual(out["chosen"], [0, {"all": True}])
         self.assertEqual(out["empty"], [0, None])
-        self.assertEqual(out["first"], [1, True, True, True, ["JL 🐉", "House"]])
+        self.assertEqual(out["first"], [1, True, True, ["JL 🐉", "House"]])
         self.assertEqual(out["again"], 1)
-        self.assertTrue(out["noEscape"])
+        self.assertEqual((out["more"], out["ticked"]), (3, 3))
         self.assertFalse(out["ready"])
-        self.assertEqual(out["failed"], [False, False, True])
+        self.assertEqual(out["failed"], [True, False])
+        self.assertEqual((out["closed"], out["inSong"], out["back"]), ([1, False], 1, 2))
         self.assertIn('value="JL 🐉" checked>', out["missing"])
         self.assertIn('<label class="dim"><input type="checkbox" value="Old name"> Old name (missing)</label>', out["missing"])
         self.assertEqual(out["saved"], [[["/api/account/songs", {"lists": ["JL 🐉"]}]], {"lists": ["JL 🐉"]}, {"lists": ["JL 🐉"]}, False, 1])
@@ -531,11 +537,45 @@ const prompt = (m, l) => { asked.push(l); }, err = name => async () => { throw O
               "console.log(JSON.stringify(out));")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [
-            "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 1,
+            "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 2,  # (none on the page yet: the list at the first word)
             "Open The Crate on your Mac to send your songs", "", "",  # (all up: the phone works with the Mac off)
             "", False, "", True, "", "",  # (no Mac and no songs yet: the Download for Mac card, not the line)
             "57 still coming from your Mac — keep the Mac on", True, False, "57 songs wait on your Mac: open The Crate there",
             "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "1 song waits on your Mac: open The Crate there", "", True], r.stderr)
+
+    def test_the_first_songs_and_the_last_ones_reach_a_page_left_open(self):
+        """Signed in on the phone first, the Mac set up after: the list comes as the Mac sends it, all of it, whether
+        the page stays open or is come back to. Before "Which songs?" is answered the Mac counts none (0 of 0)."""
+        fn = (self.page_part("let macBusy = false", '// "Which songs on this phone?"') + self.page_part("let listTry = 0;", "// the cloud: this month's cost")
+              + self.page_part("const rebell =", "\n"))
+        out = self.node(r"""
+const wait = () => new Promise(r => setTimeout(r, 5)), real = Date.now; let t = real(); Date.now = () => t;
+const page = new Function('E', `const els = {}, $ = s => els[s] = els[s] || {}; let songs = [], choice = null, listAt = 0, HOME = 'the cloud', isOn = true;
+  const put = async () => {}, bell = () => {}, pickDue = () => { E.asked = true; }, loadLists = async () => {}, takeSongs = async d => { songs = d.songs; };
+  const api = async p => { E.calls.push(p); if (E.broke) throw new Error('offline'); return p === '/api/me' ? E.me : {songs: E.songs}; };
+  """ + fn.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${") + r"""
+  return {first: () => macLine(E.me), rebell, macCheck, line: () => els['#macLine'].hidden ? '' : els['#macLine'].textContent, n: () => songs.length};`);
+const cloud = (n, N, up, sending, ago = 5) => ({songs: Array(up).fill({f: 'a'}), me: {mac: {n, N, sending, ago}, choice: null}});
+const start = async () => { const E = {calls: [], songs: [], me: {mac: null, choice: null}}, p = page(E); p.first(); await wait(); return [E, p]; };
+(async () => {
+  const out = {};
+  for (const [k, counts] of [['counted', n => [n, 300]], ['uncounted', () => [0, 0]]]) {
+    let [E, p] = await start(); out[k] = [];
+    for (const [up, sending] of [[0, true], [20, true], [200, true], [300, false], [300, false]]) {
+      t += 61e3; E.calls.length = 0; Object.assign(E, cloud(...counts(up), up, sending)); await p.macCheck(); await wait(); out[k].push([p.n(), p.line(), E.calls.length]); }
+    [E, p] = await start(); Object.assign(E, cloud(...counts(300), 300, false, 60)); await p.rebell(); await wait(); out[k + 'Back'] = [p.n(), E.asked];
+  }
+  let [E, p] = await start(); Object.assign(E, cloud(0, 0, 300, false), {broke: true}); t += 61e3; await p.macCheck(); await wait();
+  E.broke = false; t += 61e3; await p.macCheck(); await wait(); out.offline = p.n();   // (no signal for a minute: asked again)
+  [E, p] = await start(); Object.assign(E, cloud(0, 0, 20, true, 4000)); t += 61e3; await p.macCheck(); await wait(); out.shut = [p.line(), p.n()];
+  E.calls.length = 0; t += 61e3; await p.macCheck(); await wait(); out.shut.push(E.calls.join());   // (the Mac shut halfway: only asked about, the list not fetched again)
+  console.log(JSON.stringify(out));
+})();""")
+        said = "Your Mac is sending your songs"
+        self.assertEqual(out["counted"], [[0, said + ": 0 of 300", 2], [20, said + ": 20 of 300", 2], [200, said + ": 200 of 300", 2], [300, "", 2], [300, "", 0]])
+        self.assertEqual(out["uncounted"], [[0, said, 2], [20, said, 2], [200, said, 2], [300, "", 2], [300, "", 0]])
+        self.assertEqual((out["countedBack"], out["uncountedBack"]), ([300, True], [300, True]))
+        self.assertEqual((out["offline"], out["shut"]), (300, ["Open The Crate on your Mac to send your songs", 20, "/api/me"]))
 
     def test_songs_still_on_the_mac_are_waited_for_not_tried(self):
         w = self.out["cloudWait"]
