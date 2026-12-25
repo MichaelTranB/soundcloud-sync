@@ -71,6 +71,11 @@ PROMO = re.compile(r"\s*[(\[][^)\]]*\b(?:free|download|dl|out now|premiere|buy|p
 EDITS = set("slowed reverb reverbed sped speed nightcore daycore super ultra chopped screwed bass boosted phonk "
             "tiktok".split())
 VERSION = re.compile(r"[(\[][^)\]]*\b(?:remix|flip|edit|bootleg|vip|rework|mashup|refix)\b[^)\]]*[)\]]", re.I)
+# The same words without brackets: "Song *FREE DOWNLOAD*", "Song - Free DL", "Song | OUT NOW". "Out now" only after a
+# mark, so a song that ends in those words keeps them.
+TAG = re.compile(r"\s*\*+\s*(?:free\s*(?:download|dl)|out\s+now)\s*!*\s*\*+|"
+                 r"\s*[-\u2013\u2014|*~]*\s*\bfree\s*(?:download|dl)\s*[!*~|]*\s*$|"
+                 r"\s*[-\u2013\u2014|*~]+\s*out\s+now\s*[!*~|]*\s*$", re.I)
 PREFIX = re.compile(r"^\s*(?:premiere|free download|free dl|out now)\s*[:|\-]\s*", re.I)
 NAMES = "soulseek-names.tsv"  # a song's search name you gave it (searchname.py): link, artist, title, when
 ALSO = "soulseek-also.tsv"  # the other ways each missed track was searched (also()): link, artist, title, added
@@ -89,6 +94,11 @@ def norm(s):
 REMASTER = re.compile(r"\s+-\s+(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?\s*$", re.I)
 
 
+def untag(title):
+    """The title without "*FREE DOWNLOAD*" and the like; a song really called "Free Download" keeps its name."""
+    return TAG.sub("", title) if TAG.sub("", title).strip(" *|-") else title
+
+
 def split(name):
     """'Uploader - Title' (to-buy.tsv) -> (artist, title). A title like 'Artist - Track' wins over the uploader,
     which is often a label or a premiere channel."""
@@ -98,8 +108,8 @@ def split(name):
     name = re.sub(r"\s+", " ", re.sub(r"\s+[\u2013\u2014]\s+|(?<=\w)[-\u2013\u2014]\s+(?=\S)", " - ", name)).strip()
     uploader, _, title = name.partition(" - ")
     if not title:
-        return "", PROMO.sub("", uploader).strip()
-    title = PREFIX.sub("", PROMO.sub("", title)).strip(" *|")
+        return "", untag(PROMO.sub("", uploader)).strip()
+    title = untag(PREFIX.sub("", PROMO.sub("", title))).strip(" *|")
     if " - " in title:
         artist, _, track = title.partition(" - ")
         # "Feel Good Inc (Hairitage Remix) - Gorillaz": the remix tag marks the track, so the halves are swapped.

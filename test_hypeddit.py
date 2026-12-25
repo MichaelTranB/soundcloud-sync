@@ -95,6 +95,28 @@ class Pickup(unittest.TestCase):
         self.landed("DJ - Song.wav")
         self.assertEqual(len(freedl.inbox_(self.dir, self.out, self.dl, 30)), 1)
 
+    def test_free_download_words_in_the_title_do_not_hide_the_file(self):
+        """"Song (Flip) *FREE DOWNLOAD*" on SoundCloud: the file never carries those words."""
+        for tag in ("*FREE DOWNLOAD*", "- FREE DL", "| Free Download!", "FREE DOWNLOAD", "* OUT NOW *"):
+            with open(os.path.join(self.dir, "to-buy.tsv"), "w") as f:
+                f.write(f"Label - DJ - Song (Flip) {tag}\t{SONG}\t{GATE}\t200\n")
+            self.landed("DJ - Song (Flip).wav")
+            got = freedl.inbox_(self.dir, self.out, self.dl, 30)
+            self.assertEqual([g[0] for g in got], [SONG], tag)
+            self.assertFalse(os.listdir(self.dl), tag)
+
+    def test_another_song_by_the_same_artist_is_still_left_alone(self):
+        with open(os.path.join(self.dir, "to-buy.tsv"), "w") as f:
+            f.write(f"DJ - Song *FREE DOWNLOAD*\t{SONG}\t{GATE}\t200\n")
+        self.landed("DJ - Other Free Download.wav")
+        self.assertEqual(freedl.inbox_(self.dir, self.out, self.dl, 30), [])
+
+    def test_a_song_really_called_that_keeps_its_name(self):
+        for name, title in (("A - Free Download", "Free Download"), ("DJ - Get It Out Now", "Get It Out Now"),
+                            ("DJ - Free", "Free"), ("Free Download", "Free Download"),
+                            ("DJ - Song *FREE DL* (Flip)", "Song (Flip)")):
+            self.assertEqual(freedl.split(name)[1], title, name)
+
     def test_a_file_that_was_already_there_is_not_the_download(self):
         self.click(ago=60)
         self.landed("old_thing.wav", ago=600)                                   # came in before the click
