@@ -37,6 +37,7 @@
   .siForgot { text-align: center; font-size: 13px; color: var(--dim); }
   header h1 { margin: 0; font-size: 20px; }
   #list > header.bar { flex-wrap: wrap; } #list > header.bar h1 { white-space: nowrap; flex: 1 0 auto; }  /* (narrow or zoomed: its buttons wrap as whole items, the name stays whole) */
+  @media (max-width: 30rem) { #list > header.bar { gap: 4px; } #list > header.bar button:not(#meOpen) { padding-inline: 8px; } #net:not(.off) { display: none; } }  /* (a phone upright: one row; Offline still shows) */
   header h1 span { color: var(--hot); }
   #net { font-size: 12px; border-radius: 99px; padding: 3px 9px; border: 1px solid var(--line); color: var(--dim); }
   #net.off { color: var(--warn); border-color: var(--warn); }
@@ -131,13 +132,17 @@
   .msg.new { font-weight: 700; }
   .msg.new::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); }
   .msg span { flex: 1; }
+  @media (max-width: 30rem) {  /* (a phone upright: the song's name on its own line, not cut to three letters) */
+    #song > header { flex-wrap: wrap; row-gap: .125rem; } #song > header #back { margin-right: auto; }
+    #song > header .grow { order: 1; flex: 1 1 100%; display: flex; align-items: baseline; gap: .5rem; } #title { flex: 0 1 auto; } #sub { flex: 1 1 5rem; min-width: 0; }
+  }
   .adm { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .adm td, .adm th { padding: 5px 6px 5px 0; text-align: left; white-space: nowrap; }
   .adm th { color: var(--dim); font-weight: 600; }
   .adm tr.u td { border-top: 1px solid var(--line); }
   .adm td.who { white-space: normal; overflow-wrap: anywhere; }
   .adm .acts td { padding-top: 0; }
-  .adm .acts button + button { margin-left: 4px; }
+  .adm .acts td { white-space: normal; } .adm .acts button { margin: 0 4px 4px 0; }
   /* Your account (the cloud only): its initial in the header opens it */
   #meOpen { width: 30px; height: 30px; min-height: 0; padding: 0; border-radius: 50%; background: var(--hot); color: #fff; border: 0; font-weight: 700; font-size: 14px; line-height: 30px; }
   .arow { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; } .arow input { flex: 1; min-width: 0; }
@@ -212,7 +217,7 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="safe"></div>
-  <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Download for Mac</button></div>
+  <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Set up</button></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
@@ -271,7 +276,7 @@
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
   <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button> <button id="acctMl">My playlists</button></p>
-  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Download for Mac</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Set up The Crate</button></p><p><button data-invite type="button">Invite a friend</button> <button id="acctOut">Sign out</button></p></dialog>
 <dialog id="histM" class="sheet" aria-label="Sync history"><div class="top"><b>Sync history</b><button data-close aria-label="Close">✕</button></div>
   <div id="histSay" class="dim" role="status" hidden></div><div id="histList"></div></dialog>
 <dialog id="safeM" class="sheet" aria-label="What will change"><div class="top"><b>What will change</b><button data-close aria-label="Close">✕</button></div>
@@ -287,7 +292,7 @@
   <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
   <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
   <div id="pickLists" class="picks"></div><p><button id="pickSave" disabled>Save</button></p></dialog>
-<dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
+<dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button data-invite type="button">Invite a friend</button><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
   <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
 <dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
   <p class="dim" id="admDelWhat"></p><input id="admDelIn" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%" aria-label="Type the address to delete">
@@ -524,7 +529,8 @@ let listTry = 0;
 async function freshList() {
   if (Date.now() - Math.max(listAt, listTry) < (macBusy ? 60e3 : 300e3)) return;
   listTry = Date.now();
-  try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d); } catch (e) {}
+  try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d);
+    if (choice === null && songs.length) { await loadLists(); pickDue(); } } catch (e) {}
 }
 // the cloud: this month's cost against the account's limit, said only at 80% and at the limit, always with its one
 // button: Ask for more (the request kept in the cloud for the administrator, one a day; asked again, the cloud says it's
@@ -547,8 +553,8 @@ function asks(list) {
   $('#asks').innerHTML = (list || []).map(a => `<div class="note"><span class="grow">${esc(a.line)}</span>
     <button data-give="${esc(a.id)}">Give $5 more</button></div>`).join('');
 }
-// the administrator: friends asking to join (the cloud's front page), each with Approve and Decline; Approve gives
-// their one-use join link (shown this once) to send them: the share sheet, else copied
+// the administrator: friends asking to join (the cloud's front page), each with Approve and Decline; let in, they sign
+// in with the email and password they asked with
 function joins(list) {
   $('#joins').innerHTML = (list || []).map(j => `<div class="note"><span class="grow">${esc(j.name)} asked to join · ${esc(j.email)}${j.existing ? ' · existing account' : ''}</span>
     <button data-join="approve" data-id="${esc(j.id)}">Approve</button><button data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('');
@@ -715,7 +721,10 @@ function pickState() {
 async function pickAsk(m) {
   if (!m || !('choice' in m)) return;  // (a cloud that doesn't ask: all songs)
   choice = m.choice; await put('kv', choice, 'choice').catch(() => {});
-  if (choice === null && !$('#pick').open) openPick();
+  pickDue();
+}
+function pickDue() {  // (nothing sent yet: nothing to choose from, so it's asked once the first songs are in)
+  if (choice === null && songs.length && !$('#pick').open) openPick();
 }
 $('#pick').oninput = pickState;
 $('#pick').oncancel = e => { if (!choice && !pickLoose && isOn) e.preventDefault(); };  // (the first time: answered, never just closed)
@@ -801,7 +810,16 @@ async function signOut() {
 }
 $('#acctOut').onclick = signOut;
 $('#acctPhone').onclick = () => { location.href = '/link'; };
-$('#acctMac').onclick = $('#macGet').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: Download for Mac and its steps)
+$('#acctMac').onclick = $('#macGet').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: this phone's steps and the Mac's)
+// Invite a friend (your account, and the administrator's panel): the cloud's front page. They ask to join there and
+// wait for the administrator's Approve; the share sheet on a phone (closed: nothing), else copied
+async function invite(b) {
+  const l = new URL((API || '') + '/', location.href).href;
+  if (navigator.share && navigator.maxTouchPoints > 1) try { return await navigator.share({title: 'The Crate', url: l}); } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(l); } catch (_) { return prompt('Link to share', l); }
+  b.textContent = 'Copied'; clearTimeout(b.back); b.back = setTimeout(() => { b.textContent = 'Invite a friend'; }, 3000);
+}
+for (const b of document.querySelectorAll('[data-invite]')) b.onclick = () => invite(b);
 // Signed out: email and password right here (a Home Screen app keeps its own sign-in apart from Safari's, so it signs
 // in by itself, no page to leave to). The password goes to the cloud only.
 function signedOut() {
@@ -941,8 +959,10 @@ async function loadLists() {
   lists = d.lists; tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};
   fillFilter(); if (!document.body.classList.contains('song')) render();
 }
+let firstView = '';  // (none picked yet: Needs review, or All songs when nothing waits for a look)
 function fillFilter() {
-  const sel = $('#filter'), was = localStorage.getItem('crate-filter') || sel.value || 'review';
+  if (!firstView && songs.length) firstView = songs.some(needs) ? 'review' : 'all';
+  const sel = $('#filter'), was = localStorage.getItem('crate-filter') || firstView || 'review';
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
     sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
@@ -1003,7 +1023,7 @@ function render() {
   $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
-    : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
+    : `<p class="dim" style="padding:16px">${!songs.length ? 'No songs yet.' : f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
 // The list's cues and waveforms are kept on the phone as it shows them (the sound is saved by fill()), so every
@@ -1557,8 +1577,11 @@ function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
     b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); }
   const at = cur.grid ? barBeat(c.s, cur.grid) : ''; $('#menuBarIn').value = /^\d+\.\d+$/.test(at) ? at : ''; $('#menuBarWhy').hidden = true;
   menuTools(c); }
-function menu(at) { menuAt = at; $('#menuSw').hidden = true; $('#menuColor').ariaExpanded = 'false'; menuTitle(); if (picked()) $('#menu').showModal(); }
+let menuTap = false;  // (a press that began inside the menu: lifting the finger that held a pad open lands on a button here, and is no press)
+function menu(at) { menuAt = at; menuTap = false; $('#menuSw').hidden = true; $('#menuColor').ariaExpanded = 'false'; menuTitle(); if (picked()) $('#menu').showModal(); }
+$('#menu').onpointerdown = () => { menuTap = true; };
 $('#menu').onclick = e => {
+  if (e.detail > 0 && !menuTap) return e.preventDefault();
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
   const c = picked();
   if (c && (a === '-1' || a === '+1')) {  // a beat earlier or later; the menu stays for the next nudge
@@ -1891,7 +1914,7 @@ async function takePacks(packs) {
 const USBLINE = 'Your songs are already on this phone. No need to plug in your USB.';
 $('#help').onclick = $('#macWhy').onclick = () => $('#helpBox').showModal(); $('#helpOk').onclick = () => $('#helpBox').close();
 async function notes() {
-  const ns = await kv('notices', []), hint = !(await kv('usbHint', false));  // (said once, at the first run)
+  const ns = await kv('notices', []), hint = Object.keys(taken).length > 0 && !(await kv('usbHint', false));  // (said once, when the first songs are saved)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
       ? `Cues on “${esc(n.t)}” are kept on this phone until the song is back on ${HOME}.`
       : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>

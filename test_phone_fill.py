@@ -410,6 +410,8 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
   await pickAsk({name: 'Pat'}); out.old = [shows, choice === undefined];   // (a cloud that never asks)
   await pickAsk({name: 'Pat', choice: {all: true}}); out.chosen = [shows, kvs.choice];
   choice = undefined;
+  const had = songs; songs = []; await pickAsk({name: 'Pat', choice: null}); out.empty = [shows, choice];   // (nothing sent yet: nothing to choose)
+  songs = had; choice = undefined;
   await pickAsk({name: 'Pat', choice: null}); out.first = [shows, $('#pick').open, $('#pickX').hidden, $('#pickSave').disabled, pickNames()];
   await pickAsk({name: 'Pat', choice: null}); out.again = shows;   // (already open: once)
   let stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }}); out.noEscape = stopped;
@@ -428,6 +430,7 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
         self.assertIsNotNone(out, r.stderr)
         self.assertEqual(out["old"], [0, True])
         self.assertEqual(out["chosen"], [0, {"all": True}])
+        self.assertEqual(out["empty"], [0, None])
         self.assertEqual(out["first"], [1, True, True, True, ["JL 🐉", "House"]])
         self.assertEqual(out["again"], 1)
         self.assertTrue(out["noEscape"])
@@ -436,6 +439,71 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
         self.assertIn('value="JL 🐉" checked>', out["missing"])
         self.assertIn('<label class="dim"><input type="checkbox" value="Old name"> Old name (missing)</label>', out["missing"])
         self.assertEqual(out["saved"], [[["/api/account/songs", {"lists": ["JL 🐉"]}]], {"lists": ["JL 🐉"]}, {"lists": ["JL 🐉"]}, False, 1])
+
+    def page_part(self, start, end):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index(start)
+        return html[i:html.index(end, i)]
+
+    def node(self, js):
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertTrue(r.stdout, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_lifting_the_finger_that_held_a_pad_never_presses_the_menu(self):
+        fn = self.page_part("let menuTap = false;", "\n};\n") + "\n};\n"
+        out = self.node(r"""
+const els = {}, $ = s => els[s] = els[s] || {showModal() { this.open = true; }, close() { this.open = false; }};
+const cur = {pads: [{s: 1, ms: 1000}, null], mem: []};
+let menuAt = null, stopped = 0;
+const picked = () => cur.pads[menuAt.pad], menuTitle = () => {}, menuTool = () => false, change = f => f();
+""" + fn + r"""
+const click = detail => $('#menu').onclick({detail, target: {dataset: {a: 'del'}}, preventDefault() { stopped++; }}), left = () => !!cur.pads[0];
+menu({pad: 0}); click(1); const out = [[left(), $('#menu').open, stopped]];   // (held open, then lifted over Delete)
+$('#menu').onpointerdown(); click(1); out.push([left(), $('#menu').open, stopped]);   // (a real tap on it)
+cur.pads[0] = {s: 1, ms: 1000}; menu({pad: 0}); click(1); out.push([left(), stopped]);   // (opened again: again only a new tap)
+click(0); out.push([left(), stopped]);   // (the keyboard, or VoiceOver)
+console.log(JSON.stringify(out));""")
+        self.assertEqual(out, [[True, True, 1], [False, False, 1], [True, 2], [False, 2]])
+
+    def test_the_first_view_is_needs_review_only_when_something_waits(self):
+        fn = self.page_part("let firstView = '';", "\n}\n") + "\n}\n"
+        i = fn.index("  const sel = $('#filter')")
+        fn = fn[:fn.index("\n", i)] + "\n  return was;\n}\n"
+        out = self.node(r"""
+let songs = [], saved = null; const $ = () => ({value: ''}), needs = s => s.n, localStorage = {getItem: () => saved};
+""" + fn + r"""
+const out = [fillFilter()]; songs = [{n: 0}]; out.push(fillFilter()); songs = [{n: 1}]; out.push(fillFilter());   // (once shown it stays, whatever is saved later)
+firstView = ''; out.push(fillFilter()); saved = 'l:House'; out.push(fillFilter());
+console.log(JSON.stringify(out));""")
+        self.assertEqual(out, ["review", "all", "all", "review", "l:House"])
+
+    def test_the_usb_line_waits_for_a_saved_song(self):
+        fn = self.page_part("const USBLINE", "\n") + "\n" + self.page_part("async function notes() {", "\n}\n") + "\n}\n"
+        out = self.node(r"""
+const box = {}, $ = () => box, kv = async (k, d) => d, esc = s => s, HOME = 'The Crate'; let taken = {};
+""" + fn + r"""
+(async () => { await notes(); const out = [box.innerHTML]; taken = {a: 5}; await notes(); out.push(box.innerHTML.includes(USBLINE)); console.log(JSON.stringify(out)); })();""")
+        self.assertEqual(out, ["", True])
+
+    def test_invite_a_friend_shares_the_front_page(self):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("<button data-invite type=\"button\">Invite a friend</button>"), 2)  # (your account, and Admin)
+        out = self.node(r"""
+const API = '', location = {href: 'https://crate.test/m/#a.aiff'}, setTimeout = () => 0, clearTimeout = () => {};
+let shared = [], copied = [], asked = [];
+const prompt = (m, l) => { asked.push(l); }, err = name => async () => { throw Object.assign(new Error('no'), {name}); };
+""" + self.page_part("async function invite(b)", "for (const b of document").replace("navigator", "nav").replace("async function invite(b)", "async function invite(b, nav)") + r"""
+(async () => {
+  const clipboard = {writeText: async t => { copied.push(t); }}, share = async o => { shared.push(o.url); }, out = [];
+  for (const nav of [{share, clipboard, maxTouchPoints: 5}, {share: err('AbortError'), clipboard, maxTouchPoints: 5}, {share: err('NotAllowedError'), clipboard, maxTouchPoints: 5},
+    {share, clipboard, maxTouchPoints: 0}, {clipboard: {writeText: err('NotAllowedError')}, maxTouchPoints: 0}]) {
+    const b = {textContent: 'Invite a friend'}; await invite(b, nav); out.push([b.textContent, shared.length, copied.length, asked.length]); }
+  console.log(JSON.stringify([out, [...shared, ...copied, ...asked]]));
+})();""")
+        self.assertEqual(out[0], [["Invite a friend", 1, 0, 0], ["Invite a friend", 1, 0, 0], ["Copied", 1, 1, 0], ["Copied", 1, 2, 0], ["Invite a friend", 1, 2, 1]])
+        self.assertEqual(set(out[1]), {"https://crate.test/"})
 
     def test_the_phone_says_the_mac_is_sending_or_to_open_it(self):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:

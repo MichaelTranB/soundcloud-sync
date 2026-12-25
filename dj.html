@@ -158,6 +158,7 @@
   dialog.sheet::backdrop { background: rgba(0, 0, 0, .65); }
   .bigCode { font: 600 2rem/1.2 ui-monospace, Menlo, monospace; letter-spacing: .12em; text-align: center; margin: 1rem 0; user-select: all; }
   .sheet .faqTop h2 { font-size: 19px; }
+  #adminInvite { margin-left: auto; }
   .msgs { list-style: none; margin: 10px 0 0; padding: 0; }
   .msgs li { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; cursor: pointer; }
   .msgs li.new { font-weight: 700; }
@@ -166,6 +167,7 @@
   .msgs li small { color: var(--dim); font-weight: 400; white-space: nowrap; }
   .admTop { color: var(--dim); font-size: 13.5px; margin: 6px 0 10px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
   .admTop b { color: var(--text); }
+  .admJoins > div { display: flex; align-items: center; gap: .5rem; padding: .375rem 0; font-size: .875rem; } .admJoins span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .admWrap { overflow-x: auto; }
   .adm { width: 100%; border-collapse: collapse; font-size: 13px; }
   .adm th { text-align: left; color: var(--dim); font-weight: 600; padding: 4px 8px 6px 0; white-space: nowrap; }
@@ -887,7 +889,8 @@
     <div class="nrgAll" id="nrgAll"></div>
   </dialog>
   <dialog id="admin" class="sheet wide" aria-labelledby="adminHead">
-    <div class="faqTop"><h2 id="adminHead">Admin</h2><button class="ghost" id="adminClose" aria-label="Close">&times;</button></div>
+    <div class="faqTop"><h2 id="adminHead">Admin</h2><button class="mini" id="adminInvite" type="button">Invite a friend</button><button class="ghost" id="adminClose" aria-label="Close">&times;</button></div>
+    <div class="admJoins" id="admJoins"></div>
     <div class="admTop" id="admTop"></div>
     <div class="admWrap"><table class="adm"><thead><tr><th>Account</th><th>Last active</th><th>Songs</th><th>GB</th><th>This month</th><th>Limit</th><th>Status</th><th></th></tr></thead><tbody id="admRows"></tbody></table></div>
   </dialog>
@@ -3162,6 +3165,7 @@ function drawOpts() {
     // (an account from before passwords has none: Set a password, the main button then; else Change password)
     const pw = el('button', { className: C.password === false ? 'mini' : 'ghost mini', textContent: C.password === false ? 'Set a password' : 'Change password' });
     pw.onclick = () => pwSet(C.password === false, C.email || ''); cl.append(pw);
+    const inv = el('button', { className: 'ghost mini', textContent: 'Invite a friend' }); inv.onclick = () => invite(inv); cl.append(inv);
     cb('Leave', { op: 'leave' }, 'This Mac left the cloud. Your songs there stay until you delete the account.');
   }
   // (this month's cost against the account's limit: said at 80%; at the limit its words. Its one button: Ask for
@@ -3478,7 +3482,37 @@ async function askDelete(u, b) {
   go.onclick = async () => { go.disabled = true; try { drawAdmin(await cloudCall({ call: 'act', op: 'delete', id: u.id, confirm: i.value, edits: e2.value })); $('admDel').close(); toast('Deleted ' + p.confirm + '\'s account.'); } catch (e) { go.disabled = false; toast(e.message, true); } };
   $('admDel').showModal(); i.focus();
 }
-$('adminOpen').onclick = async () => { $('admin').showModal(); try { drawAdmin(await cloudCall({ call: 'users' })); } catch (e) { $('admTop').textContent = e.message; } };
+// Friends asking to join (the cloud's front page): Approve or Decline here, as on the phone. Let in, they sign in with
+// the email and password they asked with
+function drawJoins(list) {
+  $('admJoins').replaceChildren(...(list || []).map(j => {
+    const row = el('div', {}, el('span', { textContent: j.name + ' asked to join · ' + j.email + (j.existing ? ' · existing account' : '') }));
+    for (const [op, t] of [['approve', 'Approve'], ['decline', 'Decline']]) {
+      const b = el('button', { className: op === 'approve' ? 'mini' : 'ghost mini', textContent: t });
+      b.onclick = async () => {
+        for (const x of row.querySelectorAll('button')) x.disabled = true;
+        try {
+          const r = await cloudCall({ call: 'join', op, id: j.id });
+          if (op === 'decline') return row.remove();
+          cloudCall({ call: 'users' }).then(drawAdmin, () => {});  // (the table shows them too)
+          row.replaceChildren(el('span', { textContent: r.name + (r.existing ? ' has an account' : ' · let in') + (r.mailed ? ' · emailed' : '') }));
+        } catch (e) { for (const x of row.querySelectorAll('button')) x.disabled = false; toast(e.message, true); }
+      };
+      row.append(b);
+    }
+    return row;
+  }));
+}
+// Invite a friend: the cloud's front page (this Mac's own cloud address), where they ask to join and wait for Approve
+async function invite(b) {
+  const l = String((S.cloud || {}).url || '').replace(/\/+$/, '') + '/';
+  try { await navigator.clipboard.writeText(l); } catch (_) { return prompt('Link to share', l); }
+  b.textContent = 'Copied'; clearTimeout(b.back); b.back = setTimeout(() => { b.textContent = 'Invite a friend'; }, 3000);
+}
+$('adminInvite').onclick = () => invite($('adminInvite'));
+$('adminOpen').onclick = async () => { $('admin').showModal(); drawJoins([]);
+  cloudCall({ call: 'joins' }).then(r => drawJoins(r.requests), e => { if (e.status !== 404) toast(e.message, true); });  // (404: a cloud from before this)
+  try { drawAdmin(await cloudCall({ call: 'users' })); } catch (e) { $('admTop').textContent = e.message; } };
 $('adminClose').onclick = () => $('admin').close();
 $('admin').onclick = e => { if (e.target === $('admin')) $('admin').close(); };
 $('admDelClose').onclick = () => $('admDel').close();

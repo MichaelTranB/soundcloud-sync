@@ -496,6 +496,7 @@ export async function linkPage(req, env, user, joins = null) {
       <span class="small">${esc(j.email)}${j.existing ? ' · existing account' : ''}</span></span><button class="sm" type="button" data-join="approve" data-id="${esc(j.id)}">Approve</button>
       <button class="sm q" type="button" data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('')}` : ''}
     <p><a href="/m/">Open your songs</a></p>
+    <button class="btn" id="invite" type="button">Invite a friend</button>
     <h2>Connect a Mac</h2><p class="small">In The Crate on your Mac: Options, Cloud, Connect. It shows a code. No Crate on it yet? <a href="/get">${getIt(await released(env))}</a></p>
     <form method="post" action="/link"><label>Type the code The Crate shows on your Mac<br>
     <input name="code" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" required></label>
@@ -527,6 +528,12 @@ export async function linkPage(req, env, user, joins = null) {
       const r = await post('/api/account/password', {current: c ? c.value : '', password: $('pwNew').value});
       g.disabled = false; g.textContent = r.ok ? 'Saved' : (r.error || 'Try again');
       if (r.ok) { $('pwNew').value = ''; if (c) c.value = ''; }
+    };
+    $('invite').onclick = async () => {  // (the front page's link: they ask there, and wait for the administrator's Approve)
+      const b = $('invite'), l = location.origin + '/';
+      if (navigator.share && navigator.maxTouchPoints > 1) try { await navigator.share({url: l}); return; } catch (e) { if (e.name === 'AbortError') return; }  // (closed: nothing)
+      let ok = false; try { await navigator.clipboard.writeText(l); ok = true; } catch (e) {}
+      b.textContent = ok ? 'Copied' : l; clearTimeout(b.t); if (ok) b.t = setTimeout(() => { b.textContent = 'Invite a friend'; }, 3000);
     };
     if ($('ask')) $('ask').onclick = async e => {  // (none for the administrator: no limit to ask past)
       const b = e.target, r = await post('/api/ask');
@@ -626,10 +633,10 @@ export function signinPage(req, env) {
     if(m&&f){f.value=decodeURIComponent(m[1]).slice(0,254);f.form.scrollIntoView({block:'center'})}}</script>`);
 }
 
-export function page(title, inner, status = 200, headers = {}) {
+export function page(title, inner, status = 200, headers = {}, head = '') {
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)} · The Crate</title>
-<link rel="icon" href="/icon.svg"><style>
+<link rel="icon" href="/icon.svg">${head}<style>
 :root{color-scheme:dark;--bg:#0c0c12;--fg:#f0eef8;--mut:#a4a2b6;--card:#15151d;--line:#282834;--acc:#c8102e;--link:#ff4d6a}
 .brand{display:flex;align-items:center;gap:.75rem;margin:0 0 1.5rem}.brand img{width:2.75rem;height:2.75rem;flex:none}
 .brand b{font-size:1.75rem;letter-spacing:-.02em}.brand b span{color:var(--acc)}

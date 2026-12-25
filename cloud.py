@@ -512,6 +512,17 @@ def admin_act(dir, body):
     return r
 
 
+def admin_requests(dir):
+    """Friends asking to join (the cloud's front page), waiting for the administrator: {requests: [{id, name, email,
+    existing?}]} (403 for anyone else)."""
+    return api(dir, "GET", "/api/mac/admin/requests")
+
+
+def admin_request(dir, id, op):
+    """approve or decline one of them: {ok, requests} and, let in, {name, existing?, mailed}."""
+    return api(dir, "POST", "/api/mac/admin/request", {"id": str(id), "op": str(op)})
+
+
 def admin_styles(dir):
     """The administrator's export of the shared cue styles, every record on its own. Read only for him to look at:
     nothing here ever sets a cue from it."""

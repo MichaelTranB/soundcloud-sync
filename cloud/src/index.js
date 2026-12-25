@@ -44,7 +44,7 @@ async function route(req, env, ctx) {
   // the front page (ask to join) and sign-in
   if (path === '/' && m === 'GET') return signup.home(req, env);
   if (path === '/signin' && m === 'GET') return auth.signinPage(req, env);
-  if (path === '/get' && m === 'GET') return getPage(await auth.who(req, env), await released(env));  // (the page to send a friend: The Crate on their Mac)
+  if (path === '/get' && m === 'GET') return getPage(await auth.who(req, env), await released(env));  // (setting it up, once let in: the phone's steps, the Mac's)
   if (path === '/get/mac' && m === 'GET') return getMac(await auth.who(req, env), env, await released(env));  // (Download for Mac: signed in only)
   if (path === '/auth/apple/callback' && m === 'POST') return auth.oidcBack(req, env, 'apple');
   if (path === '/auth/device' && m === 'POST') return auth.deviceStart(req, env);
@@ -64,6 +64,7 @@ async function route(req, env, ctx) {
   if (path === '/join' && m === 'GET') return auth.joinPage(req, env);
   if (path === '/join' && m === 'POST') return auth.joinUse(req, env);
   if (path === '/join/ask' && m === 'POST') return signup.ask(req, env);
+  if (path === '/join/ask' && m === 'GET') return new Response(null, {status: 302, headers: {Location: '/'}});  // (the Asked page opened again)
   if (path === '/join/wait' && m === 'POST') return password.joinWait(req, env);  // (the Mac that asked, waiting)
   if (path === '/auth/code' && m === 'POST') return auth.codeUse(req, env);
   if (path === '/auth/code/new' && m === 'POST') return auth.codeNew(req, env, await auth.who(req, env));
@@ -143,6 +144,8 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/admin/act') return admin.act(req, env, user);
   if (m === 'GET' && path === '/api/mac/admin/users') return admin.users(env, user);
   if (m === 'GET' && path === '/api/mac/admin/user') return admin.preview(env, user, new URL(req.url).searchParams.get('id'));
+  if (m === 'GET' && path === '/api/mac/admin/requests') return signup.requests(env, user);  // (asking to join: Approve, Decline)
+  if (m === 'POST' && path === '/api/mac/admin/request') return signup.answer(req, env, user);
   if (m === 'GET' && path === '/api/mac/inbox') return inbox.messages(env, user);
   if (m === 'GET' && path === '/api/mac/style') return style.get(env, user);
   if (m === 'POST' && path === '/api/mac/style') return style.put(req, env, user);
