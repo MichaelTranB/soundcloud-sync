@@ -1519,6 +1519,7 @@ class Sharer:
         self.api_down = 0.0
         if srv.get("isLoggedIn"):
             self.out_since = 0.0
+            self.ends = 0  # (it ran and signed in, whatever stops it from here on: _failed())
             # Counted every COUNT_EVERY, and at every turn once the deadline has come (a count that fails then stops
             # slskd: _uploads_unknown()), never only at the next scheduled count.
             if _now() - self.counted >= COUNT_EVERY or self._overdue():
@@ -1543,7 +1544,7 @@ class Sharer:
                 else:  # (no answer: not known, so the last counts stay, never a share of none)
                     counts_now = {"files": self.shared[0], "folders": self.shared[1]} if self.shared else {}
                 if self.state.get("state") != "sharing":
-                    self.fails = self.ends = 0
+                    self.fails = 0
                     note(self.dir, {"login": "ok"}, "share")
                 self._set("sharing", **counts_now)
             return

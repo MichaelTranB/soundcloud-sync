@@ -416,6 +416,23 @@ class Sharing(unittest.TestCase):
         self.ends_once()
         self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
 
+    def test_one_that_signed_in_starts_the_count_again_whatever_stopped_it(self):
+        """The day's limit reached as it signed in: it ran, so the endings before it aren't in a row with the next."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        self.stub()
+        self.logged_in = True
+        self.go()
+        self.sh.step()
+        with mock.patch.object(self.sh, "count_uploads", return_value=slskshare.limit(self.sh.daily)):
+            self.settle()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("capped", 0))
+        self.stub(exits=True)
+        with mock.patch.object(slskshare, "_tomorrow", return_value=0):
+            self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
         starts = []
