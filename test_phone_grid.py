@@ -22,8 +22,8 @@ CODE = part("const per = g =>", "// ---- move to bar") + part("function drawBand
 STUB = """
 const devicePixelRatio = 3, LOOP_TINT = 'tint', LETTERS = 'ABCDEFGH', BANDS = [['low', 'wave'], ['mid', 'wave'], ['high', 'wave']];
 const face = c => 'cue', A = { currentTime: AT }, texts = {};
-const pen = log => ({ fillStyle: '', font: '', textAlign: 'start', beginPath() {}, moveTo() {}, lineTo() {}, closePath() {},
-  fill() { log.push({ what: 'shape', color: this.fillStyle }); },
+const pen = log => ({ fillStyle: '', font: '', textAlign: 'start', ys: [], beginPath() { this.ys = []; }, moveTo(x, y) { this.ys.push(y); }, lineTo(x, y) { this.ys.push(y); }, closePath() {},
+  fill() { log.push({ what: 'shape', color: this.fillStyle, top: this.ys.reduce((a, b) => Math.min(a, b)), low: this.ys.reduce((a, b) => Math.max(a, b)) }); },
   fillRect(x, y, w, h) { log.push({ what: 'box', color: this.fillStyle, x, y, w, h }); },
   fillText(s, x, y) { log.push({ what: 'text', color: this.fillStyle, s, x, y, middle: this.textAlign === 'center' }); } });
 const logs = { '#wave': [], '#over': [] }, SIZE = { '#wave': [W, 164], '#over': [W, 38] };
@@ -116,11 +116,21 @@ class PhoneGrid(unittest.TestCase):
         for d in got["close"]:
             if d["what"] == "text":
                 self.assertTrue(d["y"] <= 15 or d["y"] - 9 >= 164 - 16, d)  # (above its top, or under its foot)
+        for d in got["close"]:
+            if d["color"] == "wave":  # the loudest sound there is stays between the two rows
+                self.assertTrue(d["top"] >= 15 and d["low"] <= 164 - 16, d)
 
     def test_the_bar_you_are_on_is_a_number(self):
         for at, bar in ((0.048, "1.1"), (62.448, "27.1"), (63.7, "27.3"), (196.848, "83.1")):
             self.assertEqual(look(at)["texts"]["#barNow"], bar)
-        self.assertEqual(look(1, grid={"bpm": 100, "t0": 1.9, "b0": 1})["texts"]["#barNow"], "–")  # before bar 1
+        early = look(1, grid={"bpm": 100, "t0": 1.9, "b0": 1})
+        self.assertEqual(early["texts"]["#barNow"], "–")  # before bar 1
+        self.assertEqual([d["s"] for d in early["close"] if d["what"] == "text" and d["middle"]][0], "1.1")  # (no bar 0 or -1)
+
+    def test_a_song_that_opens_a_hair_before_bar_1_opens_on_bar_1(self):
+        for t0 in (0.001, 0.01, 0.015, 0.02):  # (it said "0.4")
+            for bpm in (70, 100, 128, 174):
+                self.assertEqual(look(0, grid={"bpm": bpm, "t0": t0, "b0": 1})["texts"]["#barNow"], "1.1", (t0, bpm))
 
     def test_a_song_with_no_grid_draws_without_one(self):
         got = look(10, grid=None)
@@ -132,6 +142,9 @@ class PhoneGrid(unittest.TestCase):
         got = look(62.448)
         xs = [d["x"] for d in got["all"] if d["what"] == "box" and light(d["color"]) == 0.3]
         self.assertEqual(len(xs), 6)  # 220 s of 38.4 s each
+        late = look(5, grid={"bpm": 100, "t0": 10.5, "b0": 3})  # they start on bar 1, whatever beat the grid's anchor is
+        first = min(d["x"] for d in late["all"] if d["what"] == "box" and light(d["color"]) == 0.3)
+        self.assertEqual(first, round((10.5 + 1.2) % 2.4 * 390 / 220))
         fast = look(5, w=160, grid={"bpm": 300, "t0": 0, "b0": 1})  # a song with many bars: the lines keep a gap
         xs = [d["x"] for d in fast["all"] if d["what"] == "box" and light(d["color"]) == 0.3]
         self.assertTrue(xs and all(b - a >= 13 for a, b in zip(xs, xs[1:])), xs)

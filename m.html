@@ -1517,7 +1517,7 @@ async function openIt(i) {
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
-  $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still coming from your Mac') : isOn ? '' : 'No sound on this phone';
+  $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still on your Mac') : isOn ? '' : 'Not on this phone';  // (short: it shares the clock's row)
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
   drawMixes(s);
   $('#ok').classList.toggle('go', !!s.ok);
@@ -1548,7 +1548,7 @@ const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000
   const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
 function barBeat(s, g) {
   if (!g || s < firstDown(g) - 0.02) return clock(s);
-  const r = Math.floor((s - firstDown(g)) / per(g) + 0.02);
+  const r = Math.max(0, Math.floor((s - firstDown(g)) / per(g) + 0.02));  // (a hair before bar 1 is bar 1, never "0.4")
   return (Math.floor(r / 4) + 1) + '.' + (((r % 4) + 4) % 4 + 1);
 }
 const clock = s => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
