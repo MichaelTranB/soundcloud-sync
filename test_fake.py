@@ -155,6 +155,11 @@ if sys.argv[1] == "prepare":
     open(os.path.join(d, "soulseek.csv"), "w").write("artist,title\nNobody,Noise\n")
 elif sys.argv[1] == "missed":
     open(os.path.join(d, "missed-args"), "w").write(" ".join(sys.argv[4:]))
+elif sys.argv[1] == "part":  # one kind of song on the list
+    rows = open(os.path.join(d, "soulseek.csv")).readlines()
+    open(sys.argv[5], "w").writelines(rows if sys.argv[4] == "loose" else rows[:1])
+elif sys.argv[1] == "crashed":  # (none of these logs says which song it was on)
+    sys.exit(1)
 '''
 STUB_SOCKSEEK = '#!/bin/sh\necho "$@" >>"$(dirname "$0")/sockseek-args"\necho "Job List: "\n'
 STUB_SECURITY = '#!/bin/sh\ncase "$*" in *-w*) echo pass ;; *) echo \'    "acct"<blob>="someone"\' ;; esac\n'

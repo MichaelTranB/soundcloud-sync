@@ -6,6 +6,11 @@
   soulseek.py record  DIR SLSK   updates DIR/soulseek.tsv (SoundCloud link, name, file) from sockseek's index
   soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
   soulseek.py banned  DIR SLSK   prints sockseek's options that keep thrown-back files from being taken again
+  soulseek.py part    DIR SLSK HOW FILE   writes FILE, the searches of soulseek.csv this pass still has to make one way
+                                 (HOW: turn, loose, short, late or last, see part()); only its first line when there are none
+  soulseek.py crashed DIR SLSK exact|loose START   sockseek stopped by itself, in the run START bytes into the pass's log:
+                                 notes the song it ran out of memory on (soulseek-missed.tsv); exit status 1 when it
+                                 was on no song
 
 Every file sockseek brings is looked at before it counts (judge): its real length and the song named inside it must
 be the playlist's song. A wrong one goes to the Trash and is remembered (soulseek-wrong.tsv); its track is looked
@@ -20,12 +25,18 @@ searching is what makes a sync slow. Most tracks still to get are bootlegs nobod
 every sync costs the most and finds the least. So a track Soulseek had nothing at all for (no file in top quality,
 both passes) waits before it's searched again: 1 day after the first miss, then 2, 4, and at most 7 days. New
 tracks, and tracks that were there but whose sharers were offline, are searched every sync.
+
+A search that brings back more than sockseek can hold ends it ("Out of memory."), and with it every song after that
+one. A title of one word, searched alone, is what does that ("Girlfriend"), so it never is when the song has an
+artist; a song it stopped on anyway is left out for the rest of the run, then searched only with its artist, one such
+song at a time before the others (part()), until MARK_DAYS after the last stop.
 """
 import contextlib, csv, fcntl, json, os, re, shutil, subprocess, sys, time, unicodedata
 
 # Bumped when the search itself gets better: every track it missed before is then looked for again at once.
 SEARCH = "#search 2 (desperate, artist maybe wrong)\n"
 WAIT_DAYS = (1, 2, 4, 7)  # after 1, 2, 3, 4+ misses in a row
+MARK_DAYS = 30  # a song sockseek ran out of memory on is searched with its artist only for this long after it last did
 SLACK = 3600  # a sync at about the same time the next day still counts as a day later
 
 WRONG = "soulseek-wrong.tsv"  # every file thrown back: link, when, bytes, peer, the peer's file, who, why
@@ -491,6 +502,8 @@ def prepare(d, slsk):
     # "Search now" (searchname.py): this run is for those songs alone, each searched every way at once
     only, named = searchname.only(d), load_names(d)
     miss, now, thrown = load_missed(d), time.time(), strikes(d)
+    crash = crashes(d)
+    began = float(os.environ.get("SLSK_START") or "inf")  # when this run of soulseek.sh started
     tried = {r[:3]: r[3] for r in alsos(d)}
     own = {(artist.lower(), title.lower()) for _, _, artist, title, _ in rows}
     seen, out, later, alts, ran = set(), [], 0, [], []
@@ -499,12 +512,17 @@ def prepare(d, slsk):
         if link in have or not title or key in seen or (only is not None and link not in only):
             continue
         seen.add(key)
+        bad = crash.get(link, ("", 0))
+        bad = bad[1] if bad[0] == query(artist, title) else 0  # when sockseek last stopped on it, under this name
+        if bad >= began:
+            continue  # this run: left out for the rest of it
         # a track Soulseek had nothing for, or only wrong files, is also searched other ways (also()), at once
         # the first time; "fresh" until the passes of the sync that added them are counted (missed()). One you
         # gave a name is searched every way that name can be written (searchname.ways).
         other = searchname.ways(artist, title, searchname.uploader(name), secs)[1:] if link in named \
             else also(artist, title) if secs else []
-        ways = [w for w in other if (w[0].lower(), w[1].lower()) not in own] \
+        ways = [w for w in other if (w[0].lower(), w[1].lower()) not in own
+                and (w[0] or not artist or not (bad or one_word(w[1])))] \
             if link in miss or link in thrown or (only and link in named) else []
         last = miss[link][2] if link in miss else 0
         fresh = any((link, *w) not in tried or tried[(link, *w)] > last for w in ways)
@@ -541,18 +559,28 @@ def query(artist, title):
     return f"{artist} - {title}" if artist else title
 
 
-def load_missed(d):
-    """link -> (query, misses in a row, last miss time) for tracks Soulseek had nothing for."""
-    out = {}
+def one_word(title):
+    """A title of one word ("Girlfriend", "K-POP"): searched alone, it is in more file names than sockseek can hold.
+    Never one with a letter that isn't Latin: a whole phrase has no space in some scripts, and few files have it."""
+    title = title or ""
+    return (sum(any(c.isalnum() for c in w) for w in title.split()) < 2
+            and all("LATIN" in unicodedata.name(c, "") for c in title if c.isalpha()))
+
+
+def _missed(d):
+    """link -> (query, misses in a row, last time, when sockseek last ran out of memory on it or 0: never, or more than
+    MARK_DAYS ago), soulseek-missed.tsv whole."""
+    out, now = {}, time.time()
     try:
         with open(os.path.join(d, "soulseek-missed.tsv")) as f:
             if f.readline() != SEARCH:
                 return out  # missed by an older, weaker search: all searched again now
             for line in f:
                 p = line.rstrip("\n").split("\t")
-                if len(p) == 4 and p[2].isdigit():
+                if len(p) in (4, 5) and p[2].isdigit():
                     try:
-                        out[p[0]] = (p[1], int(p[2]), float(p[3]))
+                        c = float(p[4]) if len(p) == 5 else 0
+                        out[p[0]] = (p[1], int(p[2]), float(p[3]), c if abs(now - c) < MARK_DAYS * 86400 else 0)
                     except ValueError:
                         pass
     except OSError:
@@ -560,9 +588,147 @@ def load_missed(d):
     return out
 
 
+def _save_missed(d, rows):
+    """A fifth column only for a song sockseek stopped on (an older version of this file skips those rows)."""
+    tmp = os.path.join(d, "soulseek-missed.tsv.tmp")
+    with open(tmp, "w") as f:
+        f.write(SEARCH)
+        f.writelines(f"{link}\t{q}\t{n}\t{int(t)}" + (f"\t{int(c)}" if c else "") + "\n" for link, (q, n, t, c) in rows.items())
+    os.replace(tmp, os.path.join(d, "soulseek-missed.tsv"))
+
+
+def load_missed(d):
+    """link -> (query, misses in a row, last time) for tracks Soulseek had nothing for, or whose search sockseek
+    stopped on (0 misses: looked for next sync)."""
+    return {link: r[:3] for link, r in _missed(d).items()}
+
+
+def crashes(d):
+    """link -> (query, when) for each song sockseek ran out of memory on under that name, lately (MARK_DAYS): searched
+    with its artist only."""
+    return {link: (q, c) for link, (q, n, t, c) in _missed(d).items() if c}
+
+
+def stopped(d):
+    """The songs whose last search is the one sockseek stopped on: link -> (query, when, True in the run going now or
+    just over, whose list (SEARCHED) was written before that or no longer has the song)."""
+    try:
+        since = int(os.path.getmtime(os.path.join(d, SEARCHED)))
+    except OSError:
+        since = 0
+    ran = {r[0] for r in rows_of(d, SEARCHED, 4)}
+    return {link: (q, c, c >= since or link not in ran) for link, (q, n, t, c) in _missed(d).items() if c and c == t}
+
+
+def _of(rest, label):
+    """Which of the searches (label's keys) a SongJob line is about: its whole text, or all before a ": "."""
+    return rest if rest in label else max((k for k in label if rest.startswith(k + ": ")), key=len, default=None)
+
+
+def crashed(d, how, start=0):
+    """sockseek stopped by itself, in the run that starts at byte start of the pass's log: the song it was on (one job
+    at a time, so the last one with no end) is left for later. Only when it ran out of memory while searching it is
+    the song noted for it: any other stop (a full disk, say) isn't the song's doing, and it is searched as ever next
+    time. how: "loose" when it was also searched without its artist, so the next sync still looks with it; "exact":
+    with its artist only, so there is nothing milder to try and it waits like a song nobody had. Returns its name,
+    None when it was on no song (or on one already noted in this pass)."""
+    label, on, state, why = {query(a, t): link for link, a, t in run_asked(d)}, None, "", ""
+    try:
+        with open(os.path.join(d, "soulseek-pass.log"), "rb") as f:
+            f.seek(start)
+            for raw in f:
+                line = raw.decode(errors="replace").rstrip("\r\n")
+                m = JOB.search(line)
+                if m:
+                    state, on, why = m.group(1), m.group(3), ""
+                elif not why and STOP.search(line):
+                    why = line
+    except OSError:
+        pass
+    link = label.get(_of(on, label)) if state in ("searching", "downloading") else None
+    if not link or stopped(d).get(link, (0, 0, False))[2]:
+        return None
+    if state != "searching" or not MEMORY.search(why):
+        print(f"Soulseek: the search stopped while {state} {_of(on, label)} ({why[:200] or 'it gave no reason'}); "
+              "it is left for later, the others go on")
+        return _of(on, label)
+    mine = (searched(d) or {}).get(link, ([], []))[0]
+    q, rows, now = query(*mine[0]) if mine else on, _missed(d), int(time.time())
+    n = rows[link][1] if link in rows and rows[link][0] == q else 0
+    rows[link] = (q, n + 1 if how == "exact" else 0, now, now)
+    _save_missed(d, rows)
+    print(f"Soulseek: the search stopped on {q}; it is left for later, the others go on")
+    return q
+
+
+def liked_only(d):
+    """The links of the Liked Songs that are on no playlist, neither the synced one nor one you made: the only songs
+    that wait when a sync's time is short (soulseek.sh)."""
+    import download_status, liked, myplaylists  # (here: liked imports this file)
+    synced = liked._load(d, download_status.MANIFEST, {}).get("tracks") or []
+    on = {t.get("link") for t in synced if isinstance(t, dict)}
+    on |= {i.get("link") for p in myplaylists.load(d)["lists"] for i in p["items"]}
+    return {f"https://open.spotify.com/track/{i}" for i in liked.ids(d) or []} - on
+
+
+def part(d, how, file):
+    """Writes FILE, a list like soulseek.csv with only the searches this pass hasn't made yet, of one kind (sockseek's
+    looser searches are for a whole run or not at all, so each kind is a run of its own), in this order:
+      turn   one song sockseek ran out of memory on before, the one that has waited longest: with its artist only.
+             First, so it is reached however short the time is; one, so the others lose at most one stop to it
+      loose  every other playlist song, but for:
+      short  the songs whose title is one word: with their artist only (--desperate and --artist-maybe-wrong would
+             search that word alone). The playlist's, then the Liked ones (liked_only), one that has its turn first
+      late   the other Liked Songs, searched as loose
+      last   the rest of the songs sockseek ran out of memory on: with their artist only
+    A song got meanwhile, or one sockseek stopped on in this run, isn't in it."""
+    ran = {(r[1], r[2]): r[0] for r in rows_of(d, SEARCHED, 4)}
+    own = {r[0]: (r[1], r[2]) for r in rows_of(d, SEARCHED, 4) if r[3] == "1"}
+    have, crash, liked = {g[0] for g in load_got(d)}, crashes(d), liked_only(d)
+    gone = {link for link, (_, _, now) in stopped(d).items() if now}
+    with open(os.path.join(d, "soulseek.csv"), newline="") as f:
+        rows = [(r["Artist"], r["Title"], r["Length"]) for r in csv.DictReader(f)]
+    label, begun = {query(a, t) for a, t, _ in rows}, set()
+    try:
+        with open(os.path.join(d, "soulseek-pass.log"), errors="replace") as f:
+            for line in f:
+                m = JOB.search(line)
+                if m:
+                    begun.add(_of(m.group(3).rstrip("\n"), label))
+    except OSError:
+        pass
+    left, had = [], set()
+    for a, t, secs in rows:
+        link = ran.get((a, t))
+        name, late = own.get(link, (a, t)), link in liked
+        marked = crash.get(link, ("",))[0] == query(*name)
+        if marked and query(a, t) in begun:
+            had.add(late)  # (this pass has had that turn)
+        if link in have or link in gone or query(a, t) in begun:
+            continue
+        # (a name the other way round, "Two Words - Artist", has the artist for a title: no word of the title alone)
+        short = name[0] and (one_word(name[1]) or a and one_word(t) and t != name[0])
+        left.append((late, not marked, short, link, (a, t, secs)))
+    last = load_missed(d)
+    turn = {min((r[3] for r in left if r[0] == late and not r[1]), key=lambda k: last[k][2], default=None)
+            for late in {False, True} - had}
+    out = []
+    for late, plain, short, link, row in sorted(left, key=lambda r: r[:2]):
+        if not plain:
+            kind = "last" if link not in turn else "short" if late else "turn"
+        else:
+            kind = "short" if short else "late" if late else "loose"
+        if kind == how:
+            out.append(row)
+    with open(file, "w", newline="") as f:
+        csv.writer(f).writerows([("Artist", "Title", "Length"), *out])
+
+
 def next_look(entry):
     """When a missed track is searched again (epoch seconds)."""
     _, n, last = entry
+    if n < 1:
+        return last  # (never answered, or there but not downloaded: next sync)
     return last + WAIT_DAYS[min(n, len(WAIT_DAYS)) - 1] * 86400 - SLACK
 
 
@@ -571,9 +737,10 @@ def due(entry, q, now):
     return not entry or entry[0] != q or entry[1] < 1 or now >= next_look(entry)
 
 
-def outcomes(d, log):
-    """link -> set of (state, reason) for every finished sockseek job in DIR/log."""
-    label = {query(artist, title): link for link, artist, title in run_asked(d)}
+def outcomes(d, log, each=False):
+    """link -> set of (state, reason) for every finished sockseek job in DIR/log. each: by search ("Artist - Title")
+    instead of by link."""
+    label = {query(artist, title): query(artist, title) if each else link for link, artist, title in run_asked(d)}
     out = {}
     try:
         with open(os.path.join(d, log), errors="replace") as f:
@@ -594,31 +761,32 @@ def outcomes(d, log):
 def missed(d, slsk, *logs):
     """After this sync's passes: a track whose every search came back empty is counted as missed (looked for
     again later, see WAIT_DAYS); one found, or there but not downloaded, is searched again every sync. With logs
-    (one per pass), a track only counts as missed once each of those passes searched it: a pass stopped by the time
-    limit leaves the rest as they were, and the next sync searches them first."""
+    (one per pass), a track only counts as missed once each of those passes ended every search of it: a pass stopped
+    by the time limit, or by sockseek on that very song, leaves the rest as they were, and the next sync searches
+    them first. A song sockseek ran out of memory on stays noted as one (crashes()) while it has that name, for
+    MARK_DAYS: a search with its artist that ends well says nothing of the looser ones, so it alone doesn't end it."""
     rows = {link: query(artist, title) for link, name, artist, title, _ in to_get(d)}
-    old, now = load_missed(d), time.time()
+    old, now = _missed(d), time.time()
     new = {}
     res = outcomes(d, "soulseek-run.log")
-    each = [outcomes(d, log) for log in logs]
+    each = [outcomes(d, log, True) for log in logs]
     empty = {("failed", "no search results")}
     ran = searched(d) or {}
     for link, q in rows.items():
         mine = ran.get(link, ([], []))[0]
         if mine:  # put down to the name this run searched, not one given since (that one gets its own fresh look: due)
             q = query(*mine[0])
+        n, crash = old[link][1::2] if link in old and old[link][0] == q else (0, 0)
         if link in res and res[link] != empty:
+            if crash:
+                new[link] = (q, 0, now, crash)
             continue  # found, or there but not downloaded: searched again every sync
-        if link in res and all(link in o for o in each):
-            n = old[link][1] + 1 if link in old and old[link][0] == q else 1
-            new[link] = (q, n, now)
+        every = [query(*w) for kind in ran.get(link, ()) for w in kind] or [q]
+        if link in res and all(w in o for o in each for w in every):
+            new[link] = (q, n + 1, now, crash)
         elif link in old:
             new[link] = old[link]  # not searched by every pass this sync: kept as it was
-    tmp = os.path.join(d, "soulseek-missed.tsv.tmp")
-    with open(tmp, "w") as f:
-        f.write(SEARCH)
-        f.writelines(f"{link}\t{q}\t{n}\t{int(t)}\n" for link, (q, n, t) in new.items())
-    os.replace(tmp, os.path.join(d, "soulseek-missed.tsv"))
+    _save_missed(d, new)
 
 
 def got_links(d, slsk):
@@ -1569,8 +1737,11 @@ def strays(d, slsk):
 
 # sockseek's per-track log lines ("[004] SongJob: failed [No search results]: Artist - Title"), in plain words.
 JOB = re.compile(r"SongJob: (searching|downloading|succeeded|failed)(?: \[([^\]]*)\])?: (.*)")
+STOP = re.compile(r"unhandled exception|^out of memory", re.I)  # why it stopped by itself (soulseek.sh CRASHED)
+MEMORY = re.compile(r"^out of memory|OutOfMemoryException", re.I)
 WHY = {
     "no search results": "Not on Soulseek in top quality (lossless or a real 320 MP3, same length).",
+    "stopped": "Not found yet: its search stopped partway. Looks again {again}.",
     "all downloads failed": "On Soulseek, but everyone sharing it was offline or busy. The app will try again next sync.",
 }
 
@@ -1581,7 +1752,7 @@ def progress(d, live):
     the reason from the last time Soulseek looked. live: a sync is running and its Soulseek step has started."""
     label = {query(artist, title): link for link, artist, title in run_asked(d)}
     def events(log):
-        last = {}
+        last, on = {}, None
         try:
             with open(os.path.join(d, log), errors="replace") as f:
                 for line in f:
@@ -1591,7 +1762,9 @@ def progress(d, live):
                     rest = m.group(3).rstrip("\n")
                     for lab, link in label.items():
                         if rest == lab or rest.startswith(lab + ": "):
-                            last[link] = (m.group(1), (m.group(2) or "").lower())
+                            if on != link and last.get(on, ("",))[0] in ("searching", "downloading"):
+                                del last[on]  # (one at a time: sockseek stopped on that one)
+                            last[link], on = (m.group(1), (m.group(2) or "").lower()), link
                             break
         except OSError:
             pass
@@ -1607,15 +1780,16 @@ def progress(d, live):
             queued = {link for link, artist, title in run_asked(d) if (artist, title) in want}
         except (OSError, KeyError):
             pass
-    miss, t, thrown = load_missed(d), time.time(), strikes(d)
+    miss, t, thrown, stop = load_missed(d), time.time(), strikes(d), stopped(d)
     soon = os.path.exists(os.path.join(d, AGAIN))  # a file was just thrown back: a search starts as soon as it can
     out = {}
     for link, name, artist, title, _ in to_get(d):
         state, reason = (now.get(link) or ("queued", "")) if link in queued else done.get(link, ("", ""))
         m = miss.get(link)
-        if m and m[0] != query(artist, title):
+        if m and (m[0] != query(artist, title) or m[1] < 1 and link not in stop):
             m = None
-        if live and state in ("searching", "downloading", "queued"):
+        ended = m and link in stop  # (sockseek stopped on it: the last search it had, until the next one starts)
+        if live and state in ("searching", "downloading", "queued") and not (ended and stop[link][2]):
             out[link] = (state, "")
         elif link in thrown and state in ("", "succeeded"):  # the file Soulseek brought last was thrown back
             n, when, who, said = thrown[link]
@@ -1632,17 +1806,23 @@ def progress(d, live):
         elif m:  # nothing on Soulseek the last time(s) it looked: when it looks again
             when = next_look(m)
             again = "next sync" if when <= t else "on " + time.strftime("%b %-d", time.localtime(when))
-            out[link] = ("missing", f"{WHY['no search results'][:-1]}; looks again {again}.")
+            out[link] = ("missing", WHY["stopped"].format(again=again) if ended
+                         else f"{WHY['no search results'][:-1]}; looks again {again}.")
         else:  # not looked for yet, or only by an older search (SEARCH): looked for next sync
             out[link] = ("missing", "")
     return out
 
 if __name__ == "__main__":
-    if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned") or (len(sys.argv) > 4 and sys.argv[1] != "missed"):
+    # how many arguments each takes after DIR and SLSK (missed: any number of logs)
+    more = {"prepare": 0, "record": 0, "banned": 0, "part": 2, "crashed": 2}
+    do, args = "".join(sys.argv[1:2]), sys.argv[2:]
+    if len(args) < 2 or (do != "missed" and more.get(do) != len(args) - 2):
         sys.exit(__doc__)
-    if sys.argv[1] == "banned":
-        print("\n".join(banned(sys.argv[2])))
-    elif sys.argv[1] == "missed":
-        missed(sys.argv[2], sys.argv[3], *sys.argv[4:])
+    if do == "banned":
+        print("\n".join(banned(args[0])))
+    elif do == "part":
+        part(args[0], *args[2:])
+    elif do == "crashed":
+        sys.exit(0 if crashed(args[0], args[2], int(args[3])) else 1)
     else:
-        {"prepare": prepare, "record": record, "missed": missed}[sys.argv[1]](sys.argv[2], sys.argv[3])
+        {"prepare": prepare, "record": record, "missed": missed}[do](*args)

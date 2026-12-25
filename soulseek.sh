@@ -43,7 +43,8 @@ python3 "$DIR/slskshare.py" pause "$DIR" $$ 2>/dev/null
 # The safety check first: a file a stopped run left behind is checked before soulseek.py counts it as got.
 prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; python3 "$DIR/soulseek.py" prepare "$DIR" "$SLSK" >>"$LOG" 2>&1 || { say "Soulseek FAILED: could not read the to-get list"; exit 1; }; }
 # Each track is also searched in looser ways (--desperate: the artist or the title alone, then filtered;
-# --artist-maybe-wrong: once without the artist, as a SoundCloud uploader isn't always the artist). The quality, title and length checks
+# --artist-maybe-wrong: once without the artist, as a SoundCloud uploader isn't always the artist), but for one whose
+# title is a single word or that sockseek ran out of memory on before (pass). The quality, title and length checks
 # below still decide what is taken, so a looser search only finds more, never a worse or wrong file. sockseek's own
 # limit on searches per minute still holds (more searches per track just take longer).
 # Highest quality only. Pass 1: lossless only. Pass 2, for what pass 1 didn't find: MP3 at a confirmed 320 kbps
@@ -55,20 +56,23 @@ prep() { python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"; pyt
 # would show in the list of running programs). --no-skip-existing: soulseek.py's list (soulseek.tsv: got once,
 # never again) alone decides what to search.
 CONF="$(mktemp "$DIR/.sockseek-XXXXXX")" || { say "Soulseek FAILED: could not write its settings"; exit 1; }
-trap 'rm -f "$CONF" "$DIR/.soulseek-pass"; python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
+LIST="$CONF.csv"  # the part of soulseek.csv sockseek is searching now (pass)
+trap 'rm -f "$CONF" "$DIR/.soulseek-pass" "$LIST"; python3 "$DIR/slskshare.py" unclaim "$DIR" $$ 2>/dev/null' EXIT
 printf 'username = %s\npassword = %s\n' "$SUSER" "$SPASS" >"$CONF"
 # A sync's Soulseek turn ends after SLSK_HOURS (3 to start): a long list (a Liked Songs batch) otherwise held the
 # rekordbox update, the USB copy and the next sync back for a day. What it didn't reach waits for the next sync;
-# playlist songs are first on the list, so only Liked Songs ever wait. The lossless pass has the first two thirds
+# playlist songs go first (soulseek.py part), so only Liked Songs ever wait. The lossless pass has the first two thirds
 # of it and the 320 MP3 pass always gets the rest, so a song only out there as MP3 is never stuck behind a long
 # lossless search. A track both passes searched and found nothing for waits its days (soulseek.py missed), so the
 # next sync goes on further down the list instead of searching the same first songs again.
 START=$(date +%s); HOURS=${SLSK_HOURS:-3}
+export SLSK_START=$START  # (soulseek.py prepare: a song sockseek stopped on since then is left out)
 END=$(( START + HOURS * 3600 ))
 TIMEUP="$DIR/.soulseek-timeup"
 # Never faster than sockseek's own limit, 34 searches every 220 seconds (its guidance: Soulseek's server bars a name
 # that searches faster, for about 30 minutes). Each sockseek counts only its own searches, so the next pass or run
-# waits until the last one's searches are 220 seconds old. (SLSK_WINDOW: tests.)
+# waits until the last one's searches are 220 seconds old, and one more: both times are whole seconds, cut off.
+# (SLSK_WINDOW: tests.)
 WINDOW=${SLSK_WINDOW:-220}
 SEARCHED="$DIR/.soulseek-searched"
 # How long a download may stand still before the next person is tried. sockseek's own 30 seconds is less than the
@@ -79,34 +83,40 @@ STALE=(); [ -n "$SLSK_ONLY" ] && STALE=(--max-stale-time 300000)
 # One song at a time (--concurrent-jobs 1), so nobody is ever asked for more than one file at once. With several
 # songs going together, two people who had six of them between them were asked for all six, each under up to seven
 # spellings, in the same moment: they turned them down ("Too many files") and none came (Dec 23).
+# One run of sockseek over $LIST, added to the pass's log. OUT says how it ended: ok, time, crash or failed.
 get() {
   rm -f "$TIMEUP"
-  local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
+  local now=$(date +%s)
+  local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW + 1 - now ))
+  (( left > 0 && left <= WINDOW + 1 )) || left=0
+  (( now + left >= UNTIL )) && { OUT=time; return; }  # (never a wait that ends after the pass's time)
   # (the page shows the wait: "Waiting to search… (Soulseek limit)", searchname.status)
-  (( left > 0 && left <= WINDOW )) && { echo $(( $(date +%s) + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"; }
+  (( left )) && { echo $(( now + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"; }
   # Never the same wrong file twice: the people whose file you threw back aren't asked again, and the ones whose
   # file the check threw back come last (soulseek-wrong.tsv, kept by soulseek.py).
   local BAN=(${(f)"$(python3 "$DIR/soulseek.py" banned "$DIR" "$SLSK" 2>>"$LOG")"})
-  "$SOCKSEEK" "$DIR/soulseek.csv" --input-type csv --config "$CONF" \
+  FROM=$(( $(wc -c <"$DIR/soulseek-pass.log") ))  # where this run starts in the pass's log
+  local before=$(searches)
+  "$SOCKSEEK" "$LIST" --input-type csv --config "$CONF" \
     -o "$SLSK" --index-path "$SLSK/.index.sldl" --name-format '{sartist( - )stitle|slsk-filename}' \
     --strict-title --length-tol 5 "${LOOSE[@]}" --no-skip-existing --no-progress "${BAN[@]}" \
     --searches-per-time 34 --searches-renew-time "$WINDOW" --concurrent-searches 2 --concurrent-jobs 1 "${SHARE_ARGS[@]}" "${STALE[@]}" \
-    "$@" >"$DIR/soulseek-pass.log" 2>&1 &
+    "$@" >>"$DIR/soulseek-pass.log" 2>&1 &
   local pid=$!
   # Searches are noted as they happen (a run stopped or killed midway still made them), not only when it ends.
-  ( n=0
+  ( n=$before
     while kill -0 $pid 2>/dev/null; do
       (( $(date +%s) >= UNTIL )) && { touch "$TIMEUP"; kill -TERM $pid; break; }
-      m=$(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log" 2>/dev/null)
-      (( ${m:-0} > n )) && { n=$m; date +%s >"$SEARCHED"; }
+      m=$(searches)
+      (( m > n )) && { n=$m; date +%s >"$SEARCHED"; }
       sleep 5
     done ) >/dev/null 2>&1 &
   local watch=$!
   wait $pid
   local rc=$?
   kill $watch 2>/dev/null
-  grep -q 'SongJob: searching:' "$DIR/soulseek-pass.log" && date +%s >"$SEARCHED"
-  cat "$DIR/soulseek-pass.log" >>"$DIR/soulseek-run.log"
+  (( $(searches) > before )) && date +%s >"$SEARCHED"
+  this_run >>"$DIR/soulseek-run.log"
   # Before anything counts as got: a file that isn't real audio (or that the virus scan flags) goes to Quarantine.
   python3 "$DIR/safety.py" check "$DIR" "$SLSK" 2>>"$DIR/safety.log"
   # Then each file is looked at itself (its real length, the song named inside it): sockseek's own title and
@@ -114,37 +124,62 @@ get() {
   # is thrown back (to the Trash) and its track stays on the list.
   local said="$(python3 "$DIR/soulseek.py" record "$DIR" "$SLSK" 2>&1)"
   [ -n "$said" ] && print -r -- "$said" >>"$LOG"
-  local back=$(print -r -- "$said" | grep -c '^thrown back')
-  # sockseek writes one "SongJob: succeeded" line per track it got (a failed try on one peer is only a [warn]).
-  local n=$(( $(wc -l < "$DIR/soulseek.csv") - 1 ))
-  local got=$(( $(grep -c '\] SongJob: succeeded:' "$DIR/soulseek-pass.log") - back ))
-  if [ -e "$TIMEUP" ]; then
-    echo "stopped at its time limit after getting $(( got > 0 ? got : 0 )) of $n; the rest are looked for next sync"
-  elif (( rc > 128 )) || grep -q -i -E "$CRASHED" "$DIR/soulseek-pass.log"; then
-    echo "FAILED (sockseek crashed after getting $(( got > 0 ? got : 0 )) of $n), see soulseek-run.log"
-  elif grep -q 'Job List: ' "$DIR/soulseek-pass.log"; then
-    echo "got $(( got > 0 ? got : 0 )) of $n$( [ "$back" -gt 0 ] && echo " ($back thrown back: not the playlist's song)")"
-  else
-    echo "FAILED, see soulseek-run.log"
-  fi
+  BACK=$(( BACK + $(print -r -- "$said" | grep -c '^thrown back') ))
+  if [ -e "$TIMEUP" ]; then OUT=time
+  elif (( rc > 128 )) || this_run | grep -i -E "$CRASHED" >/dev/null; then OUT=crash
+  elif this_run | grep 'Job List: ' >/dev/null; then OUT=ok
+  else OUT=failed; fi
 }
+this_run() { tail -c +$(( FROM + 1 )) "$DIR/soulseek-pass.log"; }
+searches() { grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log"; }
 rows() { echo $(( $(wc -l < "$DIR/soulseek.csv") - 1 )); }
-LOOSE=(--desperate --artist-maybe-wrong)
 # How a sockseek that stopped by itself says so. Out of memory (or no room for one more thread) is one bare line
 # with no "Unhandled exception"; a crash that says nothing is seen by its exit status (over 128: killed by a signal).
 CRASHED='unhandled exception|^out of memory'
+MOST=5  # songs a pass gets past when sockseek stops on them; at one more, something else is wrong
+# One pass over soulseek.csv, in a run for each kind of song there is (soulseek.py part), since the looser searches
+# are for a whole run or not at all. A song whose title is one word is searched with its artist only: that word alone
+# ("Girlfriend") brings back more results than sockseek can hold, and it stops, with every song after it unsearched.
+# So is a song it ran out of memory on before: one of them first, the rest last. Of the others the playlist's songs
+# go before the Liked ones.
+# When it stops anyway, the pass leaves out the song it was on (for the rest of the sync, and noted, if that is what
+# it ran out of memory on: soulseek.py crashed) and goes on with the songs it hadn't searched yet. A stop on no song
+# at all (as it starts, say) is tried once more, with the exact searches only.
 pass() {
-  # A pass that crashed is run once more with only the exact searches: a one-word title searched alone ("Sugar")
-  # can bring back more results than sockseek can hold, and it then stops with nothing after that track searched.
-  local r="$(get "$@")"
-  case "$r" in "FAILED (sockseek crashed"*)
-    prep
-    [ "$(rows)" -gt 0 ] || { echo "$r"; return; }
-    LOOSE=()
-    local again="$(get "$@")"
-    case "$again" in FAILED*) echo "$r; again with exact searches only: $again" ;; *) echo "$again (exact searches only: the looser ones crashed sockseek)" ;; esac ;;
-  *) echo "$r" ;;
+  local all=$(rows) how again stops=0 OUT="" BACK=0 LOOSE FROM=0
+  : >"$DIR/soulseek-pass.log"
+  for how in turn loose short late last; do
+    again=""
+    while :; do
+      python3 "$DIR/soulseek.py" part "$DIR" "$SLSK" $how "$LIST" 2>>"$DIR/soulseek-run.log" || { OUT=failed; break 2; }
+      (( $(wc -l <"$LIST") > 1 )) || break  # (nothing left to search this way)
+      (( stops == MOST )) && { OUT=crash; break 2; }
+      LOOSE=(); [[ "$how$again" = (loose|late) ]] && LOOSE=(--desperate --artist-maybe-wrong)
+      get "$@"
+      case $OUT in
+        ok) break ;;
+        crash)
+          if python3 "$DIR/soulseek.py" crashed "$DIR" "$SLSK" "$( (( ${#LOOSE} )) && echo loose || echo exact )" $FROM >>"$LOG" 2>&1; then
+            stops=$(( stops + 1 )); continue
+          fi
+          [ "$again" ] && break 2
+          again=" again" ;;
+        *) break 2 ;;
+      esac
+    done
+    OUT=ok
+  done
+  # sockseek writes one "SongJob: succeeded" line per track it got (a failed try on one peer is only a [warn]).
+  local got=$(( $(grep -c '\] SongJob: succeeded:' "$DIR/soulseek-pass.log") - BACK ))
+  got="$(( got > 0 ? got : 0 )) of $all"
+  case $OUT in
+    ok) got="got $got"; [ $BACK -gt 0 ] && got+=" ($BACK thrown back: not the playlist's song)" ;;
+    time) got="stopped at its time limit after getting $got; the rest are looked for next sync" ;;
+    crash) got="FAILED (sockseek crashed after getting $got), see soulseek-run.log" ;;
+    *) got="FAILED, see soulseek-run.log" ;;
   esac
+  [ $stops -gt 0 ] && got+="; the search stopped on $stops song$( [ $stops -gt 1 ] && echo s ), left for later"
+  echo "$got"
 }
 : >"$DIR/soulseek-run.log"
 prep
@@ -168,16 +203,17 @@ if [ "$(rows)" -gt 0 ]; then
     RESULT="${RESULT:+$RESULT; }320 MP3 pass: $(pass --format mp3 --min-bitrate 320 --strict-conditions)"
   fi
   # Tracks no pass found at all are searched again after a wait (soulseek.py: 1, 2, 4, then 7 days). Only tracks
-  # every pass searched count (a pass stopped by the time limit didn't reach them all), and none after a crash.
+  # every pass searched count (a pass stopped by the time limit didn't reach them all, and a song sockseek stopped
+  # on was never answered), and none when a pass failed.
   case "$RESULT" in *FAILED*) ;; *) python3 "$DIR/soulseek.py" missed "$DIR" "$SLSK" "${LOGS[@]}" "soulseek-pass.log" >>"$LOG" 2>&1 ;; esac
   # How Soulseek treated this account: people who turned the downloads away, a sign-in refused or not answered
   # (slskshare.py keeps it in soulseek-account.json; the page shows it). A first sign-in that timed out but got in
   # on its own retry is no problem.
   python3 "$DIR/slskshare.py" record "$DIR" soulseek-run.log >>"$LOG" 2>/dev/null
   say "Soulseek: ${RESULT}"
-  # Only a crash that the second try didn't get past is a problem here; a peer that doesn't answer is normal (the
-  # next one is tried).
-  case "$RESULT" in *FAILED*) grep -q -i -E "$CRASHED" "$DIR/soulseek-run.log" &&
+  # Only a crash a pass didn't get past is a problem here; a peer that doesn't answer is normal (the next one is
+  # tried).
+  case "$RESULT" in *"FAILED (sockseek crashed"*) grep -q -i -E "$CRASHED" "$DIR/soulseek-run.log" &&
     say "Soulseek PROBLEM, see soulseek-run.log: $(grep -i -E "$CRASHED" "$DIR/soulseek-run.log" | tail -1)" ;; esac
 else
   say "Soulseek: nothing new to look for"

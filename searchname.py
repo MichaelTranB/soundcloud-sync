@@ -68,15 +68,15 @@ def spellings(s):
 def ways(artist, title, up="", secs=""):
     """Every name a song is searched under, best first (at most MAX): artist + title, title + artist, no accents or
     punctuation, and joined / hyphenated / spaced spellings. With its length known only (the length check is what
-    keeps a looser search from taking another song), also the title alone, each artist of "A & B", "A x B",
-    "A feat. B", the title without its featured artists, and the SoundCloud uploader as the artist."""
+    keeps a looser search from taking another song), also the title alone (two words or more), each artist of
+    "A & B", "A x B", "A feat. B", the title without its featured artists, and the SoundCloud uploader as the artist."""
     a, t = re.sub(r"\s+", " ", artist or "").strip(), re.sub(r"\s+", " ", title or "").strip()
     out = [(a, t)]
     if a:
         out.append((t, a))
     # the title alone: only with its length known, and never for an artist with no word to look for (nothing could
-    # say a file found that way is theirs)
-    alone = bool(secs and a and soulseek.named_on(a, a))
+    # say a file found that way is theirs), nor for a title of one word: it brings back more than sockseek can hold
+    alone = bool(secs and a and soulseek.named_on(a, a) and not soulseek.one_word(t))
     if alone:
         out.append(("", t))
     out.append((_plain(a), _plain(t)))
@@ -227,14 +227,15 @@ def status(d, now=None):
     rows, names, thrown = {}, {g[0]: g[1] for g in soulseek.load_got(d)}, soulseek.strikes(d)
     for link, name, artist, title, _ in soulseek.to_get(d):
         rows[link], names[link] = (artist, title), name
-    out = {}
+    out, stop = {}, soulseek.stopped(d)
     for link, (pressed, done) in asked.items():
         # shown for KEEP after its run ended (until then: while queued or running, however long that takes)
         when = done if done >= pressed else pressed
         if link in got and link not in running:
             if when > now - KEEP or link in queued:
                 out[link] = {"state": "found", "file": os.path.basename(got[link])}
-        elif link in running:
+        # (sockseek stopped on it in this run: it isn't searched any more, though the run goes on)
+        elif link in running and not (link in stop and stop[link][2] and stop[link][1] >= int(pressed)):
             try:
                 with open(os.path.join(d, WAITING)) as f:
                     wait = float(f.read().strip() or 0)
@@ -261,7 +262,7 @@ def status(d, now=None):
             out[link] = {"state": "searching", "n": n, "m": len(labels), "mp3": mp3}
         elif link in queued:
             out[link] = {"state": "queued"}
-        elif when > now - KEEP and link in rows:
+        elif (when > now - KEEP or link in running) and link in rows:
             m = soulseek.load_missed(d).get(link)
             nxt = soulseek.next_look(m) if m and m[0] == soulseek.query(*rows[link]) else 0
             if soulseek.resting(thrown.get(link), now):  # only wrong files, 3 in a row: a rest first (prepare)
