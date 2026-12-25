@@ -153,6 +153,7 @@ STUB_PY = r'''import os, sys
 d = sys.argv[2]
 if sys.argv[1] == "prepare":
     open(os.path.join(d, "soulseek.csv"), "w").write("artist,title\nNobody,Noise\n")
+    open(os.path.join(d, "soulseek-started.csv"), "w").close()
     if os.environ.get("OTHER_WAYS"):  # (songs with other ways to write them: a second turn to come)
         open(os.path.join(d, "bin", "second-turn"), "w").close()
         open(os.path.join(d, "soulseek-searched.tsv"), "w").write("L\tNobody\tNoise 1\t1\nL\tNobody\tNoise 2\t0\n")
@@ -167,7 +168,10 @@ elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for 
     if sys.argv[4] == "2" and os.path.exists(os.path.join(d, "bin", "turn-breaks")):
         sys.exit("no list")
     come = os.path.exists(os.path.join(d, "bin", "comes-in-the-wait")) and asked.read().count("2") > 1
-    print(1 if sys.argv[4] == "1" or (sys.argv[4] == "2" and os.path.exists(more) and not come) or (
+    started = os.path.join(d, "soulseek-started.csv")
+    tried = open(started).read().count("Noise 2") if os.path.exists(started) else 0  # (its other ways, one a turn)
+    more = os.path.exists(more) and not come and tried < int(os.environ.get("WAYS", "1"))
+    print(os.environ.get("ROWS", "7") if sys.argv[4] == "1" or (sys.argv[4] == "2" and more) or (
         sys.argv[4] == "3" and os.path.exists(os.path.join(d, "bin", "third-turn"))) else 0)
     open(os.path.join(d, "soulseek-turn.csv"), "w").write("artist,title\nNobody,Noise " + sys.argv[4] + "\n")
 elif sys.argv[1] == "tally":
@@ -230,7 +234,11 @@ class Passes(unittest.TestCase):
         calls, _ = self.run_sh(env_more={"SLSK_ONLY": "/songs-asked-for"})
         self.assertEqual(len(calls), 2)
         for c in calls:
-            self.assertIn("--max-stale-time 300000 ", c)
+            self.assertIn("--max-stale-time 1800000 ", c)
+        # its other spellings mostly bring up the same people's files: a shorter wait
+        calls, _ = self.run_sh(True, sock=self.TWICE + 'echo "Job List: "\n', env_more={
+            "SLSK_ONLY": "/songs-asked-for", "ROWS": "1"})
+        self.assertEqual([c.split("--max-stale-time ")[1].split()[0] for c in calls], ["1800000", "300000"])
         for c in self.run_sh(env_more={"SLSK_ONLY": ""})[0]:  # a sync, with hundreds of songs
             self.assertNotIn("--max-stale-time", c)
 
@@ -282,6 +290,26 @@ class Passes(unittest.TestCase):
         with open(os.path.join(self.dir, "soulseek-run.log")) as f:
             self.assertEqual(f.read().count("SongJob: searching:"), 2)  # both turns are in the run's log, once each
 
+    def test_a_songs_other_spellings_go_one_turn_each_without_needless_waits(self):
+        """They went out together, so the rest were still fetched after one had brought the song. A song or two makes
+        too few searches to need Soulseek's wait before each."""
+        def times(rows, window):
+            self.run_sh(True, sock=self.TWICE + 'echo "[1] SongJob: searching: A - B"\necho "Job List: "\n',
+                        env_more={"SLSK_WINDOW": window, "ROWS": rows, "WAYS": "3"})
+            with open(os.path.join(self.dir, "bin", "turns")) as f:
+                turns = f.read()
+            with open(os.path.join(self.dir, "bin", "sockseek-times")) as f:
+                t = [int(x) for x in f.read().split()]
+            with open(os.path.join(self.dir, "soulseek-started.csv")) as f:
+                self.assertEqual(f.read().split(), ["Nobody,Noise", "1"] + ["Nobody,Noise", "2"] * 3)
+            return turns, len(t), t[-1] - t[0]
+        turns, n, took = times("1", "60")
+        self.assertEqual((turns, n), ("122223", 4))
+        self.assertLess(took, 30)
+        turns, n, took = times("3", "3")  # 15 searches a turn: two turns fit in one window, the third waits
+        self.assertEqual((turns, n), ("1222223", 4))
+        self.assertGreaterEqual(took, 2)
+
     def test_a_second_turn_that_never_started_is_a_failed_pass(self):
         _, missed = self.run_sh(True, sock=self.TWICE + '[ "$(grep -c . "$B/asked")" -gt 1 ] || echo "Job List: "\n',
                                 env_more={"SLSK_WINDOW": "1"})
@@ -316,7 +344,7 @@ class Passes(unittest.TestCase):
         with open(os.path.join(self.dir, "soulseek.log")) as f:
             self.assertIn("320 MP3 pass: stopped at its time limit", f.read())
         with open(os.path.join(self.dir, "bin", "cut")) as f:
-            self.assertEqual(f.read().split("\n")[:4], ["1", "2", "2", "3"])
+            self.assertEqual(f.read().split("\n")[:4], ["1", "2", "2", "2"])
 
     def test_songs_a_cut_first_turn_never_came_to_get_the_time_that_is_left(self):
         """With no other ways to try for the songs it did finish, a third of the pass's time went unused."""

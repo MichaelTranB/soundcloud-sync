@@ -230,6 +230,14 @@ class RightSong(unittest.TestCase):
         self.thrown = []
 
     def record(self, tags, judge=True):
+        """The run searched everything prepare() put on its list (soulseek.sh notes it), and is over."""
+        try:
+            with open(os.path.join(self.d, "soulseek.csv"), newline="") as f:
+                rows = list(csv.reader(f))[1:]
+            with open(os.path.join(self.d, soulseek.STARTED), "w", newline="") as f:
+                csv.writer(f).writerows(rows)
+        except FileNotFoundError:
+            pass  # (no run in this test)
         stand = [mock.patch.object(soulseek, "check_all"), mock.patch.object(soulseek, "strays"),
                  mock.patch.object(soulseek, "suspects", return_value={}),
                  mock.patch.object(soulseek, "inside", return_value=(185.0, *tags)),

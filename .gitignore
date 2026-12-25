@@ -274,6 +274,7 @@ soulseek-asked.json
 .soulseek-waiting
 soulseek-searched.tsv
 soulseek-searched.tsv.tmp
+soulseek-started.csv
 soulseek-turn.csv
 soulseek-turn.csv.tmp
 soulseek-also.tsv
