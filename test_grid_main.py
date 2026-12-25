@@ -96,6 +96,15 @@ class Clock(unittest.TestCase):
         self.assertEqual(tempo.plays(note, dict(self.song, own_grid=half)), {**half, "eng": 0.0512})
         self.assertEqual(self.alone({"a.mp3": 0.0512})[0], note)  # (settled again: the same)
 
+    def test_a_start_the_lead_tells_otherwise_isnt_taken_for_the_crates_own(self):
+        """An MP3 whose header speaks of an encoder's start that wasn't heard as its lead (two ID3 tags, a stream
+        copy): Engine's start from the header alone would put the beats 50 ms off."""
+        for lead, start, taken in ((0.048, 0.0512, True), (0.022, 0.0251, True), (0.0, 0.0, True), (0.0, 0.0512, False), (0.0, 0.0251, False),
+                                   (0.048, 0.0251, False)):
+            song = dict(self.song, own_grid={**self.song["own_grid"], "lead": lead})
+            note, _ = self.alone({"a.mp3": start}, song)
+            self.assertEqual(tempo.plays(note, song).get("eng"), start if taken else None, (lead, start))
+
     def test_a_grid_of_the_crates_own_without_a_start_or_lossless_is_as_it_was(self):
         note, _ = self.alone({})
         self.assertEqual(tempo.plays(note, self.song), self.song["own_grid"])
@@ -156,6 +165,69 @@ class BigCover(unittest.TestCase):
             now = json.load(f)
         self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
         self.assertEqual(now, cache)
+
+    def test_a_grid_that_cant_be_drawn_again_stays(self):
+        """A full disk midway: the song keeps the grid and the files it has, and is tried again a day on."""
+        import anlz, dj_analyze, io
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src, note, gid = os.path.join(d, "music"), os.path.join(d, "dj-analysis.json"), "b" * 16
+        os.makedirs(src)
+        with open(os.path.join(src, "a.mp3"), "wb") as f:
+            f.write(bytes(4000))
+        st, home = os.stat(os.path.join(src, "a.mp3")), []
+        had = {"size": st.st_size, "mtime": int(st.st_mtime), "v": dj_analyze.VERSION, "bpm": 100, "bpm2": 100, "rate": 44100,
+               "grid_id": gid, "grid": {**G, "lead": 0.0, "v": dj_analyze.GRID_VERSION}}
+        with open(note, "w") as f:
+            json.dump({"a.mp3": had}, f)
+
+        class Here:
+            def __init__(self, n): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+            @staticmethod
+            def imap_unordered(fn, jobs):
+                for job in jobs:
+                    home.append(os.path.join(job[3], job[4]))
+                    if len(home) == 1:
+                        os.makedirs(home[0])
+                        for name in anlz.NAMES + (anlz.ENGINE,):
+                            with open(os.path.join(home[0], name), "w") as f:
+                                f.write("before " + name)
+                    yield fn(job)
+
+        def run(now, full=True):
+            W, new = np.zeros((3000, 5), np.float32), {**G, "lead": 0.048}
+            view = mock.Mock(side_effect=OSError("No space left on device")) if full else mock.Mock(return_value=b"new")
+            files = mock.Mock(return_value=(b"new", b"new"))
+            real = open
+
+            def disk(p, *a, **k):  # (the .EXT can't be written: the .DAT before it could)
+                if full and str(p).endswith("EXT.tmp") and dj_analyze.WAS not in str(p).split(os.sep):
+                    raise OSError("No space left on device")
+                return real(p, *a, **k)
+            with mock.patch.object(dj_analyze, "Pool", Here), mock.patch.object(beats, "lead", lambda p: 0.048), \
+                    mock.patch.object(beats, "analyse", lambda p, rate=0: (dict(new), W)), \
+                    mock.patch.object(anlz, "files", files), mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
+                    mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch("builtins.open", disk), \
+                    mock.patch.object(dj_analyze.time, "time", lambda: now), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note]), \
+                    mock.patch.object(sys, "stdin", io.StringIO("a.mp3\n")), mock.patch("builtins.print"):
+                dj_analyze.main()
+            with real(note) as f:
+                return json.load(f)["a.mp3"]
+        t = int(time.time())
+        now = run(t)
+        self.assertEqual(now, {**had, "grid_error": "No space left on device", "grid_at": t})
+        for name in anlz.NAMES + (anlz.ENGINE,):
+            with open(os.path.join(home[0], name)) as f:
+                self.assertEqual(f.read(), "before " + name)
+        self.assertEqual((run(t + 3600), len(home)), (now, 1))  # (not each run)
+        now = run(t + 90000, full=False)
+        self.assertEqual((now["grid"]["lead"], "grid_error" in now, len(home)), (0.048, False, 2))
+        with open(os.path.join(home[0], anlz.NAMES[0])) as f:
+            self.assertEqual(f.read(), "new")
 
 
 class Moved(unittest.TestCase):

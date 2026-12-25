@@ -280,6 +280,8 @@ def settle(job, master=None):
     starts = {rel: ext if ext and os.path.isfile(ext) else "" for rel, ext in starts.items() if rel.lower().endswith(".mp3")}
     for rel, off in engine_starts(dir, job.get("src") or "", starts, job.get("budget", 120.0)).items():
         k = "grid" if "grid" in out[rel] else "own"
+        if k == "own" and abs((out[rel][k].get("lead") or 0) - off) > 0.005:
+            continue  # (its lead and its header tell of two starts, 3 ms apart where they agree: the lead is the one heard)
         out[rel][k] = {**out[rel][k], "eng": round(off, 6)}  # (rekordbox's beats on Engine's clock exactly: beats.times)
     line = ""
     if out != old or not os.path.exists(os.path.join(dir, NOTE)):

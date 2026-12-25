@@ -30,7 +30,7 @@ library was already in step.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
 import copy, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
-import energy, layout, ledger, naming, place, tempo, usbcopy
+import dj_analyze, energy, layout, ledger, naming, place, tempo, usbcopy
 
 FOLDER, RECORD = "The Crate", "dj-rekordbox-usb.json"
 MARKS = "dj-rekordbox-anlz.json"  # fingerprints of the analysis files The Crate put on USBs (ours())
@@ -334,7 +334,12 @@ def ours(usb, anlz, mine, path, grid=None, made=()):
     is one The Crate wrote there (counted at double or half since, tempo.fold: grid_mark); with grid, also with that
     beat grid in it. Its cue lists aside too (smart cues, a cue set on a deck: kept when rekordbox's analysis goes
     in, cues_set). Any other change since (a grid moved in rekordbox on the USB, rekordbox's own analysis) and it isn't
-    ours: left as it is."""
+    ours: left as it is. Mine is also what The Crate had there before it drew the song's grid again (dj_analyze.keep)."""
+    was = os.path.join(os.path.dirname(mine), dj_analyze.WAS, os.path.basename(mine))
+    return any(_ours(usb, anlz, m, path, grid, made) for m in (mine, was) if m == mine or os.path.isfile(was))
+
+
+def _ours(usb, anlz, mine, path, grid, made):
     import anlz as A
     try:
         for p in PARTS:

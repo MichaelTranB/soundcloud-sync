@@ -520,7 +520,8 @@ class Sync(unittest.TestCase):
         with mock.patch.object(rekordbox_usb, "mac", lambda *a, **k: {}):
             note = tempo.settle({"dir": self.dir, "src": self.src, "songs": [song]})[0]
         self.assertIsNone(tempo.grid_said(note, song))
-        self.assertEqual(GRIDS(self.dir), {})  # (no settled one: everything else goes on as before)
+        self.assertEqual({r: (smartedit.on(e, path), smartedit.gridtag(e, path)) for r, e in GRIDS(self.dir).items()},
+                         {REL: ({}, "")})  # (no settled one: everything else goes on as before)
         self.known()
         self.set("hot:D")
         with mock.patch.object(smartedit, "grids", GRIDS):

@@ -1499,7 +1499,8 @@ def fresh(dir, src, rel):
         return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
-            have.get("pgs", "") == gridtag(grids(dir).get(rel), path):
+            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and \
+            not smartedit.early(have, grids(dir).get(rel), path):
         ok = same_one(have, pssi, mine)
         if ok is None and not mine.failed:  # (the phrases missing, or your cues? only the first keeps the points)
             try:
@@ -1575,7 +1576,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             songs[rel] = have
             changed = True
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
-        same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
+        same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs \
+            and not smartedit.relead(have, grid.get(rel), path)
         mine = Once((lambda lead=None, rel=rel, have=have: own(rel, have, lead)) if own is not None else yours_at(dir, rel))
         late, agree = time.time() - t0 > budget, None  # (agree: same_one(), asked once at most; it reads two small
         slow = time.time() - t0 > budget + CHECKS  # files, so also past the budget, for a while: a dry run has none)

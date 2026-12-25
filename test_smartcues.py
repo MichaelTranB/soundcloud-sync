@@ -1882,6 +1882,43 @@ class Upgrade(unittest.TestCase):
         _, wanted = cues.smart_start(self.dir, self.src, ["a.mp3"], [mac, self.usb()], "all", 0)  # (no time left)
         self.assertNotIn("a.mp3", wanted)
 
+    def test_not_cued_with_its_own_grid_drawn_again_is_worked_out_again(self):
+        """Points worked out before The Crate knew the MP3's start (its lead), and its own grid drawn again with it: they
+        wait and are worked out again, once; the ones of a song on a deck stay."""
+        import dj
+        path = os.path.join(self.src, "a.mp3")
+        st = os.stat(path)
+        old = {"points": [{"s": 0.025, "label": "Intro"}], "bar": 1.875, "lead": 0.0, "v": smartcues.VERSION, "size": st.st_size,
+               "rb": False, "gs": "", "down": 0}
+        e = {"own": {"first": 0.0, "bpm": 128, "lead": 0.048}, "size": st.st_size, "mtime": int(st.st_mtime)}
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({"a.mp3": e}, f)
+        self.assertEqual(smartedit.on(smartedit.grids(self.dir)["a.mp3"], path), {})  # (its own: no settled grid)
+        for song, waits in ((old, True), ({**old, "lead": 0.048}, False), ({**old, "points": []}, False),
+                            *(({**old, **on}, False) for on in ({"put": ["1"]}, {"done": ["truth"]}, {"placed": 1}))):
+            self.assertEqual(smartedit.waiting(song, e, path), waits, song)
+        for other in (None, {**e, "own": {**e["own"], "lead": 0.0}}, {**e, "size": 1}):  # (another file's: not told)
+            self.assertFalse(smartedit.waiting(old, other, path), other)
+        smartcues.save(self.dir, {"songs": {"a.mp3": dict(old)}, "since": 1})
+        self.assertTrue(dj.smart_due(self.dir, self.src, [{"rel": "a.mp3"}], "all"))
+        heard = []
+
+        def points(p, *a, **k):
+            heard.append(p)
+            return {"points": [{"s": 0.073, "label": "Intro"}], "bar": 1.875, "lead": 0.048, "down": 0}
+        smartcues.points = points
+        for _ in range(2):
+            song = smartcues.find(self.dir, self.src, ["a.mp3"], {}, own=lambda *a: [])["songs"]["a.mp3"]
+            self.assertEqual((song["points"][0]["s"], song["lead"], len(heard)), (0.073, 0.048, 1))
+        self.assertFalse(dj.smart_due(self.dir, self.src, [{"rel": "a.mp3"}], "all"))
+        smartcues.save(self.dir, {"songs": {"a.mp3": {**old, "put": ["1"]}}, "since": 1})
+        song = smartcues.find(self.dir, self.src, ["a.mp3"], {}, own=lambda *a: [])["songs"]["a.mp3"]
+        self.assertEqual(([p["s"] for p in song["points"]], len(heard)), ([0.025], 1))
+        for song, s in ((old, 0.073), ({**old, "lead": 0.048}, 0.025)):  # (Replace all cues: on a deck or not)
+            smartcues.save(self.dir, {"songs": {"a.mp3": {**song, "put": ["1"], "rb": True, "pst": "", "pgs": ""}}, "since": 1})
+            with mock.patch.object(smartcues, "same_one", lambda *a: True), mock.patch.object(smartcues, "phrases_later", lambda *a: False):
+                self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3")["points"][0]["s"], s)
+
     def test_not_cued_from_before_the_fix_waits_and_is_due(self):
         """A song not on a deck yet, worked out before the downbeat fix: its old points never go in, and a run is due
         for it without the USB."""

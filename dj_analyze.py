@@ -18,6 +18,7 @@ from multiprocessing import Pool
 VERSION = 2  # raise it to listen to everything again after a change to how tempo or key is found
 GRID_VERSION = 1  # raise it to draw every beat grid and waveform again (beats.py, anlz.py)
 GRIDS = "dj-grids"
+WAS = "was"  # in a song's folder there: its rekordbox files from before its grid was drawn again (keep())
 FLAT = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb"}
 
 
@@ -192,11 +193,13 @@ def draw(path, rate, home, gid):
     dat, ext = anlz.files(g, W, path, path)
     folder = os.path.join(home, gid)
     os.makedirs(folder, exist_ok=True)
-    for name, data in zip(anlz.NAMES + (anlz.ENGINE,), (dat, ext, anlz.engine_overview(W, g["samples"]))):
-        tmp = os.path.join(folder, name + ".tmp")
-        with open(tmp, "wb") as f:
+    files = [(os.path.join(folder, name), data) for name, data in
+             zip(anlz.NAMES + (anlz.ENGINE,), (dat, ext, anlz.engine_overview(W, g["samples"])))]
+    for at, data in files:  # (each written first, then all put in place: a full disk leaves the ones there whole)
+        with open(at + ".tmp", "wb") as f:
             f.write(data)
-        os.replace(tmp, os.path.join(folder, name))
+    for at, _ in files:
+        os.replace(at + ".tmp", at)
     out = {"grid": {**g, "v": GRID_VERSION}, "grid_id": gid}
     try:
         b3 = third(path)
@@ -217,8 +220,22 @@ def early(path, c):
     return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
 
 
+def keep(folder):
+    """A song's rekordbox files as they are, copied into the folder's WAS before its grid is drawn again: a USB's copy
+    of them that has had cues set on it since is still known as The Crate's by these (rekordbox_usb.ours())."""
+    import anlz
+    was = os.path.join(folder, WAS)
+    if os.path.isfile(os.path.join(was, anlz.NAMES[0])) or not os.path.isfile(os.path.join(folder, anlz.NAMES[0])):
+        return
+    os.makedirs(was, exist_ok=True)
+    for name in reversed(anlz.NAMES):  # (the .DAT last: where it is there, all are)
+        if os.path.isfile(os.path.join(folder, name)):
+            shutil.copyfile(os.path.join(folder, name), os.path.join(was, name + ".tmp"))
+            os.replace(os.path.join(was, name + ".tmp"), os.path.join(was, name))
+
+
 def one(job):
-    root, rel, had, home, gid = job
+    root, rel, had, home, gid, redo = job  # (redo: its grid is there, and is drawn again: early())
     path = os.path.join(root, rel)
     gid = gid or uuid.uuid4().hex[:16]
     if had:  # listened to before: only what's missing is added (the second count, the beat grid)
@@ -228,9 +245,11 @@ def one(job):
                 out["bpm2"] = second(load(path))
             except Exception:
                 out["bpm2"] = 0
-        if not gridded(had):
+        if redo or not gridded(had):
             out.pop("grid_error", None), out.pop("grid_at", None)
-            try:
+            try:  # (a grid that can't be drawn again stays the one it has)
+                if redo:
+                    keep(os.path.join(home, gid))
                 out.update(draw(path, had.get("rate", 0), home, gid))
             except Exception as e:
                 out["grid_error"] = (str(e) or type(e).__name__)[:200]
@@ -291,14 +310,14 @@ def main():
         except OSError:
             continue
         c = cache.get(rel)
-        if c and early(os.path.join(root, rel), c):  # (its grid is drawn again, in the same folder)
-            c = {k: v for k, v in c.items() if k != "grid"}
+        rest = bool(c) and "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400  # (tried again a day on)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and ("bpm" in c or "listen_error" in c) and "tag_error" not in c and c.get("v") == VERSION:
-            if ("bpm" not in c or "bpm2" in c) and (gridded(c) or "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400):  # (a failed grid is tried again a day on)
+            redo = not rest and early(os.path.join(root, rel), c)
+            if ("bpm" not in c or "bpm2" in c) and (gridded(c) and not redo or rest):
                 continue
-            jobs.append((root, rel, c, home, c.get("grid_id", "")))
+            jobs.append((root, rel, c, home, c.get("grid_id", ""), redo))
             continue
-        jobs.append((root, rel, None, home, (c or {}).get("grid_id", "")))  # (a changed file keeps its grid folder)
+        jobs.append((root, rel, None, home, (c or {}).get("grid_id", ""), False))  # (a changed file keeps its grid folder)
     # those only added to: "again" where the second count is added, "grid" where only the beat grid is
     only = {j[1]: "again" if "bpm" in j[2] and "bpm2" not in j[2] else "grid" for j in jobs if j[2]}
     done = 0
