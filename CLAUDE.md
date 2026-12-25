@@ -301,7 +301,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   trashed or filed, and a song he deleted there isn't copied back (keyed per stick by its `.thecrate` mark, a
   reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
   rekordbox DBID, a rebuilt `_Serato_`) gets the folder again; a folder he deleted stays deleted. Liked Songs are filed once (`liked-filed.json`).
-  Tests: `test_handmade`.
+  A Serato line waiting for its file stays its song's, so the crate keeps The Crate's order; a record from before that is
+  put right only on proof in the sync copies (`serato.own_again`). Tests: `test_handmade`.
 - **A SoundCloud list never shrinks by accident (`keeplists.py`, `dj-sc-rows.json`; `tobuy.py --keep`):** the sync
   keeps a track's last `.listing` row while it is still in `.playlist` (all of them when `.playlist` is empty); a file
   whose row is missing anyway gets its last row back while its link is in `.playlist`; a list that would still lose
