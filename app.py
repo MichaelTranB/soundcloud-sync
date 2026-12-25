@@ -2173,7 +2173,7 @@ def _suspects(folders):
     """soulseek.suspects, worked out again only when what it reads changed (its files, the song folders): about a
     quarter of a second each time otherwise. A file gone since is never listed."""
     key = [soulseek.suspects, DIR]
-    for n in ("recognised.json", "soulseek.tsv", soulseek.NAMES, soulseek.CHECKED, okmark.FILE):
+    for n in ("recognised.json", "soulseek.tsv", soulseek.NAMES, soulseek.CHECKED, soulseek.HEARD, okmark.FILE):
         try:
             st = os.stat(os.path.join(DIR, n))
             key.append((st.st_mtime_ns, st.st_size, st.st_ino))

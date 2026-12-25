@@ -14,6 +14,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ONE = "https://soundcloud.com/a/one"
 
 
+def setUpModule():  # no song is fetched to be listened to in here (test_streamheard.py)
+    p = mock.patch.object(soulseek.streamheard, "of", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 def page():
     with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
         return f.read()
