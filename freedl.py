@@ -140,7 +140,7 @@ def record(d, got):
     to-buy.tsv."""
     if not got:
         return
-    with open(os.path.join(d, "free.tsv"), "a") as f:
+    with locked(d), open(os.path.join(d, "free.tsv"), "a") as f:
         f.writelines("\t".join(g) + "\n" for g in got)
     now = time.time()  # for the page: just in, on top of On your Mac for a while (whichever step took it)
     with locked(d, ".just-got.lock"):
@@ -150,12 +150,12 @@ def record(d, got):
     drop(d, {g[1] for g in got})
 
 
-def drop(d, done):
-    """Takes the songs named in done off to-buy.tsv."""
+def drop(d, done, links=()):
+    """Takes the songs named in done, and the ones with a link in links, off to-buy.tsv."""
     path = os.path.join(d, "to-buy.tsv")
     with locked(d):
         with open(path) as f:
-            rows = [l for l in f if l.split("\t")[0] not in done]
+            rows = [l for l in f if l.split("\t")[0] not in done and (l.rstrip("\n").split("\t") + [""])[1] not in links]
         with open(path + ".tmp", "w") as f:
             f.writelines(rows)
         os.replace(path + ".tmp", path)
@@ -175,33 +175,69 @@ def library(d):
     return [tuple(r) for r in rows if len(r) == 3 and os.path.isfile(r[2])]
 
 
-def follow(d, out):
-    """A library copy you moved or renamed inside the music folder (Finder, the Library Manager) keeps its record:
-    dj.py notes each move in dj-moved.tsv (where it was, where it is, inside the music folder), and the row here
-    follows it, so the song still counts as got and nothing is fetched twice."""
-    path = os.path.join(d, LIBRARY)
-    try:
-        with open(path) as f:
-            rows = [l.rstrip("\n").split("\t") for l in f if l.strip()]
-        with open(os.path.join(d, "dj-moved.tsv")) as f:
-            went = dict((l.rstrip("\n").split("\t") + [""])[:2] for l in f if "\t" in l)
-    except OSError:
-        return
-    changed = False
-    for r in rows:
-        if len(r) != 3 or os.path.isfile(r[2]):
+def _moves(d):
+    """{where a song was: [where it went, ...]} inside the music folder: moved or renamed (dj-moved.tsv), or turned
+    into another kind of file, or back again (dj-converted.tsv). The newest is last."""
+    went = {}
+    for name in ("dj-moved.tsv", "dj-converted.tsv"):
+        try:
+            with open(os.path.join(d, name), errors="replace") as f:
+                for p in (l.rstrip("\n").split("\t") for l in f):
+                    if len(p) > 1 and p[0] and p[1]:
+                        went.setdefault(unicodedata.normalize("NFC", p[0]), []).append(p[1])
+        except OSError:
             continue
-        rel, seen = os.path.relpath(r[2], out), set()
-        while rel in went and rel not in seen:  # moved more than once: to where it is now
-            seen.add(rel)
-            rel = went[rel]
-        if seen and os.path.isfile(os.path.join(out, rel)):
-            r[2], changed = os.path.join(out, rel), True
-    if changed:
-        with locked(d, ".library.lock"):
-            with open(path + ".tmp", "w") as f:
-                f.writelines("\t".join(r) + "\n" for r in rows)
-            os.replace(path + ".tmp", path)
+    return went
+
+
+def carry(d, name, at):
+    """Rewrites the notes in name (link, name, file) with each file at the place at(file) gives. Returns how many
+    changed; nothing is written when none did. The caller holds the lock."""
+    path = os.path.join(d, name)
+    try:
+        with open(path, errors="surrogateescape") as f:
+            lines = f.readlines()
+    except OSError:
+        return 0
+    n = 0
+    for i, l in enumerate(lines):
+        r = l.rstrip("\n").split("\t")
+        if len(r) == 3 and r[2] and at(r[2]) != r[2]:
+            lines[i], n = "\t".join([r[0], r[1], at(r[2])]) + "\n", n + 1
+    if n:
+        with open(path + ".tmp", "w", errors="surrogateescape") as f:
+            f.writelines(lines)
+        os.replace(path + ".tmp", path)
+    return n
+
+
+def follow(d, out):
+    """A free download or a library copy you moved or renamed inside the music folder (Finder, the Library Manager),
+    or that The Crate turned into an MP3, keeps its record: the note follows it to where it is now, so the song still
+    counts as got and nothing is fetched twice."""
+    went = _moves(d)
+    if not went:
+        return
+
+    def at(p):
+        if os.path.isfile(p):
+            return p
+        look, seen = [os.path.relpath(p, out)], set()
+        while look:  # moved more than once: to where it is now
+            rel = look.pop()
+            key = unicodedata.normalize("NFC", rel)
+            if key in seen:
+                continue
+            seen.add(key)
+            if os.path.isfile(os.path.join(out, rel)):
+                return os.path.join(out, rel)
+            look += went.get(key, [])
+        return p
+
+    for name, lock in ((LIBRARY, ".library.lock"), ("free.tsv", ".to-buy.lock")):
+        if any(at(r[2]) != r[2] for r in soulseek.rows_of(d, name, 3)):  # (no lock taken when nothing moved)
+            with locked(d, lock):
+                carry(d, name, at)
 
 
 # Spotify writes "Song - X Remix" where SoundCloud writes "Song (X Remix)": only what follows the last dash, and
@@ -335,11 +371,16 @@ def have(d, out):
     one tap on the page ("Same song?", library-ask.json); his no is never asked again. Noted in library.tsv, which
     counts as got only while that file is there, and taken off to-buy.tsv. Nothing is copied, moved or changed:
     never a second copy, on the Mac or the USB."""
+    follow(d, out)  # a copy you moved keeps its record
     try:
         with open(os.path.join(d, "to-buy.tsv")) as f:
             rows = [(l.rstrip("\n").split("\t") + ["", "", "", ""])[:4] for l in f if l.strip()]
     except OSError:
         return []
+    known = {r[0] for r in library(d)}  # (follow() may just have repaired a note tobuy.py read before: got already)
+    if any(r[1] in known for r in rows):
+        drop(d, (), known)
+        rows = [r for r in rows if r[1] not in known]
     rows = [r for r in rows if r[3] and not CUT.search(r[0]) and len(song_key(r[0])[0]) >= 3]
     if not rows:
         if asking(d):  # (nothing left to get: no question left either)
@@ -350,8 +391,6 @@ def have(d, out):
     for root, dirs, names in os.walk(out):
         dirs[:] = [x for x in dirs if not x.startswith(".")]  # never .sockseek-staging and the like
         files += [os.path.join(root, n) for n in names if n.lower().endswith(AUDIO_EXT) and not n.startswith(".")]
-    follow(d, out)  # a copy you moved keeps its record
-    known = {r[0] for r in library(d)}
     # Only a file that passed every check counts: one sockseek fetched that record() hasn't judged yet (its
     # damage, fake-quality and version checks), or one the safety check hasn't passed, is left for them.
     recorded = {os.path.realpath(g[2]) for g in soulseek.load_got(d)}
@@ -371,8 +410,6 @@ def have(d, out):
     said = {k: {(l, os.path.realpath(f)) for l, f in told.get(k, []) if isinstance(f, str)} for k in ("yes", "no")}
     got, ask, seen = [], {}, {}
     for name, link, _, secs in rows:
-        if link in known:
-            continue
         ways = [(n, wanted(n)[0]) for n in readings(name)]
         who = artists(name)
         for p in sorted(files):

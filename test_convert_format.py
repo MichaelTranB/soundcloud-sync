@@ -73,8 +73,13 @@ class M4a(unittest.TestCase):
     def test_becomes_an_m4a_and_undoes(self):
         mp3.save(self.dir, {"on": True, "to": "m4a"})
         self.assertEqual(mp3.waiting(self.dir, self.src), ["a.flac"])
+        for name in ("free.tsv", "library.tsv"):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write(f"https://soundcloud.com/x/a\tNobody - Swell\t{os.path.join(self.src, 'a.flac')}\n")
+        noted = lambda: [r[2] for name in ("free.tsv", "library.tsv") for r in aiff.soulseek.rows_of(self.dir, name, 3)]
         done, why = mp3.run(self.dir, self.src, ["a.flac"])
         self.assertEqual((done, why), (["a.m4a"], {}))
+        self.assertEqual(noted(), [os.path.join(self.src, "a.m4a")] * 2)  # the song still counts as got, under its new name
         from mutagen.mp4 import MP4
         m = MP4(os.path.join(self.src, "a.m4a"))
         self.assertGreaterEqual(m.info.bitrate, 200_000)
@@ -87,6 +92,7 @@ class M4a(unittest.TestCase):
             done, why = mp3.run(self.dir, self.src, ["a.m4a"], back=True)
         self.assertEqual((done, why), (["a.flac"], {}))
         self.assertTrue(os.path.isfile(os.path.join(self.src, "a.flac")))
+        self.assertEqual(noted(), [os.path.join(self.src, "a.flac")] * 2)
 
 
 if __name__ == "__main__":
