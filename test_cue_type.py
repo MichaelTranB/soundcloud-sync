@@ -619,12 +619,14 @@ class PhonePadNames(unittest.TestCase):
     def test_the_bar_number_is_never_in_the_part_that_is_cut(self):
         part = next(l for l in PHONE.splitlines() if l.startswith("const partSplit = "))
         fn = PHONE[PHONE.index("function padName("):PHONE.index("function drawPads(")]
-        names = ["Build-up 2 (249.1)", "Drop 1/ 9.1", "Drop (9.1)", "1.1 Bars", "Intro", "25.1", "<b>&"]
+        names = ["Build-up 2 (249.1)", "Drop 1/ 9.1", "Drop (9.1)", "1.1 Bars", "Intro", "25.1", "<b>&",
+                 "Build-up 2 249.1", "Build-up 2 [249.1]", "Breakwdown (37.1))", "(34.1)"]
         got = run("const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');\n%s\n%s\nconsole.log(JSON.stringify(%s.map(padName)));"
                   % (part, fn, json.dumps(names)))
         cut = lambda w, at="": '<span class="n"><span class="one">%s</span>%s</span>' % (w, at and '<span class="at">%s</span>' % at)
         self.assertEqual(got, [cut("Build-up 2", "(249.1)"), cut("Drop 1", "/ 9.1"), cut("Drop", "(9.1)"), cut("1.1 Bars"),
-                               cut("Intro"), cut("25.1"), cut("&lt;b>&amp;")])
+                               cut("Intro"), cut("25.1"), cut("&lt;b>&amp;"), cut("Build-up 2", "249.1"),
+                               cut("Build-up 2", "[249.1]"), cut("Breakwdown", "(37.1))"), '<span class="n"><span class="at">(34.1)</span></span>'])
         self.assertIn("${padName(cueName(c))}</button>`", PHONE)
         self.assertIn(".pad .at { flex: none;", PHONE)
         self.assertIn(".one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", PHONE)

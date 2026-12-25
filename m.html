@@ -1603,8 +1603,9 @@ function retype(c, kind) {  // Change to: that part's name (its bar kept, else i
 const face = c => c.color || CODES[c.code] || '#28e214';  // (its own colour first: rekordbox's code 1 is blue, not this pink)
 const cueName = c => c.name || barBeat(c.s, cur.grid);
 function padName(name) {  // two lines at most, as on the Mac: a longer one is cut in its words, never in its bar number
-  const [words, at] = partSplit(name);
-  return `<span class="n"><span class="one">${esc(words)}</span>${at ? `<span class="at">${esc(at)}</span>` : ''}</span>`;
+  let [words, at] = partSplit(name);
+  if (!at) { const m = /^(.*\S)\s+([^\w\s]{0,2}\s*\d+\.\d+\s*[^\w\s]{0,2})$/s.exec(name); if (m) [, words, at] = m; }  // (any other style: 17.1, [17.1])
+  return `<span class="n">${words ? `<span class="one">${esc(words)}</span>` : ''}${at ? `<span class="at">${esc(at)}</span>` : ''}</span>`;
 }
 function drawPads() {
   $('#pads').innerHTML = cur.pads.map((c, i) => c
