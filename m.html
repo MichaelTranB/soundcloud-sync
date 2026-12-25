@@ -291,7 +291,7 @@
   <form class="arow" id="mlNameF" hidden><input id="mlName" maxlength="80" autocomplete="off" placeholder="Playlist name" aria-label="New playlist name" required><button id="mlNameGo">Make</button></form>
   <form class="arow" id="mlF"><input id="mlIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud, Spotify or Apple Music link" aria-label="Playlist link" required><button id="mlGo">Make playlist</button></form>
   <div class="dim" id="mlSay" role="status" aria-live="polite"></div><div id="mlRows"></div></dialog>
-<dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close id="pickX" aria-label="Close">✕</button></div>
+<dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close aria-label="Close">✕</button></div>
   <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
   <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
   <div id="pickLists" class="picks"></div><p><button id="pickSave" disabled>Save</button></p></dialog>
@@ -533,7 +533,7 @@ async function freshList() {
   if (Date.now() - Math.max(listAt, listTry) < (macBusy ? 60e3 : 300e3)) return;
   listTry = Date.now();
   try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d);
-    if (choice === null && songs.length) { await loadLists(); pickDue(); } } catch (e) {}
+    if (choice === null && songs.length) { await loadLists(); await pickDue(); } } catch (e) {}
 }
 // the cloud: this month's cost against the account's limit, said only at 80% and at the limit, always with its one
 // button: Ask for more (the request kept in the cloud for the administrator, one a day; asked again, the cloud says it's
@@ -674,24 +674,29 @@ $('#asks').onclick = async e => {
 // hour and it hadn't finished, to open it. While it sends, the list comes fresh as songs arrive, so saving takes them.
 // Songs chosen for this phone the cloud has no sound for yet (coming, counted by storeLine) can only come from the Mac:
 // the line says how many and to keep the Mac on (or open it), with a "?" to the help.
-let macBusy = false, macAway = false, macN = -1, macAt = 0, macMe = null, coming = 0;
+let macBusy = false, macAway = false, macN = -1, macOn = false, macAt = 0, macMe = null, coming = 0;
 const many = n => Number(n || 0).toLocaleString('en-US');
 function macLine(me) {
-  if (me) macMe = me; else me = macMe;  // (storeLine asks again with the last word from the cloud)
+  const told = !!me; if (me) macMe = me; else me = macMe;  // (storeLine asks again with the last word from the cloud)
   const m = me && me.mac, el = $('#macLine');
   if (!me || HOME !== 'the cloud' || !('mac' in me)) return;
   const late = !m || m.ago > 1800, n = coming;
-  const away = macAway = (m ? late && (m.sending || !m.n) && m.n < m.N : !songs.length) || (late && n > 0);
-  macBusy = !away && (!!(m && m.sending && m.n < m.N) || n > 0);
+  const names = !!(m && m.sending && !m.N), more = !!m && (m.n < m.N || names);  // (names: before "Which songs?" is answered the Mac sends the list and counts none)
+  const away = macAway = (m ? late && (m.sending || !m.n) && more : !songs.length) || (late && n > 0);
+  macBusy = !away && ((more && m.sending) || n > 0);
   el.textContent = n > 0 ? (away ? `${many(n)} ${n === 1 ? 'song waits' : 'songs wait'} on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
-    : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
+    : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? 'Your Mac is sending your songs' + (names ? '' : `: ${many(m.n)} of ${many(m.N)}`) : '';
   const first = !m && !songs.length && !n;  // (no Mac yet: one step, not a line about a Mac it hasn't got)
   $('#macFirst').hidden = !first; if (first) el.textContent = '';
   el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0);
-  if (m && m.n !== macN) { if (macN >= 0) { listAt = 0; freshList(); } macN = m.n; }
+  // (word from the cloud: the list again when more is up, while only names come, once the Mac is done, and until it has songs)
+  if (told && m) {
+    if (!songs.length || (macN >= 0 && (m.n !== macN || m.sending !== macOn || (names && !late)))) { listAt = listTry = 0; freshList(); }
+    macN = m.n; macOn = m.sending;
+  }
 }
-async function macCheck() {  // (only while the Mac sends or is away, online, the cloud asked at most once a minute)
-  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway) || Date.now() - macAt < 60e3) return;
+async function macCheck() {  // (online, while the Mac sends or is away or no songs are here yet: the cloud asked at most once a minute)
+  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway || !songs.length) || Date.now() - macAt < 60e3) return;
   macAt = Date.now();
   const me = await api('/api/me').catch(() => null);
   if (me) macLine(me);
@@ -702,18 +707,23 @@ function pickNames() {
   const pl = songs.filter(s => s.pl).map(s => s.pl), ls = (lists || []).map(l => l.name).filter(n => !/^all songs$/i.test(n));
   return [...new Set([...pl, ...ls])];
 }
-let pickLoose = false;  // (Save failed, or no signal: the first ask can be closed too, and comes back next time)
+let pickLoose = false, pickWas = '';  // (pickLoose: opened on this page; closed with no answer, it's asked again the next time the app opens)
 async function openPick() {
+  pickLoose = true;
   if (!lists) await loadLists().catch(() => {});
-  const c = choice || null, on = new Set(c && c.lists || []), names = pickNames();
-  pickLoose = pickLoose || !isOn; $('#pickX').hidden = !c && !pickLoose;
+  const c = choice || null, on = new Set(c && c.lists || []);
   for (const r of document.querySelectorAll('#pick [name=pick]')) r.checked = c ? (r.value === 'all') === !!c.all : false;
+  pickWas = ''; pickDraw(on);
+  if (!$('#pick').open) $('#pick').showModal();
+}
+function pickDraw(on = new Set()) {
+  const names = pickNames(), now = names.join('\n'); if (now && now === pickWas) return;
+  pickWas = now;
   // (a chosen playlist gone or renamed on the Mac: shown greyed, unticked, to pick again)
   const gone = [...on].filter(n => !names.includes(n));
   $('#pickLists').innerHTML = names.map(n => `<label><input type="checkbox" value="${esc(n)}"${on.has(n) ? ' checked' : ''}> ${esc(n)}</label>`).join('')
     + gone.map(n => `<label class="dim"><input type="checkbox" value="${esc(n)}"> ${esc(n)} (missing)</label>`).join('');
   pickState();
-  if (!$('#pick').open) $('#pick').showModal();
 }
 function pickState() {
   const all = $('#pick [value=all]').checked, some = $('#pick [value=lists]').checked;
@@ -724,13 +734,17 @@ function pickState() {
 async function pickAsk(m) {
   if (!m || !('choice' in m)) return;  // (a cloud that doesn't ask: all songs)
   choice = m.choice; await put('kv', choice, 'choice').catch(() => {});
-  pickDue();
+  await pickDue();
 }
-function pickDue() {  // (nothing sent yet: nothing to choose from, so it's asked once the first songs are in)
-  if (choice === null && songs.length && !$('#pick').open) openPick();
+// (nothing sent yet: nothing to choose from, so it's asked once the first songs are in; never over an open song. More
+// playlists in while it's open: drawn too, unless some are ticked)
+async function pickDue() {
+  const due = () => choice === null && songs.length && !document.querySelector('body.song');
+  if (due() && !lists) await loadLists().catch(() => {});
+  if (!due()) return;
+  if (!$('#pick').open) { if (!pickLoose) await openPick(); } else if (!document.querySelector('#pickLists input:checked')) pickDraw();
 }
 $('#pick').oninput = pickState;
-$('#pick').oncancel = e => { if (!choice && !pickLoose && isOn) e.preventDefault(); };  // (the first time: answered, never just closed)
 $('#acctSongs').onclick = () => { $('#acct').close(); openPick(); };
 $('#pickSave').onclick = async () => {
   const b = $('#pickSave'), all = $('#pick [value=all]').checked;
@@ -741,7 +755,7 @@ $('#pickSave').onclick = async () => {
     choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
     $('#pick').close(); fill();
   } catch (x) {
-    b.disabled = false; b.textContent = 'Save'; pickLoose = true; $('#pickX').hidden = false;
+    b.disabled = false; b.textContent = 'Save';
     toast(x.status ? x.message : 'That needs the cloud: try again online.');
   }
 };
@@ -1372,7 +1386,7 @@ function closeSong(draw = true) {
   gridFlush(); A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
   document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
-$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); };
+$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); pickDue(); };
 $('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
 $('#next').onclick = () => { A.pause(); openSong(idx + 1); };
 $('#ok').onclick = async () => {

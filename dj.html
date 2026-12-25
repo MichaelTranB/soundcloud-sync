@@ -3496,7 +3496,11 @@ function drawJoins(list) {
           if (op === 'decline') return row.remove();
           cloudCall({ call: 'users' }).then(drawAdmin, () => {});  // (the table shows them too)
           row.replaceChildren(el('span', { textContent: r.name + (r.existing ? ' has an account' : ' · let in') + (r.mailed ? ' · emailed' : '') }));
-        } catch (e) { for (const x of row.querySelectorAll('button')) x.disabled = false; toast(e.message, true); }
+        } catch (e) {
+          if (e.status === 404) row.remove();  // (answered meanwhile, on the phone)
+          else for (const x of row.querySelectorAll('button')) x.disabled = false;
+          toast(e.message, true);
+        }
       };
       row.append(b);
     }
