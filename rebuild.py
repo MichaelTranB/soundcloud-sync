@@ -40,7 +40,7 @@ Standard library only."""
 import contextlib, fcntl, hashlib, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time, unicodedata, uuid
 from xml.parsers.expat import ExpatError  # (a cut-off list from the disk tool: plistlib's own error for it)
 
-import backup, decklock, selfcheck, usb_ask, usb_tidy, usbsafe
+import backup, decklock, macroom, selfcheck, usb_ask, usb_tidy, usbsafe
 
 STATE = "rebuild.json"
 MARK = ".rebuilding"
@@ -434,7 +434,7 @@ def secure(dir, usb, src):
             continue
         keep.append(rel)  # (only the USB has it, or this Mac's disk can't clone: copied from the USB)
     need = sum(plan[rel][0] for rel in keep)
-    free = shutil.disk_usage(dir).free
+    free = macroom.free(dir, need)  # (all of it still has to fit in what is free now: only the margin is macOS's word)
     if need and free - need < backup.RESERVE // 10:
         gb = (need + backup.RESERVE // 10 - free) / 1e9
         raise Refused(f"this Mac needs {gb:.1f} GB more free room to keep the {len(keep)} files only the USB has")
@@ -446,6 +446,9 @@ def secure(dir, usb, src):
             if sha(to) != plan[rel][2]:
                 raise Refused(f"{rel} didn't copy to this Mac whole")
         except OSError as e:
+            if macroom.full(e):
+                with contextlib.suppress(OSError):
+                    os.remove(to)  # (half a file on a full disk only takes more room)
             raise Refused(f"{rel} couldn't be copied to this Mac ({e.strerror or e})")
     songs = sum(1 for r in plan if r.lower().endswith(usb_tidy.AUDIO))
     import usbroles

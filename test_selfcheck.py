@@ -534,6 +534,29 @@ class Rebuild(unittest.TestCase):
         with mock.patch.object(self.rebuild.shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(1, 1, 10)):
             self.refused("GB more free room")
 
+    def test_refused_when_this_mac_fills_up_part_way(self):
+        real = shutil.copy2
+
+        def copy2(a, b, **kw):  # (as a full disk leaves it: the start of the file, then the error)
+            if not b.endswith("Only here.mp3"):
+                return real(a, b, **kw)
+            with open(b, "wb") as f:
+                f.write(b"\xff\xfb")
+            raise OSError(28, "No space left on device", b)
+        with mock.patch.object(self.rebuild.shutil, "copy2", copy2), \
+                mock.patch.object(self.rebuild.macroom, "free", lambda p, need=0: 50 << 30):
+            self.refused("SoundCloud Sync/Only here.mp3 couldn't be copied to this Mac (No space left on device)")
+        held = os.path.join(self.dir, self.rebuild.HOLD, "LEXAR", "files")
+        self.assertFalse(os.path.exists(os.path.join(held, "SoundCloud Sync", "Only here.mp3")))
+
+    def test_the_room_macos_gives_back_counts(self):
+        gb = 1 << 30
+        with mock.patch.object(self.rebuild.shutil, "disk_usage",
+                               lambda p: shutil._ntuple_diskusage(460 * gb, 458 * gb, int(1.8 * gb))), \
+                mock.patch.dict(self.rebuild.macroom._SAID, clear=True), \
+                mock.patch.object(self.rebuild.macroom, "asked", lambda p: 5 * gb):
+            self.assertTrue(self.rebuild.secure(self.dir, self.usb, self.src)["files"])
+
     def test_refused_for_another_format(self):
         self.fs = "apfs"
         self.refused("only exFAT and FAT32")

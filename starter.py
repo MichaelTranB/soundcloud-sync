@@ -21,7 +21,7 @@ Its advanced options stay behind More (more) until the user opens it; nothing is
 """
 import glob, hashlib, json, os, shutil, stat, subprocess, sys, threading, time
 
-import friend, otherdj
+import friend, macroom, otherdj
 
 FILE = "starter.json"
 RAN = ".starter-ran"  # when a deck run last went round while Set it up sent its songs (ran())
@@ -289,25 +289,29 @@ def bring(d, folder, music, kept=()):
                 continue
             part = dest + ".part"  # (the safety check waits for a file still being written: safety.BUSY)
             try:
-                here, free = st.st_dev == dev, shutil.disk_usage(music).free
+                here = st.st_dev == dev
+                free = macroom.free(music, 0 if here else st.st_size)  # (asked again before every song)
                 if free < (0 if here else st.st_size) + friend.SPARE:  # (a clone takes no room: until it's changed)
                     n["full"] = len(todo) - i
                     break
                 cloned = here and subprocess.run(["/bin/cp", "-c", p, part], stdin=subprocess.DEVNULL,
                                                  capture_output=True).returncode == 0
                 if not cloned:
-                    if free < st.st_size + friend.SPARE:
+                    if macroom.free(music, st.st_size) < st.st_size + friend.SPARE:
                         n["full"] = len(todo) - i
                         break
                     shutil.copyfile(p, part)
                 if os.path.getsize(part) != st.st_size:
                     raise OSError("cut short")
                 os.replace(part, dest)
-            except OSError:
+            except OSError as e:
                 try:
                     os.remove(part)
                 except OSError:
                     pass
+                if macroom.full(e):  # (it filled up all the same: nothing wrong with the song)
+                    n["full"] = len(todo) - i
+                    break
                 n["failed"] += 1
                 continue
             have[friend.one(name)] = name

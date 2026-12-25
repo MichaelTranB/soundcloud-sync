@@ -971,7 +971,7 @@ class Bring(unittest.TestCase):
         put(os.path.join(self.src, "B.mp3"))
         run = subprocess.run
         free = [0]
-        usage = lambda p: mock.Mock(free=free[0])
+        usage = lambda p, need=0: free[0]
         clones = []
 
         def cp(args, *a, **k):
@@ -982,7 +982,7 @@ class Bring(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0 if clone_ok[0] else 1)
             return run(args, *a, **k)
         clone_ok = [True]
-        with mock.patch.object(starter.shutil, "disk_usage", usage), mock.patch.object(starter.subprocess, "run", cp):
+        with mock.patch.object(starter.macroom, "free", usage), mock.patch.object(starter.subprocess, "run", cp):
             free[0] = starter.friend.SPARE - 1  # (even a clone needs the room left)
             n = starter.bring(self.d, self.src, self.out)
             self.assertEqual((n["copied"], n["full"], clones), (0, 2, []))
@@ -991,7 +991,7 @@ class Bring(unittest.TestCase):
             self.assertEqual((n["copied"], n["full"]), (2, 0))
         put(os.path.join(self.src, "C.mp3"))
         clone_ok[0] = False
-        with mock.patch.object(starter.shutil, "disk_usage", usage), mock.patch.object(starter.subprocess, "run", cp):
+        with mock.patch.object(starter.macroom, "free", usage), mock.patch.object(starter.subprocess, "run", cp):
             n = starter.bring(self.d, self.src, self.out)  # (no clone here: a copy needs its own size too)
         self.assertEqual((n["full"], sorted(os.listdir(self.out))), (1, ["A.mp3", "B.mp3"]))
 

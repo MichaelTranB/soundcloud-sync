@@ -187,6 +187,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   full / sign in again / offline (`SAID`) is said on the card and logged as PROBLEM. `sweep_own()` drops a
   pushed-out backup's files by name only. "Off": no backup at plug-in; Back up now still makes one on this Mac.
   Tests use an rclone `alias` remote on a temp folder; never a real sign-in.
+- **Room on this Mac (`macroom.py`):** `free(path, need)` is the bytes a write here may use: what is free, or macOS's
+  own figure (which counts what it gives back) when that is more. For one song or a USB's libraries; hours of copying
+  (the backup's songs, the liked songs' floor) and any other disk go by plain `shutil.disk_usage`. `full(e)`: it ran out.
 - **FLAC to AIFF (`aiff.py`):** `afconvert` writes the AIFF, Mutagen copies details and cover, the sound is
   compared with the FLAC's own checksum, the AIFF passes the safety check, and only then the FLAC goes to the
   Trash; every per-file record and the decks' rows follow, so cues and grids stay. New FLACs convert by
