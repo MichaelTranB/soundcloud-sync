@@ -348,6 +348,20 @@ class Sharing(unittest.TestCase):
         self.assertEqual(said, ["waiting"] * (slskshare.KEEPS_FAILING - 1) + ["error"])
         self.assertGreater(self.sh.not_before, time.time() + slskshare.GAP - 5)  # (and still tried again later)
 
+    def test_other_failures_are_not_counted_as_it_ending(self):
+        """Two tries with no internet, then one end of its own: a wait, not a problem yet."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.sh._failed()
+        self.go()
+        self.sh.step()
+        for _ in range(100):
+            if not self.sh.running():
+                break
+            time.sleep(0.02)
+        self.sh.step()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
         starts = []
@@ -2418,10 +2432,23 @@ class FakeServer:
                 pass
 
 
-REAL = os.environ.get("CRATE_SLSKD") or slskshare.SLSKD  # (against FakeServer on this Mac, never Soulseek's own)
+def real():
+    """(slskd, its checksum) to run against FakeServer on this Mac, never Soulseek's own: the one CRATE_SLSKD names, or
+    The Crate's, only while it is still the copy soulseek-share.sh checked and noted (managed())."""
+    if os.environ.get("CRATE_SLSKD"):
+        with open(os.environ["CRATE_SLSKD"], "rb") as f:
+            return os.environ["CRATE_SLSKD"], hashlib.sha256(f.read()).hexdigest()
+    for app in (HERE, os.path.expanduser("~/soundcloud-sync")):
+        if slskshare.managed(slskshare.SLSKD, app):
+            with open(os.path.join(app, slskshare.DIGEST)) as f:
+                return slskshare.SLSKD, f.read().split()[0]
+    return None, None
 
 
-@unittest.skipUnless(os.access(REAL, os.X_OK), "slskd isn't on this computer (soulseek-share.sh gets it)")
+REAL, SUM = real()
+
+
+@unittest.skipUnless(REAL, "slskd isn't on this computer (soulseek-share.sh gets it)")
 class RealSlskd(unittest.TestCase):
     def run_mode(self, mode, until):
         d = tempfile.mkdtemp()
@@ -2436,9 +2463,8 @@ class RealSlskd(unittest.TestCase):
             for f in ("a.mp3", "b.flac", "Sub/c.wav"):
                 st = os.stat(os.path.join(music, f))
                 fh.write(f"{f}\t{st.st_size}\t{int(st.st_mtime)}\t1\n")
-        with open(REAL, "rb") as f, open(os.path.join(d, slskshare.DIGEST), "w") as fh:  # (managed())
-            fh.write(hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest")
-                     else hashlib.sha256(f.read()).hexdigest())
+        with open(os.path.join(d, slskshare.DIGEST), "w") as fh:
+            fh.write(SUM)
         srv = FakeServer(mode)
         self.addCleanup(srv.close)
         sh = slskshare.Sharer(d, music, lambda: True, binary=REAL,

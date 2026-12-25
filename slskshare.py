@@ -1219,7 +1219,7 @@ class Sharer:
         self.key = self.port = None
         self.started = 0.0
         self.not_before = 0.0  # no start before this (the backoff)
-        self.fails = 0
+        self.fails = self.ends = 0  # tries in a row that came to nothing; the last ones that were slskd ending by itself
         self.refused = None  # the sign-in Soulseek turned down (who()): not tried again until it changes
         self.who_now = None
         self.logpos = 0
@@ -1246,7 +1246,7 @@ class Sharer:
         num = lambda k: w.get(k) if isinstance(w.get(k), (int, float)) else 0
         self.salt = w.get("salt") if isinstance(w.get("salt"), str) and len(w.get("salt")) == 32 else secrets.token_hex(16)
         self.refused = w.get("refused") if isinstance(w.get("refused"), str) else None
-        self.fails = int(num("fails"))
+        self.fails, self.ends = int(num("fails")), int(num("ends"))
         self.not_before = max(num("notBefore"), num("started") + GAP) if num("started") <= _now() else _now() + GAP
         self.started = num("started")
         if self.not_before > _now() + 2 * 3600:  # (a clock that went back: never a wait longer than any real one)
@@ -1263,7 +1263,7 @@ class Sharer:
         st = dict(self.state)
         if self.shared:
             st["shared"] = self.shared
-        st["wait"] = {"notBefore": self.not_before, "fails": self.fails, "refused": self.refused,
+        st["wait"] = {"notBefore": self.not_before, "fails": self.fails, "ends": self.ends, "refused": self.refused,
                       "started": self.started, "salt": self.salt}
         try:
             _dump(os.path.join(self.dir, STATE), st)
@@ -1477,6 +1477,11 @@ class Sharer:
             pass
         self.good = _mono()
 
+    def _failed(self, ended=False):
+        """One more try that came to nothing: the next waits longer. ended: slskd ended by itself."""
+        self.fails, self.ends = self.fails + 1, self.ends + 1 if ended else 0
+        self._backoff(min(60 * 2 ** self.fails, 3600))
+
     def _backoff(self, wait):
         self.not_before = max(self.not_before, _now() + max(wait, GAP))
 
@@ -1503,8 +1508,7 @@ class Sharer:
             self.api_down, self.out_since = self.api_down or _now(), 0.0
             if _now() - self.api_down > NO_ANSWER or self._overdue():
                 self.api_down = 0.0
-                self.fails += 1
-                self._backoff(min(60 * 2 ** self.fails, 3600))
+                self._failed()
                 return self.stop("waiting", until=int(self.not_before))
             return None
         self.api_down = 0.0
@@ -1534,7 +1538,7 @@ class Sharer:
                 else:  # (no answer: not known, so the last counts stay, never a share of none)
                     counts_now = {"files": self.shared[0], "folders": self.shared[1]} if self.shared else {}
                 if self.state.get("state") != "sharing":
-                    self.fails = 0
+                    self.fails = self.ends = 0
                     note(self.dir, {"login": "ok"}, "share")
                 self._set("sharing", **counts_now)
             return
@@ -1545,14 +1549,12 @@ class Sharer:
             self.out_since = _now()
             self._set("starting")
         if _now() - self.out_since > NO_ANSWER:
-            self.fails += 1
             off = OFFLINE.search(self.tail) or not reachable(self.server or SERVER)
             note(self.dir, {"login": "offline" if off else "noanswer"}, "share")
-            self._backoff(min(60 * 2 ** self.fails, 3600))
+            self._failed()
             return self.stop("offline" if off else "waiting", until=int(self.not_before))
         if self._overdue():  # (the uploads' deadline, not the sign-in's: nothing noted against the account)
-            self.fails += 1
-            self._backoff(min(60 * 2 ** self.fails, 3600))
+            self._failed()
             return self.stop("waiting", until=int(self.not_before))
 
     def _tidy(self):
@@ -1639,10 +1641,9 @@ class Sharer:
             if self.running():
                 return self.check()
             if self.proc is not None:  # it ended by itself
-                self.fails += 1
-                self._backoff(min(60 * 2 ** self.fails, 3600))
+                self._failed(ended=True)
                 # (again and again: said on the page as a problem, not as a short wait)
-                return self.stop("error" if self.fails >= KEEPS_FAILING else "waiting", until=int(self.not_before))
+                return self.stop("error" if self.ends >= KEEPS_FAILING else "waiting", until=int(self.not_before))
             if _now() >= self.not_before:
                 self.not_before = _now() + GAP  # (whatever start() finds: no sign-in, no slskd, a refused one)
                 self.start()
@@ -1679,7 +1680,7 @@ class Sharer:
         with self.lock:
             self.held = max(0, self.held - 1)
             if changed:  # a new sign-in: tried again at once, whatever happened to the old one
-                self.refused, self.fails = None, 0
+                self.refused, self.fails, self.ends = None, 0, 0
                 self.not_before = _now() + 5
             self._save()
 
