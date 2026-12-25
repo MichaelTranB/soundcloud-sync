@@ -258,6 +258,8 @@
   .mineList .mlChip { flex: none; color: var(--dim); font-size: 0.8rem; font-variant-numeric: tabular-nums; border: 1px solid var(--line); border-radius: 999px; padding: 0.1rem 0.55rem; white-space: nowrap; }
   .mineList .mlChip.on { border-color: var(--hot); color: var(--text); }
   .mineList .mlChip.bad { border-color: var(--bad); color: var(--bad); }
+  .mineList .mlUsb { flex: none; color: var(--dim); font-size: 0.75rem; border: 1px solid var(--line); border-radius: 999px; padding: 0.1rem 0.5rem; background: none; cursor: pointer; opacity: 0.6; }
+  .mineList .mlUsb[aria-pressed=true] { color: var(--text); border-color: var(--hot); opacity: 1; }
   .mineList .mlFix { flex: none; font-size: 0.8rem; padding: 0.1rem 0.55rem; border: 1px solid var(--bad); border-radius: 999px; background: none; color: var(--bad); cursor: pointer; white-space: nowrap; }
   .mineList .mlFix:hover, .mineList .mlFix:focus-visible { border-color: var(--hot); color: var(--text); }
   .mineList .mlChip.smart { color: var(--text); }
@@ -3701,7 +3703,11 @@ function mineDraw(all) {
     const grip = el('span', { className: 'grip', textContent: '⋮⋮', title: 'Drag to reorder' });
     const tip = p.smart && window.crateSmart ? crateSmart.sum(p.rules, mineCtx) : chip;
     const fix = p.smart && p.state === 'error' && window.crateSmart && el('button', { className: 'mlFix', textContent: 'Edit rules', onclick: () => mineSmart(p) });
-    const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: tip || chip }), ...(fix ? [fix] : []), dots);
+    const usb = el('button', { className: 'mlUsb', textContent: 'USB', title: p.usb === false ? 'Not on your USB' : 'On your USB' });  // (on: it goes on the decks at the next sync)
+    usb.setAttribute('aria-pressed', p.usb !== false); usb.setAttribute('aria-label', p.name + ' on your USB');
+    usb.onclick = () => myLists.change({ op: 'usb', id: p.id, on: p.usb === false })
+      .then(() => toast(p.usb === false ? p.name + ' goes on your USB at the next sync.' : p.name + ' comes off your USB at the next sync. Its songs stay.'), e => toast(e.message, true));
+    const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: tip || chip }), ...(fix ? [fix] : []), usb, dots);
     const li = el('li', {}, row);
     li.dataset.id = p.id; li.draggable = true;
     mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }).catch(mineHeld));
