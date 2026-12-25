@@ -1500,7 +1500,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                     return changed
                 if decks is not None:  # (first: the phone asks "Which songs?" once the first songs are up, from these)
                     try:
-                        _send_lists(dir, st, decks)
+                        _send_lists(dir, st, decks, came)
                     except CloudError as e:
                         if e.status == 401:
                             raise  # (else the songs still go, and step 3 tries them again)

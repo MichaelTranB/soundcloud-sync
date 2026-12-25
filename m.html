@@ -445,7 +445,7 @@ const mine = e => !e.who || e.who === acct;
 // one opened before any account was known is this account's now, as its edits are. The list isn't drawn here: its
 // songs are, once the saved sounds this account doesn't have are let go, so none of their cues is fetched before.
 // The one before's rows go at once, so none of its songs can be opened as this account's meanwhile)
-const setAcct = who => { if (who !== acct) { view = []; $('#rows').innerHTML = ''; if (acct && window.plists) plists.reset(); } acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
+const setAcct = who => { if (who !== acct) { view = []; $('#rows').innerHTML = ''; if (acct && globalThis.plists) plists.reset(); } acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
 const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e));
 
 // An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
@@ -1067,7 +1067,7 @@ const songRow = (s, i, no) => `<div class="row" data-i="${i}">${no ? `<span clas
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`;
 function render() {
-  if (window.plists && plists.draw()) return;  // (the Playlists screen is up: its list is the one shown)
+  if (globalThis.plists && plists.draw()) return;  // (the Playlists screen is up: its list is the one shown)
   const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
   view = found(inOrder(f), q, $('#sort').value);
   $('#rows').innerHTML = view.length ? view.map((s, i) => songRow(s, i)).join('')
@@ -1417,7 +1417,7 @@ function closeSong(draw = true) {
   gridFlush(); A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
   document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
-$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (window.plists) plists.back(); render(); pickDue(); };
+$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (globalThis.plists) plists.back(); render(); pickDue(); };
 $('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
 $('#next').onclick = () => { A.pause(); openSong(idx + 1); };
 $('#ok').onclick = async () => {
@@ -2158,7 +2158,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   await loadSongs(); refreshNet(); notes(); flush(); fill(); safeNote();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
-    if (i < 0) { if (window.plists) plists.reset(false); $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
+    if (i < 0) { if (globalThis.plists) plists.reset(false); $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
     if (i >= 0) openSong(i); }
 })();
 </script>
