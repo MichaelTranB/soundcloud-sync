@@ -387,6 +387,21 @@ class Sharing(unittest.TestCase):
             self.assertEqual(self.sh.not_before, again)  # (and it is tried again no sooner, and no later)
             self.assertFalse(self.sh.running())
 
+    def test_a_start_that_never_ran_it_is_not_said_as_it_ending(self):
+        """No sign-in saved any more, after it ended again and again: that is what the page says, turn after turn."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING):
+            self.ends_once()
+        self.assertEqual(self.sh.state["state"], "error")
+        self.creds = ("", "")
+        self.go()
+        self.sh.step()
+        said = self.sh.state["state"]
+        self.assertNotIn(said, ("error", "waiting"))
+        for _ in range(2):
+            self.sh.step()
+            self.assertEqual((self.sh.state["state"], self.sh.ends), (said, 0))
+
     def test_a_kick_between_two_ends_starts_the_count_again(self):
         self.stub(exits=True)
         for _ in range(slskshare.KEEPS_FAILING - 1):

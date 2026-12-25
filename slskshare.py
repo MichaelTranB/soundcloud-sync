@@ -1651,6 +1651,9 @@ class Sharer:
             if _now() >= self.not_before:
                 self.not_before = _now() + GAP  # (whatever start() finds: no sign-in, no slskd, a refused one)
                 self.start()
+                if self.ends and self.proc is None:  # slskd never ran (no sign-in saved, no music folder): what start()
+                    self.ends = 0  # said stays, and the endings before it aren't in a row with the next
+                    self._save()
             elif self.ends and self.state.get("state") in ("paused", "off"):
                 # a search (or sharing switched off) came while it waited to try again: what it waits for is said again
                 self._set(self._ending(), until=int(self.not_before))
