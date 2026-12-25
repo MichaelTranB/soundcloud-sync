@@ -50,6 +50,22 @@ class Have(unittest.TestCase):
         self.assertEqual(self.left(), [REMIX])
         self.assertIn(COSTA, playlists.got(self.d))
 
+    def test_a_file_with_free_download_in_its_name_is_the_song(self):
+        """The to-get title loses "*FREE DOWNLOAD*" before it is compared, so the file's name and tag must too."""
+        for n, (tag, inside) in enumerate((("*FREE DOWNLOAD*", ""), ("_ OUT NOW", "Song (Flip) | OUT NOW"),
+                                           ("- FREE DL", ""), ("- *FREE DL*", ""), ("FREE DOWNLOAD", ""))):
+            with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+                f.write(f"Label - DJ - Song (Flip) {tag.replace('_', '|')}\t{COSTA}{n}\t\t154\n")
+            p = self.song(f"DJ - Song (Flip) {tag}.wav", (154.2, "DJ", inside))
+            self.assertEqual([g[2] for g in freedl.have(self.d, self.music)], [p], tag)
+            os.rename(p, p + ".gone")
+
+    def test_a_name_that_ends_in_free_dl_is_not_cut(self):
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"DJ - Set Me Free DL\t{COSTA}\t\t154\n")
+        self.song("DJ - Set Me.wav", (154.2, "DJ", ""))
+        self.assertEqual(freedl.have(self.d, self.music), [])
+
     def test_a_file_the_safety_check_hasnt_passed_never_counts(self):
         self.song("Spotify Liked Songs/COSTA - You Got Me.mp3", 154.4, safe=False)
         self.assertEqual(freedl.have(self.d, self.music), [])

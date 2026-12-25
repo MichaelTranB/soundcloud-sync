@@ -114,7 +114,8 @@ class Pickup(unittest.TestCase):
     def test_a_song_really_called_that_keeps_its_name(self):
         for name, title in (("A - Free Download", "Free Download"), ("DJ - Get It Out Now", "Get It Out Now"),
                             ("DJ - Free", "Free"), ("Free Download", "Free Download"),
-                            ("DJ - Song *FREE DL* (Flip)", "Song (Flip)")):
+                            ("DJ - Song *FREE DL* (Flip)", "Song (Flip)"),
+                            ("DJ - Set Me Free DL", "Set Me Free DL"), ("DJ - Song - *FREE DL*", "Song")):
             self.assertEqual(freedl.split(name)[1], title, name)
 
     def test_a_file_that_was_already_there_is_not_the_download(self):
