@@ -380,6 +380,8 @@ class RunMp3(unittest.TestCase):
         self.usb, self.src = os.path.join(self.d, "USB"), os.path.join(self.d, "music")
         os.makedirs(self.src)
         big(os.path.join(self.src, self.rel))
+        with open(os.path.join(self.d, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {}}, f)  # (its notes of cues are there, and none is of this song)
         self.song = os.path.join(place.folder(self.usb), self.rel)
         song(self.song)
         serato.set_grid(self.song, 120.0, ms_of(G) / 1000)

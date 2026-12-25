@@ -235,6 +235,10 @@ class BigCover(unittest.TestCase):
                 ("right.mp3", {}, g(0.048), None), ("right.mp3", g(0.0), g(0.048), None),
                 ("right.mp3", g(0.048, far=0.048), g(0.048), 0.048), ("right.mp3", g(0.048, far=0.048), g(0.0, far=0.048), None)):
             self.assertEqual(dj_analyze.mark(os.path.join(d, rel), was, dict(now)).get("far"), far, (rel, was, now))
+        for was, now, want in ((g(0.048, far=0.048), g(0.0), {"left": 0.048}), (g(0.0, left=0.048), g(0.0), {"left": 0.048}),
+                               (g(0.0), g(0.0), {}), (g(0.048, far=0.048), g(0.048), {"far": 0.048})):
+            got = dj_analyze.mark(os.path.join(d, "gone.aiff"), was, dict(now))  # (made lossless again: rekordbox.lag)
+            self.assertEqual({k: got[k] for k in ("far", "left") if k in got}, want, (was, now))
         note = os.path.join(d, "dj-analysis.json")
         for n, (data, want) in enumerate((({"e\u0301.mp3": {"far": 0.048}, "b.mp3": {}, "c.mp3": None, "d.mp3": {"far": "x"}},
                                            {"e\u0301.mp3": 0.048, "\u00e9.mp3": 0.048}), ([], {}), ({"b.mp3": {"far": 0.022}}, {"b.mp3": 0.022}))):

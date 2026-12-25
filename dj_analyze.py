@@ -247,13 +247,17 @@ def settled(jobs, cache, dir, volumes):
 
 def mark(path, was, now):
     """Notes the start of a song whose big cover hid it ("far": seconds; was: the song's note before), so its cues in
-    Serato, Traktor and VirtualDJ go by it from the first run on (cues.starts). No other song has it."""
+    Serato, Traktor and VirtualDJ go by it from the first run on (cues.starts). No other song has it. One whose file
+    has none any more (made lossless again) keeps it as "left": its old rekordbox row's times went by it
+    (rekordbox.lag)."""
     import beats
     grid = now.get("grid") or {}
     lead = grid.get("lead") if grid else was.get("far")
     now.pop("far", None)
     if lead and (was.get("far") or not (was.get("grid") or {}).get("lead") and beats.lead(path, far=False) != lead):
         now["far"] = lead
+    elif was.get("far") or was.get("left"):
+        now["left"] = was.get("far") or was.get("left")
     return now
 
 

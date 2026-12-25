@@ -532,6 +532,11 @@ def mac_open(mac_db):
     return MasterDatabase(path=mac_db) if mac_db else MasterDatabase()
 
 
+def no_rekordbox(e):
+    """Is this mac_open()'s "there is no rekordbox on this Mac" (not a library that can't be read)?"""
+    return isinstance(e, (FileNotFoundError, ImportError)) or "not found" in str(e).lower()
+
+
 def mac_file(db, mac_db):
     return mac_db or str(db.engine.url.database)
 
@@ -2834,7 +2839,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
         places.append(Place("mac", "mac", mac_read(db, src, rels), shut))
         places[-1].db, places[-1].file = db, mac_file(db, mac_db)
     except Exception as e:  # no rekordbox on this Mac, or a library this can't read
-        if not isinstance(e, (FileNotFoundError, ImportError)) and "not found" not in str(e).lower():
+        if not no_rekordbox(e):
             problems.append(f"rekordbox on this Mac couldn't be read: {e} (the cue redo waits until it can "
                             "be, and so do new auto cues)")
             unread.add("mac") if unread is not None else None
@@ -2959,10 +2964,11 @@ def stick_id(usb):
 def held_elsewhere(dir, rels, src=None, volumes=None):
     """The songs of rels whose start isn't to be measured anew (dj_analyze.settled), because another app's cues or grid
     went by the start they have. By app, never pad by pad (nothing notes who set a pad): every song where The Crate
-    has ever worked with Serato (serato_used); a song Traktor or VirtualDJ has, now or under a name it had before
-    (dj.moves: its cue notes don't follow a rename); a song whose grid came from Engine DJ, or is kept there as you
-    set it, with no measured start there. When it can't tell (a note can't be read), all of them; it is asked again on
-    the next run."""
+    has ever worked with Serato (serato_used); a song Traktor or VirtualDJ has, by the notes or in its library now, as
+    it is or under a name it had before (dj.moves: its cue notes don't follow a rename); a song whose grid came from
+    Engine DJ, or is kept there as you set it, with no measured start there. Where the notes of cues are lost, a song
+    with a cue in any library that's there (cued). When it can't tell (a note or a library can't be read), all of them;
+    it is asked again on the next run."""
     try:
         return _held_elsewhere(dir, rels, src, volumes)
     except Exception as e:
@@ -2990,6 +2996,36 @@ def serato_used(dir, volumes=None):
     return False
 
 
+def cued(src, rels, volumes=None):
+    """The songs of rels with a cue in rekordbox on this Mac, or in Engine DJ's or rekordbox's library on a USB that's
+    plugged in: read as they are now, nothing written or noted. Raises when one of them can't be read."""
+    import usbroles
+    out, some = set(), lambda have: {r for r, h in have.items() if h["cues"]}
+    try:
+        db = mac_open(None)
+    except Exception as e:
+        if not no_rekordbox(e):
+            raise
+    else:
+        try:
+            out |= some(mac_read(db, src, rels))
+        finally:
+            db.close()
+    for _, usb in usbroles.plugged(volumes):
+        if os.path.isfile(engine_db(usb)):
+            alone = {}
+            out |= some(engine_read(usb, rels, alone)[0]) | some(alone)
+        if os.path.isfile(usb_db(usb)):
+            import rekordbox_usb
+            lib, bad = rekordbox_usb.opened(usb_db(usb)), set()
+            try:
+                have = usbdb_read(lib, rels, layout.places(place.folder(usb), rels), place.web(usb))
+            finally:
+                lib.close()
+            out |= some(have) | some(anlz_read(usb, have, bad)) | bad  # (bad: its files can't be read)
+    return out
+
+
 def _held_elsewhere(dir, rels, src, volumes):
     import dj, gridedit, mp3clock, safesync
     at = os.path.join(dir, "cues-state.json")
@@ -3006,10 +3042,14 @@ def _held_elsewhere(dir, rels, src, volumes):
     for old, new in dj.moves(dir, src).items():
         was.setdefault(new, []).append(old)
 
-    def held(rel):
+    def names_of(rel):
         names = [nfc(rel)]
         for name in names:  # (it grows: each name it had, and the ones before)
             names += [n for n in was.get(name, ()) if n not in names]
+        return names
+
+    def held(rel):
+        names = names_of(rel)
         if any(n in asks.get(a, ()) for n in names for a in ("Traktor", "VirtualDJ")) or any(
                 k in part(tracks, n) for n in names for k in OTHER) or any(n in (seen[p] or ()) for n in names for p in seen):
             return True
@@ -3017,7 +3057,17 @@ def _held_elsewhere(dir, rels, src, volumes):
         return ("off" not in clock or bool(clock.get("why"))) and any(
             '"engine@' in json.dumps([e.get("by"), e.get("from"), e.get("keep")])
             for n in [rel, *names] for e in (part(edits, n), part(carried, n)))
-    return {r for r in rels if held(r)}
+    out = {r for r in rels if held(r)}
+    left = {r: names_of(r) for r in rels if r not in out} if src else {}
+    if left:  # (the notes don't hold these: the libraries themselves are asked, before a start is changed for good)
+        every, now = sorted({n for names in left.values() for n in names}), set()
+        for kind in OTHERS or otherdj.active(dir):
+            have = otherdj.read_cues(kind, otherdj.library(kind), src, every, lambda r: 0.0)
+            now |= {r for r, h in have.items() if h["cues"] or h["reserved"]}
+        if not (isinstance(state, dict) and isinstance(state.get("tracks"), dict)):
+            now |= cued(src, every, volumes)
+        out |= {r for r, names in left.items() if now & set(names)}
+    return out
 
 
 def undoable(hist):

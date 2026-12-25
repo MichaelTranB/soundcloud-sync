@@ -15,6 +15,7 @@
 import json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
+os.environ.setdefault("REKORDBOX_DB", "/nonexistent-crate-test/master.db")  # (never this Mac's own library)
 import cues, dj, engine, engineseen, rekordbox, rekordbox_usb, safesync, serato, seratoswap, smartcues
 import place as songplace
 from test_cue_redo import BAR, DOWN, OLD
