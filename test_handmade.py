@@ -621,6 +621,283 @@ class SeratoHand(Base):
         with open(os.path.join(self.sub, "The Crate%%Set.crate"), "rb") as fh:
             self.assertEqual([p.split("/", 1)[1] for p in self.se.tracks(fh.read())], ["a.mp3", "d.mp3"])
 
+    # a line that waits for its song's file (thrown back, made another kind of file): one crate "Set", b's file in a
+    # genre folder of the USB; while it isn't there the layout gives b the top folder, so its line is at another place
+    def set_run(self, rels, **at):
+        at = {k + ".mp3": v for k, v in at.items()}
+        return self.se.write(self.usb, [dict(song(r, "House"), at=at.get(r, r)) for r in rels], [["Set", rels]],
+                             self.dir, self.src)
+
+    def lines(self):
+        with open(os.path.join(self.sub, "The Crate%%Set.crate"), "rb") as fh:
+            return [p.split("/", 1)[1] for p in self.se.tracks(fh.read())]
+
+    def off(self, at):  # The Crate takes this file off the USB
+        f = os.path.join(self.crate, at)
+        usbcopy.trashed(self.dir, self.crate, f)
+        os.rename(f, os.path.join(self.tmp, "off-" + os.path.basename(at)))
+
+    def back(self, at, n=2):
+        self.put(at, n, self.crate)
+
+    def filed(self, rels=("a.mp3", "b.mp3", "d.mp3")):
+        os.makedirs(os.path.join(self.crate, "EDM"), exist_ok=True)
+        os.rename(os.path.join(self.crate, "b.mp3"), os.path.join(self.crate, "EDM", "b.mp3"))
+        self.set_run(list(rels), b="EDM/b.mp3")
+        self.assertEqual(self.lines(), ["EDM/b.mp3" if r == "b.mp3" else r for r in rels])
+
+    def stays(self, want, rels, **at):  # over three more runs
+        for _ in range(3):
+            self.set_run(rels, **at)
+            self.assertEqual(self.lines(), want)
+
+    def test_a_song_thrown_back_and_right_again_keeps_the_crates_order(self):
+        self.filed()
+        self.off("EDM/b.mp3")
+        for _ in range(3):  # (two runs in between: the line stays as it is, where it is)
+            self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+            self.assertEqual(self.lines(), ["a.mp3", "EDM/b.mp3", "d.mp3"])
+        self.back("EDM/b.mp3")  # the right file, at the same place; c is new, first in the playlist
+        self.stays(["c.mp3", "a.mp3", "EDM/b.mp3", "d.mp3"], ["c.mp3", "a.mp3", "b.mp3", "d.mp3"], b="EDM/b.mp3")
+        self.assertEqual(self.set_run(["c.mp3", "a.mp3", "b.mp3", "d.mp3"], b="EDM/b.mp3"), "")
+        self.stays(["d.mp3", "EDM/b.mp3", "a.mp3", "c.mp3"], ["d.mp3", "b.mp3", "a.mp3", "c.mp3"], b="EDM/b.mp3")
+
+    def test_a_song_new_while_another_waits_takes_its_place(self):
+        self.filed()
+        self.off("EDM/b.mp3")
+        self.stays(["c.mp3", "a.mp3", "EDM/b.mp3", "d.mp3"], ["c.mp3", "a.mp3", "b.mp3", "d.mp3"])
+
+    def test_a_song_back_in_another_folder_or_as_another_kind_keeps_the_crates_order(self):
+        rels = ["c.mp3", "a.mp3", "b.mp3", "d.mp3"]
+        self.filed()
+        self.off("EDM/b.mp3")
+        self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+        self.back("Other/b.mp3")
+        self.stays(["c.mp3", "a.mp3", "Other/b.mp3", "d.mp3"], rels, b="Other/b.mp3")
+        self.back("b.aiff")  # (its place on this USB for now is the lossless file it was)
+        self.off("Other/b.mp3")
+        self.set_run(rels, b="b.aiff")
+        self.off("b.aiff")
+        self.set_run(rels)
+        self.assertEqual(self.lines(), ["c.mp3", "a.mp3", "b.aiff", "d.mp3"])
+        self.back("b.mp3")
+        self.stays(["d.mp3", "c.mp3", "a.mp3", "b.mp3"], ["d.mp3", "c.mp3", "a.mp3", "b.mp3"])
+
+    def test_a_song_made_another_kind_while_its_line_waits_keeps_the_crates_order(self):
+        self.put("e.flac", 5)
+        self.set_run(["a.mp3", "e.flac", "d.mp3"])
+        with open(os.path.join(self.dir, usb_tidy.MOVES), "a") as fh:
+            fh.write("e.flac\te.mp3\n")
+        os.rename(os.path.join(self.src, "e.flac"), os.path.join(self.src, "e.mp3"))
+        self.off("e.flac")
+        self.set_run(["a.mp3", "e.mp3", "d.mp3"])
+        self.assertEqual(self.lines(), ["a.mp3", "e.flac", "d.mp3"])
+        self.back("e.mp3", 5)
+        self.stays(["b.mp3", "a.mp3", "e.mp3", "d.mp3"], ["b.mp3", "a.mp3", "e.mp3", "d.mp3"])
+
+    def test_the_same_song_twice_waiting_for_the_copy_that_stays_keeps_the_crates_order(self):
+        os.rename(os.path.join(self.crate, "d.mp3"), os.path.join(self.tmp, "d-later.mp3"))
+        self.put("Liked/d.mp3", 4)
+        self.set_run(["a.mp3", "Liked/d.mp3", "b.mp3"])
+        with open(os.path.join(self.dir, "twins.json"), "w") as f:
+            json.dump({"merged": [{"keep": "d.mp3", "gone": "Liked/d.mp3", "size": 4000}]}, f)
+        self.off("Liked/d.mp3")
+        for _ in range(2):
+            self.set_run(["a.mp3", "d.mp3", "b.mp3"])
+            self.assertEqual(self.lines(), ["a.mp3", "Liked/d.mp3", "b.mp3"])
+        self.back("d.mp3", 4)
+        self.stays(["c.mp3", "a.mp3", "d.mp3", "b.mp3"], ["c.mp3", "a.mp3", "d.mp3", "b.mp3"])
+
+    def test_his_edits_while_a_song_waits_stay(self):
+        four = ["c.mp3", "a.mp3", "b.mp3", "d.mp3"]
+        cases = {  # {what he did: (the crate as he left it, what it holds from then on, c new)}
+            "his order": (["d.mp3", "EDM/b.mp3", "a.mp3"], ["d.mp3", "EDM/b.mp3", "a.mp3", "c.mp3"]),
+            "he moved the waiting one": (["EDM/b.mp3", "a.mp3", "d.mp3"], ["EDM/b.mp3", "a.mp3", "d.mp3", "c.mp3"]),
+            "he took the waiting one out": (["a.mp3", "d.mp3"], ["c.mp3", "a.mp3", "d.mp3"]),
+            "he took another out": (["a.mp3", "EDM/b.mp3"], ["c.mp3", "a.mp3", "EDM/b.mp3"]),
+            "he put one of his in": (["a.mp3", "x.mp3", "EDM/b.mp3", "d.mp3"],
+                                     ["a.mp3", "x.mp3", "EDM/b.mp3", "d.mp3", "c.mp3"])}
+        for when in ("waiting", "the run it is back"):
+            for what, (left, then) in cases.items():
+                with self.subTest(what, when=when):
+                    self.tearDown()
+                    self.setUp()
+                    self.back("x.mp3", 6)  # (a file of his on the USB)
+                    self.filed()
+                    self.off("EDM/b.mp3")
+                    self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+                    self.set("Set", left)
+                    if when == "waiting":
+                        for _ in range(2):
+                            self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+                            self.assertEqual(self.lines(), left)
+                    self.back("EDM/b.mp3")
+                    if when == "waiting" or "took" not in what:
+                        self.set_run(["a.mp3", "b.mp3", "d.mp3"], b="EDM/b.mp3")
+                        self.assertEqual(self.lines(), left)
+                    self.stays_in_the_end(then, four)
+
+    def stays_in_the_end(self, then, rels):  # (a song he took out in the very run: in step a run later)
+        self.set_run(rels, b="EDM/b.mp3")
+        self.stays(then, rels, b="EDM/b.mp3")
+
+    def test_a_song_he_took_out_and_put_back_elsewhere_while_another_waits_stays_there(self):
+        self.filed()
+        self.off("EDM/b.mp3")
+        self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+        self.set("Set", ["EDM/b.mp3", "d.mp3"])
+        self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+        self.set("Set", ["EDM/b.mp3", "d.mp3", "a.mp3"])
+        self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+        self.back("EDM/b.mp3")
+        self.stays(["EDM/b.mp3", "d.mp3", "a.mp3", "c.mp3"], ["c.mp3", "a.mp3", "b.mp3", "d.mp3"], b="EDM/b.mp3")
+
+    # records from before a waiting line kept its song: b not The Crate's own any more, for good
+    def rec(self, change=None):
+        d = ledger.load(self.dir)
+        (lib,) = [v for k, v in d.items() if k.startswith("serato")]
+        e = lib["lists"]["The Crate%%Set.crate"]
+        if change:
+            change(e)
+            ledger.save(self.dir, d)
+        return e
+
+    def synced(self, n):  # (Sync history keeps the record as it was before each sync: safesync.begin)
+        to = os.path.join(self.dir, "dj-backups", "syncs", f"20260101-10000{n}", "crate")
+        os.makedirs(to)
+        shutil.copy2(os.path.join(self.dir, ledger.FILE), to)
+
+    def lost(self, *last, ours=("a.mp3", "d.mp3"), **more):
+        self.rec(lambda e: (e.update(last=list(last), ours=list(ours), **more), e.get("his") or e.pop("his", None)))
+
+    WAIT = "path:SoundCloud Sync/EDM/b.mp3"
+
+    def broken(self, waited=("a.mp3", WAIT, "d.mp3"), back=("a.mp3", "b.mp3", "d.mp3"), history=True, **more):
+        """b's line written, waiting for its file, then b again: each state kept with a sync, as it was before."""
+        self.filed(back)
+        if history:
+            self.synced(1)
+        self.lost(*waited, **more)
+        if history:
+            self.synced(2)
+        self.lost(*back, **more)
+
+    FOUR = ["c.mp3", "a.mp3", "b.mp3", "d.mp3"]
+
+    def test_a_list_that_lost_its_order_this_way_gets_it_back(self):
+        self.broken()
+        self.synced(3)
+        self.assertNotIn("b.mp3", self.rec()["ours"])
+        self.stays(["c.mp3", "a.mp3", "EDM/b.mp3", "d.mp3"], self.FOUR, b="EDM/b.mp3")
+        self.assertIn("b.mp3", self.rec()["ours"])
+        self.assertEqual(self.set_run(self.FOUR, b="EDM/b.mp3"), "")
+
+    def test_a_list_that_lost_its_order_gets_it_back_with_the_songs_put_at_its_end_since(self):
+        self.broken()
+        self.synced(3)
+        self.set("Set", ["a.mp3", "EDM/b.mp3", "d.mp3", "c.mp3"])
+        self.lost("a.mp3", "b.mp3", "d.mp3", "c.mp3", ours=("a.mp3", "c.mp3", "d.mp3"))
+        self.synced(4)
+        self.stays(["c.mp3", "a.mp3", "EDM/b.mp3", "d.mp3"], self.FOUR, b="EDM/b.mp3")
+
+    def test_a_list_gets_its_order_back_though_another_of_its_songs_left_and_came_back_since(self):
+        self.filed(["a.mp3", "c.mp3", "b.mp3", "d.mp3"])
+        self.synced(1)
+        self.lost("a.mp3", "c.mp3", self.WAIT, "d.mp3", ours=("a.mp3", "c.mp3", "d.mp3"))
+        self.synced(2)
+        self.lost("a.mp3", "b.mp3", "d.mp3")  # c thrown back meanwhile, its line gone with its file
+        self.synced(3)
+        for what, ours, then in (("The Crate put it in again, at the end", ("a.mp3", "c.mp3", "d.mp3"), self.FOUR),
+                                 ("he did", ("a.mp3", "d.mp3"), ["a.mp3", "b.mp3", "d.mp3", "c.mp3"])):
+            with self.subTest(what):
+                self.set("Set", ["a.mp3", "EDM/b.mp3", "d.mp3", "c.mp3"])
+                self.lost("a.mp3", "b.mp3", "d.mp3", "c.mp3", ours=ours)
+                self.stays(["EDM/b.mp3" if r == "b.mp3" else r for r in then], self.FOUR, b="EDM/b.mp3")
+
+    def test_a_big_list_with_a_song_no_record_proves_is_still_quick(self):
+        """It stays as it is and is looked at again every sync: 3,000 songs took 9 s each time, 8,000 took 45"""
+        rels = [f"s{i}.mp3" for i in range(4000)]
+        was, f = "serato", "Set.crate"
+        rec = {"paths": {"SoundCloud Sync/" + r: r for r in rels}, "lists": {f: {"last": rels, "ours": rels[1:]}}}
+        for n in range(3):
+            to = os.path.join(self.dir, "dj-backups", "syncs", f"20260101-10000{n}", "crate")
+            os.makedirs(to)
+            with open(os.path.join(to, ledger.FILE), "w") as fh:
+                json.dump({was: rec}, fh)
+        for r in rels[:200]:  # (some he threw back: the USB's record of those is read once, not for each)
+            usbcopy.trashed(self.dir, self.crate, os.path.join(self.crate, r))
+        seen, reads, load = [], [], usbcopy.load
+        real, self.se.own_again = self.se.own_again, lambda *a: seen.append(a[5])
+        try:  # (the real `then` of write(), over these records)
+            self.set_run(["a.mp3"])
+        finally:
+            self.se.own_again = real
+        lib = json.loads(json.dumps(rec))  # (none of them still in the library: the slowest there is)
+        usbcopy.load = lambda d: reads.append(d) or load(d)
+        self.addCleanup(setattr, usbcopy, "load", load)
+        began = time.process_time()
+        real(self.dir, was, lib, [(f, rels)], [(f, rels)], seen[0])
+        self.assertLess(time.process_time() - began, 3)
+        self.assertLessEqual(len(reads), 1)
+        self.assertEqual(lib, rec)
+
+    def test_a_line_waiting_when_the_records_were_the_old_ones_gets_its_order_back(self):
+        self.filed()
+        self.synced(1)
+        self.lost("a.mp3", self.WAIT, "d.mp3")
+        self.off("EDM/b.mp3")
+        self.set_run(["a.mp3", "b.mp3", "d.mp3"])
+        self.assertEqual(self.lines(), ["a.mp3", "EDM/b.mp3", "d.mp3"])
+        self.back("EDM/b.mp3")
+        self.stays(["c.mp3", "a.mp3", "EDM/b.mp3", "d.mp3"], self.FOUR, b="EDM/b.mp3")
+
+    def test_a_list_he_may_have_changed_is_never_put_in_order(self):
+        plain = ["a.mp3", "b.mp3", "d.mp3"]
+        kept = {  # {what the records show: how they are made}
+            "no history": lambda: self.broken(history=False),
+            "his order, on record": lambda: self.broken(his=True),
+            "he moved it as it came back": lambda: self.broken(waited=("a.mp3", "d.mp3", self.WAIT)),
+            "he took it out and put it back": lambda: self.broken(waited=("a.mp3", "d.mp3")),
+            "never seen waiting": lambda: self.broken(waited=plain),
+        }
+        for what, make in kept.items():
+            with self.subTest(what):
+                self.tearDown()
+                self.setUp()
+                make()
+                self.stays(["a.mp3", "EDM/b.mp3", "d.mp3", "c.mp3"], self.FOUR, b="EDM/b.mp3")
+                self.assertNotIn("b.mp3", self.rec()["ours"])
+
+    def test_a_song_he_put_in_himself_that_waited_is_never_taken_for_the_crates(self):
+        self.filed()
+        self.lost("a.mp3", "b.mp3", "d.mp3")  # (b his from the start)
+        self.synced(1)
+        self.lost("a.mp3", self.WAIT, "d.mp3")
+        self.synced(2)
+        self.lost("a.mp3", "b.mp3", "d.mp3")
+        self.stays(["a.mp3", "EDM/b.mp3", "d.mp3", "c.mp3"], self.FOUR, b="EDM/b.mp3")
+
+    def test_a_list_put_in_order_again_keeps_his_other_songs_and_what_he_took_out(self):
+        self.broken()
+        self.set("Set", ["a.mp3", "EDM/b.mp3"])  # he took d out since
+        self.set_run(["a.mp3", "b.mp3", "d.mp3"], b="EDM/b.mp3")
+        self.stays(["c.mp3", "a.mp3", "EDM/b.mp3"], self.FOUR, b="EDM/b.mp3")
+        self.tearDown()
+        self.setUp()
+        self.back("x.mp3", 6)
+        self.broken()
+        self.set("Set", ["x.mp3", "a.mp3", "EDM/b.mp3", "d.mp3"])  # one of his own first: his order
+        self.stays(["x.mp3", "a.mp3", "EDM/b.mp3", "d.mp3", "c.mp3"], self.FOUR, b="EDM/b.mp3")
+
+    def test_a_waiting_line_whose_file_the_crate_never_took_off_proves_nothing(self):
+        self.filed()
+        self.synced(1)
+        os.rename(os.path.join(self.crate, "EDM", "b.mp3"), os.path.join(self.crate, "b.mp3"))  # (his own doing)
+        self.lost("a.mp3", self.WAIT, "d.mp3")
+        self.synced(2)
+        self.lost("a.mp3", "b.mp3", "d.mp3")
+        self.stays(["a.mp3", "b.mp3", "d.mp3", "c.mp3"], self.FOUR)
+
     def test_his_columns_stay(self):
         self.write(["a.mp3", "b.mp3"])
         f = os.path.join(self.sub, "The Crate%%JL.crate")
