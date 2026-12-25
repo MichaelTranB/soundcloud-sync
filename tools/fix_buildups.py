@@ -28,8 +28,8 @@ import smartedit  # noqa: E402
 
 UPS = (8, 16)
 LINE = 0.25  # (bars: a cue nearer than this to the new spot takes it, smartcues.LINE)
-FORCE = {"Levity - Let's Get It Started (Levity x Crankdat Remix).mp3": {"Build-up 1"}}  # (Michael, Dec 20: pad B
-# on 17.1, 8 bars before Drop 1 on 25.1, even when the song counts as his)
+FORCE = {}  # {rel: {label}}: cues he named, moved even when the song counts as his (none now: the one of Dec 20 went
+# 8 bars before a Drop 1 that was itself 2 bars early, smartcues.starts())
 
 
 def head(label):
@@ -79,7 +79,7 @@ def plan(song, own=(), lock=(), force=(), sound=None, room=0):
     for d in drops:
         b = x(d["s"])
         on = smartcues.drop_line(b, off, bass, heard, end)
-        r = (b - off) % 8
+        r = b - smartcues.drop_line(b, off, None, [b - 9], None) if isinstance(off, list) else (b - off) % 8
         late = b - r if 0.9 < r < 3.1 else b  # (not moved: the line before a late hit, as before)
         if abs(b - on) < 0.05:
             lines[d["id"]] = round(b)

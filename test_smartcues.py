@@ -63,6 +63,96 @@ def starts():
     return out
 
 
+SHIFTED = [  # (bars, loudness, bass, highs dB): a song whose phrases shift by 2 bars twice; the bass in on 27, 39, 53, 79
+    (4, -20, -50, -27), (4, -15, -18, -33), (13, -7, -9, -18), (3, -9.5, -15, -18), (2, -8, -13, -15.5),
+    (8, -3, -5.7, -11.7), (4, -6.5, -14.5, -15), (6, -3.8, -6, -13), (8, -7, -11.5, -15), (10, -3.2, -5.5, -12.3),
+    (8, -15, -21, -28), (8, -9, -14.7, -16.5), (3, -3.6, -6.3, -11), (1, -4.5, -9.3, -11.4), (6, -2.8, -5.7, -10.7),
+    (2, -4.4, -9, -11), (1, -14, -22, -22), (1, -31, -41, -42)]
+PHRASES = [(0, "Intro"), (4, "Build-up"), (24, "Drop"), (34, "Build-up"), (38, "Drop"), (46, "Build-up"),
+           (52, "Drop"), (60, "Build-up"), (72, "Breakdown"), (88, "Outro")]  # (rekordbox's: a Drop 2 bars before the bass)
+
+
+def bars(spec, parts=(), bar=2.4):
+    """A song as analyse() gives it, from (bars, loudness, bass, highs) stretches: no sound file."""
+    F = np.array([[a, b, c, 3.0] for n, a, b, c in spec for _ in range(n)], dtype=float)
+    return {"F": F, "at": [round(0.05 + i * bar, 3) for i in range(len(F))], "parts": list(parts), "bar": bar, "lead": 0.05}
+
+
+def on_bars(song, pts):
+    return {p["label"]: round((p["s"] - song["at"][0]) / song["bar"] + 1, 2) for p in pts}
+
+
+class Sections(unittest.TestCase):
+    """Each section counts from its own real drop (Dec 25), when a song's drops share no 8-bar line."""
+    STEP = {"start": True, "nine": True, "number": True}
+
+    def test_each_section_from_its_own_drop(self):
+        for full in (2.0, 3.0):
+            song = bars(SHIFTED, PHRASES)
+            got = on_bars(song, smartcues.place(song, {**self.STEP, "full": full}))
+            self.assertEqual((got["Build-up 1"], got["Drop 1"], got["Breakdown 1"]), (19, 27, 35), got)
+            self.assertEqual((got["Build-up 2"], got["Drop 2"]), (45, 53), got)
+            self.assertEqual((got["Start"], got["Intro"], got["Outro"]), (1, 9, 89), got)
+            self.assertFalse(any(b in (22, 25, 61) for b in got.values()), got)
+
+    def test_a_build_up_is_a_phrase_before_its_drop(self):
+        song = bars(SHIFTED, PHRASES)
+        with mock.patch.object(smartcues, "PADS", 16):  # (every part, not the eight that fit)
+            got = on_bars(song, smartcues.place(song, self.STEP))
+        self.assertEqual((got["Breakdown 2"], got["Build-up 3"], got["Drop 3"]), (63, 71, 79), got)
+        for k in (1, 2, 3):
+            self.assertIn(got[f"Drop {k}"] - got[f"Build-up {k}"], (8, 16), got)
+
+    def test_one_drop_off_the_bass_goes_to_it(self):
+        """The bass comes in 2 or 3 bars after rekordbox's first Drop: the cue goes there. A bar late keeps its line
+        (one quiet bar before the hit: how a DJ's own cues sit, by the songs that have them)."""
+        for late in (0, 2, 3):
+            spec = [(16, -14, -30, -25), (8, -9, -20, -18), (late, -8, -18, -16), (16, -3, -6, -11), (16, -12, -25, -25),
+                    (8, -9, -20, -17), (24, -3, -6, -11), (8, -14, -30, -25)]
+            song = bars([x for x in spec if x[0]], [(0, "Intro"), (24, "Drop"), (40 + late, "Breakdown"), (64 + late, "Drop")])
+            got = on_bars(song, smartcues.place(song, self.STEP))
+            self.assertEqual((got["Drop 1"], got["Drop 2"]), (25 + late, 65 + late), (late, got))
+            self.assertEqual((got["Build-up 1"], got["Build-up 2"]), (17 + late, 57 + late), (late, got))
+
+    def test_only_the_drop_that_disagrees_moves(self):
+        """Drop 1 is right on the song's count and Drop 2's bass comes in 2 bars after it: only Drop 2's section moves."""
+        song = bars([(16, -14, -30, -25), (8, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (10, -9, -20, -17),
+                     (24, -3, -6, -11), (8, -14, -30, -25)],
+                    [(0, "Intro"), (24, "Drop"), (40, "Breakdown"), (64, "Drop")])
+        got = on_bars(song, smartcues.place(song, self.STEP))
+        self.assertEqual((got["Build-up 1"], got["Drop 1"], got["Breakdown 1"]), (17, 25, 41), got)
+        self.assertEqual((got["Build-up 2"], got["Drop 2"]), (59, 67), got)
+
+    def test_a_song_on_one_count_has_no_lines_of_its_own(self):
+        even = bars([(8, -14, -30, -25), (16, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (24, -3, -6, -11), (8, -14, -30, -25)],
+                    [(0, "Intro"), (24, "Drop"), (40, "Breakdown"), (56, "Drop")])
+        self.assertEqual(smartcues.sections(even, self.STEP), [])
+        song = bars(SHIFTED, PHRASES)
+        at = [round((t - song["at"][0]) / song["bar"] + 1) for t in smartcues.sections(song, self.STEP)]
+        for b in (9, 19, 27, 35, 45, 53, 63, 71, 79, 89):
+            self.assertIn(b, at)
+        self.assertEqual(smartcues.sections(bars(SHIFTED, PHRASES), {**self.STEP, "grid": "free"}), [])
+
+    def test_drop_line_on_its_own_lines(self):
+        on = [0, 8, 18, 26, 34, 44, 52]
+        self.assertEqual([smartcues.drop_line(b, on) for b in (0, 18, 24, 27, 38, 46, 52)], [0, 18, 26, 26, 34, 44, 52])
+        self.assertEqual([smartcues.drop_line(b, on) for b in (60, 61.5, 69)], [60, 60, 68])  # (past the last: by 8)
+        self.assertEqual(smartcues.drop_line(1, [2, 10]), 2)
+        self.assertEqual(smartcues.drop_line(22, on, None, [27]), 26)  # (a tie: the one a fresh look hears)
+
+    def test_cues_kept_by_the_rule_go_on_its_own_lines(self):
+        """ruled() (a song a fresh look would hear a drop less in): each saved cue on its own section's line."""
+        song = bars(SHIFTED, PHRASES)
+        s = lambda b: round(song["at"][0] + (b - 1) * song["bar"], 3)  # noqa: E731
+        have = {"points": [{"id": str(i), "label": lab, "s": s(b)} for i, (b, lab) in enumerate(
+            [(1, "Start"), (17, "Build-up 1"), (25, "Drop 1"), (33, "Breakdown 1"), (45, "Build-up 2"), (53, "Drop 2"), (89, "Outro")])],
+            "bar": song["bar"], "down": song["at"][0], "placed": 1, "put": [str(i) for i in range(7)], "number": True}
+        look = {"points": smartcues.place(song, self.STEP), "till": s(94), "lines": smartcues.sections(song, self.STEP)}
+        got = on_bars(song, smartcues.ruled(have, look, self.STEP)["points"])
+        self.assertEqual((got["Build-up 1"], got["Drop 1"], got["Breakdown 1"]), (19, 27, 35), got)
+        self.assertEqual((got["Build-up 2"], got["Drop 2"], got["Outro"]), (45, 53, 89), got)
+
+
 class Smart(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
