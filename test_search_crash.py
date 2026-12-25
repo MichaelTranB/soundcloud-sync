@@ -5,7 +5,7 @@ soulseek.py). Run with
 
 The real soulseek.sh and soulseek.py run in a temp folder, with a stand-in for sockseek that searches nothing: it
 writes the lines sockseek writes and stops the way it does. Soulseek is never asked, the Keychain never read."""
-import csv, json, os, shutil, subprocess, sys, tempfile, time, unittest
+import contextlib, csv, io, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 import searchname, soulseek
@@ -14,18 +14,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # What sockseek does with a row (its own help): the artist and title together; with --artist-maybe-wrong the title
 # without the artist too; with --desperate the artist and the title each alone. It stops at the first search of
-# "crash" (whole searches, "Artist Title" or a word alone), after the line that says which song it is on.
+# "crash" (whole searches, "Artist Title" or a word alone), after the line that says which song it is on, or while it
+# downloads one of "full" (the disk is). Like the real one it counts only its own searches: at most 34 a window.
 SOCKSEEK = r'''#!%s
-import csv, json, os, sys, time
+import csv, json, os, signal, sys, time
 B = os.path.dirname(os.path.abspath(__file__))
 plan = json.load(open(os.path.join(B, "plan.json")))
 args = sys.argv[1:]
 with open(args[0], newline="") as f:
     rows = [(r["Artist"], r["Title"]) for r in csv.DictReader(f)]
-run = {"args": args, "at": time.time(), "given": rows, "labels": [], "searches": []}
+win = float(args[args.index("--searches-renew-time") + 1])
+run = {"args": args, "at": time.time(), "given": rows, "labels": [], "searches": [], "times": []}
 def note():
     with open(os.path.join(B, "runs.jsonl"), "a") as f:
         f.write(json.dumps(run) + "\n")
+signal.signal(signal.SIGTERM, lambda *a: (note(), os._exit(143)))
 print("[002] Job List: running: soulseek", flush=True)
 for i, (a, t) in enumerate(rows, 3):
     label = f"{a} - {t}" if a else t
@@ -36,10 +39,20 @@ for i, (a, t) in enumerate(rows, 3):
         asks.append(t)
     if a and "--desperate" in args:
         asks += [a, t]
-    run["searches"] += asks
-    if set(asks) & set(plan["crash"]):
+    for ask in asks:
+        while len(run["times"]) >= 34 and time.time() - run["times"][-34] < win:
+            time.sleep(0.01)
+        run["times"].append(time.time())
+        run["searches"].append(ask)
+        time.sleep(plan.get("slow", 0))
+        if ask in plan["crash"]:
+            note()
+            print("Out of memory.", flush=True)
+            sys.exit(134)
+    if label in plan.get("full", []):
         note()
-        print("Out of memory.", flush=True)
+        print(f"[{i:03}] SongJob: downloading: {label}: someone\\Music\\song.flac", flush=True)
+        print("Unhandled exception. System.IO.IOException: No space left on device", flush=True)
         sys.exit(134)
     if label in plan.get("busy", []):
         print(f"[{i:03}] SongJob: failed [All downloads failed]: {label}", flush=True)
@@ -55,6 +68,10 @@ DAY = 86400
 
 def link(name):
     return "https://soundcloud.com/x/" + "-".join(name.lower().split())
+
+
+def spotify(name):
+    return "https://open.spotify.com/track/" + re.sub(r"\W", "", name)
 
 
 class Sync(unittest.TestCase):
@@ -85,6 +102,19 @@ class Sync(unittest.TestCase):
 
     def wanted(self, *names):
         self.put("to-buy.tsv", "".join(f"{n}\t{link(n)}\t\t200\n" for n in names))
+
+    def liked(self, *names, also=()):
+        """Liked Songs, after everything else on the list, the way liked.py adds them. also: songs of the list that
+        are Liked too. A name's link is its Spotify page."""
+        with open(os.path.join(self.d, "to-buy.tsv"), "a") as f:
+            f.writelines(f"{n}\t{spotify(n)}\t\t200\n" for n in names)
+        self.put("liked.json", json.dumps({"ids": [spotify(n).rsplit("/", 1)[-1] for n in (*names, *also)]}))
+
+    def marked(self, *names, ago=2 * DAY):
+        """Songs sockseek ran out of memory on that long ago, not looked for since: each is looked for now."""
+        when = int(time.time() - ago)
+        self.put("soulseek-missed.tsv", soulseek.SEARCH + "".join(
+            f"{link(n)}\t{n}\t0\t{when + i}\t{when + i}\n" for i, n in enumerate(names)))
 
     def sync(self, crash=(), fast=False, env=None, **plan):
         """One sync's Soulseek step. Returns its sockseek runs, in order."""
@@ -134,26 +164,27 @@ class OneSongTooMany(Sync):
         # nobody had the others (both passes looked); the one it stopped on was never answered: not "nobody has it"
         self.assertEqual({k: n for k, n in self.missed().items() if n}, {link(n): 1 for n in self.OTHERS})
 
-    def test_the_next_sync_searches_it_last_and_only_with_its_artist(self):
+    def test_the_next_sync_searches_it_only_with_its_artist(self):
         self.sync(["Big Girlfriend"])  # (the title alone is what it can't hold)
         self.wanted(self.CRASH, "Dan - New Song", "Eve - Newer Song")
         runs = self.sync(["Big Girlfriend"])
         for names in self.passes(runs):
-            self.assertEqual(names, ["Dan - New Song", "Eve - Newer Song", self.CRASH])
+            self.assertEqual(names, [self.CRASH, "Dan - New Song", "Eve - Newer Song"])  # (its turn: Turn below)
         self.assertNotIn("Big Girlfriend", [s for r in runs for s in r["searches"]])
         self.assertNotIn("PROBLEM", self.log)
         self.assertEqual(self.missed()[link(self.CRASH)], 1)  # searched by both passes now: nobody had it
-        # and it stays so on later syncs: its wait over, still last, still never the title alone
+        # and it stays so on later syncs: its wait over, still never the title alone
         with mock.patch.object(soulseek.time, "time", return_value=time.time() + 2 * DAY):
             self.assertTrue(soulseek.due(soulseek.load_missed(self.d)[link(self.CRASH)], self.CRASH, soulseek.time.time()))
             soulseek.prepare(self.d, self.music)
             self.put("soulseek-pass.log", "")
             parts = {}
-            for how in ("short", "loose", "last"):
+            for how in ("turn", "loose", "short", "late"):
                 soulseek.part(self.d, how, os.path.join(self.d, "part.csv"))
                 with open(os.path.join(self.d, "part.csv"), newline="") as f:
                     parts[how] = [soulseek.query(r["Artist"], r["Title"]) for r in csv.DictReader(f)]
-        self.assertEqual(parts, {"short": [], "loose": ["Dan - New Song", "Eve - Newer Song"], "last": [self.CRASH]})
+        self.assertEqual(parts, {"turn": [self.CRASH], "loose": ["Dan - New Song", "Eve - Newer Song"],
+                                 "short": [], "late": []})
 
     def test_crashing_even_then_it_waits_like_a_song_nobody_had(self):
         crash = ["LEVELTRONICS Big Girlfriend"]
@@ -200,8 +231,8 @@ class Several(Sync):
         runs = self.sync([s.replace(" - ", " ") for s in songs], fast=True)
         self.assertEqual(len(runs), 5)
         self.assertIn("Soulseek PROBLEM", self.log)
-        self.assertEqual(len(self.missed()), 5)  # each remembered: the next sync starts with the others
-        self.assertEqual(self.passes(self.sync(fast=True))[1], songs[5:] + songs[:5])
+        self.assertEqual(len(self.missed()), 5)  # each remembered: the next sync gives one its turn, then the others go
+        self.assertEqual(self.passes(self.sync(fast=True))[1], songs[:1] + songs[5:] + songs[1:5])
 
     def test_never_faster_than_soulseeks_limit(self):
         """Each run counts only its own searches, so the next waits until the last one's are a window old."""
@@ -212,7 +243,26 @@ class Several(Sync):
             self.assertIn("--searches-per-time 34 --searches-renew-time 3 --concurrent-searches 2 --concurrent-jobs 1",
                           " ".join(r["args"]))
         for a, b in zip(runs, runs[1:]):
-            self.assertGreaterEqual(b["at"] - a["at"], 2)
+            self.assertGreaterEqual(b["at"] - a["at"], 3)
+
+    def test_never_more_than_34_searches_in_any_window(self):
+        """Counted search by search over both passes of two syncs, with a stop in the middle of a full window each
+        time: whole seconds are no excuse to start the next run early (220 seconds means 220, not 219.1)."""
+        win = 2
+        self.wanted("Zed - Marked Song", *[f"Ar{i} - Song Number {i}" for i in range(12)],
+                    *[f"Ar{i} - Word{i}" for i in range(40)])
+        self.marked("Zed - Marked Song")
+        env = {"SLSK_WINDOW": str(win)}
+        runs = self.sync(["Song Number 9", "Ar36 Word36"], env=env)
+        self.marked("Zed - Marked Song")  # (every other song is searched again too)
+        runs += self.sync(["Song Number 5", "Ar2 Word2"], fast=True, env=env)
+        self.assertGreaterEqual(len(runs), 12)  # (stops, passes and a second sync)
+        times = sorted(t for r in runs for t in r["times"])
+        self.assertGreater(len(times), 150)
+        most = max(sum(1 for t in times[i:i + 60] if t < a + win) for i, a in enumerate(times))
+        if os.environ.get("SHOW"):
+            print(f"\nflood: {len(runs)} runs, {len(times)} searches, at most {most} in {win} s")
+        self.assertLessEqual(most, 34)
 
     def test_it_never_goes_on_past_the_passs_time(self):
         """The wait before the next run would end after the pass's time: what's left is the next sync's."""
@@ -225,7 +275,6 @@ class Several(Sync):
         self.assertNotIn("PROBLEM", self.log)
         self.assertNotIn(link("Ben - Later Song"), self.missed())
 
-
     def test_a_list_that_cannot_be_made_is_said(self):
         self.wanted("Ann - First Song")
         self.put("soulseek.py", "import sys\nif sys.argv[1] == 'part':\n    raise SystemExit('no room on the disk')\n" + REAL)
@@ -235,7 +284,122 @@ class Several(Sync):
         self.assertEqual(self.missed(), {})
 
 
+class Blame(Sync):
+    """Only a song sockseek ran out of memory on while searching it is remembered as one, and not for good."""
+    SONGS = [f"Artist{i} - Song Number {i}" for i in range(8)]
+
+    def test_a_full_disk_is_no_songs_fault(self):
+        self.wanted(*self.SONGS)
+        runs = self.sync(fast=True, full=self.SONGS)
+        self.assertEqual(len(runs), 5)  # (still only so many stops a pass)
+        self.assertIn("No space left on device", self.log)
+        self.assertEqual(soulseek.crashes(self.d), {})
+        self.assertEqual(self.missed(), {})
+        runs = self.sync(fast=True)  # the disk has room again: every song as before, in the list's order
+        self.assertEqual([r["labels"] for r in runs], [self.SONGS])
+        self.assertIn("--desperate", runs[0]["args"])
+
+    def test_the_pass_goes_on_after_it(self):
+        self.wanted(*self.SONGS)
+        runs = self.sync(fast=True, full=self.SONGS[2:3])
+        self.assertEqual(self.passes(runs)[1], self.SONGS)  # each once, none again
+        self.assertNotIn("PROBLEM", self.log)
+        self.assertNotIn(link(self.SONGS[2]), self.missed())  # (never answered: looked for next sync)
+        self.assertEqual(set(self.missed().values()), {1})
+
+    def test_a_mark_ends(self):
+        """What a search brings back changes: after MARK_DAYS the looser searches are tried again."""
+        self.wanted(self.SONGS[0])
+        for ago, loose in ((soulseek.MARK_DAYS - 1, False), (soulseek.MARK_DAYS + 1, True)):
+            self.marked(self.SONGS[0], ago=ago * DAY)
+            runs = self.sync(fast=True)
+            self.assertEqual([("--desperate" in r["args"], r["labels"]) for r in runs], [(loose, self.SONGS[:1])])
+        self.assertEqual(soulseek.crashes(self.d), {})
+        self.assertEqual(self.missed(), {link(self.SONGS[0]): 1})
+
+
+class Turn(Sync):
+    """Which songs a pass gets to: the playlist's before the Liked ones, as the list has them, whatever their titles;
+    a song sockseek once stopped on has its turn, and never stops the others by it."""
+    LIMIT = {"SLSK_HOURS": "0.0025"}  # 6 seconds for the lossless pass, 3 for the other
+
+    def test_playlist_songs_go_before_liked_ones_whatever_their_titles(self):
+        mine = ["Ann - First Song", "Ben - Word", "Cat - Last Song"]
+        both, own = "Dan - Both", "Eve - Own"  # one-word titles that are Liked too: on the playlist, on a list of yours
+        self.wanted(*mine)
+        with open(os.path.join(self.d, "to-buy.tsv"), "a") as f:
+            f.writelines(f"{n}\t{spotify(n)}\t\t200\n" for n in (both, own))
+        self.put(".download-tracks.json", json.dumps({"url": "x", "tracks": [{"name": both, "link": spotify(both)}]}))
+        self.put("my-playlists.json", json.dumps({"lists": [
+            {"id": "1", "name": "Mine", "items": [{"link": spotify(own), "artist": "Eve", "title": "Own"}]}]}))
+        self.liked("Fay - Girlfriend", "Gus - Liked Song", "Hal - Toxic", also=(both, own))
+        runs = self.sync(["Girlfriend", "Word", "Both", "Own", "Toxic"])
+        for names in self.passes(runs):
+            self.assertEqual(sorted(names[:5]), sorted([*mine, both, own]))
+            self.assertEqual(sorted(names[5:]), ["Fay - Girlfriend", "Gus - Liked Song", "Hal - Toxic"])
+        self.assertNotIn("crashed", self.log)
+        self.assertNotIn("stopped on", self.log)
+
+    def test_a_list_that_cant_be_read_stops_nothing(self):
+        both = "Dan - Both Songs"
+        self.liked("Fay - Liked Song", both)
+        tracks = [None, {"name": "No link"}, {"name": both, "link": spotify(both)}]
+        self.put(".download-tracks.json", json.dumps({"url": "x", "tracks": tracks}))
+        self.assertEqual(soulseek.liked_only(self.d), {spotify("Fay - Liked Song")})
+        for f in (".download-tracks.json", "my-playlists.json", "liked.json"):
+            self.put(f, "{half a fi")
+            soulseek.liked_only(self.d)
+        self.assertEqual(soulseek.liked_only(self.d), set())
+        self.assertEqual(self.passes(self.sync(fast=True))[1], ["Fay - Liked Song", both])
+
+    def test_only_liked_songs_wait_when_the_time_is_short(self):
+        mine = [f"Mine{i} - Two Words{i}" for i in range(6)]
+        self.wanted(*mine)
+        self.liked(*[f"Liked{i} - Word{i}" for i in range(150)])
+        runs = self.sync(env=self.LIMIT, slow=0.1)
+        self.assertIn("stopped at its time limit", self.log)
+        self.assertLessEqual(set(mine), {n for r in runs for n in r["labels"]})
+
+    def test_a_marked_song_has_its_turn_though_every_pass_runs_out_of_time(self):
+        song = "Zed - Playlist Song"
+        self.wanted(*[f"Artist{i} - Song Number {i}" for i in range(30)], song)
+        self.marked(song)
+        runs = self.sync(env=self.LIMIT, slow=0.1)
+        self.assertIn("stopped at its time limit", self.log)
+        self.assertEqual(runs[0]["labels"], [song])
+        self.assertNotIn("--desperate", runs[0]["args"])
+
+    def test_one_at_a_time_the_longest_waiting_first(self):
+        """Nine of them, each stopping sockseek again: all others are still searched, with one stop before them."""
+        bad, good = [f"Bad{i} - Big Song {i}" for i in range(9)], [f"Good{i} - Song Number {i}" for i in range(3)]
+        self.wanted(*bad[::-1], *good)
+        self.marked(*bad)
+        runs = self.sync([n.replace(" - ", " ") for n in bad])
+        lossless, mp3 = self.passes(runs)
+        self.assertEqual(lossless[:4], [bad[0], *good])
+        self.assertEqual(mp3[1:4], good)
+        self.assertNotIn(mp3[0], lossless)  # (one that didn't stop this sync already)
+
+    def test_a_liked_one_has_its_turn_before_the_other_liked_songs(self):
+        song = "Zed - Liked Song"
+        self.wanted("Ann - First Song", "Ben - Word")
+        self.liked("Fay - Girlfriend", "Gus - More Songs", song)
+        when = int(time.time()) - 2 * DAY
+        self.put("soulseek-missed.tsv", soulseek.SEARCH + f"{spotify(song)}\t{song}\t0\t{when}\t{when}\n")
+        for names in self.passes(self.sync()):
+            self.assertEqual(names, ["Ann - First Song", "Ben - Word", song, "Fay - Girlfriend", "Gus - More Songs"])
+
+
 class OneWord(Sync):
+    def test_a_title_in_a_script_without_spaces_keeps_its_looser_searches(self):
+        for title in ("紅蓮華", "夜に駆ける", "사랑", "Группа"):
+            self.assertFalse(soulseek.one_word(title), title)
+        for title in ("Girlfriend", "K-POP", "Déjà", "RÜFÜS", "Toxic !", "99", "...", "", None):
+            self.assertTrue(soulseek.one_word(title), title)
+        self.wanted("LiSA - 紅蓮華", "Ann - Word")
+        for r in self.sync():
+            self.assertEqual("--desperate" in r["args"], r["labels"] == ["LiSA - 紅蓮華"])
+
     def test_a_one_word_title_is_never_searched_alone(self):
         self.wanted("LEVELTRONICS - Girlfriend", "Ann - First Song", "Ben - Toxic (Levity Remix)")
         soulseek_now = time.time() - 3 * DAY
@@ -286,10 +450,41 @@ class Said(unittest.TestCase):
         with open(os.path.join(self.d, name), "w") as f:
             f.write(text)
 
-    def crash(self, how):
-        self.put("soulseek-pass.log", f"[003] SongJob: searching: {self.SONG}\nOut of memory.\n")
-        self.put("soulseek-run.log", f"[003] SongJob: searching: {self.SONG}\nOut of memory.\n")
-        return soulseek.crashed(self.d, how)
+    def crash(self, how, said="Out of memory.\n", start=0):
+        for log in ("soulseek-pass.log", "soulseek-run.log"):
+            self.put(log, f"[003] SongJob: searching: {self.SONG}\n" + said)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            name = soulseek.crashed(self.d, how, start)
+        self.said = out.getvalue()
+        return name
+
+    def test_only_running_out_of_memory_while_searching_marks_a_song(self):
+        """Any other stop on it is said, and the pass goes on (it has a name): the song itself stays as it was."""
+        down = f"[003] SongJob: downloading: {self.SONG}: someone\\song.flac\n"
+        for said in ("Unhandled exception. System.IO.IOException: No space left on device\n", "", down,
+                     down + "Out of memory.\n", "Unhandled exception. System.Net.Sockets.SocketException (32)\n"):
+            self.assertEqual(self.crash("loose", said), self.SONG, said)
+            self.assertEqual(soulseek.load_missed(self.d), {}, said)
+            self.assertIn(self.SONG, self.said)
+        self.assertEqual(self.crash("loose", "Unhandled exception. System.OutOfMemoryException: x\n   at y\n"), self.SONG)
+        self.assertEqual(set(soulseek.crashes(self.d)), {self.link})
+
+    def test_a_stop_as_a_run_starts_is_not_the_last_runs_songs_fault(self):
+        first = f"[003] SongJob: searching: {self.SONG}\nUnhandled exception. No space left on device\n"
+        self.assertIsNone(self.crash("loose", first.split("\n", 1)[1] + "Out of memory.\n", start=len(first)))
+        self.assertEqual(soulseek.load_missed(self.d), {})
+
+    def test_a_song_it_stopped_on_is_not_still_downloading(self):
+        """The disk was full and the pass went on: the page never shows two songs going at once."""
+        other = "Ann - First Song"
+        self.put("to-buy.tsv", f"{self.SONG}\t{self.link}\t\t200\n{other}\t{link(other)}\t\t200\n")
+        self.put(soulseek.SEARCHED, f"{self.link}\tLEVELTRONICS\tBig Girlfriend\t1\n{link(other)}\tAnn\tFirst Song\t1\n")
+        self.put("soulseek.csv", "Artist,Title,Length\nLEVELTRONICS,Big Girlfriend,200\nAnn,First Song,200\n")
+        self.put("soulseek-run.log", "")
+        self.put("soulseek-pass.log", f"[003] SongJob: downloading: {self.SONG}: someone\\song.flac\n"
+                                      f"Unhandled exception. No space left on device\n[003] SongJob: searching: {other}\n")
+        now = soulseek.progress(self.d, True)
+        self.assertEqual((now[self.link], now[link(other)]), (("queued", ""), ("searching", "")))
 
     def test_not_said_to_be_missing_from_soulseek(self):
         self.assertTrue(self.crash("loose"))

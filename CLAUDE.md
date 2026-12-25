@@ -36,8 +36,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   also between passes and runs (`.soulseek-searched`; Soulseek bars a name that searches faster, ~30 min).
   A search with more results than sockseek can hold ends it ("Out of memory."); a one-word title searched alone does
   that, so never alone when the song has an artist: those songs are a run of their own without the looser searches
-  (`part()`). A song it stops on anyway is left out for that run and noted (5th column of `soulseek-missed.tsv`), the
-  pass goes on with the rest (5 such songs at most), and later syncs search it last, with its artist only.
+  (`part()`; playlist songs before Liked ones). When it stops anyway, the pass goes on without the song it was on (5
+  such stops at most). Only a song it ran out of memory on while searching is noted (5th column of
+  `soulseek-missed.tsv`, for 30 days): searched with its artist only, one such song first in a pass, the rest last.
   Tests: `test_search_crash.py`.
 - **Sharing while The Crate is open (`slskshare.py`, slskd from `soulseek-share.sh`: pinned, checksum checked, its
   own folder `~/.local/share/crate-slskd-<ver>`, started only while it matches `.slskd.sha256`):**
