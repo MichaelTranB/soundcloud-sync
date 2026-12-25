@@ -8,7 +8,7 @@ rekordbox's auto cue) counts as none. "Add smart cues" on a song puts them in it
 
 A smart cue is The Crate's while its name and time are what it put there (or what you set here): one you rename or
 move on a deck is yours from then on, and nothing here touches it again."""
-import fcntl, json, os, time
+import fcntl, json, os, re, time
 import bartag
 
 FILE = "smart-cues.json"
@@ -63,6 +63,22 @@ def color(p, lk=None):
     if p["label"].endswith(" Hit"):  # (a late drop hit: pink, as you colour yours)
         return ((lk or {}).get("Hit") or {}).get("color") or HIT
     return ((lk or {}).get(head) or {}).get("color") or COLORS.get(head, "#28e214")
+
+
+def part_color(nm, lk=None, looks=(), tpl=None):
+    """The colour of the part a cue is named after, whatever pad it is on: exactly a name The Crate gives ("Drop 2",
+    "Drop 1 Hit", "Build-up (17.1)", the start cue "1.1 Bars", also written "1.1Bars"), under your phrase names (lk
+    now, looks earlier ones) or its own; None for any other name (a "Vocal drop" is yours). tpl: the bar's style."""
+    nm = " ".join(bartag.strip(nm, tpl).split())
+    if re.fullmatch(r"1\.1 ?Bars", nm):
+        return color({"label": "Start"}, lk)
+    for one in [lk] + list(looks or ()) + [None]:
+        for head in COLORS:
+            said = ((one or {}).get(head) or {}).get("name") or head
+            m = re.fullmatch(re.escape(said) + r"((?: \d+)?(?: Hit)?)", nm)
+            if m:
+                return color({"label": head + m.group(1)}, lk)
+    return None
 
 
 def placed(song):
@@ -444,6 +460,7 @@ def on_deck(song):
     he plays): no automatic step and no Redo of more than one song moves, renames, recolours or takes one off: not a
     new VERSION or FIX (redo_due, upgrade), not Learn, not ruled()/remap, not a sync. Only his own edits (the Cue
     Editor, rekordbox, the USB, the Prime 4), one song's redo he confirms (smartcues.redo) and Undo change them.
+    (A colour a deck gave by itself, its pad's own or none, is no colour of his: cues.tint gives the part's back.)
     (REDO_ON_DECK lifts it for the tests only.)"""
     return bool(song.get("placed") or song.get("put") or song.get("done"))
 
