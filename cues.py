@@ -1197,8 +1197,10 @@ def anlz_mend(usb, firsts, backups, whole=None, settled=0, later=None, aged=None
     return n, failed
 
 
-def anlz_read(usb, have):
-    """{rel: {"files", "cues", "time"}} from each Crate song's analysis files on the USB."""
+def anlz_read(usb, have, failed=None):
+    """{rel: {"files", "cues", "time"}} from each Crate song's analysis files on the USB. failed: a set that gets the
+    songs whose files are there but can't be read (not the same as no cues in them)."""
+    failed = set() if failed is None else failed
     out = {}
     for rel, h in have.items():
         dat = usb + h["anlz"] if h["anlz"] else ""
@@ -1211,9 +1213,11 @@ def anlz_read(usb, have):
                 with open(p, "rb") as f:
                     data[p] = f.read()
             if any(anlz_short(d) for d in data.values()):  # (never written: its whole files come from the Mac)
+                failed.add(rel)
                 continue
             cues = anlz_merged(data)
         except (OSError, ValueError, struct.error, IndexError):  # (cut off or unreadable: left for the mend)
+            failed.add(rel)
             continue
         out[rel] = {"files": files, "time": max(os.path.getmtime(p) for p in files),
                     "cues": {k: project("usbanlz", k, v, rel) for k, v in cues.items()}}
@@ -1387,6 +1391,15 @@ def smart_known(rel, song, twins, place, cues, named=None, lead=None):
         for one in [tw] + ([{**tw, "lead": lead}] if tw.get("lead", 0) != lead else []):
             ours = {**smart_ours(one, place, rel, cues, named), **ours}
     return ours
+
+
+def smart_crates(rel, song, twins, place, cues, state=None, named=None, lead=None):
+    """The keys of a place's cues ({key: cue}) that are The Crate's, for the vote on bar 1 and Learn: its smart cues of
+    the song and of its twins (smart_known), and the ones it knows only by their note (nameless_kept: state), which
+    every place has once they're shared."""
+    back = smart_back(place, rel, song.get("lead", 0) if lead is None else lead)
+    return set(smart_known(rel, song, twins, place, cues, named, lead)) | nameless_kept(
+        state or {}, rel, {k: dict(v, ms=back(v["ms"]) * 1000) for k, v in cues.items() if v})
 
 
 def smart_old(rel, song, twins, places, bases, lead):
@@ -1627,7 +1640,6 @@ def smart_vote(dir, rel, song, places, state, pads, more=(), usb="", twins=(), l
         crates = {k for k in smart_nameless(rel, song, there, was, twins) if not truth.get(k)}  # (as in sync())
         smart_old(rel, song, twins, there, bases, lead)
         merge(rel, there, truth, bases, [])
-        crates |= nameless_kept(state, rel, truth)
     finally:
         GUARD = asks
     apart = []  # (Engine's own copy of an MP3 it doesn't share: less the pads that only show where a cue was)
@@ -1636,7 +1648,8 @@ def smart_vote(dir, rel, song, places, state, pads, more=(), usb="", twins=(), l
             back = smart_back("engine", rel, lead)
             apart.append(("engine", {k: v for k, v in (p.mp3[rel]["cues"] or {}).items() if v and not (
                 was.get(k) and truth.get(k) != was[k] and abs(back(v["ms"]) * 1000 - was[k]["ms"]) <= SAME_MS)}))
-    return smart_own(rel, song, [], {k: v for k, v in truth.items() if k not in crates}, apart, twins=twins, lead=lead)
+    return smart_own(rel, song, [], {k: v for k, v in truth.items() if k not in crates}, apart, twins=twins, lead=lead,
+                     state=state)
 
 
 def smart_nameless(rel, song, places, truth, twins=()):
@@ -1732,12 +1745,13 @@ def name_cues(namer, rel, records, places, truth, before, state, known, writes, 
     return {k: truth[k]["ms"] for k in got}, {k: gave[k] for k in got if k in gave}
 
 
-def smart_own(rel, song, places, truth, more=(), names=False, twins=None, lead=None):
+def smart_own(rel, song, places, truth, more=(), names=False, twins=None, lead=None, state=None):
     """Your own cues in the song: seconds on rekordbox's clock, from every library (The Crate's smart ones left
     out, a twin's too: TWINS, the cues The Crate put for the same song in another format, "Excision & Wooli - Name
     Drop.flac"'s on the USB's .mp3 of it, are no cues of yours on the .mp3: Michael, Dec 20, its auto cues stayed
     the old ones). more: (place kind, {key: cue}) from elsewhere (Serato's tags). names: [(seconds, name, colour)]
-    instead. twins: these records in place of TWINS'. lead: the song's in place of its record's."""
+    instead. twins: these records in place of TWINS'. lead: the song's in place of its record's. state: the nameless
+    ones it notes are left out too (smart_crates)."""
     lead, out = song.get("lead", 0) if lead is None else lead, []
     twins = TWINS.get(rel) or () if twins is None else twins
     every = [("mac", truth)] + [(p.kind, p.mp3[rel]["cues"] if p.kind == "engine" and rel in getattr(p, "mp3", {})
@@ -1746,7 +1760,7 @@ def smart_own(rel, song, places, truth, more=(), names=False, twins=None, lead=N
     for kind, cues in every:
         if not cues:
             continue
-        ours = smart_known(rel, song, twins, kind, cues, named if kind == "usbanlz" else None, lead)
+        ours = smart_crates(rel, song, twins, kind, cues, state, named if kind == "usbanlz" else None, lead)
         back = smart_back(kind, rel, lead)
         out += [(back(v["ms"]), v.get("name") or "", v.get("color")) if names else back(v["ms"])
                 for k, v in cues.items() if v and k not in ours]
@@ -2559,7 +2573,12 @@ def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
             t = state["tracks"].setdefault(rel, {"truth": {}})
             t[here], mine = serato_first(state, here, rel, have, ours, t.get("truth") or {}, lead_of(dir, rel, songs))
         else:
-            mine = serato_new(state, here, rel, have, ours)
+            mine, last = serato_new(state, here, rel, have, ours), (state["tracks"].get(rel) or {}).get(here) or {}
+            own, given = smart_ours(song, "serato", rel, pads), [v for v in last.values() if v]
+            for i in [i for i in last if f"hot:{LETTERS[int(i)]}" in ours and f"hot:{LETTERS[int(i)]}" not in own
+                      and all(serato_moved(have[int(i)], v) for v in given)]:
+                last.pop(i)  # (a twin's cue the copy was never given, on any pad: no longer noted as given, so
+                # pad_serato puts the shared cue there again; its own, or one given, on another pad is your order)
         if mine:
             out[rel] = (here, mine, first, at)
         else:
@@ -2712,9 +2731,9 @@ def crate(src):
 
 
 class Place:
-    """One library: what it holds now, and how to write to it."""
-    def __init__(self, name, kind, have, writable, why=""):
-        self.name, self.kind, self.have, self.writable, self.why = name, kind, have, writable, why
+    """One library: what it holds now, and how to write to it. failed: the songs whose cues there can't be read."""
+    def __init__(self, name, kind, have, writable, why="", failed=()):
+        self.name, self.kind, self.have, self.writable, self.why, self.failed = name, kind, have, writable, why, failed
 
     def cues(self, rel):
         return self.have[rel]["cues"] if rel in self.have else None
@@ -2765,7 +2784,8 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
                 have = usbdb_read(lib, rels, layout.places(place.folder(usb), rels), place.web(usb))
                 places.append(Place("usbdb@" + label, "usbdb", have, shut))
                 places[-1].lib = lib
-                places.append(Place("usbanlz@" + label, "usbanlz", anlz_read(usb, have), shut))
+                bad = set()
+                places.append(Place("usbanlz@" + label, "usbanlz", anlz_read(usb, have, bad), shut, failed=bad))
             except Exception as e:
                 problems.append(f"the USB's rekordbox library couldn't be read: {e}")
                 unread.add("usb") if unread is not None else None
@@ -3030,15 +3050,16 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
 
 
 def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: [],
-                truth=lambda rel: {}, usb=False, unread=(), vote=None, blind=lambda rel: False):
+                truth=lambda rel: {}, usb=False, unread=(), vote=None, blind=lambda rel: False, state=None):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
     (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names.
     more: Serato's cues in the USB's copy of a song (serato_reader). truth: the shared cues (kept in step).
     unread: "mac" (rekordbox's library on this Mac) and "usb" (the USB's Engine or rekordbox library), the ones there
     that couldn't be read (the redo waits, as with it open; new songs wait for "mac": its phrases aren't known).
-    vote(rel, song, twins, lead): your cues for bar 1 (smart_vote), with
-    cues kept in step. blind(rel): True when cues of yours in the song may be somewhere that can't be read just now. A kept stick's run (FOLLOW) never does the redo: your main USB's cues
-    can't be seen in it, so the move waits for it, as with the USB away."""
+    vote(rel, song, twins, lead): your cues for bar 1 (smart_vote), with cues kept in step; else every place's count
+    (state: smart_crates). blind(rel): True when cues of yours in the song may be somewhere that can't be read just
+    now. A kept stick's run (FOLLOW) never does the redo: your main USB's cues can't be seen in it, so the move waits
+    for it, as with the USB away."""
     import bartag, smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
@@ -3113,7 +3134,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
 
     def votes(rel, song, lead=None):  # (your cues, for bar 1)
         got = vote(rel, song, copies(rel), lead) if vote is not None else \
-            smart_own(rel, song, places, truth(rel), more(rel), twins=copies(rel), lead=lead)
+            smart_own(rel, song, places, truth(rel), more(rel), twins=copies(rel), lead=lead, state=state)
         if blind(rel):  # (not all of them: not known, so the song waits, smartcues.Once)
             raise OSError("not every library with your cues can be read just now")
         return got
@@ -3250,7 +3271,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                  # USB is in too)
                                  (lambda rel, song, twins, lead=None: smart_vote(
                                      dir, rel, song, places, state, pads, serato_of(rel), usb, twins, lead))
-                                 if keep else None, lambda rel: bool(unread) or rel in serato_of.failed)
+                                 if keep else None, lambda rel: bool(unread) or rel in serato_of.failed or any(
+                                     rel in p.failed for p in places), state)
         songs = data["songs"]
         twins_of = smart_copies(songs)
         redone = {r: songs[r].pop("redid") for r in list(songs) if isinstance(songs[r], dict) and "redid" in songs[r]}
