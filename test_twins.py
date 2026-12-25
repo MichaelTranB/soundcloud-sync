@@ -133,6 +133,7 @@ class Find(unittest.TestCase):
             "another name": two(n + " (Flip).mp3", n + ".mp3", "Hide And Seek", "Hide And Seek"),
             "a VIP": two(n + " (VIP).mp3", n + ".mp3", "Hide And Seek", "Hide And Seek"),
             "another uploader": two(n + " (Flip).mp3", "Nurko - Imogen Heap - Hide And Seek (Flip).mp3", "Hide And Seek (Flip)", "Hide And Seek (Flip)", ab="Imogen Heap, Nurko"),
+            "another uploader, one artist": two(n + " (Flip).mp3", "Nurko - Imogen Heap - Hide And Seek (Flip).mp3", "Hide And Seek (Flip)", "Hide And Seek (Flip)", "Imogen Heap", "Imogen Heap"),
             "a clean cut": two(n + " Clean (HEYZ Flip).mp3", a),
             "an instrumental": two(n + " Instrumental (HEYZ Flip).mp3", a),
             "two remixers": two("Justice - Justice - Skrillex Remix (Radio Edit).mp3", "Justice - Justice - Tiesto Remix (Radio Edit).mp3", "Justice", "Justice", "Justice", "Justice"),
