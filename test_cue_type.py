@@ -611,5 +611,24 @@ console.log(JSON.stringify(found(songs, %s, %s).map(s => s.t)));""" % (part, jso
         self.assertEqual(self.found("", "title"), ["Alpha", "Mid", "None", "Zed"])
         self.assertEqual(self.found("", ""), ["Zed", "Alpha", "Mid", "None"])  # (the list's own order)
 
+@unittest.skipUnless(NODE, "needs node")
+class PhonePadNames(unittest.TestCase):
+    """Dec 25, Michael: "if the cue name is too long then do ... for the alphabetic characters but show the bar number
+    still". A pad's words are in the part that is cut, its bar number in one that never is."""
+
+    def test_the_bar_number_is_never_in_the_part_that_is_cut(self):
+        part = next(l for l in PHONE.splitlines() if l.startswith("const partSplit = "))
+        fn = PHONE[PHONE.index("function padName("):PHONE.index("function drawPads(")]
+        names = ["Build-up 2 (249.1)", "Drop 1/ 9.1", "Drop (9.1)", "1.1 Bars", "Intro", "25.1", "<b>&"]
+        got = run("const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');\n%s\n%s\nconsole.log(JSON.stringify(%s.map(padName)));"
+                  % (part, fn, json.dumps(names)))
+        cut = lambda w, at="": '<span class="n"><span class="one">%s</span>%s</span>' % (w, at and '<span class="at">%s</span>' % at)
+        self.assertEqual(got, [cut("Build-up 2", "(249.1)"), cut("Drop 1", "/ 9.1"), cut("Drop", "(9.1)"), cut("1.1 Bars"),
+                               cut("Intro"), cut("25.1"), cut("&lt;b>&amp;")])
+        self.assertIn("${padName(cueName(c))}</button>`", PHONE)
+        self.assertIn(".pad .at { flex: none;", PHONE)
+        self.assertIn(".one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", PHONE)
+
+
 if __name__ == "__main__":
     unittest.main()

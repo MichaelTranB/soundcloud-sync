@@ -81,7 +81,9 @@
          -webkit-touch-callout: none; overflow: hidden; }
   .pad b { font-size: 16px; }
   .pad.set { color: #111; border-color: transparent; }
-  .pad .n { max-width: 100%; }
+  .pad .n { display: flex; flex-wrap: wrap; column-gap: 3px; max-width: 100%; line-height: 1.2; }
+  .pad .one { max-width: 100%; }
+  .pad .at { flex: none; font-variant-numeric: tabular-nums; }
   .pad i { position: absolute; top: 5px; right: 6px; font-style: normal; font-size: 10px; opacity: .75; }
   #mems { display: flex; gap: 6px; padding: 0 12px 10px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .mem { flex: none; min-height: 36px; padding: 4px 10px; border-radius: 8px; font-size: 13px; user-select: none; -webkit-user-select: none;
@@ -1600,10 +1602,14 @@ function retype(c, kind) {  // Change to: that part's name (its bar kept, else i
 // ---- pads and memory cues -------------------------------------------------------------------------------------------
 const face = c => c.color || CODES[c.code] || '#28e214';  // (its own colour first: rekordbox's code 1 is blue, not this pink)
 const cueName = c => c.name || barBeat(c.s, cur.grid);
+function padName(name) {  // two lines at most, as on the Mac: a longer one is cut in its words, never in its bar number
+  const [words, at] = partSplit(name);
+  return `<span class="n"><span class="one">${esc(words)}</span>${at ? `<span class="at">${esc(at)}</span>` : ''}</span>`;
+}
 function drawPads() {
   $('#pads').innerHTML = cur.pads.map((c, i) => c
     ? `<button class="pad set" data-i="${i}" style="background:${esc(face(c))}"><b>${LETTERS[i]}</b>${c.smart ? '<i>auto</i>' : isLoop(c) ? '<i>loop</i>' : ''}
-        <span class="n one">${esc(cueName(c))}</span></button>`
+        ${padName(cueName(c))}</button>`
     : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">${looping() ? 'Loop' : 'Set'}</span></button>`).join('');
   $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : isLoop(c) ? ' <span class="dim">loop</span>' : ''}</button>`).join('') +
     `<button class="mem add" data-add>${looping() ? '+ Memory loop' : '+ Memory'}</button>`;
