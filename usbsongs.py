@@ -291,7 +291,9 @@ class Song:
         self.path = key_ok(self.usb, self.key)
         if not self.path:
             raise LookupError("That song isn't on the USB any more.")
-        self.lead = beats.lead(self.path)
+        # (as it was always read here, 0 behind a big cover: nothing notes which of these files already have a pad or
+        # a grid set by it, so it never changes: cues.held_elsewhere's rule for a song it can't tell about)
+        self.lead = beats.lead(self.path, far=False)
         self.places, self.notes, self.lib, self.mac = {}, [], None, None
         cues.CLOCK.pop(self.key, None)
         self.read_rekordbox()

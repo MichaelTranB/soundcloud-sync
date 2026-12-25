@@ -367,6 +367,134 @@ class Run(unittest.TestCase):
         con.close()
 
 
+class RunMp3(unittest.TestCase):
+    """A grid set by hand on an MP3 whose start was read as 0 behind its big cover, through the run that measures it:
+    on the same sound in rekordbox, Engine DJ and Serato, before and after (cues.held_elsewhere)."""
+    rel, fake_mac, go = "a.mp3", Run.fake_mac, Run.go
+
+    def setUp(self):
+        from test_otherdj import big
+        from test_safesync import song
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.usb, self.src = os.path.join(self.d, "USB"), os.path.join(self.d, "music")
+        os.makedirs(self.src)
+        big(os.path.join(self.src, self.rel))
+        with open(os.path.join(self.d, "cues-state.json"), "w") as f:
+            json.dump({"tracks": {"other.mp3": {"truth": {}}}}, f)  # (its notes of cues are there, and none is of this song)
+        self.song = os.path.join(place.folder(self.usb), self.rel)
+        song(self.song)
+        serato.set_grid(self.song, 120.0, ms_of(G) / 1000)
+        self.db = engine_db(self.usb, [(1, f"../{place.web(self.usb)}/{self.rel}",
+                                        engine.pack(engine.beat_blob(dict(G, first=0.2), 44100, 20 * 44100)[0]))])
+        self.mac = {"have": {self.rel: (120.0, ms_of(G), 0)}, "written": []}
+        self.job = {"dir": self.d, "src": self.src, "usb": self.usb, "is_open": lambda: False,
+                    "songs": [{"rel": self.rel, "own_grid": dict(G, lead=0.0)}]}
+
+    def measured(self):
+        """The first part of a run (dj_analyze.py); the grids go by what it found."""
+        from test_otherdj import measure
+        lead = measure(self.d, self.src, [self.rel], self.d)[0][self.rel]
+        self.job["songs"] = [{"rel": self.rel, "own_grid": dict(G, lead=lead)}]
+        return lead
+
+    def serato(self, on=True):
+        at = os.path.join(self.usb, "_Serato_", "database V2")
+        if on:
+            os.makedirs(os.path.dirname(at), exist_ok=True)
+            open(at, "wb").close()
+        elif os.path.exists(at):
+            os.remove(at)
+
+    def clock(self, off):
+        """Engine's own start for it, measured (mp3clock.py) or not yet (None)."""
+        import mp3clock
+        if off is not None:
+            mp3clock.save(self.d, {self.rel: {"off": off}})
+        p = mock.patch.object(gridedit, "clocks", lambda *a: {} if off is None else {self.rel: off})
+        p.start(), self.addCleanup(p.stop)
+
+    def deck(self, ms):
+        """The grid moved on a deck, after the last run."""
+        time.sleep(0.01)
+        con = sqlite3.connect(self.db)
+        moved = dict(G, first=ms / 1000 - beats.LATE)
+        con.execute("UPDATE PerformanceData SET beatData = ? WHERE trackId = 1", (engine.pack(engine.beat_blob(moved, 44100, 20 * 44100)[0]),))
+        con.execute("UPDATE Track SET lastEditTime = ?", (int(time.time()) + 5,))
+        con.commit(), con.close()
+
+    def ms(self):
+        """Where each has its first beat, on its own clock: rekordbox, Engine DJ, Serato."""
+        return tuple(round(x, 1) for x in (self.mac["have"][self.rel][1], engine_grid(self.db)[0][1], serato.grid(self.song)[1] * 1000))
+
+    def still(self, lead, ms):
+        for _ in range(3):
+            self.assertEqual(self.measured(), lead)
+            said = self.go()
+            self.assertEqual((self.ms(), [l for l in said if "set in" in l or "follows" in l]), (ms, []))
+
+    def test_one_taken_from_serato(self):
+        self.serato()
+        self.clock(0.038)
+        gridedit.put(self.d, self.rel, 120.0, 140.0)
+        self.go()
+        time.sleep(0.01)
+        serato.set_grid(self.song, 120.0, 0.310, same_size=True)
+        os.utime(self.song, (time.time() + 5, time.time() + 5))
+        self.assertTrue([l for l in self.go() if "follows the grid moved in serato@USB" in l])
+        self.assertEqual(self.ms(), (310.0, 272.0, 310.0))
+        self.still(0.0, (310.0, 272.0, 310.0))
+        self.serato(False)  # (its USB is out: where the grid came from is noted)
+        self.assertEqual(self.measured(), 0.0)
+
+    def test_one_set_in_rekordbox(self):
+        for off in (0.038, None):  # (Engine's start measured, or not yet)
+            self.setUp()
+            self.clock(off)
+            gridedit.put(self.d, self.rel, 120.0, 140.0)
+            self.go()
+            self.assertEqual(self.ms()[:2], (140.0, 102.0 if off else 140.0))
+            self.assertEqual(self.measured(), 0.048)
+            self.go()  # (with no start of its own Engine had it 38 ms off: now it's the same sound)
+            serato_ = self.ms()[2]
+            self.still(0.048, (140.0, 102.0, serato_))
+            self.serato()  # (Serato first used now)
+            self.go()
+            self.still(0.048, (140.0, 102.0, 102.0))
+
+    def test_one_set_on_engine(self):
+        for off, lead in ((0.038, 0.048), (None, 0.0)):  # (no start measured there: it keeps the one it has)
+            self.setUp()
+            self.clock(off)
+            gridedit.put(self.d, self.rel, 120.0, 140.0)
+            self.go()
+            self.deck(250.0)
+            self.assertTrue([l for l in self.go() if "follows the grid moved in engine@USB" in l])
+            here = 288.0 if off else 250.0
+            serato_ = self.ms()[2]
+            self.assertEqual(self.ms()[:2], (here, 250.0))
+            self.still(lead, (here, 250.0, serato_))
+
+    def test_engine_holds_it_only_while_it_must(self):
+        import cues, mp3clock
+        held = lambda: bool(cues.held_elsewhere(self.d, [self.rel], self.src, self.d))  # noqa: E731
+        edit = {"bpm": 120.0, "ms": 140.0, "t": 1, "done": {"engine@USB": [120.0, 140.0]}}
+        for name, note, want in ((gridedit.EDITS, edit, False), (gridedit.EDITS, {**edit, "by": "usb@USB"}, False),
+                                 (gridedit.EDITS, {**edit, "by": "engine@USB"}, True), (gridedit.EDITS, {**edit, "keep": {"engine@USB": [120, 1]}}, True),
+                                 (gridedit.CARRY, {"from": "mac", "seen": {"engine@USB": [120, 1]}}, False), (gridedit.CARRY, {"from": "engine@USB"}, True),
+                                 (gridedit.CARRY, {"from": "mac", "keep": {"engine@USB": [120, 1]}}, True)):
+            at = os.path.join(self.d, name)
+            with open(at, "w") as f:
+                json.dump({self.rel: note}, f)
+            mp3clock.save(self.d, {})
+            self.assertEqual(held(), want, (name, note))
+            mp3clock.save(self.d, {self.rel: {"off": 0.038, "why": "x"}})
+            self.assertEqual(held(), want, (name, note))
+            mp3clock.save(self.d, {self.rel: {"off": 0.038}})
+            self.assertFalse(held(), (name, note))
+            os.remove(at)
+
+
 class UsbRekordbox(unittest.TestCase):
     """The USB's own rekordbox library (exportLibrary.db and its analysis files), made as The Crate makes it."""
     def setUp(self):

@@ -371,6 +371,15 @@ def on(e, path=None):
     return {"grid": e["grid"], **({"mine": True} if e.get("from") == "you" else {})}
 
 
+def start(e, path):
+    """smartcues.points()'s lead= for a song whose grid keeps the start it had (another app holds cues for it,
+    cues.held_elsewhere): its smart cues are worked out on that one too. {} for any other."""
+    import beats
+    g = on({**e, "grid": e.get("grid") or e.get("own")}, path).get("grid") if isinstance(e, dict) else None
+    was = beats.lead(path, far=False) if g and not g.get("lead") else None
+    return {} if was is None or was == beats.lead(path) else {"lead": was}
+
+
 def gridtag(e, path):
     """The settled grid a song's points were worked out on, as text (smartcues.find() works an uncued song out again
     when it changes); "" for none."""
@@ -379,25 +388,42 @@ def gridtag(e, path):
 
 
 def grids(dir, own=False):
-    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out). own: The
-    Crate's own for a song with no other, as its libraries get it (dj.py)."""
+    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out; one with only
+    The Crate's own has none there, relead()). own: The Crate's own as the grid of a song with no other, as its
+    libraries get it (dj.py)."""
     try:
         import tempo
         got = {k: v for k, v in tempo.load(dir).items() if isinstance(v, dict)}
         if own:
             got = {k: {**v, "grid": v.get("grid") or v.get("own")} for k, v in got.items()}
-        return {k: v for k, v in got.items() if isinstance(v.get("grid"), dict)}
+        return {k: v for k, v in got.items() if isinstance(v.get("grid") or v.get("own"), dict)}
     except Exception:
         return {}
 
 
+def early(song, e, path):
+    """Were a song's points worked out before The Crate knew its MP3's start (beats.lead), and its own beat grid drawn
+    again with it since (e: its dj-tempo.json entry)? They'd sit that much before the beat on every deck. (A grid from
+    elsewhere has its start in its gridtag().)"""
+    if not song.get("points") or song.get("lead") or not isinstance(e, dict) or e.get("grid"):
+        return False
+    return bool((on({**e, "grid": e.get("own")}, path).get("grid") or {}).get("lead"))
+
+
+def relead(song, e, path):
+    """The ones to work out again for it (early()): never a song's whose cues are on a deck, those stay."""
+    return not on_deck(song) and early(song, e, path)
+
+
 def waiting(song, e, path):
     """Points not on a deck yet that aren't the ones to put there: worked out by an older version (once on a deck they
-    stay, on_deck(), so the ones to go on are the newest's), or on a grid settled since (e: its dj-tempo.json entry),
-    or from another bar 1 than your cues say now ("stale"). They wait till smartcues.find() works them out again."""
+    stay, on_deck(), so the ones to go on are the newest's), or on a grid settled since (e: its dj-tempo.json entry)
+    or drawn again (relead()), or from another bar 1 than your cues say now ("stale"). They wait till
+    smartcues.find() works them out again."""
     if not song.get("points") or song.get("placed") or song.get("put") or song.get("done"):
         return False
-    return bool(song.get("stale")) or int(song.get("v") or 0) < VERSION or song.get("gs", "") != gridtag(e, path)
+    return bool(song.get("stale")) or int(song.get("v") or 0) < VERSION or song.get("gs", "") != gridtag(e, path) \
+        or relead(song, e, path)
 
 
 FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counted their bar numbers from it

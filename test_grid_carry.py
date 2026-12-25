@@ -7,7 +7,7 @@ from unittest import mock
 
 import numpy as np
 
-import anlz, cues, place, rekordbox_usb, tempo
+import anlz, beats, cues, dj_analyze, place, rekordbox_usb, tempo
 
 os.environ.setdefault("REKORDBOX_DB", "/nonexistent-crate-test/master.db")  # (never this Mac's own library)
 
@@ -216,6 +216,41 @@ class Carry(unittest.TestCase):
         self.assertTrue(os.path.isfile(dat[:-3] + "2EX"))
         self.assertEqual([cue_lists(self.read(dat[:-3] + p)) for p in ("DAT", "EXT")], cued)  # the cues stay
         self.assertEqual(rekordbox_usb.bare(self.read(dat)), rekordbox_usb.bare(self.read(self.mac)))
+
+    def test_a_copy_with_cues_is_still_ours_once_its_grid_is_drawn_again(self):
+        """An MP3 whose start wasn't known: its grid and waveforms are drawn again, later by its start. The USB's copy
+        of the ones before, with cues set on it since, isn't a grid moved in rekordbox: it gets the new one."""
+        with tempfile.TemporaryDirectory() as d:
+            usb, home, path = os.path.join(d, "LEXAR"), os.path.join(d, "grids"), "/Contents/a.mp3"
+            os.makedirs(usb)
+            mac = os.path.join(home, "a" * 16, "ANLZ0000.DAT")
+            W = np.arange(15000, dtype=np.float32).reshape(3000, 5) % 7 / 7
+            new = {**G, "lead": 0.048}
+
+            def drawn(had, g):
+                with mock.patch.object(beats, "analyse", lambda p, rate=0: (dict(g), W)), \
+                        mock.patch.object(dj_analyze, "third", lambda p: None):
+                    return dj_analyze.one((d, "a.mp3", had, home, "a" * 16, bool(had.get("grid")), False))[1]
+            had = drawn({"bpm": 120, "bpm2": 120}, {**G, "lead": 0.0})
+            made = set()
+            a = rekordbox_usb.analysis(usb, mac, path, made=made)
+            for part in ("DAT", "EXT"):
+                data = self.read(usb + a[:-3] + part)
+                with open(usb + a[:-3] + part, "wb") as f:
+                    f.write(cues.anlz_apply(data, {"hot:A": {"ms": 1000, "name": "", "color": 0}}, part == "EXT"))
+            os.utime(usb + a, (2e9, 2e9))
+            job = {"usb": usb, "dir": d, "songs": [{"rel": "a.mp3", "at": "a.mp3", "grid_anlz": mac}]}
+            for _ in range(2):  # (and drawn once more: still known by the first)
+                had = drawn(had, new)
+                self.assertEqual(had["grid"]["lead"], 0.048)
+                self.assertTrue(rekordbox_usb.ours(usb, a, mac, path, made=made))
+                self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, had["grid"], made))  # (so it's filled)
+                with mock.patch.object(rekordbox_usb.place, "web", lambda u: "Contents"):
+                    self.assertEqual(rekordbox_usb.edited(job, {}), {})
+            with open(usb + a, "r+b") as f:  # (one moved in rekordbox on the USB is his, as before)
+                data = rekordbox_usb.swap(f.read(), b"PQTZ", anlz.pqtz({**G, "first": G["first"] + 0.1}))
+                f.seek(0), f.truncate(), f.write(data)
+            self.assertFalse(rekordbox_usb.ours(usb, a, mac, path, made=made))
 
     def test_a_waveform_changed_on_the_usb_still_isnt_ours(self):  # (only cue lists are set aside)
         with tempfile.TemporaryDirectory() as d:

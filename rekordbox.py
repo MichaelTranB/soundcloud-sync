@@ -307,6 +307,7 @@ def sync(db, job, models, running, db_file):
     import mp3clock
     clock = {nfc(k): v for k, v in (mp3clock.load(job["dir"]) if job.get("dir") else {}).items()}  # (kept under
     # the file's own spelling, which macOS may give decomposed: lag() looks songs up in NFC)
+    far = behind_cover(job.get("dir"))
     # A row moved onto a file that starts at another time keeps its cues and grid where they were (on the old file's
     # clock). That stays true after this run, when its place is the song's: written down (clock-off.json, by row) so
     # no old row is ever joined into it on the new file's clock, this run or any later one.
@@ -343,7 +344,7 @@ def sync(db, job, models, running, db_file):
         p = final.get(id(c))
         if str(c.ID) in off or not p or nfc(p) == nfc(c.FolderPath or ""):
             continue
-        o = lag(c, c, renamed, steps, p, clock, src)
+        o = lag(c, c, renamed, steps, p, clock, src, far)
         if o != 0 and (fact(c).get("grid") or timed(db, models, c)):
             off[str(c.ID)] = o
             staged[str(c.ID)] = (o, p)  # (written down only once the row's move is in the library: keep_offs)
@@ -371,7 +372,7 @@ def sync(db, job, models, running, db_file):
             os.replace(offs + PENDING + ".tmp", offs + PENDING)
     for d, l in merges:
         g, k = fact(d).get("grid"), fact(l).get("grid")
-        shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src)
+        shifts[d] = shift = lag(d, l, renamed, steps, final.get(id(l)), clock, src, far)
         mine = lambda c: 0 if str(c.ID) not in off else (off[str(c.ID)] if off[str(c.ID)] is not None else 1)
         own = mine(l) or mine(d) or blind  # (either row's cues on another file's clock than its own: lag() can't see
         # it; or the pending note of where they are couldn't be read)
@@ -1011,7 +1012,17 @@ def timed(db, models, c):
     return False
 
 
-def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
+def behind_cover(dir):
+    """The songs whose start was found behind a big cover, now or as the MP3 they were (dj_analyze.mark), by name."""
+    try:
+        with open(os.path.join(dir or "", "dj-analysis.json")) as f:
+            got = json.load(f)
+        return {nfc(r) for r, c in got.items() if isinstance(c, dict) and (c.get("far") or c.get("left"))}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src="", far=()):
     """ms to add to a time on the old row to land on the same sound in the song's file, or None when it can't be
     known. Followed along The Crate's records (dj.py renamed: {was: is}; steps: {was: [how, shift, where it went]})
     from the old file to the song's: a move or rename is the same file (nothing); a copy swapped in for it (swap.py,
@@ -1022,7 +1033,8 @@ def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
     another kind of file. An MP3 with no file to read its lead from: None (its cues can't be placed surely). at: where
     the live row's song is (an old row moved there this run still shows its old place). clock: mp3-clock.json
     (mp3clock.py), whose measured start for an MP3 in src (rekordbox sometimes trims the encoder's delay itself)
-    stands over the one its tag suggests, while it is still that file (its size and time)."""
+    stands over the one its tag suggests, while it is still that file (its size and time). far: behind_cover(); any
+    other song keeps the start it had behind a big cover, none (cues.held_elsewhere)."""
     import beats
     a, b = nfc(dead.FolderPath or ""), nfc(at or live.FolderPath or "")
     renamed, steps = renamed or {}, steps or {}
@@ -1071,10 +1083,12 @@ def lag(dead, live, renamed=None, steps=None, at=None, clock=None, src=""):
                         return m
                     with open(p, "rb") as f:  # (beats.lead calls a file it can't read one with no lead: never here)
                         f.read(1)
-                    return beats.lead(p)
+                    return beats.lead(p, far=whole)
             except (OSError, AttributeError, TypeError, ValueError):
                 continue
         return None
+    base = nfc(os.path.join(src or "", ""))
+    whole = bool(base) and any(nfc(p).startswith(base) and nfc(p)[len(base):] in far for g in groups for p in g)
     total = 0.0
     for i, e in enumerate(edges):
         if e != "leads":

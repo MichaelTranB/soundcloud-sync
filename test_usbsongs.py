@@ -14,7 +14,7 @@ os.environ["REKORDBOX_DB"] = "/nonexistent/master.db"  # (never rekordbox's own 
 
 import numpy as np  # noqa: E402
 
-import anlz, cues, engine, place, rekordbox_usb, serato, tempo, usb_ask, usbedit, usbroles, usbsongs, waiting  # noqa: E402
+import anlz, beats, cues, engine, place, rekordbox_usb, serato, tempo, usb_ask, usbedit, usbroles, usbsongs, waiting  # noqa: E402
 from test_gridedit import G, wav  # noqa: E402
 from test_handmade import ENGINE  # noqa: E402
 
@@ -125,6 +125,18 @@ class EngineAndSerato(Stick):
         self.assertEqual(got["cues"], {})
         self.assertEqual(got["differ"], [])
         self.assertIsNotNone(got["grid"])
+
+    def test_a_cue_in_engine_is_known_when_no_note_tells(self):
+        """cues.cued (see UsbRekordbox): a cue in Engine DJ's library on this USB."""
+        asked = lambda: cues.cued(os.path.join(self.d, "music"), ["A/x.wav", "B/y.wav"], self.d)  # noqa: E731
+        self.assertTrue(self.save(base={}, want={"hot:A": PAD})["ok"])
+        self.assertEqual(asked(), set())  # (songs outside The Crate's folder)
+        con = sqlite3.connect(self.db)
+        for n, rel in ((1, "A/x.wav"), (2, "B/y.wav")):
+            con.execute("UPDATE Track SET path = ? WHERE id = ?", (f"../{place.web(self.usb)}/{rel}", n))
+        con.commit()
+        con.close()
+        self.assertEqual(asked(), {"A/x.wav"})
 
     def test_save_goes_into_both_and_reads_back(self):
         other = self.rows(2)
@@ -475,6 +487,83 @@ class UsbRekordbox(unittest.TestCase):
         made = os.listdir(self.job["backups"])
         self.assertTrue([f for f in made if f.startswith("rekordbox-usb-LEXAR-")], made)
         self.assertTrue([f for f in made if f.startswith("edit-anlz-LEXAR-")], made)
+
+    def test_a_song_whose_big_cover_hid_its_start_keeps_the_one_its_pads_went_by(self):
+        """An MP3 by LAME that starts 48 ms later than it was read here, behind a cover over 1 MB. A pad and a grid set
+        before stay where they are in every library, and one added now goes by the same start: never two in one file."""
+        from mutagen.id3 import APIC, ID3
+        from test_otherdj import big
+        song = os.path.join(self.usb, self.key)
+        big(song)
+        cover = ID3()
+        cover.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="", data=bytes(1_300_000)))
+        cover.save(song, padding=lambda info: 40000)
+        serato.set_grid(song, 120.0, 0.5)
+        real = beats.lead
+        self.assertEqual((real(song), real(song, far=False)), (0.048, 0.0))
+        with mock.patch.object(beats, "lead", lambda path, far=False: real(path, far=False)):  # (as it was read then)
+            had = usbsongs.song(dict(self.job))["cues"]
+            res = usbsongs.save(dict(self.job, base=had, want=dict(had, **{"hot:A": PAD}), grid=[121.5, 333.0], loaded=time.time()))
+        self.assertEqual((res["ok"], res["places"]), (True, {"usbdb": "ok", "serato": "ok"}), res)
+
+        def everywhere():
+            s = usbsongs.Song(dict(self.job))
+            try:
+                return {p: ({k: v["ms"] for k, v in h["cues"].items() if k.startswith("hot:")}, round(h["grid"][1]) if h["grid"] else None)
+                        for p, h in s.places.items()}, s.truth()[4]
+            finally:
+                s.close()
+        raw = lambda: {i: c["ms"] for i, c in serato.cues(song).items()}  # noqa: E731
+        grid = serato.grid(song)
+        at, differ = everywhere()
+        self.assertEqual(sorted(at), ["serato", "usbanlz", "usbdb"])
+        self.assertEqual(([v[0] for v in at.values()], differ, raw()), ([{"hot:A": 1500}] * 3, [], {0: 1500}))
+        self.assertEqual({v[1] for v in at.values()} - {None}, {333})
+        had = usbsongs.song(dict(self.job))["cues"]
+        res = usbsongs.save(dict(self.job, base=had, want=dict(had, **{"hot:B": {"ms": 5000, "name": "Out"}}), loaded=time.time()))
+        self.assertTrue(res["ok"], res)
+        at, differ = everywhere()
+        self.assertEqual(([v[0] for v in at.values()], differ, raw()), ([{"hot:A": 1500, "hot:B": 5000}] * 3, [], {0: 1500, 1: 5000}))
+        self.assertEqual(({v[1] for v in at.values()} - {None}, serato.grid(song)), ({333}, grid))
+        self.assertEqual(sorted(r[1] // 1000 for r in self.read()[2]), [1500, 5000])
+
+    def test_a_cue_in_its_library_is_known_when_no_note_tells(self):
+        """cues.cued, which a song's start hangs on when the cue notes are lost: The Crate's own songs on this USB, a cue
+        in its library or only in the analysis files, and files that can't be read (it can't tell: as if it had one)."""
+        from sqlalchemy import text
+        rel = "House/a.mp3"
+        asked = lambda *more: cues.cued(os.path.join(self.d, "music"), [rel, "House/new.mp3"], *(more or [self.d]))  # noqa: E731
+        had = usbsongs.song(dict(self.job))["cues"]
+
+        def run(*sql):
+            lib = rekordbox_usb.opened(cues.usb_db(self.usb))
+            try:
+                for q in sql:
+                    lib.session.execute(text(q), {"p": f"/{place.web(self.usb)}/{rel}"} if ":p" in q else {})
+                lib.session.commit()
+            finally:
+                lib.close()
+        run("UPDATE content SET path = :p")
+        self.assertEqual(asked(), set())
+        run(f"UPDATE content SET path = '/{self.key}'")
+        self.assertTrue(usbsongs.save(dict(self.job, base=had, want={"hot:A": PAD}))["ok"])
+        self.assertEqual(asked(), set())  # (a song outside The Crate's folder: no name of ours)
+        run("UPDATE content SET path = :p")
+        self.assertEqual(asked(), {rel})
+        self.assertEqual(asked(os.path.join(self.d, "nowhere")), set())  # (the USB is out)
+        run("DELETE FROM cue")
+        self.assertEqual(asked(), {rel})  # (still in the analysis files)
+        dat = self.read()[0]
+        for part in ("DAT", "EXT"):
+            with open(dat[:-3] + part, "r+b") as f:
+                f.truncate(60)
+        self.assertEqual(asked(), {rel})
+        os.remove(dat), os.remove(dat[:-3] + "EXT")
+        self.assertEqual(asked(), set())
+        with open(cues.usb_db(self.usb), "wb") as f:
+            f.write(b"no library" * 100)
+        with self.assertRaises(Exception):
+            asked()
 
     def test_rekordbox_open_waits_then_follows(self):
         before = open(cues.usb_db(self.usb), "rb").read()

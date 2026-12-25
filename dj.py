@@ -537,7 +537,7 @@ def library(dir, src):
         song["bpm"], song["bpm_from"] = tempo.said(settled, song)
         if song["bpm_from"] == "grid" and song["own_grid"]:  # (a tap just now: shown at once, before tempo.py runs)
             song["bpm"] = float(song["own_grid"]["bpm"])
-        song["grid"] = tempo.grid_said(settled, song) or song["own_grid"]  # (rekordbox's grid, where it's the one)
+        song["grid"] = tempo.plays(settled, song)  # (rekordbox's grid, where it's the one)
         song["check"] = tempo.check(song)
         song["heard"] = genres.heard(song)
         if rel in fav or (home and rel.startswith(home + os.sep)):  # one of your Spotify Liked Songs
@@ -561,7 +561,7 @@ def library(dir, src):
         song["bpm"], song["bpm_from"] = tempo.said(settled, song)
         if song["bpm_from"] == "grid" and song["own_grid"]:
             song["bpm"] = float(song["own_grid"]["bpm"])
-        song["grid"] = tempo.grid_said(settled, song) or song["own_grid"]
+        song["grid"] = tempo.plays(settled, song)
         song["check"] = tempo.check(song)
     out.sort(key=lambda s: (s["artist"].lower(), s["title"].lower()))
     return out
@@ -633,7 +633,7 @@ def playlists(songs, g, came=None, other=None, liked_name=""):
     return out
 
 
-def analyse(dir, src):
+def analyse(dir, src, volumes=None):
     """Tempo and key for tracks not listened to yet. Skipped, with one line in the log, when the private Python
     isn't there."""
     if not os.path.exists(PY):
@@ -641,7 +641,7 @@ def analyse(dir, src):
         return
     follow(dir, src)  # a moved file keeps the tempo and key it already has
     here = os.path.dirname(os.path.abspath(__file__))
-    r = subprocess.run([PY, os.path.join(here, "dj_analyze.py"), src, os.path.join(dir, CACHE)],
+    r = subprocess.run([PY, os.path.join(here, "dj_analyze.py"), src, os.path.join(dir, CACHE), *([volumes] if volumes else [])],
                        input="\n".join(tracks(dir, src)) + "\n", capture_output=True, text=True)
     done = [l for l in r.stdout.splitlines() if re.match(r"\d+/\d+ ", l)]
     if done:
@@ -737,7 +737,7 @@ def said_tempos(dir, songs):
     note = tempo.load(dir)
     for s in songs:
         s["bpm"], s["bpm_from"] = tempo.said(note, s)
-        s["grid"] = tempo.grid_said(note, s) or s.get("own_grid")
+        s["grid"] = tempo.plays(note, s)
         s["check"] = tempo.check(s)
 
 
@@ -1011,7 +1011,7 @@ def _once(dir, src, volumes, usb, keep, stick):
     def gone():  # after a long step (converting, analysing): still that very stick? Else the USB is left alone
         return bool(stick) and not usbroles.guard(dir, stick, "The deck update", volumes, role="keep" if keep else "main")
     convert(dir, src)
-    analyse(dir, src)
+    analyse(dir, src, volumes)
     fetched_names(dir, src)  # a file fetched from elsewhere takes the playlist's name inside it, not its own tags
     songs = library(dir, src)
     try:  # the same song come in twice (SoundCloud and Spotify, say): one file, on both lists (twins.py)

@@ -18,6 +18,7 @@ from multiprocessing import Pool
 VERSION = 2  # raise it to listen to everything again after a change to how tempo or key is found
 GRID_VERSION = 1  # raise it to draw every beat grid and waveform again (beats.py, anlz.py)
 GRIDS = "dj-grids"
+WAS = "was"  # in a song's folder there: its rekordbox files from before its grid was drawn again (keep())
 FLAT = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb"}
 
 
@@ -184,19 +185,24 @@ def third(path):
     return round(bpm, 2)
 
 
-def draw(path, rate, home, gid):
+def draw(path, rate, home, gid, near=False):
     """The song's beat grid and waveforms (beats.py), and its rekordbox and Engine DJ files written into
-    home/<gid>/ (anlz.py). Returns the cache's part: {"grid", "grid_id"} (and "bpm3" where Beat This is set up)."""
+    home/<gid>/ (anlz.py). Returns the cache's part: {"grid", "grid_id"} (and "bpm3" where Beat This is set up).
+    near: its start as it was read before (settled())."""
     import anlz, beats
     g, W = beats.analyse(path, rate)
+    if near:
+        g["lead"] = beats.lead(path, far=False)
     dat, ext = anlz.files(g, W, path, path)
     folder = os.path.join(home, gid)
     os.makedirs(folder, exist_ok=True)
-    for name, data in zip(anlz.NAMES + (anlz.ENGINE,), (dat, ext, anlz.engine_overview(W, g["samples"]))):
-        tmp = os.path.join(folder, name + ".tmp")
-        with open(tmp, "wb") as f:
+    files = [(os.path.join(folder, name), data) for name, data in
+             zip(anlz.NAMES + (anlz.ENGINE,), (dat, ext, anlz.engine_overview(W, g["samples"])))]
+    for at, data in files:  # (each written first, then all put in place: a full disk leaves the ones there whole)
+        with open(at + ".tmp", "wb") as f:
             f.write(data)
-        os.replace(tmp, os.path.join(folder, name))
+    for at, _ in files:
+        os.replace(at + ".tmp", at)
     out = {"grid": {**g, "v": GRID_VERSION}, "grid_id": gid}
     try:
         b3 = third(path)
@@ -211,8 +217,104 @@ def gridded(c):
     return isinstance(c.get("grid"), dict) and c["grid"].get("v") == GRID_VERSION and bool(c.get("grid_id"))
 
 
+def early(path, c):
+    """Was this song's grid drawn without its MP3's start? (One with a big cover, before beats.lead read past it.)"""
+    import beats
+    return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
+
+
+def holds(cache):
+    """The songs whose start is kept as it is because the notes of their cues were lost ("held", settled())."""
+    return {r for r, c in cache.items() if isinstance(c, dict) and c.get("held")}
+
+
+def holding(dir, cache, src, rels):
+    """The songs of rels held so: by their own note, or the one of a name they had before (dj.moves) or of a copy that
+    went for them (twins.passes), still in the cache on the first run after that. For good, Redo auto cues or not: a
+    new start under cues that stay as they are (yours, or The Crate's on a deck) would move them."""
+    import cues, dj, twins
+    had, was = {cues.nfc(r) for r in holds(cache)}, {}
+    if not had:
+        return set()
+    try:
+        for to in (dj.moves(dir, src), twins.passes(dir)):
+            for old, new in to.items():
+                was.setdefault(cues.nfc(new), []).append(cues.nfc(old))
+    except Exception as e:  # (a note that can't be read: each song goes by its own hold)
+        print(f"holds: {e!r}"[:300], file=sys.stderr)
+    out = set()
+    for rel in rels:
+        names = [cues.nfc(rel)]
+        for name in names:  # (it grows: each name it had, and the ones before)
+            names += [n for n in was.get(name, ()) if n not in names]
+        if had & set(names):
+            out.add(rel)
+    return out
+
+
+def settled(jobs, cache, dir, volumes):
+    """The jobs, with the start of a song another app has left as it is (cues.held_elsewhere): it isn't drawn again for
+    it, and one drawn again for another reason (or new) gets the start as it was read before. One held because the
+    notes of its cues are lost is noted in the cache ("held"), and stays so on later runs (holding())."""
+    import beats
+    full = {j[1]: beats.lead(os.path.join(j[0], j[1])) for j in jobs}
+    ask = [j[1] for j in jobs if j[5] or full[j[1]] != beats.lead(os.path.join(j[0], j[1]), far=False)]
+    if not ask:
+        return jobs
+    import cues
+    lost, out = holding(dir, cache, jobs[0][0], ask), []
+    held, rest = set(lost), [r for r in ask if r not in lost]
+    if rest:
+        held |= cues.held_elsewhere(dir, rest, jobs[0][0], volumes, lost)
+    for rel in lost:
+        cache[rel] = {**(cache.get(rel) or {}), "held": True}
+    kept = cues.load(os.path.join(dir, "dj-tempo.json"), {}) if held else {}
+    for root, rel, had, home, gid, redo, near in jobs:
+        if rel in held:
+            if redo and ("bpm" not in had or "bpm2" in had):  # (nothing else to do for it)
+                continue
+            was, e = cache.get(rel) or {}, kept.get(rel) or {}  # (e: the grid it had, where the cache was lost)
+            lead = (was.get("grid") or e.get("grid") or e.get("own") or {}).get("lead") or 0
+            redo, near = False, not was.get("far") and lead != full[rel]
+        out.append((root, rel, had, home, gid, redo, near))
+    return out
+
+
+def mark(path, was, now):
+    """Notes the start of a song whose big cover hid it ("far": seconds; was: the song's note before), so its cues in
+    Serato, Traktor and VirtualDJ go by it from the first run on (cues.starts). No other song has it. One whose file
+    has none any more (made lossless again) keeps it as "left": its old rekordbox row's times went by it
+    (rekordbox.lag). A hold (settled()) stays with the song, unless its file is one whose start was never hidden."""
+    import beats
+    grid = now.get("grid") or {}
+    now.pop("held", None)
+    if was.get("held") and not grid.get("lead"):
+        now["held"] = was["held"]
+    lead = grid.get("lead") if grid else was.get("far")
+    now.pop("far", None)
+    if lead and (was.get("far") or not (was.get("grid") or {}).get("lead") and beats.lead(path, far=False) != lead):
+        now["far"] = lead
+    elif was.get("far") or was.get("left"):
+        now["left"] = was.get("far") or was.get("left")
+    return now
+
+
+def keep(folder):
+    """A song's rekordbox files as they are, copied into the folder's WAS before its grid is drawn again: a USB's copy
+    of them that has had cues set on it since is still known as The Crate's by these (rekordbox_usb.ours())."""
+    import anlz
+    was = os.path.join(folder, WAS)
+    if os.path.isfile(os.path.join(was, anlz.NAMES[0])) or not os.path.isfile(os.path.join(folder, anlz.NAMES[0])):
+        return
+    os.makedirs(was, exist_ok=True)
+    for name in reversed(anlz.NAMES):  # (the .DAT last: where it is there, all are)
+        if os.path.isfile(os.path.join(folder, name)):
+            shutil.copyfile(os.path.join(folder, name), os.path.join(was, name + ".tmp"))
+            os.replace(os.path.join(was, name + ".tmp"), os.path.join(was, name))
+
+
 def one(job):
-    root, rel, had, home, gid = job
+    root, rel, had, home, gid, redo, near = job  # (redo: its grid is there, and is drawn again: early(); near: draw())
     path = os.path.join(root, rel)
     gid = gid or uuid.uuid4().hex[:16]
     if had:  # listened to before: only what's missing is added (the second count, the beat grid)
@@ -222,10 +324,12 @@ def one(job):
                 out["bpm2"] = second(load(path))
             except Exception:
                 out["bpm2"] = 0
-        if not gridded(had):
+        if redo or not gridded(had):
             out.pop("grid_error", None), out.pop("grid_at", None)
-            try:
-                out.update(draw(path, had.get("rate", 0), home, gid))
+            try:  # (a grid that can't be drawn again stays the one it has)
+                if redo:
+                    keep(os.path.join(home, gid))
+                out.update(draw(path, had.get("rate", 0), home, gid, near))
             except Exception as e:
                 out["grid_error"] = (str(e) or type(e).__name__)[:200]
                 out["grid_at"] = int(time.time())
@@ -247,7 +351,8 @@ def one(job):
         except Exception:
             pass
     try:
-        out.update(draw(path, out.get("rate", 0), home, gid))
+        keep(os.path.join(home, gid))  # (a changed file keeps its grid's folder: main())
+        out.update(draw(path, out.get("rate", 0), home, gid, near))
     except Exception as e:
         out["grid_error"] = (str(e) or type(e).__name__)[:200]
         out["grid_at"] = int(time.time())
@@ -285,18 +390,24 @@ def main():
         except OSError:
             continue
         c = cache.get(rel)
+        rest = bool(c) and "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400  # (tried again a day on)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and ("bpm" in c or "listen_error" in c) and "tag_error" not in c and c.get("v") == VERSION:
-            if ("bpm" not in c or "bpm2" in c) and (gridded(c) or "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400):  # (a failed grid is tried again a day on)
+            redo = not rest and early(os.path.join(root, rel), c)
+            if ("bpm" not in c or "bpm2" in c) and (gridded(c) and not redo or rest):
                 continue
-            jobs.append((root, rel, c, home, c.get("grid_id", "")))
+            jobs.append((root, rel, c, home, c.get("grid_id", ""), redo, False))
             continue
-        jobs.append((root, rel, None, home, (c or {}).get("grid_id", "")))  # (a changed file keeps its grid folder)
+        jobs.append((root, rel, None, home, (c or {}).get("grid_id", ""), False, False))  # (a changed file keeps its grid folder)
+    before = holds(cache)
+    jobs = settled(jobs, cache, os.path.dirname(os.path.abspath(cache_path)), sys.argv[3] if len(sys.argv) > 3 else None)
+    if holds(cache) != before:  # (at once: after this run the cues have notes again, even if it is cut short here)
+        save(cache, cache_path)
     # those only added to: "again" where the second count is added, "grid" where only the beat grid is
     only = {j[1]: "again" if "bpm" in j[2] and "bpm2" not in j[2] else "grid" for j in jobs if j[2]}
     done = 0
     with Pool(min(6, os.cpu_count() or 2)) as pool:
         for rel, out in pool.imap_unordered(one, jobs):
-            cache[rel] = out
+            cache[rel] = mark(os.path.join(root, rel), cache.get(rel) or {}, out)
             done += 1
             print(f"{only[rel] + ' ' if rel in only else ''}{done}/{len(jobs)}  {out.get('bpm', '?')}  {out.get('key', '?')}  "
                   f"{(out.get('grid') or {}).get('bpm', '-')}  {rel}", flush=True)

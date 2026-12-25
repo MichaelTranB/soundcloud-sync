@@ -4,7 +4,7 @@ in any app wins and goes everywhere, the newest when two apps moved it; the self
 Only scratch copies in a temporary folder: never rekordbox on this Mac, never a real USB. Run with:
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_grid_main"""
-import json, os, shutil, sqlite3, struct, tempfile, time, unittest, zlib
+import json, os, shutil, sqlite3, struct, sys, tempfile, time, unittest, zlib
 from unittest import mock
 
 os.environ["REKORDBOX_DB"] = "/nonexistent/master.db"  # (never rekordbox's own library)
@@ -71,12 +71,284 @@ class Clock(unittest.TestCase):
         self.assertAlmostEqual(T.ms_of(g), 200.0, places=3)
         self.assertAlmostEqual(g["eng"], 0.02)
 
+    def alone(self, starts, song=None):
+        """A song rekordbox hasn't analysed: (the note, what was asked to be measured)."""
+        seen = {}
+
+        def measured(dir, src, ext, budget):
+            seen.update(ext)
+            return {r: starts[r] for r in ext if r in starts}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {}), \
+                mock.patch.object(tempo, "engine_starts", measured):
+            return tempo.settle({"dir": self.d, "src": self.d, "songs": [song or self.song]})[0], seen
+
+    def test_a_grid_of_the_crates_own_gets_engines_start_too(self):
+        own = json.loads(json.dumps(self.song["own_grid"]))
+        note, seen = self.alone({"a.mp3": 0.0512})
+        self.assertEqual(seen, {"a.mp3": ""})  # (no waveform of rekordbox's: as the file's header says)
+        self.assertNotIn("grid", note["a.mp3"])
+        self.assertEqual(self.song["own_grid"], own)  # (the analysis itself is left as it was)
+        g = tempo.plays(note, self.song)
+        for (a, _), (b, _) in zip(beats.times(g, "rekordbox")[1:9], beats.times(g, "engine")[1:9]):
+            self.assertAlmostEqual(a - b, 0.0512, places=6)
+        self.assertEqual(tempo.plays(note, dict(self.song, size=2)), own)  # (another file since: not its start)
+        half = tempo.fold(own, 0.5)  # (a tap just now, before the note is settled again)
+        self.assertEqual(tempo.plays(note, dict(self.song, own_grid=half)), {**half, "eng": 0.0512})
+        self.assertEqual(self.alone({"a.mp3": 0.0512})[0], note)  # (settled again: the same)
+
+    def test_a_start_the_lead_tells_otherwise_isnt_taken_for_the_crates_own(self):
+        """An MP3 whose header speaks of an encoder's start that wasn't heard as its lead (two ID3 tags, a stream
+        copy): Engine's start from the header alone would put the beats 50 ms off."""
+        for lead, start, taken in ((0.048, 0.0512, True), (0.022, 0.0251, True), (0.0, 0.0, True), (0.0, 0.0512, False), (0.0, 0.0251, False),
+                                   (0.048, 0.0251, False)):
+            song = dict(self.song, own_grid={**self.song["own_grid"], "lead": lead})
+            note, _ = self.alone({"a.mp3": start}, song)
+            self.assertEqual(tempo.plays(note, song).get("eng"), start if taken else None, (lead, start))
+
+    def test_a_settled_grid_that_keeps_its_old_start_gets_no_other_for_engine(self):
+        """(Another app holds its cues: cues.held_elsewhere.) No waveform to measure it by: as it was before."""
+        with open(os.path.join(self.d, gridedit.CARRY), "w") as f:
+            json.dump({"a.mp3": {"from": "serato@USB", "grid": [120.0, 200.0]}}, f)
+        for lead, taken in ((0.0, False), (0.048, True)):
+            note, _ = self.alone({"a.mp3": 0.0512}, dict(self.song, own_grid={**self.song["own_grid"], "lead": lead}))
+            self.assertEqual((note["a.mp3"]["grid"]["from"], note["a.mp3"]["grid"].get("eng")), ("main", 0.0512 if taken else None))
+
+    def test_a_grid_of_the_crates_own_without_a_start_or_lossless_is_as_it_was(self):
+        note, _ = self.alone({})
+        self.assertEqual(tempo.plays(note, self.song), self.song["own_grid"])
+        wav = dict(self.song, rel="a.wav")
+        note, seen = self.alone({"a.wav": 0.0512}, wav)
+        self.assertEqual((tempo.plays(note, wav), seen), (wav["own_grid"], {}))
+
     def test_a_lossless_song_needs_no_measuring(self):
         self.song = dict(self.song, rel="a.wav")
         with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {
                 "a.wav": dict(rekordbox_usb.BLANK, anlz=self.mac, bpm=tempo.grid(self.mac))}), \
                 mock.patch.object(tempo, "engine_starts", lambda *a: a[2] and self.fail("measured a WAV") or {}):
             tempo.settle({"dir": self.d, "src": self.d, "songs": [self.song]})
+
+
+class BigCover(unittest.TestCase):
+    """An MP3 with a cover over 1 MB was read as one without an encoder's start: its grid is drawn again, once."""
+
+    def test_only_a_grid_with_a_wrong_start_is_drawn_again(self):
+        import dj_analyze, io
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src, n = os.path.join(d, "music"), 1 << 21
+        os.makedirs(src)
+        frame = b"\xff\xfb\x90\x64" + bytes(32) + b"Xing" + bytes(116)
+        tag = b"ID3\x04\0\0" + bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127]) + bytes(n)
+        files = {"big.mp3": tag + frame + b"LAME3.100", "plain.mp3": tag + frame + bytes(9), "right.mp3": frame + b"LAME3.100",
+                 "flat.wav": bytes(64)}
+        cache = {}
+        for i, (rel, data) in enumerate(files.items()):
+            with open(os.path.join(src, rel), "wb") as f:
+                f.write(data + bytes(400))
+            st = os.stat(os.path.join(src, rel))
+            cache[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "v": dj_analyze.VERSION, "bpm": 100, "bpm2": 100, "rate": 44100,
+                          "comment": "kept", "grid_id": f"{i:016x}", "bpm3": 100,
+                          "grid": {**G, "lead": 0.048 if rel == "right.mp3" else 0.0, "v": dj_analyze.GRID_VERSION}}
+        note = os.path.join(d, "dj-analysis.json")
+        with open(note, "w") as f:
+            json.dump(cache, f)
+        drawn = []
+
+        def draw(path, rate, home, gid, near=False):
+            self.assertFalse(near)
+            drawn.append((os.path.basename(path), rate, gid))
+            return {"grid": {**G, "lead": beats.lead(path), "v": dj_analyze.GRID_VERSION}, "grid_id": gid}
+
+        class Here:
+            def __init__(self, n): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            imap_unordered = staticmethod(map)
+        for _ in range(2):
+            with mock.patch.object(dj_analyze, "draw", draw), mock.patch.object(dj_analyze, "Pool", Here), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
+                    mock.patch.object(sys, "stdin", io.StringIO("\n".join(files) + "\n")), mock.patch("builtins.print"):
+                dj_analyze.main()
+        self.assertEqual(drawn, [("big.mp3", 44100, f"{0:016x}")])  # (in the same folder, and not a second time)
+        with open(note) as f:
+            now = json.load(f)
+        self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "far": 0.048, "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
+        self.assertEqual(now, cache)
+
+    def test_a_song_another_app_holds_cues_for_keeps_its_start(self):
+        """cues.held_elsewhere: not drawn again for its start; what else is due for it is still done, on that start."""
+        import cues, dj_analyze
+        from test_otherdj import big
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        big(os.path.join(d, "a.mp3"))
+        grid = lambda lead: {"grid": {**G, "lead": lead, "v": dj_analyze.GRID_VERSION}}  # noqa: E731
+        whole = {"bpm": 100, "bpm2": 100, **grid(0.0)}
+        for had, now, redo, want in (
+                (whole, whole, True, None),  # (nothing else to do)
+                ({"bpm": 100, **grid(0.0)}, {"bpm": 100, **grid(0.0)}, True, (False, True)),  # (its second count is)
+                ({"bpm": 100, "bpm2": 100}, {"bpm": 100, "bpm2": 100}, False, (False, True)),  # (a grid that failed)
+                (None, whole, False, (False, True)), (None, {**whole, **grid(0.048)}, False, (False, False))):  # (its file changed)
+            job, cache = (d, "a.mp3", had, d, "e" * 16, redo, False), {"a.mp3": now}
+            asked = []
+            for held in (True, False):
+                def ask(dir, rels, src, volumes, lost):
+                    asked.append((dir, rels, src, volumes))
+                    return set(rels) if held else set()
+                with mock.patch.object(cues, "held_elsewhere", ask):
+                    out = dj_analyze.settled([job], cache, d, "/v")
+                self.assertEqual(out, [job] if not held else [job[:5] + want] if want else [], (had, now, held))
+            self.assertEqual(asked, [(d, ["a.mp3"], d, "/v")] * 2)
+        fresh = (d, "a.mp3", None, d, "", False, False)
+        for cache, tempo_, near in (({}, {}, True), ({}, {"grid": {"lead": 0.048}}, False), ({}, {"own": {"lead": 0.048}}, False),
+                                    ({"a.mp3": {**whole, "far": 0.048}}, {}, False)):  # (measured before: it stays so)
+            with open(os.path.join(d, "dj-tempo.json"), "w") as f:
+                json.dump({"a.mp3": tempo_}, f)
+            with mock.patch.object(cues, "held_elsewhere", lambda dir, rels, *a: set(rels)):
+                self.assertEqual(dj_analyze.settled([fresh], cache, d, "/v"), [fresh[:6] + (near,)], (cache, tempo_))
+        with mock.patch.object(cues, "held_elsewhere", mock.Mock(side_effect=AssertionError("asked"))):
+            with open(os.path.join(d, "b.mp3"), "wb") as f:
+                f.write(bytes(4000))
+            job = (d, "b.mp3", None, d, "", False, False)  # (its start was never in doubt)
+            self.assertEqual(dj_analyze.settled([job], {}, d, None), [job])
+        W = np.zeros((3000, 5), np.float32)
+        with mock.patch.object(beats, "analyse", lambda p, rate=0: ({**G, "lead": beats.lead(p)}, W)), \
+                mock.patch.object(dj_analyze, "third", lambda p: None):
+            self.assertEqual([dj_analyze.draw(os.path.join(d, "a.mp3"), 44100, os.path.join(d, "g"), "f" * 16, near)["grid"]["lead"]
+                              for near in (True, False)], [0.0, 0.048])
+
+    def test_only_a_start_found_behind_a_cover_is_marked(self):
+        """dj_analyze.mark, for cues.starts: Serato, Traktor and VirtualDJ go by it. An MP3 read right all along isn't."""
+        import cues, dj_analyze
+        from test_otherdj import big
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        big(os.path.join(d, "big.mp3"))
+        with open(os.path.join(d, "big.mp3"), "rb") as f, open(os.path.join(d, "right.mp3"), "wb") as to:
+            to.write(f.read()[10 + (1 << 20):])
+        g = lambda lead, **k: {"grid": {**G, "lead": lead}, **k}  # noqa: E731
+        for rel, was, now, far in (
+                ("big.mp3", {}, g(0.048), 0.048), ("big.mp3", g(0.0), g(0.048), 0.048),  # (new; and measured anew)
+                ("big.mp3", {}, g(0.0), None), ("big.mp3", g(0.0), g(0.0), None),  # (left as it was read before)
+                ("big.mp3", g(0.048, far=0.048), g(0.048, far=0.048), 0.048), ("big.mp3", g(0.048, far=0.048), g(0.048), 0.048),
+                ("big.mp3", {"far": 0.048}, {"grid_error": "x"}, 0.048), ("big.mp3", g(0.048), g(0.048), None),
+                ("right.mp3", {}, g(0.048), None), ("right.mp3", g(0.0), g(0.048), None),
+                ("right.mp3", g(0.048, far=0.048), g(0.048), 0.048), ("right.mp3", g(0.048, far=0.048), g(0.0, far=0.048), None)):
+            self.assertEqual(dj_analyze.mark(os.path.join(d, rel), was, dict(now)).get("far"), far, (rel, was, now))
+        for was, now, want in ((g(0.048, far=0.048), g(0.0), {"left": 0.048}), (g(0.0, left=0.048), g(0.0), {"left": 0.048}),
+                               (g(0.0), g(0.0), {}), (g(0.048, far=0.048), g(0.048), {"far": 0.048})):
+            got = dj_analyze.mark(os.path.join(d, "gone.aiff"), was, dict(now))  # (made lossless again: rekordbox.lag)
+            self.assertEqual({k: got[k] for k in ("far", "left") if k in got}, want, (was, now))
+        for was, now, want in (({"held": True}, g(0.0), True), ({"held": True}, {"grid_error": "x"}, True), ({"held": True}, g(0.048), None),
+                               (g(0.0, held=True), g(0.0, held=True), True), (g(0.0), g(0.0), None)):  # (until it's measured)
+            self.assertEqual(dj_analyze.mark(os.path.join(d, "big.mp3"), was, dict(now)).get("held"), want, (was, now))
+        note = os.path.join(d, "dj-analysis.json")
+        for n, (data, want) in enumerate((({"e\u0301.mp3": {"far": 0.048}, "b.mp3": {}, "c.mp3": None, "d.mp3": {"far": "x"}},
+                                           {"e\u0301.mp3": 0.048, "\u00e9.mp3": 0.048}), ([], {}), ({"b.mp3": {"far": 0.022}}, {"b.mp3": 0.022}))):
+            with open(note, "w") as f:
+                json.dump(data, f)
+            self.assertEqual(cues.starts(d), want)
+        os.remove(note)
+        self.assertEqual((cues.starts(d), cues.starts(None)), ({}, {}))
+
+    def test_a_run_tells_it_where_the_usbs_are(self):
+        import dj
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for vols in (None, "/v"):
+            with mock.patch.object(dj, "PY", __file__), mock.patch.object(dj.subprocess, "run") as run:
+                run.return_value = mock.Mock(stdout="", stderr="", returncode=0)
+                dj.analyse(d, d, vols)
+            self.assertEqual(run.call_args[0][0][2:], [d, os.path.join(d, dj.CACHE)] + ([vols] if vols else []))
+
+    def test_a_grid_that_cant_be_drawn_again_stays(self):
+        """A full disk midway: the song keeps the grid and the files it has, and is tried again a day on."""
+        import anlz, dj_analyze, io
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src, note, gid = os.path.join(d, "music"), os.path.join(d, "dj-analysis.json"), "b" * 16
+        os.makedirs(src)
+        with open(os.path.join(src, "a.mp3"), "wb") as f:
+            f.write(bytes(4000))
+        st, home = os.stat(os.path.join(src, "a.mp3")), []
+        had = {"size": st.st_size, "mtime": int(st.st_mtime), "v": dj_analyze.VERSION, "bpm": 100, "bpm2": 100, "rate": 44100,
+               "grid_id": gid, "grid": {**G, "lead": 0.0, "v": dj_analyze.GRID_VERSION}}
+        with open(note, "w") as f:
+            json.dump({"a.mp3": had}, f)
+
+        class Here:
+            def __init__(self, n): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+            @staticmethod
+            def imap_unordered(fn, jobs):
+                for job in jobs:
+                    home.append(os.path.join(job[3], job[4]))
+                    if len(home) == 1:
+                        os.makedirs(home[0])
+                        for name in anlz.NAMES + (anlz.ENGINE,):
+                            with open(os.path.join(home[0], name), "w") as f:
+                                f.write("before " + name)
+                    yield fn(job)
+
+        def run(now, full=True):
+            W, new = np.zeros((3000, 5), np.float32), {**G, "lead": 0.048}
+            view = mock.Mock(side_effect=OSError("No space left on device")) if full else mock.Mock(return_value=b"new")
+            files = mock.Mock(return_value=(b"new", b"new"))
+            real = open
+
+            def disk(p, *a, **k):  # (the .EXT can't be written: the .DAT before it could)
+                if full and str(p).endswith("EXT.tmp") and dj_analyze.WAS not in str(p).split(os.sep):
+                    raise OSError("No space left on device")
+                return real(p, *a, **k)
+            with mock.patch.object(dj_analyze, "Pool", Here), mock.patch.object(beats, "lead", lambda p, far=True: 0.048), \
+                    mock.patch.object(beats, "analyse", lambda p, rate=0: (dict(new), W)), \
+                    mock.patch.object(anlz, "files", files), mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
+                    mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch("builtins.open", disk), \
+                    mock.patch.object(dj_analyze.time, "time", lambda: now), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
+                    mock.patch.object(sys, "stdin", io.StringIO("a.mp3\n")), mock.patch("builtins.print"):
+                dj_analyze.main()
+            with real(note) as f:
+                return json.load(f)["a.mp3"]
+        t = int(time.time())
+        now = run(t)
+        self.assertEqual(now, {**had, "grid_error": "No space left on device", "grid_at": t})
+        for name in anlz.NAMES + (anlz.ENGINE,):
+            with open(os.path.join(home[0], name)) as f:
+                self.assertEqual(f.read(), "before " + name)
+        self.assertEqual((run(t + 3600), len(home)), (now, 1))  # (not each run)
+        now = run(t + 90000, full=False)
+        self.assertEqual((now["grid"]["lead"], "grid_error" in now, len(home)), (0.048, False, 2))
+        with open(os.path.join(home[0], anlz.NAMES[0])) as f:
+            self.assertEqual(f.read(), "new")
+
+
+    def test_a_changed_files_grid_from_before_is_kept(self):
+        """The file changed too (a tag typed in): listened to from the start, in the same folder. What was there stays
+        known as The Crate's, so the USB's copy with cues set on a deck still gets the new grid (rekordbox_usb.ours)."""
+        import anlz, dj_analyze
+        d, gid = tempfile.mkdtemp(), "c" * 16
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "a.mp3"), "wb") as f:
+            f.write(bytes(4000))
+        home = os.path.join(d, "grids", gid)
+        os.makedirs(home)
+        for name in anlz.NAMES:
+            with open(os.path.join(home, name), "w") as f:
+                f.write("before " + name)
+        W = np.zeros((3000, 5), np.float32)
+        with mock.patch.object(beats, "analyse", lambda p, rate=0: ({**G, "lead": 0.048}, W)), \
+                mock.patch.object(anlz, "files", lambda *a, **k: (b"new", b"new")), \
+                mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
+                mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch.object(dj_analyze, "tags", lambda p: {}), \
+                mock.patch.object(dj_analyze, "listen", lambda p: {"bpm": 100, "bpm2": 100}):
+            out = dj_analyze.one((d, "a.mp3", None, os.path.join(d, "grids"), gid, False, False))[1]
+        self.assertEqual((out["grid"]["lead"], out["grid_id"]), (0.048, gid))
+        for name in anlz.NAMES:
+            with open(os.path.join(home, name)) as now, open(os.path.join(home, dj_analyze.WAS, name)) as was:
+                self.assertEqual((now.read(), was.read()), ("new", "before " + name))
 
 
 class Moved(unittest.TestCase):
