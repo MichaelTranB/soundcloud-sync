@@ -433,7 +433,7 @@ def own_again(app, was, lib, current, want, then):
     song's: the crate then read as changed by you for good, new songs at its end): its own again. Each only where the
     records kept with every sync (safesync.begin) show it The Crate's own there, then its line waiting, and there
     ever since with no song of the crate moved. Anything else may be an edit of yours and stays as it is.
-    `then`(line, that record's paths): the song it is now, by its place or one The Crate took its file off."""
+    `then`(line, that record): the song it is now, by its place or one The Crate took its file off."""
     import glob, ledger, safesync
     want, states = {f: set(rs) for f, rs in want}, []
     for f, keys in current:
@@ -445,19 +445,20 @@ def own_again(app, was, lib, current, want, then):
             glob.glob(os.path.join(glob.escape(safesync._root(app)), "[0-9]*", "crate")), reverse=True)]
         own, waited, has = set(), set(), set(keys)
         for rec in states:  # (the newest first)
-            v, paths = rec.get("lists", {}).get(f) or {}, rec.get("paths", {})
-            last = [then(k, paths) for k in v.get("last", [])]
+            v = rec.get("lists", {}).get(f) or {}
+            last = [then(k, rec) for k in v.get("last", [])]
             held = set(last)
             lost &= held
             has -= set(e.get("ours", [])) - held  # (put in again by The Crate since: where it was before is no edit)
-            if not lost or v.get("his") or [k for k in last if k in has] != [k for k in keys if k in held & has]:
+            both = held & has  # (worked out once: a crate can hold thousands)
+            if not lost or v.get("his") or [k for k in last if k in both] != [k for k in keys if k in both]:
                 break
-            ours = {then(k, paths) for k in v.get("ours", [])}
+            ours = {then(k, rec) for k in v.get("ours", [])}
             own |= lost & ours & waited
             lost -= ours
             waited = {s for s, k in zip(last, v["last"]) if s in lost and k.startswith("path:")}
         if own:
-            song, e["ours"] = {k: then(k, lib.get("paths", {})) for k in e["last"]}, sorted(own.union(e.get("ours", [])))
+            song, e["ours"] = {k: then(k, lib) for k in e["last"]}, sorted(own.union(e.get("ours", [])))
             e["last"] = [song[k] if song[k] in own else k for k in e["last"]]
 
 
@@ -530,12 +531,22 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         waits[p] = k
         return "path:" + p
 
-    def then(k, paths):  # the song a line on an older record is now, or the line as it is (own_again()): by a place
-        for p in [k[5:]] if k.startswith("path:") else [p for p, r in paths.items() if r == k and k not in at]:
+    sat_at = {}  # {an older record: {a song: the places it wrote it at}}, worked out once: thousands of songs each
+    gone_off = []  # (the files The Crate took off this USB, read once)
+
+    def then(k, rec):  # the song a line on an older record is now, or the line as it is (own_again()): by a place
+        if k in at:
+            return k
+        if id(rec) not in sat_at:
+            sat_at[id(rec)] = {}
+            for p, r in rec.get("paths", {}).items():
+                sat_at[id(rec)].setdefault(r, []).append(p)
+        for p in [k[5:]] if k.startswith("path:") else sat_at[id(rec)].get(k, []):
             if p in rel_of:  # its song is at again, or one The Crate itself took the file off
                 return rel_of[p]
-            if p.lstrip("/").startswith(roots[0]) and usbcopy.took(app, place.folder(usb),
-                                                                   p.lstrip("/")[len(roots[0]):]):
+            if not gone_off:
+                gone_off.append(usbcopy.taken(app, place.folder(usb)))
+            if p.lstrip("/").startswith(roots[0]) and usbcopy.nfc(p.lstrip("/")[len(roots[0]):]) in gone_off[0]:
                 s = place_key(p, past=True)
                 if waits.get(p, s) in at:
                     return waits.get(p, s)

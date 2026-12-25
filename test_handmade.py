@@ -814,6 +814,28 @@ class SeratoHand(Base):
                 self.lost("a.mp3", "b.mp3", "d.mp3", "c.mp3", ours=ours)
                 self.stays(["EDM/b.mp3" if r == "b.mp3" else r for r in then], self.FOUR, b="EDM/b.mp3")
 
+    def test_a_big_list_with_a_song_no_record_proves_is_still_quick(self):
+        """It stays as it is and is looked at again every sync: 3,000 songs took 9 s each time, 8,000 took 45"""
+        rels = [f"s{i}.mp3" for i in range(4000)]
+        was, f = "serato", "Set.crate"
+        rec = {"paths": {"SoundCloud Sync/" + r: r for r in rels}, "lists": {f: {"last": rels, "ours": rels[1:]}}}
+        for n in range(3):
+            to = os.path.join(self.dir, "dj-backups", "syncs", f"20260101-10000{n}", "crate")
+            os.makedirs(to)
+            with open(os.path.join(to, ledger.FILE), "w") as fh:
+                json.dump({was: rec}, fh)
+        seen = []
+        real, self.se.own_again = self.se.own_again, lambda *a: seen.append(a[5])
+        try:  # (the real `then` of write(), over these records)
+            self.set_run(["a.mp3"])
+        finally:
+            self.se.own_again = real
+        lib = json.loads(json.dumps(rec))  # (none of them still in the library: the slowest there is)
+        began = time.process_time()
+        real(self.dir, was, lib, [(f, rels)], [(f, rels)], seen[0])
+        self.assertLess(time.process_time() - began, 3)
+        self.assertEqual(lib, rec)
+
     def test_a_line_waiting_when_the_records_were_the_old_ones_gets_its_order_back(self):
         self.filed()
         self.synced(1)
