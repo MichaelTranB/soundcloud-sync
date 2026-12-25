@@ -106,8 +106,9 @@ search() {
   (( $(grep -c 'SongJob: searching:' "$DIR/soulseek-pass.log") > before )) && date +%s >"$SEARCHED"
   return $rc
 }
-# Each pass goes in two turns (soulseek.py turn): every song under its own name, then the other ways to write it only
-# for songs still missing, so a song already got is never fetched again under its next spelling. When there are other
+# Each pass goes in turns (soulseek.py turn): every song under its own name; then the other ways to write it, only
+# for songs still missing, so a song already got is never fetched again under its next spelling; then, with any time
+# left, the songs the first turn didn't come to (or was stopped in the middle of). When there are other
 # ways to try, the first turn stops at two thirds of the pass's time (TURN_END), not counting the wait before the
 # second one's searches (WINDOW): a long list otherwise used it all, the first songs never had their other ways tried,
 # so none was ever done with and every sync began with the same songs.
@@ -115,9 +116,8 @@ get() {
   rm -f "$TIMEUP"
   : >"$DIR/soulseek-pass.log"
   local rc=0 back=0 turn rows said from bad="" cut="" crashed=""
-  for turn in 1 2; do
-    # (cut: the first turn was, so only the songs it finished searching for have their other ways tried)
-    rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn $cut 2>>"$LOG")" || { bad=", see soulseek-run.log"; break; }
+  for turn in 1 2 3; do
+    rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn 2>>"$LOG")" || { bad=", see soulseek-run.log"; break; }
     (( ${rows:-0} > 0 )) || continue
     local left=$(( $(cat "$SEARCHED" 2>/dev/null || echo 0) + WINDOW - $(date +%s) ))
     if (( left > 0 && left <= WINDOW )); then
@@ -125,7 +125,7 @@ get() {
       # (the page shows the wait: "Waiting to search… (Soulseek limit)", searchname.status)
       echo $(( $(date +%s) + left )) >"$DIR/.soulseek-waiting"; sleep $left; rm -f "$DIR/.soulseek-waiting"
       # (a song that came in some other way during the wait, a download picked up, isn't searched for any more)
-      rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn $cut 2>>"$LOG")" || { bad=", see soulseek-run.log"; break; }
+      rows="$(python3 "$DIR/soulseek.py" turn "$DIR" "$SLSK" $turn 2>>"$LOG")" || { bad=", see soulseek-run.log"; break; }
       (( ${rows:-0} > 0 )) || continue
     fi
     TURN_END=$UNTIL
@@ -140,13 +140,13 @@ get() {
     # Then each file is looked at itself (its real length, the song named inside it): sockseek's own title and
     # length checks only see what the other person's computer says about a file. One that isn't the playlist's song
     # is thrown back (to the Trash) and its track stays on the list.
-    said="$(python3 "$DIR/soulseek.py" record "$DIR" "$SLSK" 2>&1)" || bad=" (couldn't check what came in, see soulseek.log)"
+    said="$(python3 "$DIR/soulseek.py" record "$DIR" "$SLSK" turn 2>&1)" || bad=" (couldn't check what came in, see soulseek.log)"
     [ -n "$said" ] && print -r -- "$said" >>"$LOG"
     back=$(( back + $(print -r -- "$said" | grep -c '^thrown back') ))
     [ -n "$bad" ] && break
     if [ -e "$TIMEUP" ]; then
       (( $(date +%s) < UNTIL )) || break
-      rm -f "$TIMEUP"; cut=cut  # only the first turn's share is used up
+      rm -f "$TIMEUP"; cut=1  # only the first turn's share is used up
     elif (( rc > 128 )) || tail -n +$(( from + 1 )) "$DIR/soulseek-pass.log" | grep -q -i -E "$CRASHED"; then
       crashed=1; break
     elif ! tail -n +$(( from + 1 )) "$DIR/soulseek-pass.log" | grep -q 'Job List: '; then

@@ -113,8 +113,13 @@ class Searched(unittest.TestCase):
         self.assertNotIn(("Levity", "Toxic"), self.searched())
         self.assertNotIn(("Britney Spears", "Toxic (Levity Remix)"), self.searched())
 
-    def turn(self, n, cut=False):
-        count = soulseek.turn(self.d, self.music, n, cut)
+    def ended(self, *names, said="No search results"):
+        """The pass going now has finished these searches."""
+        with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+            f.writelines(f"[001] SongJob: failed [{said}]: {n}\n" for n in names)
+
+    def turn(self, n):
+        count = soulseek.turn(self.d, self.music, n)
         with open(os.path.join(self.d, soulseek.TURN), newline="") as f:
             rows = [(r["Artist"], r["Title"]) for r in csv.DictReader(f)]
         self.assertEqual(count, len(rows))
@@ -126,7 +131,9 @@ class Searched(unittest.TestCase):
         self.missed(LINK, q, 7, time.time() - 60)
         soulseek.prepare(self.d, self.music)
         self.assertEqual(self.turn(1), [("Britney Spears", "Toxic (Levity Remix)"), ("Someone", "Plain Song")])
+        self.ended(q, "Someone - Plain Song")
         second = self.turn(2)
+        self.assertEqual(self.turn(3), [])
         self.assertIn(("Levity", "Toxic"), second)
         self.assertEqual(sorted(self.turn(1) + second), sorted(self.searched()))
         p = os.path.join(self.music, "Toxic.flac")
@@ -139,6 +146,7 @@ class Searched(unittest.TestCase):
         q = "Britney Spears - Toxic (Levity Remix)"
         self.missed(LINK, q, 1, 1000)
         soulseek.prepare(self.d, self.music)
+        self.ended(q)
         ways = [soulseek.query(*w) for w in self.turn(2)]
         def log(*names):
             for name in ("soulseek-run.log", "soulseek-pass.log"):
@@ -148,6 +156,13 @@ class Searched(unittest.TestCase):
             return soulseek.load_missed(self.d)[LINK]
         self.assertEqual(log(q)[1:], (1, 1000))  # only its own spelling was reached: as it was, searched next sync
         self.assertEqual(log(q, *ways)[1], 2)
+        # one the time ran out on never finished: it says nothing, so the wait it had stays
+        self.missed(LINK, q, 5, 1000)
+        for name in ("soulseek-run.log", "soulseek-pass.log"):
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(f"[001] SongJob: failed [Cancelled]: {q}\n")
+        soulseek.missed(self.d, self.music, "soulseek-pass.log")
+        self.assertEqual(soulseek.load_missed(self.d)[LINK][1:], (5, 1000))
 
     def test_a_search_whose_name_begins_anothers_never_takes_its_result(self):
         self.assertEqual(soulseek.which({"A - Song": 1, "A - Song: Remix": 2}, "A - Song: Remix"), "A - Song: Remix")
@@ -160,6 +175,7 @@ class Searched(unittest.TestCase):
         q = "Britney Spears - Toxic (Levity Remix)"
         self.missed(LINK, q, 7, time.time() - 60)
         soulseek.prepare(self.d, self.music)
+        self.ended(q)
         ways = [soulseek.query(*w) for w in self.turn(2)]
         def shown(*names):
             with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
@@ -177,20 +193,38 @@ class Searched(unittest.TestCase):
             f.write(f"[001] SongJob: succeeded: {q}\n")
         self.assertEqual(soulseek.progress(self.d, True)[LINK][0], "queued")
 
-    def test_after_a_first_turn_cut_short_only_songs_it_finished_go_on_to_other_spellings(self):
+    def test_only_songs_whose_own_search_finished_go_on_to_other_spellings(self):
         """One whose own name was never searched got a looser file under another spelling, and was then done with."""
         q = "Britney Spears - Toxic (Levity Remix)"
         self.missed(LINK, q, 7, time.time() - 60)
         soulseek.prepare(self.d, self.music)
-        ways = self.turn(2)
+        ways = [w for w in self.searched() if w not in self.turn(1)]
         self.assertTrue(ways)
+        own, other = ("Britney Spears", "Toxic (Levity Remix)"), ("Someone", "Plain Song")
         for said, want in (("", []), (f"[1] SongJob: searching: {q}\n", []),
                            (f"[1] SongJob: failed [Cancelled]: {q}\n", []),
                            (f"[1] SongJob: failed [No search results]: {q}\n", ways)):
             with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
                 f.write(said)
-            self.assertEqual((said, self.turn(2, True)), (said, want))
-            self.assertEqual(self.turn(2), ways)  # (a first turn that ran to its end: all of them)
+            self.assertEqual((said, self.turn(2)), (said, want))
+            # the ones it never came to the end of are searched under their own name with the time that is left
+            self.assertEqual((said, self.turn(3)), (said, [other] if want else [own, other]))
+
+    def test_a_turn_only_takes_in_what_it_searched(self):
+        """A file an earlier run left under another spelling was taken for the song before that spelling's turn."""
+        q = "Britney Spears - Toxic (Levity Remix)"
+        self.missed(LINK, q, 7, time.time() - 60)
+        soulseek.prepare(self.d, self.music)
+        self.index((os.path.join(self.music, "Levity - Toxic.flac"), "Levity", "Toxic"))
+        self.ended(q)
+        with mock.patch.object(soulseek, "judge", return_value=""), \
+                mock.patch.object(soulseek, "inside", return_value=("", "Levity", "Toxic")):
+            self.turn(1)
+            soulseek.record(self.d, self.music, True)
+            self.assertNotIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
+            self.turn(2)
+            soulseek.record(self.d, self.music, True)
+        self.assertIn(LINK, {g[0] for g in soulseek.load_got(self.d)})
 
     def test_a_pass_counts_songs_not_the_ways_they_were_searched(self):
         """One song searched three ways and got read "got 1 of 4"."""

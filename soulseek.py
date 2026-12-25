@@ -3,8 +3,9 @@
 
   soulseek.py prepare DIR SLSK   writes DIR/soulseek.csv (Artist,Title,Length for every track still to get) and
                                  removes a Soulseek copy once the artist's own file has landed in the music folder
-  soulseek.py record  DIR SLSK   updates DIR/soulseek.tsv (SoundCloud link, name, file) from sockseek's index
-  soulseek.py turn    DIR SLSK N  writes DIR/soulseek-turn.csv, what the pass's turn N (1 or 2) searches, and prints
+  soulseek.py record  DIR SLSK [turn]  updates DIR/soulseek.tsv (SoundCloud link, name, file) from sockseek's index
+                                 (turn: only what the turn just over searched)
+  soulseek.py turn    DIR SLSK N  writes DIR/soulseek-turn.csv, what the pass's turn N (1 to 3) searches, and prints
                                  how many (turn)
   soulseek.py tally   DIR SLSK   prints how many songs the pass got, and how many it looked for
   soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
@@ -541,20 +542,22 @@ def prepare(d, slsk):
           + (f"; {later} not on Soulseek lately, looked for later" if later else ""))
 
 
-def turn(d, slsk, n, cut=False):
-    """A pass's searches (soulseek.csv) go in two turns: 1, each track's own search; 2, the other ways it can be
-    written, only for tracks still to get by then. All at once, a track already got was searched and fetched again
-    under each other spelling, and the looser ones brought other songs (Dec 24: one song four times, three wrong
-    ones). cut: the first turn ran out of time, so only a track whose own search it finished goes on to its other
-    ways (a looser file could be taken for one whose own name was never searched). Writes this turn's to TURN, in the
-    pass's order; returns how many."""
+def turn(d, slsk, n):
+    """A pass's searches (soulseek.csv) go in turns: 1, each track's own search; 2, the other ways it can be written,
+    only for tracks still to get by then; 3, the own searches the first turn didn't come to the end of (its share of
+    the time was up, or sockseek stopped early), with the time that is left. All at once, a track already got was
+    searched and fetched again under each other spelling, and the looser ones brought other songs (Dec 24: one song
+    four times, three wrong ones). A track's other ways are only tried once its own search has finished: a looser file
+    could be taken for one whose own name was never searched. Writes this turn's to TURN, in the pass's order; returns
+    how many."""
     head, rows = in_pass(d)
     left = {r[0] for r in to_get(d)} - {g[0] for g in load_got(d)}
-    if cut:
-        ended = set()
+    ended = set()
+    if n > 1:
         outcomes(d, "soulseek-pass.log", ended)
-        left &= {link for r, link, way in rows if way == 1 and query(*r[:2]) in ended}
-    mine = [r for r, link, way in rows if way == n and (link in left or not isinstance(link, str))]
+    owed = {link for r, link, way in rows if way == 1 and query(*r[:2]) not in ended}
+    mine = [r for r, link, way in rows if (link in left or not isinstance(link, str))
+            and (way == 1 if n == 1 else way == 2 and link not in owed if n == 2 else way == 1 and link in owed)]
     with open(os.path.join(d, TURN + ".tmp"), "w", newline="") as f:
         csv.writer(f).writerows([head, *mine])
     os.replace(os.path.join(d, TURN + ".tmp"), os.path.join(d, TURN))
@@ -620,21 +623,21 @@ def which(labels, said):
 
 
 def outcomes(d, log, ended=None):
-    """link -> set of (state, reason) for every finished sockseek job in DIR/log. ended: a set, given each finished
-    search's name."""
+    """link -> set of (state, reason) for every finished sockseek job in DIR/log (one cancelled, as when the time was
+    up, never finished: it says nothing about the track). ended: a set, given each finished search's name."""
     label = {query(artist, title): link for link, artist, title in run_asked(d)}
     out = {}
     try:
         with open(os.path.join(d, log), errors="replace") as f:
             for line in f:
                 m = JOB.search(line)
-                if not m or m.group(1) not in ("succeeded", "failed"):
+                if not m or m.group(1) not in ("succeeded", "failed") or "cancel" in (m.group(2) or "").lower():
                     continue
                 rest = m.group(3).rstrip("\n")
                 lab = which(label, rest)
                 if lab is not None:
                     out.setdefault(label[lab], set()).add((m.group(1), (m.group(2) or "").lower()))
-                    if ended is not None and "cancel" not in (m.group(2) or "").lower():  # (stopped, not finished)
+                    if ended is not None:
                         ended.add(lab)
     except OSError:
         pass
@@ -1451,11 +1454,16 @@ def late_ignored(d, done, got):
     return out
 
 
-def record(d, slsk):
+def record(d, slsk, turn=False):
     """Adds what sockseek got to soulseek.tsv and takes those tracks off to-buy.tsv (got once, never again). First
     each new file is looked at (judge): one that isn't the playlist's song is thrown back and its track stays on
-    the list."""
+    the list. turn: only what the turn just over searched (TURN), never a file an earlier run left under a spelling
+    this one has yet to come to."""
     done = finished(slsk)
+    if turn:
+        with open(os.path.join(d, TURN), newline="") as f:
+            asked_now = {(r["Artist"].lower(), r["Title"].lower()) for r in csv.DictReader(f)}
+        done = {k: p for k, p in done.items() if k in asked_now}
     with locked(d):  # with the page's "Wrong or bad file" (bad): one writer at a time
         got = load_got(d)
         have = {g[0] for g in got}
@@ -1703,16 +1711,19 @@ def progress(d, live):
 
 if __name__ == "__main__":
     if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn", "tally") or (
-            len(sys.argv) > 4 and sys.argv[1] not in ("missed", "turn")) or (
-            sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"], ["2", "cut"])):
+            len(sys.argv) > 4 and sys.argv[1] not in ("missed", "turn", "record")) or (
+            sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"], ["3"])) or (
+            sys.argv[1] == "record" and sys.argv[4:] not in ([], ["turn"])):
         sys.exit(__doc__)
     if sys.argv[1] == "banned":
         print("\n".join(banned(sys.argv[2])))
     elif sys.argv[1] == "turn":
-        print(turn(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:] == ["cut"]))
+        print(turn(sys.argv[2], sys.argv[3], int(sys.argv[4])))
+    elif sys.argv[1] == "record":
+        record(sys.argv[2], sys.argv[3], bool(sys.argv[4:]))
     elif sys.argv[1] == "tally":
         print(*tally(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "missed":
         missed(sys.argv[2], sys.argv[3], *sys.argv[4:])
     else:
-        {"prepare": prepare, "record": record, "missed": missed}[sys.argv[1]](sys.argv[2], sys.argv[3])
+        prepare(sys.argv[2], sys.argv[3])

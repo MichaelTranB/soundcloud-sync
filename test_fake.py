@@ -167,7 +167,8 @@ elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for 
     if sys.argv[4] == "2" and os.path.exists(os.path.join(d, "bin", "turn-breaks")):
         sys.exit("no list")
     come = os.path.exists(os.path.join(d, "bin", "comes-in-the-wait")) and asked.read().count("2") > 1
-    print(1 if sys.argv[4] == "1" or (os.path.exists(more) and not come) else 0)
+    print(1 if sys.argv[4] == "1" or (sys.argv[4] == "2" and os.path.exists(more) and not come) or (
+        sys.argv[4] == "3" and os.path.exists(os.path.join(d, "bin", "third-turn"))) else 0)
     open(os.path.join(d, "soulseek-turn.csv"), "w").write("artist,title\nNobody,Noise " + sys.argv[4] + "\n")
 elif sys.argv[1] == "tally":
     print(0, 1)
@@ -315,7 +316,17 @@ class Passes(unittest.TestCase):
         with open(os.path.join(self.dir, "soulseek.log")) as f:
             self.assertIn("320 MP3 pass: stopped at its time limit", f.read())
         with open(os.path.join(self.dir, "bin", "cut")) as f:
-            self.assertEqual(f.read().split("\n")[:3], ["1", "2 cut", "2 cut"])  # (it's told the first was cut short)
+            self.assertEqual(f.read().split("\n")[:4], ["1", "2", "2", "3"])
+
+    def test_songs_a_cut_first_turn_never_came_to_get_the_time_that_is_left(self):
+        """With no other ways to try for the songs it did finish, a third of the pass's time went unused."""
+        calls, _ = self.run_sh(True, env_more={**self.SHORT, "SLSK_WINDOW": "2"}, sock=self.LONG.replace(
+            "echo x", 'mv "$B/second-turn" "$B/third-turn" 2>/dev/null; echo x', 1) + 'echo "Job List: "\n')
+        self.assertEqual(len(calls), 2)
+        with open(os.path.join(self.dir, "bin", "cut")) as f:
+            self.assertEqual(f.read().split("\n")[:4], ["1", "2", "3", "3"])
+        with open(os.path.join(self.dir, "soulseek.log")) as f:
+            self.assertIn("320 MP3 pass: stopped at its time limit", f.read())
 
     # 10 seconds for the pass, 4 of them the wait between two turns' searches; the first turn never ends by itself
     SHORT = {"OTHER_WAYS": "1", "SLSK_WINDOW": "4", "SLSK_HOURS": "0.00278", "SLSK_TICK": "0.2"}
@@ -345,7 +356,7 @@ class Passes(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(missed, ["soulseek-pass.log"])
         with open(os.path.join(self.dir, "bin", "turns")) as f:
-            self.assertEqual(f.read(), "122")  # its list is made again once the wait is over
+            self.assertEqual(f.read(), "1223")  # its list is made again once the wait is over
 
     def test_out_of_memory_is_a_crash_and_is_tried_again(self):
         """It says only "Out of memory." (Dec 23): the pass read as finished, so songs it never reached weren't
