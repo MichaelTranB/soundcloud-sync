@@ -250,6 +250,35 @@ class Health(unittest.TestCase):
         self.assertEqual(health.onelibrary(lib, self.usb)[1], [(os.path.join(self.usb, "Contents", "X", "1405 - a.wav"), "")])
         self.assertEqual([i for i in self.go()["items"] if i["part"] == "Songs twice on the USB"], [])
 
+    def tagged(self, path, comment):
+        """A comment put into a wav's own tags: the sound stays as it is."""
+        with open(path, "rb") as f:
+            d = f.read()
+        c = comment.encode() + b" " * (len(comment) % 2)
+        d = d[:12] + b"LIST" + len(c).to_bytes(4, "little") + c + d[12:]
+        with open(path, "wb") as f:
+            f.write(d[:4] + (len(d) - 8).to_bytes(4, "little") + d[8:])
+
+    def test_the_same_sound_under_another_comment_is_the_same_song(self):
+        lib = self.exported_twice()
+        x = os.path.join(self.usb, "Contents", "X")
+        self.tagged(os.path.join(x, "1405 - a.wav"), "saved at 1718000000123.")
+        self.tagged(os.path.join(x, "1665 - a.wav"), "saved at 1718000999456.")
+        twice = [i for i in self.go()["items"] if i["part"] == "Songs twice on the USB"]
+        self.assertEqual([i["fix"] for i in twice], ["fixed"])
+        self.assertEqual(os.listdir(x), ["1405 - a.wav"])
+        self.assertEqual(health.onelibrary(lib, self.usb)[1], [(os.path.join(x, "1405 - a.wav"), "")])
+
+    def test_his_doubles_become_one_even_when_the_crate_has_the_song_too(self):
+        self.exported_twice()
+        x = os.path.join(self.usb, "Contents", "X")
+        shutil.copy2(os.path.join(x, "1405 - a.wav"), os.path.join(self.crate, "a.wav"))
+        self.tagged(os.path.join(self.crate, "a.wav"), "another comment.")
+        twice = [i for i in self.go()["items"] if i["part"] == "Songs twice on the USB" and i.get("act") != "twins"]
+        self.assertEqual([i["fix"] for i in twice], ["fixed"])  # (the one left of his stays beside The Crate's: his say)
+        self.assertEqual(os.listdir(x), ["1405 - a.wav"])
+        self.assertTrue(os.path.isfile(os.path.join(self.crate, "a.wav")))
+
     def test_a_usb_with_everything_whole_is_gig_ready_a_broken_song_on_it_is_not(self):
         song(os.path.join(self.crate, "a.wav"))
         junk(os.path.join(self.src, "b.mp3"))  # (the Mac doesn't count)

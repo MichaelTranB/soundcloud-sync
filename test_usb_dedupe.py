@@ -2,14 +2,15 @@
 library, Engine DJ and Serato on it. Temp folders only; never the real rekordbox library or a real USB.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_usb_dedupe"""
-import os, shutil, sqlite3, sys, tempfile, unittest
+import os, random, shutil, sqlite3, struct, sys, tempfile, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ.setdefault("REKORDBOX_DB", os.path.join(tempfile.gettempdir(), "crate-test-no-such", "master.db"))
 
-import serato, usb_dedupe  # noqa: E402
+import engine, serato, usb_dedupe  # noqa: E402
+import rekordbox_pdb as pdb  # noqa: E402
 from test_handmade import ENGINE  # noqa: E402
 
 try:
@@ -22,6 +23,58 @@ except ImportError:
     HAVE_RB = False
 
 ONE, TWO = "/Contents/Artist/1405 - Song.mp3", "/Contents/Artist/1665 - Song.mp3"
+
+
+def older(tracks, lists, plays=()):
+    """A small export.pdb: tracks {id: path}, lists {id: (name, [track, ...])}, plays [(track, history list, place)]."""
+    n, page = 20, pdb.PAGE
+    d = bytearray(page * (2 * n + 1))
+    struct.pack_into("<6I", d, 0, 0, page, n, 2 * n + 1, 5, 1)
+    for k in range(n):  # (each table: its index page, and the page set aside for its first rows)
+        first = 2 * k + 1
+        struct.pack_into("<4I", d, 0x1C + 16 * k, k, first + 1, first, first)
+        struct.pack_into("<4I", d, first * page, 0, first, k, first + 1)
+        d[first * page + 0x1B] = 0x64
+        struct.pack_into("<I", d, first * page + 0x2C, 0x03FFFFFF)
+    p = pdb.Pdb(bytes(d))
+    for i, path in tracks.items():
+        p.add(pdb.TRACKS, lambda shift: pdb.track_row({"id": i, "path": path, "title": "Song", "fileName": "x"}, shift))
+    for i, (name, songs) in lists.items():
+        p.add(pdb.TREE, lambda shift: pdb.tree_row({"parent": 0, "seq": i, "id": i, "folder": 0, "name": name}, shift))
+        for at, t in enumerate(songs, 1):
+            p.add(pdb.ENTRIES, lambda shift: pdb.entry_row({"n": at, "track": t, "list": i}, shift))
+    for row in plays:
+        p.add(usb_dedupe.PLAYS, lambda shift: struct.pack("<3I", *row))
+    return p.done()
+
+
+class Order(unittest.TestCase):
+    """One list's order through a merge and its Undo."""
+
+    def test_both_copies_in_one_list_leave_one_in_the_keepers_place(self):
+        self.assertEqual(usb_dedupe.fold(["x", "a", "b", "k", "c"], [("x", "k")]), ["a", "b", "k", "c"])
+
+    def test_alone_in_a_list_the_copy_that_stays_takes_its_very_spot(self):
+        self.assertEqual(usb_dedupe.fold(["a", "x", "b"], [("x", "k")]), ["a", "k", "b"])
+
+    def test_undo_brings_any_list_back_as_it_was(self):
+        r = random.Random(4)
+        for _ in range(500):
+            songs = [f"s{i}" for i in range(12)]
+            before = r.sample(songs, r.randint(0, 12))
+            extra = r.sample(songs, 4)
+            moves = [(e, r.choice([s for s in songs if s not in extra])) for e in extra]
+            now = usb_dedupe.fold(before, moves)
+            self.assertEqual(len(now), len(set(now)))
+            self.assertEqual({dict(moves).get(s, s) for s in before}, set(now))
+            self.assertEqual(usb_dedupe.unfold(now, before, moves, set(extra)), before)
+
+    def test_undo_keeps_what_was_changed_in_the_list_since(self):
+        moves, before = [("x", "k"), ("y", "m")], ["a", "x", "b", "m", "y"]
+        now = usb_dedupe.fold(before, moves)
+        self.assertEqual(now, ["a", "k", "b", "m"])
+        self.assertEqual(usb_dedupe.unfold(["new", "b", "a", "k", "m"], before, moves, {"x", "y"}),
+                         ["new", "b", "a", "x", "m", "y"])
 
 
 @unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
@@ -81,10 +134,39 @@ class Dedupe(unittest.TestCase):
         os.makedirs(os.path.join(self.ser, "Subcrates"))
         with open(os.path.join(self.ser, "Subcrates", "Warmup.crate"), "wb") as f:
             f.write(serato.crate([TWO.lstrip("/"), "Contents/Other.mp3"]))
+        with open(self.pdbf, "wb") as f:  # (the older library: the same songs and lists, and a play of each)
+            f.write(older({1: ONE, 2: TWO, 9: "/Contents/Other.mp3"}, {1: ("Warmup", [1, 2]), 2: ("Peak", [2, 9])},
+                          [(9, 1, 1), (2, 1, 2), (1, 1, 3)]))
+
+    def older_now(self):
+        with open(self.pdbf, "rb") as f:
+            p = pdb.Pdb(f.read())
+        return ({t: path for _, _, _, t, path in pdb.tracks(p)},
+                {i: [r[1] for r in sorted(rows)] for i, rows in pdb.entries(p).items()},
+                sorted(struct.unpack_from("<3I", p.d, at) for _, _, at in p.rows(usb_dedupe.PLAYS)))
+
+    def all_now(self):
+        """Every library as a deck reads it: each song with what hangs on it, each list in its order."""
+        rows = lambda sql: sorted(map(repr, self.rb(sql)))
+        out = {t: rows(f"SELECT * FROM {t}") for t in ("content", "cue", "myTag_content", "history_content", "playlist")}
+        out["lists"] = self.rb("SELECT playlist_id, content_id, sequenceNo FROM playlist_content ORDER BY 1, 3")
+        con = sqlite3.connect(f"file:{self.mdb}?mode=ro", uri=True)
+        try:
+            path = dict(con.execute("SELECT id, path FROM Track"))
+            out["tracks"] = sorted(con.execute("SELECT path, title, rating, quickCues, beatData FROM Track LEFT JOIN "
+                                               "PerformanceData ON trackId = id"), key=repr)
+            ents = {e: (n, t) for e, t, n in con.execute("SELECT id, trackId, nextEntityId FROM PlaylistEntity")}
+            out["order"] = [path[ents[e][1]] for e in engine.chain([(e, n) for e, (n, _) in ents.items()])]
+        finally:
+            con.close()
+        with open(os.path.join(self.ser, "Subcrates", "Warmup.crate"), "rb") as f:
+            out["crate"] = f.read()
+        out["older"] = self.older_now()
+        return out
 
     def state(self):
         out = {}
-        for f in (self.lib, os.path.join(self.ser, "Subcrates", "Warmup.crate")):
+        for f in (self.lib, self.pdbf, os.path.join(self.ser, "Subcrates", "Warmup.crate")):
             with open(f, "rb") as h:
                 out[f] = h.read()
         con = sqlite3.connect(f"file:{self.mdb}?mode=ro", uri=True)  # (Engine's library: put back the sqlite way,
@@ -119,6 +201,9 @@ class Dedupe(unittest.TestCase):
         # Serato: the crate names the copy that stays
         with open(os.path.join(self.ser, "Subcrates", "Warmup.crate"), "rb") as f:
             self.assertEqual(serato.tracks(f.read()), [ONE.lstrip("/"), "Contents/Other.mp3"])
+        # the older library: the same lists, and what was played stays played
+        self.assertEqual(self.older_now(), ({1: ONE, 9: "/Contents/Other.mp3"}, {1: [1], 2: [1, 9]},
+                                            [(1, 1, 2), (1, 1, 3), (9, 1, 1)]))
 
     def test_with_no_cues_the_copy_in_more_playlists_stays(self):
         self.made()
@@ -165,6 +250,106 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(self.state(), before)
         self.assertTrue(os.path.isfile(self.usb + ONE) and os.path.isfile(self.usb + TWO))
         self.assertTrue(os.listdir(os.path.join(self.dir, usb_dedupe.SAVED)))  # (the copies set aside are kept)
+
+    def test_one_library_that_cant_be_kept_after_others_were_puts_all_back(self):
+        self.made(cues_one=(1000,))
+        before = self.state()
+        with mock.patch.object(usb_dedupe.Serato, "keep", side_effect=OSError("the stick came out")):
+            with self.assertRaises(OSError):  # (rekordbox's two and Engine's were written by then)
+                self.asked()
+        self.assertEqual(self.state(), before)
+        self.assertTrue(os.path.isfile(self.usb + ONE) and os.path.isfile(self.usb + TWO))
+        self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])  # (nothing was made one: no Undo of it)
+
+    def test_engine_cues_that_differ_keep_both(self):
+        self.made()
+        con = sqlite3.connect(self.mdb)
+        con.execute("INSERT INTO PerformanceData (trackId, quickCues) VALUES (1, x'02')")
+        con.commit()
+        con.close()
+        before = self.state()
+        self.assertEqual({w for _, w in self.go()["unsure"]}, {"the copies hold different cues"})
+        self.assertEqual(self.state(), before)
+
+    # ---- one a person asked for (another encode of the song), and its Undo ----
+
+    def asked(self, **kw):
+        return usb_dedupe.merge(self.dir, self.usb, [], pairs=[(self.usb + TWO, self.usb + ONE)], **kw)
+
+    def tagged(self):
+        self.rb("INSERT INTO myTag_content (myTag_id, content_id) VALUES (5, 2)")
+        self.rb("INSERT INTO history_content (history_id, content_id, sequenceNo) VALUES (1, 9, 1), (1, 2, 2)")
+
+    def test_undo_puts_every_library_and_the_file_back(self):
+        self.made(cues_two=(3000,))
+        self.tagged()
+        before = self.all_now()
+        got = self.asked()
+        self.assertEqual(got["done"], [(self.usb + TWO, self.usb + ONE)])
+        self.assertFalse(os.path.exists(self.usb + TWO))
+        self.assertEqual(self.rb("SELECT playlist_id, content_id FROM playlist_content ORDER BY 1, sequenceNo"),
+                         [(1, 1), (2, 1), (2, 9)])
+        self.assertEqual(self.rb("SELECT content_id FROM history_content ORDER BY sequenceNo"), [(9,), (1,)])
+        self.assertEqual([u.name for u in usb_dedupe.standing(self.dir, self.usb)], [got["undo"]])
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"]),
+                         {"back": [self.usb + TWO], "gone": [], "why": ""})
+        self.assertTrue(os.path.isfile(self.usb + TWO))
+        self.assertEqual(self.all_now(), before)
+        self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+
+    def test_a_merge_someone_asked_for_never_gives_the_other_copys_engine_cues(self):
+        self.made()  # (another encode can start a moment later: its cues would sit off the beat)
+        self.asked()
+        con = sqlite3.connect(self.mdb)
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("SELECT quickCues FROM PerformanceData WHERE trackId = 1").fetchall(), [])
+
+    def test_undo_keeps_a_song_added_to_a_playlist_since(self):
+        self.made()
+        name = self.asked()["undo"]
+        self.rb("INSERT INTO content (content_id, title, path) VALUES (20, 'New', '/Contents/New.mp3')")
+        self.rb("INSERT INTO playlist_content VALUES (1, 20, 2)")
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
+        self.assertEqual(self.rb("SELECT content_id FROM playlist_content WHERE playlist_id = 1 ORDER BY sequenceNo"),
+                         [(1,), (2,), (20,)])
+
+    def test_undo_with_rekordbox_open_changes_nothing_and_can_be_tried_again(self):
+        self.made()
+        name = self.asked()["undo"]
+        before = self.state()
+        with mock.patch.object(rekordbox_usb, "running", lambda: True):
+            self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["why"], "rekordbox is open")
+        self.assertEqual(self.state(), before)
+        self.assertFalse(os.path.exists(self.usb + TWO))
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["back"], [self.usb + TWO])
+
+    def test_an_undo_that_fails_leaves_the_merge_as_it_was(self):
+        self.made()
+        name, before = self.asked()["undo"], self.state()
+        with mock.patch.object(usb_dedupe.Serato, "keep", side_effect=OSError("the stick came out")):
+            self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["why"], "the stick came out")
+        self.assertEqual(self.state(), before)
+        self.assertFalse(os.path.exists(self.usb + TWO))
+        self.assertEqual([u.name for u in usb_dedupe.standing(self.dir, self.usb)], [name])
+
+    def test_once_the_usbs_trash_is_emptied_there_is_no_undo(self):
+        self.made()
+        self.rb("UPDATE content SET analysisDataFilePath = '/PIONEER/USBANLZ/P01/0001/ANLZ0000.DAT' WHERE content_id = 2")
+        name = self.asked()["undo"]
+        self.assertEqual(usb_dedupe.analysis_kept(self.dir, self.usb),
+                         {(self.usb + "/PIONEER/USBANLZ/P01/0001/ANLZ0000").casefold()})
+        shutil.rmtree(os.path.join(self.usb, ".Trashes"))
+        self.assertEqual(usb_dedupe.standing(self.dir, self.usb, clear=True), [])
+        self.assertEqual(usb_dedupe.analysis_kept(self.dir, self.usb), set())
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, name)["why"], "its Undo is no longer kept")
+
+    def test_a_copy_the_check_refuses_stays_and_says_why(self):
+        self.made(cues_two=(3000,))
+        before = self.state()
+        got = self.asked(check=lambda decks, e, k: "your cues are on this copy"
+                         if usb_dedupe.look(decks, e)["cues"] else "")
+        self.assertEqual((got["done"], got["unsure"]), ([], [(self.usb + TWO, "your cues are on this copy")]))
+        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":
