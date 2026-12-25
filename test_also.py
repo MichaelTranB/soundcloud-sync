@@ -149,6 +149,13 @@ class Searched(unittest.TestCase):
         self.assertEqual(log(q)[1:], (1, 1000))  # only its own spelling was reached: as it was, searched next sync
         self.assertEqual(log(q, *ways)[1], 2)
 
+    def test_a_search_whose_name_begins_anothers_never_takes_its_result(self):
+        self.assertEqual(soulseek.which({"A - Song": 1, "A - Song: Remix": 2}, "A - Song: Remix"), "A - Song: Remix")
+        self.assertEqual(soulseek.which({"A - Song": 1, "A - Song: Remix": 2}, "A - Song: Remix: joe\\x.mp3"),
+                         "A - Song: Remix")
+        self.assertEqual(soulseek.which({"A - Song: Remix": 2, "A - Song": 1}, "A - Song: joe\\x.mp3"), "A - Song")
+        self.assertIsNone(soulseek.which({"A - Song": 1}, "A - Songs"))
+
     def test_a_song_with_a_second_turn_to_come_still_shows_as_waiting(self):
         q = "Britney Spears - Toxic (Levity Remix)"
         self.missed(LINK, q, 7, time.time() - 60)

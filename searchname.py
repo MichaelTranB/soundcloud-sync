@@ -208,7 +208,7 @@ def _searched(d, log, labels):
                 m = soulseek.JOB.search(line)
                 if m and m.group(1) == "searching":
                     rest = m.group(3).rstrip("\n")
-                    out |= {lab for lab in labels if rest == lab or rest.startswith(lab + ": ")}
+                    out |= {soulseek.which(labels, rest)} - {None}
     except OSError:
         pass
     return out

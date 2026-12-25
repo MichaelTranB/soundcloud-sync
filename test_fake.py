@@ -153,6 +153,11 @@ STUB_PY = r'''import os, sys
 d = sys.argv[2]
 if sys.argv[1] == "prepare":
     open(os.path.join(d, "soulseek.csv"), "w").write("artist,title\nNobody,Noise\n")
+    if os.environ.get("OTHER_WAYS"):  # (songs with other ways to write them: a second turn to come)
+        open(os.path.join(d, "bin", "second-turn"), "w").close()
+        open(os.path.join(d, "soulseek-searched.tsv"), "w").write("L\tNobody\tNoise 1\t1\nL\tNobody\tNoise 2\t0\n")
+elif sys.argv[1] == "record" and os.environ.get("RECORD_BREAKS"):
+    sys.exit("disk full")
 elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for it)
     more = os.path.join(d, "bin", "second-turn")
     asked = open(os.path.join(d, "bin", "turns"), "a+")
@@ -299,6 +304,26 @@ class Passes(unittest.TestCase):
         self.assertIsNone(missed)
         with open(os.path.join(self.dir, "soulseek.log")) as f:
             self.assertIn("320 MP3 pass: FAILED, see soulseek-run.log", f.read())
+
+    def test_a_long_first_turn_leaves_time_for_the_second(self):
+        """It took the whole pass: the first songs never had their other ways tried, so none was ever done with and
+        every sync began with the same songs."""
+        calls, missed = self.run_sh(True, env_more={"OTHER_WAYS": "1", "SLSK_WINDOW": "1", "SLSK_HOURS": "0.0041"},
+                                    sock='#!/bin/sh\necho x >>"$(dirname "$0")/sockseek-args"\necho "Job List: "\n'
+                                         '[ "$(grep -c . "$(dirname "$0")/sockseek-args")" -gt 1 ] || exec sleep 40\n')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(missed, ["soulseek-pass.log"])  # (the songs both turns finished are done with for some days)
+        with open(os.path.join(self.dir, "soulseek.log")) as f:
+            self.assertIn("320 MP3 pass: stopped at its time limit", f.read())
+
+    def test_a_pass_whose_files_couldnt_be_checked_is_a_failed_pass(self):
+        calls, missed = self.run_sh(True, env_more={"OTHER_WAYS": "1", "RECORD_BREAKS": "1", "SLSK_WINDOW": "1"})
+        self.assertEqual(len(calls), 1)  # (no second turn: what came in may be the song it would look for)
+        self.assertIsNone(missed)
+        with open(os.path.join(self.dir, "soulseek.log")) as f:
+            log = f.read()
+        self.assertIn("disk full", log)
+        self.assertIn("320 MP3 pass: FAILED (couldn't check what came in", log)
 
     def test_a_song_that_came_in_during_the_wait_is_not_searched_again(self):
         calls, missed = self.run_sh(True, sock=self.TWICE + 'touch "$B/comes-in-the-wait"\n'

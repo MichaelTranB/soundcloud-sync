@@ -605,6 +605,14 @@ def due(entry, q, now):
     return not entry or entry[0] != q or entry[1] < 1 or now >= next_look(entry)
 
 
+def which(labels, said):
+    """The search a sockseek line is about: its name, alone or followed by ": " and more. The whole name first, then
+    the longest that fits, as one search's name can begin another's ("Artist - Song" and "Artist - Song: Remix")."""
+    if said in labels:
+        return said
+    return max((lab for lab in labels if said.startswith(lab + ": ")), key=len, default=None)
+
+
 def outcomes(d, log, ended=None):
     """link -> set of (state, reason) for every finished sockseek job in DIR/log. ended: a set, given each finished
     search's name."""
@@ -617,12 +625,11 @@ def outcomes(d, log, ended=None):
                 if not m or m.group(1) not in ("succeeded", "failed"):
                     continue
                 rest = m.group(3).rstrip("\n")
-                for lab, link in label.items():
-                    if rest == lab or rest.startswith(lab + ": "):
-                        out.setdefault(link, set()).add((m.group(1), (m.group(2) or "").lower()))
-                        if ended is not None:
-                            ended.add(lab)
-                        break
+                lab = which(label, rest)
+                if lab is not None:
+                    out.setdefault(label[lab], set()).add((m.group(1), (m.group(2) or "").lower()))
+                    if ended is not None:
+                        ended.add(lab)
     except OSError:
         pass
     return out
@@ -1033,11 +1040,10 @@ def sources(d):
                     if not m or m.group(1) != "succeeded":
                         continue
                     rest = m.group(3).rstrip("\n")
-                    for lab, link in label.items():
-                        if rest.startswith(lab + ": "):
-                            peer, _, file = rest[len(lab) + 2:].partition("\\")
-                            out[link] = (peer.strip(), file.strip())
-                            break
+                    lab = which(label, rest)
+                    if lab is not None and rest != lab:
+                        peer, _, file = rest[len(lab) + 2:].partition("\\")
+                        out[label[lab]] = (peer.strip(), file.strip())
         except OSError:
             pass
     return out
@@ -1632,12 +1638,11 @@ def progress(d, live):
                     if not m:
                         continue
                     rest = m.group(3).rstrip("\n")
-                    for lab, link in label.items():
-                        if rest == lab or rest.startswith(lab + ": "):
-                            last[link] = (m.group(1), (m.group(2) or "").lower())
-                            if looked is not None:
-                                looked.add(lab)
-                            break
+                    lab = which(label, rest)
+                    if lab is not None:
+                        last[label[lab]] = (m.group(1), (m.group(2) or "").lower())
+                        if looked is not None:
+                            looked.add(lab)
         except OSError:
             pass
         return last
