@@ -348,17 +348,20 @@ def pssi_of(src, rels):
             pass
 
 
-def yours(dir, rel):
+def yours(dir, rel, strict=False):
     """Your cues in a song as the Cue Editor shows them: the ones every deck shares (cues-state.json, cues.py), or
     rekordbox's own when cues aren't kept in step, with an edit of yours not carried yet already in; hot and memory
     cues, less the smart cues The Crate put there that are still as it put them (under an earlier name or at an
     earlier time too, cues.smart_ours), in this file or in another copy of the song (the same name, another format:
-    the decks share their cues, others()), whether this file has smart cues worked out or not."""
+    the decks share their cues, others()), whether this file has smart cues worked out or not. strict: an error when
+    the shared cues are there but can't be read, not none."""
     import cueedit, cues, dj, smartedit
     try:
         with open(os.path.join(dir, "cues-state.json")) as f:
             track = (json.load(f).get("tracks") or {}).get(rel) or {}
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError) as e:
+        if strict and not isinstance(e, FileNotFoundError):  # (no file: nothing was ever kept)
+            raise
         track = {}
     shown = cueedit.view(dir, rel, track.get("truth") if dj.options(dir)["cues"] else track.get("alone"))
     songs = smartedit.view(dir)["songs"]

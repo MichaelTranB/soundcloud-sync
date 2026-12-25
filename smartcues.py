@@ -145,10 +145,11 @@ def on_bars(own, at):
 
 
 def yours_at(dir, rel):
-    """by_yours()'s own: your cues in the song, in seconds, read when they are needed."""
+    """by_yours()'s own: your cues in the song, in seconds, read when they are needed. An error when they can't be read
+    just now: that's not known, not none."""
     def read(lead=None):  # (they're kept on rekordbox's clock already)
         import cuelearn
-        return [c["ms"] / 1000 for c in cuelearn.yours(dir, rel)]
+        return [c["ms"] / 1000 for c in cuelearn.yours(dir, rel, strict=True)]
     return read
 
 
@@ -1605,9 +1606,11 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
-        if agree is False and got.get("from") != "rekordbox" and have.get("tries", 0) + 1 < TRIES:
-            have.update(stale=True, tries=have.get("tries", 0) + 1)  # (rekordbox's phrases, or the file, can't be read
-            songs[rel] = have  # just now: not by ear instead, again next run)
+        phrased = have.get("points") and have.get("size") == st.st_size and \
+            have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
+        if (agree is False or phrased) and got.get("from") != "rekordbox" and have.get("tries", 0) + 1 < TRIES:
+            have.update(stale=True, tries=have.get("tries", 0) + 1)  # (rekordbox's phrases, its library or the file
+            songs[rel] = have  # can't be read just now: not by ear instead, again next run)
             changed = True
             continue
         keep = {k: v for k, v in have.items() if k in KEEP}

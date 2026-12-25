@@ -1507,6 +1507,7 @@ def smart_vote(dir, rel, song, places, state, pads, more=(), usb="", twins=(), l
                 bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})
         if rel in pads:
             pad_apply(rel, pads[rel], there, truth, bases, {}, [], set(), t)
+        crates = smart_nameless(rel, song, there, truth, twins)
         merge(rel, there, truth, bases, [])
     finally:
         GUARD = asks
@@ -1516,7 +1517,19 @@ def smart_vote(dir, rel, song, places, state, pads, more=(), usb="", twins=(), l
             back = smart_back("engine", rel, song.get("lead", 0) if lead is None else lead)
             apart.append(("engine", {k: v for k, v in (p.mp3[rel]["cues"] or {}).items() if v and not (
                 was.get(k) and truth.get(k) != was[k] and abs(back(v["ms"]) * 1000 - was[k]["ms"]) <= SAME_MS)}))
-    return smart_own(rel, song, [], truth, apart, twins=twins, lead=lead)
+    return smart_own(rel, song, [], {k: v for k, v in truth.items() if k not in crates}, apart, twins=twins, lead=lead)
+
+
+def smart_nameless(rel, song, places, truth, twins=()):
+    """The pads only the USB's analysis files have, with a smart cue of The Crate's (or of a twin's): they keep no
+    names, so once merge() has taken one into the shared cues it no longer shows whose it is (smart_ours)."""
+    named, out = smart_named(rel, places, truth), set()
+    for p in places:
+        if p.kind == "usbanlz":
+            for one in [song, *twins]:
+                out |= set(smart_ours(one, p.kind, rel, p.cues(rel) or {}, named))
+    return {k for k in out if not truth.get(k) and not any((p.cues(rel) or {}).get(k) for p in places
+                                                           if p.kind != "usbanlz")}
 
 
 def smart_own(rel, song, places, truth, more=(), names=False, twins=None, lead=None):

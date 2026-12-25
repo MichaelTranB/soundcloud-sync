@@ -10,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-import cueedit, cues, serato, smartcues, smartedit
+import cueedit, cuelearn, cues, serato, smartcues, smartedit
 
 BPM, RATE = 128.0, 44100
 BAR = 4 * 60 / BPM
@@ -837,6 +837,60 @@ class Aim(unittest.TestCase):
         self.assertEqual((song.get("stale"), song.get("tries"), song["early"]), (None, None, "music"))
         self.assertTrue(find()["stale"])
         self.assertEqual(find(True).get("stale", find(True).get("tries")), None)  # (readable, and right: they go on)
+
+    def test_points_wait_while_rekordboxs_library_cant_be_read(self):
+        """No analysis files are found for a song worked out from rekordbox's phrases: not by ear instead, on no deck
+        till they're back, and by ear only after TRIES runs."""
+        cues.smart_find = self.old[2]
+        path = os.path.join(self.src, "a.mp3")
+        got = {"points": [dict(p, s=p["s"] + 1) for p in PTS], "bar": 2, "lead": 0, "down": 0, "from": "sound", "early": ""}
+        def find():
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: dict(got)):
+                smartcues.find(self.dir, self.src, ["a.mp3"], {})
+            return smartcues.load(self.dir)["songs"]["a.mp3"]
+        for extra in ({}, {"stale": True}):
+            self.seed(size=os.path.getsize(path), rb=True, early="music", **{"from": "rekordbox", **extra})
+            for i in range(1, smartcues.TRIES):
+                song = find()
+                self.assertEqual((song["stale"], song["tries"], song["from"], song["rb"]), (True, i, "rekordbox", True))
+                self.assertEqual([p["s"] for p in song["points"]], [p["s"] for p in PTS])
+                self.assertTrue(smartedit.waiting(song, None, path))
+            song = find()
+            self.assertEqual((song["from"], song.get("stale"), song["rb"]), ("sound", None, False))
+        self.seed(size=os.path.getsize(path), rb=False, early="", gs="old", **{"from": "sound"})
+        self.assertEqual(find()["points"][0]["s"], 1.0)  # (one heard by ear before: nothing to wait for)
+
+    def test_your_cues_not_readable_is_not_none_of_yours(self):
+        """cues-state.json can't be read: the points go on waiting as they are, not worked out as if you'd taken yours
+        off; no file at all is none of yours."""
+        cues.smart_find = self.old[2]
+        path, state = os.path.join(self.src, "a.mp3"), os.path.join(self.dir, "cues-state.json")
+        rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
+        self.seed(size=os.path.getsize(path), rb=True, early="yours", **{"from": "rekordbox"})
+        have = smartcues.load(self.dir)["songs"]["a.mp3"]
+        with mock.patch.object(smartcues, "rb_grid", return_value=rb):
+            for bad in ("{", "[]"):
+                with open(state, "w") as f:
+                    f.write(bad)
+                self.assertIsNone(smartcues.same_one(dict(have), ("e", "d"), smartcues.yours_at(self.dir, "a.mp3")), bad)
+                self.assertEqual(cuelearn.yours(self.dir, "a.mp3"), [])  # (Learn goes on without)
+            os.remove(state)
+            self.assertIs(smartcues.same_one(dict(have), ("e", "d"), smartcues.yours_at(self.dir, "a.mp3")), False)
+
+    def test_a_nameless_smart_cue_only_in_the_usbs_files_is_no_vote(self):
+        """The USB's DAT files keep no names: one of The Crate's for another format of the song, only there, is The
+        Crate's still once the shared cues take it in; one of yours there counts."""
+        twin = {"points": [dict(p, id=str(i)) for i, p in enumerate(PTS)], "bar": 1.875, "lead": 0, "put": ["0", "1", "2"],
+                "placed": 3, "done": ["truth"]}
+        def vote(ms, twins, *more):
+            at = [Fake("usbdb@X", "usbdb", {"a.mp3": dict(*more)}), Fake("usbanlz@X", "usbanlz", {"a.mp3": {
+                "hot:A": {"ms": ms, "name": "", "color": ""}}})]
+            return cues.smart_vote(self.dir, "a.mp3", {}, at, {"tracks": {}}, {}, twins=twins)
+        put = int(cues.smart_marks(twin, "usbanlz", "a.mp3")[1][0])
+        self.assertEqual(vote(put, [twin]), [])
+        self.assertEqual(vote(put, []), [put / 1000])  # (no twin has it: yours)
+        self.assertEqual(vote(put + 5000, [twin]), [put / 1000 + 5])
+        self.assertEqual(vote(put, [twin], {"hot:A": {"ms": put, "name": "mine", "color": ""}}), [put / 1000])
 
     def test_a_replace_never_takes_points_known_to_be_from_another_bar_1(self):
         path = os.path.join(self.src, "a.mp3")
