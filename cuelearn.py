@@ -415,7 +415,8 @@ def others(dir, skip=()):
         have = (t or {}).get(side) or {}
         if rel in skip or not isinstance(have, dict) or not have:
             continue
-        crate = set()
+        crate = cues.nameless_kept(state, rel, {k: c for k, c in have.items() if isinstance(c, dict)
+                                                and isinstance(c.get("ms"), (int, float))})
         for r in [rel] + [r for r in twins.get(stem(rel), []) if r != rel]:
             if isinstance(songs.get(r), dict):
                 crate |= set(cues.smart_ours(songs[r], "mac", rel, have))

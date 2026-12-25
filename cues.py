@@ -1557,7 +1557,7 @@ def smart_vote(dir, rel, song, places, state, pads, more=(), usb="", twins=(), l
                 bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})
         if rel in pads:
             pad_apply(rel, pads[rel], there, truth, bases, {}, [], set(), t)
-        crates = smart_nameless(rel, song, there, truth, twins)
+        crates = {k for k in smart_nameless(rel, song, there, was, twins) if not truth.get(k)}  # (as in sync())
         merge(rel, there, truth, bases, [])
         crates |= nameless_kept(state, rel, truth)
     finally:
@@ -1585,10 +1585,10 @@ def smart_nameless(rel, song, places, truth, twins=()):
 
 def nameless_kept(state, rel, truth):
     """The pads whose shared cue is one of The Crate's that came in with no name (nameless_note), still as it came: a
-    name or another time since makes it yours."""
+    name, another time or a loop since makes it yours."""
     kept = (state.get("nameless") or {}).get(rel) or {}
     return {k for k, ms in kept.items() if (v := (truth or {}).get(k)) and not v.get("name")
-            and abs(v["ms"] - ms) <= SAME_MS}
+            and v.get("end") is None and abs(v["ms"] - ms) <= SAME_MS}
 
 
 def nameless_note(state, rel, truth, bare):
@@ -2667,7 +2667,8 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
         places[-1].db, places[-1].file = db, mac_file(db, mac_db)
     except Exception as e:  # no rekordbox on this Mac, or a library this can't read
         if not isinstance(e, (FileNotFoundError, ImportError)) and "not found" not in str(e).lower():
-            problems.append(f"rekordbox on this Mac couldn't be read: {e} (the cue redo waits until it can be)")
+            problems.append(f"rekordbox on this Mac couldn't be read: {e} (the cue redo waits until it can "
+                            "be, and so do new auto cues)")
             unread.add("mac") if unread is not None else None
     CLOCK.clear()
     WHY.clear()
@@ -2955,12 +2956,13 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
 
 
 def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: [],
-                truth=lambda rel: {}, usb=False, unread=False, vote=None, blind=lambda rel: False):
+                truth=lambda rel: {}, usb=False, unread=(), vote=None, blind=lambda rel: False):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
     (smart: True for every song, else one of smartedit.MODES) worked out. bars: "Show the bar" in their names.
     more: Serato's cues in the USB's copy of a song (serato_reader). truth: the shared cues (kept in step).
-    unread: rekordbox's library on this Mac, or the USB's Engine or rekordbox library, is there but couldn't be
-    read (the redo waits, as with it open). vote(rel, song, twins, lead): your cues for bar 1 (smart_vote), with
+    unread: "mac" (rekordbox's library on this Mac) and "usb" (the USB's Engine or rekordbox library), the ones there
+    that couldn't be read (the redo waits, as with it open; new songs wait for "mac": its phrases aren't known).
+    vote(rel, song, twins, lead): your cues for bar 1 (smart_vote), with
     cues kept in step. blind(rel): True when cues of yours in the song may be somewhere that can't be read just now. A kept stick's run (FOLLOW) never does the redo: your main USB's cues
     can't be seen in it, so the move waits for it, as with the USB away."""
     import bartag, smartcues, smartedit
@@ -3045,6 +3047,11 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
                                 before=lambda d: smart_clear(d, own, held), ahead=ahead,  # (one save with the move)
                                 own=votes))
+    if "mac" in unread:  # (worked out by ear at best: once on a deck bar 1 stays, so none goes on one till
+        for song in (data["songs"].get(r) or {} for r in want):  # smartcues.find() has rekordbox's phrases again)
+            if song.get("points") and not smartcues.cued(song):
+                song["stale"] = True
+        smartcues.save(dir, data)
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
     wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))
@@ -3165,7 +3172,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         serato_of = serato_reader(dir, usb, rels)
         data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of,
                                  lambda r: (state["tracks"].get(r) or {}).get("truth") or {} if keep else {},
-                                 bool(usb) and os.path.isdir(usb), bool(unread & {"mac", "usb"}),  # (a Serato-only
+                                 bool(usb) and os.path.isdir(usb), unread & {"mac", "usb"},  # (a Serato-only
                                  # USB is in too)
                                  (lambda rel, song, twins, lead=None: smart_vote(
                                      dir, rel, song, places, state, pads, serato_of(rel), usb, twins, lead))
@@ -3323,6 +3330,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 mwant[rel], mput[rel] = {}, {}
                 _mend_took((mpre[rel], {}), truth, {}, rel, mwant[rel], mput[rel])
             before = json.loads(json.dumps(truth))
+            bare = smart_nameless(rel, song, places, before, twins_of(rel))  # (before this run's own steps fill truth:
+            # what they put on other pads says nothing about whose a nameless cue is)
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
             if rel not in pads:  # (Traktor's, VirtualDJ's cues read for the first time: each on your Go)
                 for name, got in other_take(rel, truth, places, bases, state).items():
@@ -3358,7 +3367,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 force[rel] = set(cueedit.changed(pads[rel]))
             holds[rel] = {k: v for k, v in smart_pending(rel, song, truth).items() if k not in force.get(rel, ())}
             n = len(hist)
-            bare = smart_nameless(rel, song, places, truth, twins_of(rel))
+            bare = {k for k in bare if not truth.get(k)}  # (a pad filled since isn't the analysis files' cue)
             w, b = merge(rel, places, truth, bases, hist, held, holds[rel])
             nameless_note(state, rel, truth, bare)
             redid -= force.get(rel, set())  # (the redo's own changes, for Undo: not a pad you set in the Cue Editor)

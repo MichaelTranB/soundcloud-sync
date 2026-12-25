@@ -952,6 +952,29 @@ class Aim(unittest.TestCase):
             os.remove(os.path.join(self.dir, "cues-state.json"))
             self.assertEqual(len(smartcues.redo(self.dir, self.src, "a.mp3")["points"]), 1)
 
+    def test_a_replace_on_the_page_never_goes_without_your_cues(self):
+        """The Cue Editor's Replace all cues, on points to work out again (stale): your cues unreadable is an error
+        for the page (app.smart_for), never points as if you had none; readable, both steps go by one reading."""
+        path, state = os.path.join(self.src, "a.mp3"), os.path.join(self.dir, "cues-state.json")
+        self.seed(size=os.path.getsize(path), rb=True, early="yours", stale=True, pst="", **{"from": "rekordbox"})
+        def points(path, pssi=None, step=None, grid=None, own=None, **k):
+            try:
+                own(0)
+            except Exception:
+                pass
+            return "afresh"
+        with open(state, "w") as f:
+            f.write("{")
+        with mock.patch.object(smartcues, "points", side_effect=points), \
+                mock.patch.object(smartcues, "rb_grid", return_value=[]), \
+                mock.patch.object(cuelearn, "pssi_of", return_value={"a.mp3": ("e", "d")}):
+            with self.assertRaises(OSError):
+                smartcues.fresh(self.dir, self.src, "a.mp3")
+            os.remove(state)
+            with mock.patch.object(cuelearn, "yours", wraps=cuelearn.yours) as read:
+                self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3"), "afresh")
+            self.assertEqual(read.call_count, 1)
+
     def test_a_nameless_smart_cue_stays_no_vote_once_the_shared_cues_have_it(self):
         """The run after: the shared cues took it in without a name, and it is The Crate's still, for a sync, a Replace
         and Learn; once you name it or move it, it's yours."""
@@ -986,7 +1009,8 @@ class Aim(unittest.TestCase):
     def test_a_nameless_smart_cue_you_moved_is_yours(self):
         state = {"nameless": {"a.mp3": {"hot:A": 30000}}}
         for cue, want in (({"ms": 30000, "name": ""}, {"hot:A"}), ({"ms": 31000, "name": ""}, set()),
-                          ({"ms": 30000, "name": "x"}, set()), (None, set())):
+                          ({"ms": 30000, "name": "x"}, set()), ({"ms": 30000, "name": "", "end": 34000}, set()),
+                          ({"ms": 30000, "name": "", "end": None}, {"hot:A"}), (None, set())):
             self.assertEqual(cues.nameless_kept(state, "a.mp3", {"hot:A": cue}), want, cue)
 
     def test_a_library_that_cant_be_read_is_not_one_without_your_cues(self):
@@ -1025,6 +1049,70 @@ class Aim(unittest.TestCase):
             for kind in ("mac", "usb", "other"):
                 self.assertEqual(run(keep, [kind]), {"a.mp3": None, "b.mp3": None}, (keep, kind))
             self.assertEqual(run(keep, failed=["a.mp3"]), {"a.mp3": None, "b.mp3": []}, keep)
+
+    def test_a_new_song_waits_while_rekordbox_cant_be_read(self):
+        """rekordbox's library on this Mac is there but can't be read: its phrases aren't known, so a new song worked
+        out by ear goes on no deck, however many runs that takes, nor once it can be read till it's worked out again."""
+        cues.smart_find = self.old[2]
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        def sync(missing=(), kind="sound", budget=60, mac=None):
+            def gather(src, usb_, rels, mac_db, is_open, problems, dir=None, unread=None, **k):
+                unread |= set(missing)
+                return ([mac] if mac else []) + [usb], [], []
+            cues.gather = gather
+            got = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "down": 0, "from": kind, "early": ""}
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: json.loads(json.dumps(got))), \
+                    mock.patch.object(cues, "analyses", return_value={"a.mp3": "x.DAT"} if mac else {}):
+                cues.sync(self.dir, self.src, "", rels=["a.mp3"], smart="all", keep=True, budget=budget,
+                          is_open=lambda: False)
+            return len(usb.cues("a.mp3"))
+        for i in range(smartcues.TRIES + 1):
+            self.assertEqual(sync(["mac"]), 0, i)
+        mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
+        self.assertEqual(sync(mac=mac, budget=-1), 0)  # (readable, no time left to work it out again)
+        self.assertEqual(sync(mac=mac, kind="rekordbox"), 3)
+        self.assertEqual(sync(["mac"]), 3)  # (on a deck: it stays)
+
+    def test_a_new_song_without_rekordbox_here_goes_by_ear(self):
+        self.seed(**{"from": "sound", "early": ""})
+        usb = Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}})
+        self.run_sync([usb])  # (no rekordbox on this Mac: nothing to wait for)
+        self.assertEqual(len(usb.cues("a.mp3")), 3)
+
+    def twin_nameless(self):
+        """a.flac's smart cue on a.mp3's pad A, in the USB's analysis file alone: (the .flac's record, places, its ms)."""
+        self.seed()
+        data = smartcues.load(self.dir)
+        twin = data["songs"]["a.flac"] = {"points": [dict(PTS[2], id="0")], "bar": 1.875, "lead": 0, "placed": 1,
+                                          "v": smartcues.VERSION, "put": ["0"], "done": ["truth"]}
+        smartcues.save(self.dir, data)
+        put = int(cues.smart_marks(twin, "usbanlz", "a.mp3")[0][0])
+        return twin, [Fake("usbdb@X", "usbdb", {"a.mp3": {}, "b.mp3": {}}), Fake("usbanlz@X", "usbanlz", {
+            "a.mp3": {"hot:A": {"ms": put, "name": "", "color": ""}}, "b.mp3": {}})], put
+
+    def test_a_nameless_smart_cue_is_known_though_this_run_adds_others(self):
+        """The Crate's own cues for other pads go into the shared cues first: the nameless one is no less its own."""
+        twin, at, put = self.twin_nameless()
+        def place(rel, song, places, truth, writes, marks, keep=False, serato=None):
+            if rel == "a.mp3":
+                truth["hot:B"] = {"ms": 1000, "name": "Intro", "color": ""}
+        with mock.patch.object(cues, "smart_place", side_effect=place):
+            self.run_sync(at, keep=True)
+        with open(os.path.join(self.dir, "cues-state.json")) as f:
+            state = json.load(f)
+        self.assertEqual(set(state["tracks"]["a.mp3"]["truth"]), {"hot:A", "hot:B"})
+        self.assertEqual(state["nameless"], {"a.mp3": {"hot:A": put}})
+        self.assertEqual(cues.smart_vote(self.dir, "a.mp3", {}, at, state, {}, twins=[twin]), [1.0])
+
+    def test_a_nameless_smart_cue_is_no_vote_beside_your_edit(self):
+        """Your cue on another pad, set on the page since the last sync, counts; the nameless one still doesn't."""
+        twin, at, put = self.twin_nameless()
+        cueedit.queue(self.dir, "a.mp3", {}, {"hot:B": {"ms": 1000, "name": "mine", "color": ""}})
+        pads = cueedit.pending(self.dir)
+        self.assertEqual(cues.smart_vote(self.dir, "a.mp3", {}, at, {}, pads, twins=[twin]), [1.0])
+        cueedit.queue(self.dir, "a.mp3", {}, {"hot:A": {"ms": put, "name": "", "color": ""}})  # (set there by you)
+        pads = cueedit.pending(self.dir)
+        self.assertIn(put / 1000, cues.smart_vote(self.dir, "a.mp3", {}, at, {}, pads, twins=[twin]))
 
     def test_serato_tags_that_cant_be_read_are_told_from_none(self):
         import serato

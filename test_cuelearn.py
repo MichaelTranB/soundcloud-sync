@@ -494,6 +494,15 @@ class Learning(unittest.TestCase):
             self.assertEqual(le.call_args[0][1], ["x"] * (cuelearn.WEIGHT + 2))  # (the song you marked counts most)
             self.assertEqual(le.call_args[0][4], (1, 2))
 
+    def test_never_learns_from_a_nameless_cue_of_the_crates(self):
+        """One it knows only by its note (cues.nameless_note), as a cue of yours beside it: yours alone is learnt from."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {"a.mp3": {"truth": {"hot:A": {"ms": 30000, "name": ""}, "hot:B": {
+                    "ms": 60000, "name": "drop"}, "hot:C": {"ms": 90000, "name": ""}, "hot:D": None}}},
+                    "nameless": {"a.mp3": {"hot:A": 30000, "hot:C": 80000, "hot:D": 5}}}, f)
+            self.assertEqual([c["pad"] for c in cuelearn.others(d)["a.mp3"]], ["hot:B", "hot:C"])
+
     def test_habits(self):
         at = lambda bars: [{"bar": b, "kinds": {k}, "name": k} for b, k in bars]  # noqa: E731
         ex = [(None, at([(1, "Start"), (9, "Intro"), (25, "Build-up"), (33, "Drop")])),
