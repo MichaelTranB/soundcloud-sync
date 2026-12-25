@@ -6,7 +6,8 @@ import {json, fail, now, body} from './util.js';
 import {LISTS_MAX, LIST_SONGS, listItems, listOp, listClean} from './listops.js';
 
 const OPS = 200;                 // changes in one request
-const OPS_KEPT = 60;             // the last changes a playlist remembers by id
+const OPS_KEPT = 2 * OPS;        // the last changes a playlist remembers by id, of each phone (made(), below)
+const PHONES = 10;               // the phones it remembers any of
 const LIST_BYTES = 650_000;      // one playlist's songs, in characters (a D1 row holds 2 MB)
 const ALL_BYTES = 8_000_000;     // an account's
 const GONE_KEPT = 90 * 86400;    // a deleted playlist is remembered this long
@@ -37,14 +38,25 @@ async function commit(env, user, v, sts, choice) {
 }
 
 const HELD = 'WHERE (SELECT lists_v FROM users WHERE id = ?1) = ?2';
+// (ops: none from the Mac, and the ones the playlist remembers stay)
 const put = (env, user, v, p, items) => env.DB.prepare(`INSERT INTO playlists (user_id, id, name, usb, smart, items, n, pos, t, gone, ops)
-    SELECT ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11 ${HELD}
+    SELECT ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, COALESCE(?11, '[]') ${HELD}
     ON CONFLICT (user_id, id) DO UPDATE SET name = excluded.name, usb = excluded.usb, smart = excluded.smart, items = excluded.items,
-      n = excluded.n, pos = excluded.pos, t = excluded.t, gone = 0, ops = excluded.ops`)
-  .bind(user.id, v, p.id, p.name, p.usb ? 1 : 0, p.smart ? 1 : 0, items, p.items.length, p.pos, p.t, JSON.stringify(p.ops || []));
-const drop = (env, user, v, id, at, ops) => env.DB.prepare(`UPDATE playlists SET gone = ?4, ops = ?5 WHERE user_id = ?1 AND id = ?3
-    AND (SELECT lists_v FROM users WHERE id = ?1) = ?2`).bind(user.id, v, id, at, JSON.stringify(ops || []));
+      n = excluded.n, pos = excluded.pos, t = excluded.t, gone = 0, ops = COALESCE(?11, ops)`)
+  .bind(user.id, v, p.id, p.name, p.usb ? 1 : 0, p.smart ? 1 : 0, items, p.items.length, p.pos, p.t, p.ops ? JSON.stringify(p.ops) : null);
+const drop = (env, user, v, id, at, ops) => env.DB.prepare(`UPDATE playlists SET gone = ?4, ops = COALESCE(?5, ops) WHERE user_id = ?1 AND id = ?3
+    AND (SELECT lists_v FROM users WHERE id = ?1) = ?2`).bind(user.id, v, id, at, ops ? JSON.stringify(ops) : null);
 const tidy = (env, user) => env.DB.prepare('DELETE FROM playlists WHERE user_id = ? AND gone > 0 AND gone < ?').bind(user.id, now() - GONE_KEPT);
+
+// The changes a playlist has taken, by id, so one whose answer never reached the phone isn't made twice when it is sent
+// again: [[the phone, [ids]]], the phone heard from last at the end. A phone sends its oldest OPS and nothing newer until
+// they are answered, so its own last OPS are all it can ever send again, however many other phones send meanwhile.
+const made = p => p.made || (p.made = new Set(p.ops.flatMap(([, ids]) => ids)));
+function remember(p, phone, id) {
+  const ids = (p.ops.find(([x]) => x === phone) || [phone, []])[1];
+  p.ops = [...p.ops.filter(([x]) => x !== phone), [phone, [...ids, id].slice(-OPS_KEPT)]].slice(-PHONES);
+  made(p).add(id);
+}
 
 /** The phone's choice of songs after playlists were renamed ([was, now]) or deleted: undefined when it stays. */
 function choiceAfter(c, renamed, gone) {
@@ -57,9 +69,9 @@ function choiceAfter(c, renamed, gone) {
 }
 
 /**
- * The phone: POST {who, v, ops: [{id, op, list, t, ...}]}, made in order (listops.js). Answers {v, done: [ids], no:
- * [{id, no, name}]}, and the playlists: only those changed (part: true, gone: [ids]) when the phone had all the rest
- * (v), else every one.
+ * The phone: POST {who, v, phone, ops: [{id, op, list, t, ...}]}, made in order (listops.js); phone: its own id, any
+ * word it keeps. Answers {v, done: [ids], no: [{id, no, name}]}, and the playlists: only those changed (part: true,
+ * gone: [ids]) when the phone had all the rest (v), else every one.
  */
 export async function change(req, env, user) {
   const b = await body(req, 2_000_000);
@@ -68,7 +80,7 @@ export async function change(req, env, user) {
   const ops = b.ops.filter(o => o && typeof o === 'object' && typeof o.id === 'string' && o.id && o.id.length <= 64 && ID.test(o.list || ''));
   if (ops.length !== b.ops.length) return fail(400, 'bad request');
   if (env.LIMIT && !(await env.LIMIT.limit({key: `lists:${user.id}`})).success) return fail(429, 'Too many at once. Try again in a minute.');
-  const ids = JSON.stringify([...new Set(ops.map(o => o.list))]);
+  const ids = JSON.stringify([...new Set(ops.map(o => o.list))]), phone = typeof b.phone === 'string' ? b.phone.slice(0, 40) : '';
   for (let i = 0; i < 6; i++) {
     const [u, all, some] = await env.DB.batch([env.DB.prepare('SELECT lists_v v, phone_songs FROM users WHERE id = ?').bind(user.id),
       env.DB.prepare('SELECT id, name, usb, smart, pos, t, gone, length(items) size FROM playlists WHERE user_id = ? ORDER BY pos, id').bind(user.id),
@@ -87,11 +99,12 @@ export async function change(req, env, user) {
     for (const o of ops) {
       done.push(o.id);
       const it = lists.find(p => p.id === o.list) || gone[o.list]?.list;
-      if (it?.ops.includes(o.id)) continue;  // (made already: its answer never reached the phone)
+      if (it && made(it).has(o.id)) continue;  // (its answer never reached the phone)
       const r = listOp(lists, gone, o, t), p = r.list || (r.gone && gone[r.gone].list);
       if (r.no) no.push({id: o.id, no: r.no, name: r.name || ''});
       if (!p) continue;
-      p.ops = [...(p.ops || []), o.id].slice(-OPS_KEPT);
+      p.ops ||= [];
+      remember(p, phone, o.id);
       hit.add(p.id);
     }
     if (!hit.size) return answer(env, user, b.v, v, done, no, [], []);
@@ -146,7 +159,7 @@ export async function macPut(req, env, user) {
       b.put.length > LISTS_MAX || b.gone.length > LISTS_MAX) return fail(400, 'bad request');
   if (!b.put.every(p => p && typeof p === 'object' && ID.test(p.id || '') && listClean(p.name) && Array.isArray(p.items)) || !b.gone.every(i => typeof i === 'string')) return fail(400, 'bad request');
   const [u, all] = await env.DB.batch([env.DB.prepare('SELECT lists_v v, phone_songs FROM users WHERE id = ?').bind(user.id),
-    env.DB.prepare('SELECT id, name, pos, t, gone, ops, length(items) size FROM playlists WHERE user_id = ? ORDER BY pos, id').bind(user.id)]);
+    env.DB.prepare('SELECT id, name, pos, t, gone, length(items) size FROM playlists WHERE user_id = ? ORDER BY pos, id').bind(user.id)]);
   const v = u.results[0]?.v;
   if (v !== b.v) return json({error: 'changed', v}, 409);
   const had = new Map(all.results.map(r => [r.id, r])), names = all.results.filter(r => !r.gone && !b.gone.includes(r.id)).map(r => ({id: r.id, name: r.name}));
@@ -156,12 +169,12 @@ export async function macPut(req, env, user) {
   for (const id of b.gone) {
     const r = had.get(id);
     if (!r || r.gone || putting.has(id)) continue;
-    sts.push(drop(env, user, v, id, t, parse(r.ops, []))); lost.push(r.name); size.set(id, 0);
+    sts.push(drop(env, user, v, id, t)); lost.push(r.name); size.set(id, 0);
   }
   for (const x of b.put) {
     const r = had.get(x.id), items = listItems(x.items).slice(0, LIST_SONGS), raw = JSON.stringify(items);
     if (raw.length > LIST_BYTES) return fail(413, 'That playlist is too long.');
-    const p = {id: x.id, name: listClean(x.name), usb: x.usb !== false, smart: !!x.smart, items, ops: parse(r?.ops, []),
+    const p = {id: x.id, name: listClean(x.name), usb: x.usb !== false, smart: !!x.smart, items,
       t: Math.min(x.t > 0 ? +x.t : r?.t || t, t), pos: at.has(x.id) ? at.get(x.id) : r && !r.gone ? r.pos : --top};
     const old = names.find(q => q.id === p.id);
     if (old) { if (old.name !== p.name) renamed.push([old.name, p.name]); old.name = p.name; } else names.push({id: p.id, name: p.name});

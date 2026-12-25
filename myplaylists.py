@@ -65,6 +65,10 @@ class Refused(OSError):
     fix = ""
 
 
+class InUse(Refused):
+    """A playlist a Smartlist goes by isn't deleted (delete): `fix` as above."""
+
+
 class Damaged(Exception):
     """The playlists file can't be read: nothing is changed (a copy of it was kept) until it is put right."""
 
@@ -255,7 +259,7 @@ def delete(d, id, songs=None, untangle=False):
                 if sound and untangle:
                     trim.append((r, left))
         if hit and not (untangle and fixable):
-            no = Refused(refusal(hit, p["name"]))
+            no = InUse(refusal(hit, p["name"]))
             no.fix = (f"Take it out of {hit[0]}'s rules and delete" if len(hit) == 1 else
                       "Take it out of their rules and delete") if fixable else ""
             raise no
@@ -305,9 +309,20 @@ def remove(d, id, keys):
         p = find(v, id)
         if not p or p.get("rules"):
             return None
-        n = len(p["items"])
-        p["items"] = [i for i in p["items"] if key(i) not in keys]
-        return n - len(p["items"])
+        was = p["items"]
+        p["items"] = [i for i in was if key(i) not in keys]
+        taken(p, was)
+        return len(was) - len(p["items"])
+
+
+def taken(p, was):
+    """The songs taken out of a playlist made from a link (it had `was`) are noted, so the next reading of the link
+    doesn't bring them back (fill)."""
+    if p.get("from"):
+        have = {i.get("url") for i in p["items"]}
+        out = [i["url"] for i in was if i.get("url") and i["url"] not in have]
+        if out:
+            p["out"] = list(dict.fromkeys([*(p.get("out") or []), *out]))
 
 
 def move(d, id, keys):
@@ -1008,6 +1023,9 @@ def fill(d, src, songs=None):
                         i["url"] = page[n[1]]
                         changed += 1
                 have = {i.get("url") for i in p["items"] if i.get("url")}
+                for u in p.get("out") or []:  # (taken out by hand: they stay out)
+                    n = API_TRACK.match(u)
+                    have.add(page.get(n[1], u) if n else u)
                 for t in sc.get("tracks") or []:
                     if t.get("url") and t["url"] not in have and len(p["items"]) < MAX_SONGS:
                         p["items"].append({"url": t["url"]})

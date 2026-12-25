@@ -2328,13 +2328,15 @@ function listOp(lists, gone, op, clock) {
 window.ownLists = (() => {
   const MINE = 'My playlists / ';
   let base = null, ops = [], seen = null, raw = null, off = false, busy = false, known = false, last = 0, at = 0, said = false;
+  let phone = '';  // this phone, kept with its changes: whoever takes them remembers each phone's own (one sent twice counts once)
   let line = Promise.resolve(), queued = null, mapOf = null, map = null;
   const clock = () => (Date.now() + skew) / 1000, inLine = fn => (line = line.then(fn, fn));
-  // the changes kept, read and written in one step (two tabs, or a change made while others are sent, lose none)
-  const opsTx = fn => db.then(d => new Promise((ok, no) => {
-    const t = d.transaction('kv', 'readwrite'), s = t.objectStore('kv'), r = s.get('mylistops'); let out = [];
-    r.onsuccess = () => { out = fn(Array.isArray(r.result) ? r.result : []); s.put(out, 'mylistops'); };
+  // read and written in one step (two tabs, or a change made while others are sent, lose none)
+  const kvTx = (k, fn) => db.then(d => new Promise((ok, no) => {
+    const t = d.transaction('kv', 'readwrite'), s = t.objectStore('kv'), r = s.get(k); let out;
+    r.onsuccess = () => { out = fn(r.result); s.put(out, k); };
     t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); }));
+  const opsTx = fn => kvTx('mylistops', x => fn(Array.isArray(x) ? x : []));  // the changes kept
   const has = () => !off && !!base && base.who === acct;
   const songOf = i => {
     if (mapOf !== songs) { mapOf = songs; map = new Map(songs.map(s => [s.f.normalize('NFC'), s])); }
@@ -2355,7 +2357,8 @@ window.ownLists = (() => {
   }
   function changed() { if (raw) { lists = over(raw); fillFilter(); } refreshNet(); if (!document.body.classList.contains('song')) render(); }
   const ready = (async () => {
-    base = await kv('mylists', null).catch(() => null); ops = await opsTx(x => x).catch(() => []); seen = null; known = true; changed(); })();
+    base = await kv('mylists', null).catch(() => null); ops = await opsTx(x => x).catch(() => []);
+    phone = await kvTx('phoneId', x => x || rid()).catch(rid); seen = null; known = true; changed(); })();
   const WHY = {gone: n => (n || 'That playlist') + ' was deleted.', edited: n => (n || 'That playlist') + ' was changed on another device, so it stays.',
     full: n => n ? n + ' is full.' : 'Too many playlists. Delete one first.', smart: n => n + ' fills itself from its rules.', used: n => n, name: () => 'Give it a name.'};
   const why = r => (WHY[r.no] || (() => "That didn't work."))(r.name || '');
@@ -2389,7 +2392,7 @@ window.ownLists = (() => {
       for (const o of ops) if (mine(o)) { n += JSON.stringify(o).length; if (some.length && (some.length >= most || n > 1.5e6)) break; some.push(o); }
       if (!some.length) return true;
       let r;
-      try { r = await api('/m/api/lists', {who, v: base && base.who === who ? base.v : null, ops: some.map(({who, ...o}) => o)}); }
+      try { r = await api('/m/api/lists', {who, v: base && base.who === who ? base.v : null, phone, ops: some.map(({who, ...o}) => o)}); }
       catch (e) {
         if (!e.status) { if (!e.slow) online(false); return false; }
         if (e.status === 404) { off = true; return true; }

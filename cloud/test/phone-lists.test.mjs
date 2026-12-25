@@ -59,6 +59,31 @@ test('one the cloud will never take is dropped and said, and holds up none of th
   assert.deepEqual([sent, p.store.mylistops, p.said], [['One', 'Two'], [], ['No.']]);
 });
 
+test('a Mac or cloud that cannot take or give them now (503): every change waits and the playlists stay, then all is sent', async () => {
+  let down = true; const got = [], L = {id: 'aaaaaa', name: 'Set', usb: true, t: 1, items: ['A/1.mp3', 'A/2.mp3']};
+  const p = phone(async (path, body) => { if (down) refuse(503); if (body) got.push(body); return {v: 'v2', who: 'a', done: body ? body.ops.map(o => o.id) : [], no: [], lists: [{...L, items: ['A/2.mp3']}]}; },
+    {mylists: {who: 'a', v: 'v1', lists: [L]}});
+  await p.own.load();
+  assert.deepEqual([p.own.look().map(l => l.name), p.store.mylists.v, p.own.can()], [['Set'], 'v1', true]);
+  for (const f of ['A/3.mp3', 'A/4.mp3']) await p.own.change({op: 'add', list: 'aaaaaa', items: [f]});
+  await p.own.change({op: 'remove', list: 'aaaaaa', keys: ['A/1.mp3']});
+  await p.own.send(); await p.own.load(); await p.own.send();
+  assert.deepEqual([p.own.waiting(), p.store.mylistops.length, p.own.look()[0].items, p.said], [3, 3, ['A/2.mp3', 'A/3.mp3', 'A/4.mp3'], ['No.']]);
+  down = false; await p.own.send();
+  assert.deepEqual([got.map(b => b.ops.map(o => o.op)), p.own.waiting(), p.own.look()[0].items], [[['add', 'add', 'remove']], 0, ['A/2.mp3']]);
+});
+
+test('the phone says which one it is, the same after a reload, and sends no newer change before the oldest are answered', async () => {
+  let lost = 1; const got = [];
+  const server = async (path, body) => { got.push([body.phone, body.ops.map(o => o.id)]); if (lost-- > 0) gone(); return {v: 'v', who: 'a', done: body.ops.map(o => o.id), no: [], lists: []}; };
+  const store = {mylistops: Array.from({length: 450}, (_, i) => ({id: 'o' + i, who: 'a', t: i + 1, op: 'usb', on: true, list: 'aaaaaa'}))}, ids = store.mylistops.map(o => o.id);
+  await phone(server, store).own.send();
+  await phone(server, store).own.send();
+  assert.deepEqual(got.map(g => g[1]), [ids.slice(0, 200), ids.slice(0, 200), ids.slice(200, 400), ids.slice(400)]);
+  assert.ok(got[0][0] && got.every(g => g[0] === got[0][0]));
+  assert.equal(store.phoneId, got[0][0]);
+});
+
 test("another account's changes stay for it, and its playlists are never shown", async () => {
   const p = phone(async () => gone(), {mylists: {who: 'b', v: 'x', lists: [{id: 'bbbbbb', name: "B's", t: 1, items: []}]},
     mylistops: [{id: 'o', who: 'b', t: 9, op: 'create', list: 'cccccc', name: 'B too', items: []}]});

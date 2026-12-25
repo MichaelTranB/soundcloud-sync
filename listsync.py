@@ -13,6 +13,7 @@ A Smartlist goes up to be seen, filled here; the phone only turns "On my USB". A
 At home (the page served by this Mac) the phone's changes are made here directly: apply(), as listops.js does.
 Standard library only.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -24,6 +25,8 @@ import myplaylists
 from myplaylists import bare, find, key, nfc, unique
 
 BASE = "cloud-lists.json"  # {"who": the account, "v": its version, "lists": [as it had them]}
+MADE = "phone-changes.json"  # {a phone: [the last changes made here from it, by id]}, the one heard from last at the end
+MADE_KEPT, PHONES = 400, 10  # (a phone sends its oldest 200 and nothing newer until they are answered: cloud/src/mylists.js)
 PUT_MAX = 400_000  # characters of playlists in one request (the cloud's free plan has little time for each)
 _one = threading.Lock()
 
@@ -103,7 +106,7 @@ def _order(base, here, there):
 def _merge_list(p, b, c, now_key):
     """The account's `c` into the playlist `p` here (changed in place). b: as both had it last, None when unknown."""
     smart = bool(p.get("rules"))
-    mine, theirs = wire(p), c
+    mine, theirs, was = wire(p), c, p["items"]
     base = b or {**theirs, "items": [], "name": None, "usb": None}
     if not b:  # (never both before: the later name)
         base["name" if mine["t"] > theirs["t"] else "_"] = theirs["name"]
@@ -121,6 +124,7 @@ def _merge_list(p, b, c, now_key):
         new.setdefault(now_key(wkey(w), at), w)
     keys = _order([now_key(wkey(w), at) for w in base["items"]], list(at), list(new))
     p["items"] = [at[k] if k in at else _item(new[k]) if wkey(new[k]) == k else {"rel": k} for k in keys][:myplaylists.MAX_SONGS]
+    myplaylists.taken(p, was)
     if not _same({**mine, "usb": True}, {**wire(p), "usb": True}):
         p["t"] = max(mine["t"], theirs["t"])
 
@@ -146,7 +150,9 @@ def merge(v, base, cloud, gone, now_key):
     ids = _order([p["id"] for p in base or [] if p["id"] in here], [i for i in was if i in here],
                  [p["id"] for p in cloud if p["id"] in here] + [i for i in was if i not in C])
     v["lists"] = [here[i] for i in ids] + [p for i, p in here.items() if i not in set(ids)]
-    for p in reversed(v["lists"]):  # (a name both sides gave: the upper one gets the (2))
+    # a name both sides gave: the newer one gets the (2), as in the cloud (one that had it last time is the oldest)
+    had = lambda p: (B.get(p["id"]) or {}).get("name") == p["name"]
+    for p in sorted(v["lists"], key=lambda p: (not had(p), float(p.get("made") or 0)), reverse=True):
         name = unique(v, p["name"], skip=p["id"])
         if name != p["name"] and not p.get("rules"):
             p["name"] = name
@@ -193,11 +199,15 @@ def _base(d):
         return {}
 
 
-def _save_base(d, who, v, lists):
-    tmp = os.path.join(d, BASE + ".tmp")
+def _write(d, name, v):
+    tmp = os.path.join(d, name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"who": who, "v": v, "lists": lists}, f, ensure_ascii=False)
-    os.replace(tmp, os.path.join(d, BASE))
+        json.dump(v, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(d, name))
+
+
+def _save_base(d, who, v, lists):
+    _write(d, BASE, {"who": who, "v": v, "lists": lists})
 
 
 def _smart(d, songs, v, last):
@@ -269,7 +279,7 @@ def run(d, src, state, call, songs=None, log=lambda m: None):
                     try:
                         myplaylists.delete(d, i, songs() if songs else None, untangle=True)
                         changed = True
-                    except myplaylists.Refused as e:  # (a Smartlist here goes by it: it stays, and goes back up)
+                    except myplaylists.InUse as e:  # (a Smartlist here goes by it: it stays, and goes back up)
                         log(f"cloud: a playlist deleted on the phone stays: {e}")
                 v = myplaylists.load(d)
             smart = _smart(d, songs, v, last)
@@ -331,38 +341,71 @@ def _send(call, v, put, gone, order):
 
 # ---- the phone's page at home ------------------------------------------------------------------------------------
 
-_seen = []  # the last changes made, by id (one sent twice counts once)
+_made = {}  # {folder: what MADE has}
+
+
+def _made_here(d):
+    if d not in _made:
+        try:
+            with open(os.path.join(d, MADE), encoding="utf-8") as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            got = {}
+        _made[d] = {k: [i for i in ids if isinstance(i, str)] for k, ids in got.items() if isinstance(ids, list)} \
+            if isinstance(got, dict) else {}
+    return _made[d]
+
+
+def _load(d):
+    """The playlists, never none for a file that can't be read: the phone would take that as all of them deleted."""
+    v = myplaylists.load(d)
+    if v.get("damaged"):
+        raise myplaylists.Damaged(myplaylists.damaged(v))
+    return v
 
 
 def look(d, songs=None):
-    """The playlists as the cloud answers the phone (GET /m/api/lists): {v, who, lists}."""
-    v = myplaylists.load(d)
+    """The playlists as the cloud answers the phone (GET /m/api/lists): {v, who, lists}. Damaged when they can't be read."""
+    v = _load(d)
     fill = _smart(d, songs, v, [])
     lists = [wire(p, fill) for p in v["lists"]]
     return {"v": hashlib.sha1(json.dumps(lists, sort_keys=True).encode()).hexdigest()[:12], "who": "", "lists": lists}
 
 
-def apply(d, ops, songs=None):
-    """The phone's changes, made in order (listops.js, listOp): ([ids done], [{id, no, name}], something changed)."""
-    done, no, changed = [], [], False
-    for op in ops:
-        id = str(op.get("id") or "")
-        if id in _seen:
+def apply(d, ops, songs=None, phone=""):
+    """The changes of a phone (its own id), made in order (listops.js, listOp): ([ids done], [{id, no, name}], something
+    changed). Damaged or Refused (`changed`: were any made before it) when the playlists can't be read or saved: the
+    phone keeps its changes and sends them again, and those made already count once."""
+    done, no, changed, made = [], [], False, _made_here(d)
+    seen, mine = {i for ids in made.values() for i in ids}, made.pop(phone, [])
+    made[phone], n = mine, len(mine)
+    try:
+        for op in ops:
+            id = str(op.get("id") or "")
+            if id not in seen:
+                try:
+                    got = _apply(d, op, songs)
+                except myplaylists.InUse as e:
+                    got = {"no": "used", "name": str(e)}
+                except (TypeError, ValueError, AttributeError):  # (not a change at all: said, and never in the way of the rest)
+                    got = {"no": "bad"}
+                seen.add(id)
+                mine.append(id)
+                changed = changed or bool(got.get("ok"))
+                if got.get("no"):
+                    no.append({"id": id, "no": got["no"], "name": got.get("name") or ""})
             done.append(id)
-            continue
-        _seen.append(id)
-        del _seen[:-1000]
-        try:
-            got = _apply(d, op, songs)
-        except myplaylists.Refused as e:
-            if op.get("op") != "delete":
-                _seen.remove(id)  # (not saved: it is sent again)
-                raise
-            got = {"no": "used", "name": str(e)}
-        done.append(id)
-        if got.get("no"):
-            no.append({"id": id, "no": got["no"], "name": got.get("name") or ""})
-        changed = changed or bool(got.get("ok"))
+    except (myplaylists.Damaged, OSError) as e:
+        e.changed = changed
+        raise
+    finally:
+        new = len(mine) > n
+        del mine[:-MADE_KEPT]
+        for old in list(made)[:-PHONES]:
+            del made[old]
+        if new:
+            with contextlib.suppress(OSError):  # (remembered till The Crate is closed)
+                _write(d, MADE, made)
     return done, no, changed
 
 
@@ -371,7 +414,7 @@ def _apply(d, op, songs):
     t = min(float(op["t"]), now) if isinstance(op.get("t"), (int, float)) and op["t"] > 0 else now
     keys = [nfc(k) for k in op.get("keys") or [] if isinstance(k, str)]
     if kind == "delete":
-        p = find(myplaylists.load(d), id)
+        p = find(_load(d), id)
         if not p:
             return {}
         if p.get("rules"):
@@ -415,7 +458,9 @@ def _apply(d, op, songs):
                 p["items"] = was
                 return {"no": "full", "name": p["name"]}
         elif kind == "remove":
-            p["items"] = [i for i in p["items"] if not _known(i) & set(keys)]
+            was = p["items"]
+            p["items"] = [i for i in was if not _known(i) & set(keys)]
+            myplaylists.taken(p, was)
         elif kind == "move":
             it = next((i for i in p["items"] if keys and keys[0] in _known(i)), None)
             if it is None:

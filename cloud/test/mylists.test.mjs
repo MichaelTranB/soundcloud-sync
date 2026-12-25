@@ -59,6 +59,58 @@ test('a change sent twice counts once', async () => {
   assert.deepEqual((await one(web, A)).items, ['b', 'a']);
 });
 
+// A set of 108 songs (`id`) and the changes of phones that move them about, each made here too: want(), what must come of them.
+const SONGS = Array.from({length: 108}, (_, i) => `S/${i}.aiff`);
+let dj = null, sets = 0;
+async function set() {
+  const {web, mac} = dj ||= await fresh(), id = `dddd${String(++sets).padStart(4, '0')}`, here = [], make = op('create', id, {name: `Set ${id}`, items: SONGS});
+  await send(web, [make]); listOp(here, {}, make, now());
+  const moves = (n, step) => Array.from({length: n}, (_, i) => {
+    const l = here[0].items, k = l[(i * step) % 108], rest = l.filter(x => x !== k), at = (i * 53) % 107;
+    const o = op('move', id, {keys: [k], after: rest[at], at: at + 1});
+    listOp(here, {}, o, now()); return o; });
+  return {web, mac, id, moves, want: () => here[0].items, got: async () => (await one(web, id)).items};
+}
+const parts = ops => Array.from({length: Math.ceil(ops.length / 200)}, (_, i) => ops.slice(i * 200, i * 200 + 200));  // (as the phone sends its queue)
+
+for (const n of [61, 200, 450]) test(`${n} moves made offline, an answer lost, sent again: every song is where the phone had it`, async () => {
+  for (const lost of [i => i === 0, (i, of) => i === of - 1, () => true]) {  // (the first one, only the last, every one)
+    const {web, moves, want, got} = await set(), all = parts(moves(n, 37));
+    for (const [i, ops] of all.entries()) {
+      assert.equal((await send(web, ops, {phone: 'a'})).status, 200);
+      if (lost(i, all.length)) assert.deepEqual((await send(web, ops, {phone: 'a'})).data.done, ops.map(o => o.id));
+    }
+    assert.deepEqual(await got(), want());
+  }
+});
+
+test("a phone's changes sent again after hundreds of another phone's and the Mac's own: still made once", async () => {
+  const {web, mac, id, moves, want, got} = await set(), first = moves(200, 37);
+  await send(web, first, {phone: 'a'});  // (its answer is lost)
+  for (const ops of parts(moves(650, 41))) await send(web, ops, {phone: 'b'});
+  assert.equal((await macPut(mac, (await all(web)).v, [{id, name: 'Set', items: await got()}])).status, 200);
+  const next = moves(30, 43);
+  for (const ops of [first, next, next]) await send(web, ops, {phone: 'a'});
+  assert.deepEqual(await got(), want());
+});
+
+test('two phones by turns, every answer lost once; what is remembered stays small', async () => {
+  const {web, id, moves, want, got} = await set();
+  let was = null;
+  for (let i = 0; i < 12; i++) {
+    const ops = moves(100, 31 + i), phone = 'ab'[i % 2];
+    await send(web, ops, {phone});
+    if (was) await send(web, was.ops, {phone: was.phone});  // (the other's, sent again after this one's)
+    was = {ops, phone};
+  }
+  assert.deepEqual(await got(), want());
+  const kept = async () => JSON.parse((await env.db.prepare('SELECT ops FROM playlists WHERE id = ?').bind(id).first()).ops);
+  assert.deepEqual((await kept()).map(([p, ids]) => [p, ids.length]), [['', 1], ['a', 400], ['b', 400]]);  // ('': who made it here)
+  for (let i = 0; i < 12; i++) await send(web, moves(1, 7 + i), {phone: `p${i}`});
+  assert.deepEqual((await kept()).map(([p]) => p), Array.from({length: 10}, (_, i) => `p${i + 2}`));
+  assert.deepEqual(await got(), want());
+});
+
 test('two phones at once: every song is in, one write never over the other', async () => {
   const {web} = await fresh();
   await send(web, [op('create', A, {name: 'Set', items: ['0']})]);

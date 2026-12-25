@@ -225,6 +225,25 @@ class Round(Temp):
         self.run_()
         self.assertEqual(self.c.asked, [])
 
+    def test_one_name_made_on_both_the_older_keeps_it(self):
+        self.make("Set", ["a.mp3"])
+        time.sleep(1.1)  # (made: whole seconds)
+        self.c.make("cccccc01", "Set", ["b.mp3"])
+        self.run_()
+        self.assertEqual(sorted(self.here()), [("Set", ["a.mp3"]), ("Set (2)", ["b.mp3"])])
+        self.c.make("cccccc02", "Late", ["c.mp3"], t=time.time() - 500)  # (made on the phone before the Mac's own)
+        self.make("late", ["d.mp3"])
+        self.run_()
+        self.assertEqual(sorted(self.here()), [("Late", ["c.mp3"]), ("Set", ["a.mp3"]), ("Set (2)", ["b.mp3"]), ("late (2)", ["d.mp3"])])
+        # one had by both keeps its name, whenever it was made
+        with mp._edit(self.d, mine=False) as v:
+            mp.find(v, "cccccc02")["made"] = int(time.time()) + 900
+        self.c.make("cccccc03", "Late", ["e.mp3"], t=time.time() - 900)
+        self.run_()
+        self.assertIn(("Late", ["c.mp3"]), self.here())
+        self.assertIn(("Late (3)", ["e.mp3"]), self.here())
+        self.assertEqual(self.there(), self.here())
+
     def test_order_of_the_playlists(self):
         a, b, c = self.make("A", []), self.make("B", []), self.make("C", [])
         self.run_()
@@ -404,6 +423,93 @@ class Home(Temp):
         self.assertEqual(listsync.apply(self.d, [op]), (["x1"], [], False))
         self.assertEqual(listsync.look(self.d)["lists"], [])
         self.assertNotEqual(listsync.look(self.d)["v"], v)
+
+    def lists(self):
+        return [(p["name"], list(map(listsync.wkey, p["items"]))) for p in listsync.look(self.d)["lists"]]
+
+    def test_a_file_that_cant_be_read_is_never_an_answer(self):
+        """Not no playlists (the phone would drop its own), not a change made: it is sent again once the file is back."""
+        a = self.make("Set", ["1", "2"])
+        path = os.path.join(self.d, mp.FILE)
+        with open(path, encoding="utf-8") as f:
+            good = f.read()
+        ops = [{"id": "d1", "op": "add", "list": a, "items": ["3"], "t": time.time() + 1},
+               {"id": "d2", "op": "delete", "list": a, "t": time.time() + 1}]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(good[:-9])
+        self.assertRaises(mp.Damaged, listsync.look, self.d)
+        for op in ops:
+            with self.assertRaises(mp.Damaged) as e:
+                listsync.apply(self.d, [op], phone="a")
+            self.assertIs(e.exception.changed, False)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(good)
+        self.assertEqual(listsync.apply(self.d, ops[:1], phone="a"), (["d1"], [], True))
+        self.assertEqual(self.lists(), [("Set", ["1", "2", "3"])])
+        self.assertEqual(listsync.apply(self.d, ops, phone="a"), (["d1", "d2"], [], True))
+        self.assertEqual(self.lists(), [])
+
+    def test_one_that_cant_be_saved_is_sent_again_and_those_before_it_count_once(self):
+        a = self.make("Set", ["1", "2", "3"])
+        ops = [{"id": "f1", "op": "move", "list": a, "keys": ["1"], "after": "3", "at": 2},
+               {"id": "f2", "op": "move", "list": a, "keys": ["2"], "after": "1", "at": 2},
+               {"id": "f3", "op": "delete", "list": a, "t": time.time() + 1}]
+        save, left = mp._save, [1]
+
+        def full(d, v):
+            left[0] -= 1
+            if left[0] < 0:
+                raise mp.Refused("Your playlists couldn't be saved, so nothing was changed. Try again.")
+            save(d, v)
+        for n in (1, 1, 0):  # (one fits, then one more, then none: the delete)
+            left[0] = n
+            with mock.patch.object(mp, "_save", full), self.assertRaises(mp.Refused) as e:
+                listsync.apply(self.d, ops, phone="a")
+            self.assertEqual(e.exception.changed, bool(n))
+        self.assertEqual(self.lists(), [("Set", ["3", "1", "2"])])
+        self.assertEqual(listsync.apply(self.d, ops, phone="a"), (["f1", "f2", "f3"], [], True))
+        self.assertEqual(self.lists(), [])
+
+    def test_sent_again_after_a_restart_or_another_phones_hundreds_counts_once(self):
+        a = self.make("Set", [str(i) for i in range(30)])
+        n = [0]
+
+        def moves(count):
+            out = []
+            for _ in range(count):
+                n[0] += 1
+                out.append({"id": f"m{n[0]}", "op": "move", "list": a, "keys": [str(n[0] * 7 % 30)], "after": str(n[0] * 7 % 30 - 1), "at": 0})
+            return out
+        mine = moves(200)
+        listsync.apply(self.d, mine, phone="a")
+        for _ in range(3):
+            listsync.apply(self.d, moves(200), phone="b")
+        want = self.lists()
+        for _ in range(2):
+            self.assertEqual(listsync.apply(self.d, mine, phone="a"), ([o["id"] for o in mine], [], False))
+            self.assertEqual(self.lists(), want)
+            listsync._made.clear()  # (The Crate closed and opened again)
+        for i in range(12):
+            listsync.apply(self.d, moves(1), phone=f"p{i}")
+        with open(os.path.join(self.d, listsync.MADE), encoding="utf-8") as f:
+            self.assertEqual([len(ids) for ids in json.load(f).values()], [1] * 10)
+        listsync._made.clear()
+        with open(os.path.join(self.d, listsync.MADE), "w", encoding="utf-8") as f:
+            f.write('{"a": [')  # (cut short: as none, and written anew)
+        self.assertTrue(listsync.apply(self.d, moves(1), phone="a")[2])
+
+    def test_what_is_no_change_at_all_holds_up_none(self):
+        a = self.make("Set", ["1"])
+        done, no, _ = listsync.apply(self.d, [{"id": "n1", "op": "remove", "list": a, "keys": 5},
+                                              {"id": "n2", "op": "add", "list": a, "items": ["2"]}])
+        self.assertEqual((done, [(x["id"], x["no"]) for x in no]), (["n1", "n2"], [("n1", "bad")]))
+        self.assertEqual(self.lists(), [("Set", ["1", "2"])])
+
+    def test_one_a_smartlist_goes_by_stays_and_says_so(self):
+        a = self.make("Set", ["1"])
+        with mock.patch.object(mp, "delete", side_effect=mp.InUse("“House” goes by it.")):
+            self.assertEqual(listsync.apply(self.d, [{"id": "u1", "op": "delete", "list": a, "t": time.time() + 1}]),
+                             (["u1"], [{"id": "u1", "no": "used", "name": "“House” goes by it."}], False))
 
     def test_a_smartlist_is_only_looked_at(self):
         with mp._edit(self.d) as v:

@@ -1849,18 +1849,27 @@ def _my_lists_do(body):
 
 
 def phone_lists_do(body):
-    """The phone's changes to your playlists, at home (listsync.apply): as the cloud answers it (cloud/src/mylists.js)."""
+    """The phone's changes to your playlists, at home (listsync.apply): as the cloud answers it (cloud/src/mylists.js).
+    Damaged or an OSError when the playlists can't be read or saved."""
     ops = body.get("ops")
     if not isinstance(ops, list) or not ops or not all(isinstance(o, dict) for o in ops):
         return None, "bad request"
     before = myplaylists.on_usb(DIR)
     try:
         with oneflight.edits(DIR):
-            done, no, changed = listsync.apply(DIR, ops[:200], library_kept)
-    except (myplaylists.Damaged, myplaylists.Refused) as e:
-        return None, str(e)
+            done, no, changed = listsync.apply(DIR, ops[:200], library_kept, str(body.get("phone") or "")[:40])
+    except (myplaylists.Damaged, OSError) as e:
+        lists_changed(getattr(e, "changed", False), before)  # (those made before it)
+        raise
     lists_changed(changed, before)
     return {**listsync.look(DIR, library_kept), "done": done, "no": no}, None
+
+
+def lists_unread(e):
+    """The phone's answer when your playlists can't be read or saved here: a 503, so it keeps the playlists and the
+    changes it has and asks again."""
+    ours = isinstance(e, (myplaylists.Damaged, myplaylists.Refused))
+    return 503, {"error": str(e) if ours else "Your playlists can't be read or saved on your Mac right now. Try again."}
 
 
 def lists_changed(changed, before):
@@ -5715,7 +5724,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
             return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
         if path == "/m/api/lists":  # the same as the cloud gives them (mylists.js): what the Playlists screen reads
-            got = listsync.look(DIR, library_kept)
+            try:
+                got = listsync.look(DIR, library_kept)
+            except (myplaylists.Damaged, OSError) as e:
+                return self.send(*lists_unread(e))
             return self.send(200, {"v": got["v"], "who": "", "same": True} if q.get("v") == [got["v"]] else got)
         if path == "/m/api/tags":  # your tags, at home
             return self.send(200, {"tags": tags.view(DIR)})
@@ -5770,7 +5782,10 @@ class Handler(BaseHTTPRequestHandler):
             got, err = my_lists_do(body)
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
         if self.path == "/m/api/lists":  # the Playlists screen's changes, at home
-            got, err = phone_lists_do(body)
+            try:
+                got, err = phone_lists_do(body)
+            except (myplaylists.Damaged, OSError) as e:
+                return self.send(*lists_unread(e))
             return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
             got, err = tags_do(body)

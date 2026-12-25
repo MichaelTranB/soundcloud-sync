@@ -11,7 +11,7 @@ CREATE TABLE playlists (
   pos INTEGER NOT NULL DEFAULT 0,
   t REAL NOT NULL DEFAULT 0,         -- when it was last changed (where the change was made)
   gone REAL NOT NULL DEFAULT 0,      -- when it was deleted (0: it's here); kept 90 days
-  ops TEXT NOT NULL DEFAULT '[]',    -- the last changes taken from a phone, by id: one sent twice counts once
+  ops TEXT NOT NULL DEFAULT '[]',    -- the last changes taken, by id, of each phone (mylists.js): one sent twice counts once
   PRIMARY KEY (user_id, id)
 );
 ALTER TABLE users ADD COLUMN lists_v INTEGER NOT NULL DEFAULT 0;
