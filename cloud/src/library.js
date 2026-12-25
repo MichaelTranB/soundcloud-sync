@@ -255,10 +255,11 @@ export async function macState(env, user) {
   const {results: s} = await env.DB.prepare('SELECT f, hash FROM songs WHERE user_id = ?').bind(user.id).all();
   const {results: b} = await env.DB.prepare('SELECT sha FROM blobs WHERE user_id = ? AND pending = 0').bind(user.id).all();
   const last = await env.DB.prepare('SELECT max(seq) n FROM edits WHERE user_id = ?').bind(user.id).first();
-  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw, mac_progress, safe_ask FROM users WHERE id = ?').bind(user.id).first();
+  const u = await env.DB.prepare('SELECT lists_hash, style_at, name, email, pw IS NOT NULL AS has_pw, mac_progress, safe_ask, lists_v FROM users WHERE id = ?').bind(user.id).first();
   const safe = askOf(u);
   const turn = turnOf(parse(u?.mac_progress, null));
   return json({email: user.email, name: ownName(u), bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
+    mine: {v: u?.lists_v || 0, who: user.id},  // (your own playlists' version: the Mac reads them only when it moved, mylists.js)
     imports: true,  // (takes the SoundCloud playlists' own track lists beside the decks': putLists)
     ...(turn ? {turn} : {}),  // (a Mac of the account sending now: {by, label}; another Mac waits, asking nothing: sender.js)
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
@@ -689,7 +690,7 @@ export async function deleteAccount(env, user, first = []) {  // (first: stateme
         SELECT 'u/' || ?1 || '/' || sha, size, CASE WHEN pending <> 0 THEN ?2 + 86400 END FROM blobs WHERE user_id = ?1
         UNION ALL SELECT 'u/' || ?1 || '/lists.json', lists_bytes, CASE WHEN lists_busy > ?2 THEN ?2 + 86400 END
           FROM users WHERE id = ?1 RETURNING key, until`).bind(user.id, t)].concat(
-    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets', 'sc_asks'].map(tb =>
+    ['edits', 'songs', 'blobs', 'sessions', 'identities', 'signin_codes', 'device_codes', 'asks', 'inbox', 'password_resets', 'sc_asks', 'playlists'].map(tb =>
       env.DB.prepare(`DELETE FROM ${tb} WHERE user_id = ?`).bind(user.id)),
     env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(user.id),  // (a used invite gone: never usable again)
     ...forgetStyle(env, user.id),  // (its installs' shared cue styles, and their claims)

@@ -12,7 +12,7 @@ const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v)), saved = 
 const localStorage = {getItem: k => k in saved ? saved[k] : null, setItem: (k, v) => { saved[k] = v; }};
 const list = () => { const s = new Set(); return {s, add: c => s.add(c), remove: c => s.delete(c), contains: c => s.has(c), toggle: (c, on) => on ? s.add(c) : s.delete(c)}; };
 const els = {}, marked = [];
-const $ = id => (els[id] = els[id] || {textContent: '', innerHTML: '', value: '', dataset: {}, scrollTop: 0, clientHeight: 500, offsetTop: 0, classList: list(), setAttribute() {}, close() {},
+const $ = id => (els[id] = els[id] || {textContent: '', innerHTML: '', value: '', dataset: {}, scrollTop: 0, clientHeight: 500, offsetTop: 0, classList: list(), setAttribute() {}, close() {}, addEventListener() {},
   querySelector: q => ({classList: {add: () => marked.push(q)}, offsetTop: 0, offsetHeight: 10, scrollIntoView() {}})});
 const document = {body: {classList: list()}}, history = {replaceState() {}}, A = {src: '', pause() {}};
 const URL = {createObjectURL: () => 'blob:x', revokeObjectURL() {}}, caches = {open: async () => ({match: async () => null})};
@@ -22,6 +22,7 @@ const api = async p => { if (answer) return answer; const f = decodeURIComponent
 const kv = async (k, d) => k in kvs ? kvs[k] : d, put = async (s, v, k) => { kvs[k] = v; }, get = async () => null, savePack = async () => {}, editsFor = async () => [];
 const no = () => {}, online = no, toast = no, notes = no, loopShow = no, gridFlush = no, drawGridRow = no, drawMixes = no, bandWave = no, storeLine = no, keepCues = no, flush = no, pickDue = no;
 const undoKey = (w, f) => w + f, aacUrl = f => f, soundUp = () => true, lookKey = () => 'look';
+let choice, me = null; const ownLists = {can: () => false, look: () => [], known: () => true, fresh: no, load: no, over: l => l};  // (yours: cloud/test/phone-lists.test.mjs)
 const songRow = (s, i, n) => `<div class="row" data-i="${i}">${n} ${s.t}</div>`;
 function render() { if (globalThis.plists && plists.draw()) return; view = songs.slice(); }
 """
@@ -33,7 +34,7 @@ SCENARIOS = r"""
   await nap(0); out.reopened = document.body.classList.contains('pls');  // (the screen left open last time, back by itself)
   const shown = () => $('#plRows').innerHTML.replace(/<div class="tags">.*?<\/div>/gs, '').replace(/<[^>]+>/g, '|').split('|').map(x => x.trim()).filter(Boolean);
   const keys = () => [...$('#plRows').innerHTML.matchAll(/data-pl="([^"]*)"/g)].map(m => m[1]);
-  const tap = d => $('#plRows').onclick({target: {closest: () => ({dataset: d})}});
+  const tap = d => $('#plRows').onclick({target: {closest: q => q === '.row' ? {dataset: d} : null}});
   const set = (s, l, i) => { plists.reset(); songs = s.map(mk); lists = l; imports = i; $('#tabLists').onclick(); };
   // every playlist: [its name, its line, what it opens]
   const see = (s, l, i) => {

@@ -22,6 +22,8 @@ self.addEventListener('fetch', e => {
     return r;
   });
   const late = new Promise((ok, no) => setTimeout(() => no(new Error('no answer')), WAIT));
-  e.respondWith(Promise.race([net, late]).catch(() => caches.match(key).then(r => r || net)));
+  // (an answer that is no page, the server down or its day used up: the kept one too)
+  const page = Promise.race([net, late]).then(r => r.status >= 500 || r.status === 429 ? caches.match(key).then(k => k || r) : r);
+  e.respondWith(page.catch(() => caches.match(key).then(r => r || net)));
   if (e.waitUntil) e.waitUntil(net.catch(() => {}));  // (the worker stays up until the late answer is kept)
 });

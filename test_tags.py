@@ -664,11 +664,6 @@ class NeverGrows(Temp):
             self.assertIsNotNone(mp.find(mp.load(self.d), c["id"]))
         self.assertEqual(read("app.py").count('self.send(400, {**(got or {}), "error": err}) if err else'), 2)
         ph = read("m.html")
-        part = ph[ph.index("// My playlists"):]
-        self.assertIn('class="go" data-fix="${esc(p.id)}">${esc(fix.label)}</button>', part)  # (red, one button)
-        self.assertIn("if (e.status && e.data && e.data.fix) { fix = {id, why: e.message, label: e.data.fix};", part)
-        self.assertIn("if (b.dataset.fix) { b.disabled = true; return del(b.dataset.fix, true); }", part)
-        self.assertIn("untangle ? {op: 'delete', id, untangle} : {op: 'delete', id}", part)
         self.assertIn("button.go { background: var(--hot);", ph)
 
     def test_playlists_that_cant_be_read_refuse_a_delete(self):  # (never let through unchecked)
@@ -962,8 +957,8 @@ class Wiring(unittest.TestCase):
     def test_the_cue_editor_and_the_phone(self):
         cue, phone = read("cueplaylist.js"), read("m.html")
         self.assertIn("window.crateTags.menu([s.file], say)", cue)
-        self.assertIn("const these = adding ? all.filter(p => !p.smart) : all;", phone)  # (never Add to a Smartlist)
-        self.assertIn("p.smart ? '' : `<button type=\"button\" class=\"x\" data-out", phone)
+        self.assertIn("const l = ownLists.look().filter(p => !p.smart); $('#plToRows').innerHTML", phone)  # (never Add to a Smartlist)
+        self.assertIn("yours = p.id && !p.smart;\n    if (!yours) edit = false;", phone)  # (nor take songs out of one)
         self.assertIn("if (f.startsWith('tg:'))", phone)
         self.assertIn("${tagChips(s)}", phone)
         self.assertIn("tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};", phone)  # (names once, by id)

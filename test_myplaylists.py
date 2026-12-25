@@ -637,6 +637,42 @@ class Endpoints(Temp):
         self.assertEqual(len(self.changed), 7)  # (every change waits for the main USB)
         self.assertTrue(all(c[0] == "list" for c in self.changed))
 
+    def test_the_phone_is_told_when_they_cant_be_read_or_saved(self):
+        """A 503: the phone keeps its playlists and its changes (cloud/test/phone-lists.test.mjs). A 400 it drops."""
+        app, got = self.app, {}
+
+        def ask(path, body=None):
+            h = app.Handler.__new__(app.Handler)
+            h.path, h.headers = path, {"Host": f"localhost:{app.PORT}"}
+            h.send = lambda code, reply, kind="application/json": got.update(code=code, reply=reply)
+            h.phone_get() if body is None else h.phone_post(body)
+            return got["code"], got["reply"]
+
+        a = mp.create(self.d, "Set", ["a.mp3"])[0]["id"]
+        add = {"phone": "p", "ops": [{"id": "o1", "op": "add", "list": a, "items": ["b.mp3"]}]}
+        path = os.path.join(self.d, mp.FILE)
+        with open(path, encoding="utf-8") as f:
+            good = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{")
+        for body in (None, add, {"phone": "p", "ops": [{"id": "o2", "op": "delete", "list": a}]}):
+            code, reply = ask("/m/api/lists", body)
+            self.assertEqual((code, sorted(reply)), (503, ["error"]))
+            self.assertTrue(reply["error"])
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(good)
+        with mock.patch.object(mp, "_save", side_effect=mp.Refused("Not saved.")):
+            self.assertEqual(ask("/m/api/lists", add), (503, {"error": "Not saved."}))
+        with mock.patch.object(self.app.listsync, "look", side_effect=PermissionError(13, "/x")):
+            code, reply = ask("/m/api/lists")
+            self.assertEqual((code, "/x" in reply["error"]), (503, False))
+        self.assertEqual(self.changed, [])
+        code, reply = ask("/m/api/lists", add)
+        self.assertEqual((code, reply["done"], reply["lists"][0]["items"]), (200, ["o1"], ["a.mp3", "b.mp3"]))
+        self.assertEqual(len(self.changed), 1)
+        self.assertEqual(ask("/m/api/lists", {"ops": []})[0], 400)
+        self.assertEqual(ask("/m/api/lists")[0], 200)
+
     def test_the_decks_playlist_list_names_yours_apart(self):
         mp.create(self.d, "House", ["a.mp3"])
         with mock.patch.object(self.app.dj, "playlists", lambda *a, **k: [("House", [{"rel": "b.mp3"}])]):
@@ -691,6 +727,55 @@ class Fixes(Temp):
         self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])
         self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])  # (once)
 
+    def test_a_song_taken_out_stays_out_at_the_next_reading(self):
+        """Out of a playlist made from a link, on the Mac, on the phone at home or away: the link still has it."""
+        import listsync, scimport
+        url = "https://soundcloud.com/someone/sets/friday"
+        i, _ = scimport.add(self.d, url, mine=True)
+        t = lambda n: f"https://soundcloud.com/a/song-{n}"
+        rel = self.put("Artist E - Fifth Song.mp3")
+        p, _ = mp.start(self.d, url)
+        with mp._edit(self.d) as v:
+            mp.find(v, p["id"])["from"]["sc"] = i["id"]
+
+        def reading(*urls, first=None):
+            with scimport._edit(self.d) as v:
+                v["imports"][0]["tracks"] = [{"url": u, "id": str(n), "rel": rel if u == t(1) else None} for n, u in enumerate(urls, 1)]
+            mp.fill(self.d, self.src, [{"rel": rel}])
+            return [x.get("url") for x in mp.find(mp.load(self.d), p["id"])["items"]]
+
+        api = "https://api.soundcloud.com/tracks/5"
+        self.assertEqual(reading(t(1), t(2), t(3), t(4), api), [t(1), t(2), t(3), t(4), api])
+        self.assertEqual(mp.remove(self.d, p["id"], [rel, api]), 2)
+        listsync.apply(self.d, [{"id": "r1", "op": "remove", "list": p["id"], "keys": [t(2)]}])
+        with mp._edit(self.d) as v:  # (away: the account's copy without it)
+            q = mp.find(v, p["id"])
+            was = listsync.wire(q)
+            listsync._merge_list(q, was, {**was, "items": was["items"][1:]}, lambda k, at: k)
+        self.assertEqual(reading(t(1), t(2), t(3), t(4), t(5), t(6)), [t(4), t(6)])  # (t(5): known by its page link now)
+        self.assertEqual(reading(t(1), t(2), t(3), t(4), t(5), t(6)), [t(4), t(6)])
+        self.assertEqual(mp.add(self.d, p["id"], [rel]), 1)  # (put back by hand: there)
+        reading(t(1), t(4), t(6))
+        self.assertEqual([mp.key(x) for x in mp.find(mp.load(self.d), p["id"])["items"]], [t(4), t(6), rel])
+
+    def test_a_phones_copy_of_a_private_playlist_gets_its_songs(self):
+        """The phone knows a private track by its link without its key: it is that song once it lands."""
+        import scimport
+        i, _ = scimport.add(self.d, "https://soundcloud.com/someone/sets/friday/s-AAA111bbb")
+        rel = self.put("Artist E - Fifth Song.mp3")
+        with scimport._edit(self.d) as v:
+            v["imports"][0].update(title="Friday", tracks=[{"url": "https://soundcloud.com/e/fifth-song/s-CCC222ddd", "id": "5", "rel": None}])
+        said = scimport.phone(self.d)[0]["items"][0]
+        self.assertEqual(said["url"], "https://soundcloud.com/e/fifth-song")
+        with mp._edit(self.d) as v:
+            v["lists"].append({"id": "c0c0c0c0", "name": "Copy", "made": 1, "items": [{"url": said["url"], "title": said["t"]}]})
+        mp.fill(self.d, self.src, [{"rel": rel}])
+        self.assertNotIn("rel", mp.load(self.d)["lists"][0]["items"][0])
+        with scimport._edit(self.d) as v:
+            v["imports"][0]["tracks"][0]["rel"] = rel
+        mp.fill(self.d, self.src, [{"rel": rel}])
+        self.assertEqual(mp.load(self.d)["lists"][0]["items"][0]["rel"], rel)
+
     def test_the_decks_get_the_librarys_own_spelling(self):
         import dj, unicodedata
         nfd = unicodedata.normalize("NFD", "Beyoncé - Halo.mp3")
@@ -719,16 +804,20 @@ class Fixes(Temp):
         self.assertIn("until you press Add to genre on one.", page)
         self.assertNotIn("song.apart ? 'Add to playlist'", page)
 
-    def test_the_phone_says_only_that_the_mac_is_away(self):
+    def test_the_phones_playlists_need_no_mac(self):
         ph = read("m.html")
-        part = ph[ph.index("function paint() {", ph.index("// My playlists")):]
-        part = part[:part.index("\n  }\n")]
-        self.assertIn("$('#mlNew').hidden = off", part)
-        self.assertIn("$('#mlF').hidden = !!adding || off", part)
-        self.assertIn("if (off) { $('#mlRows').innerHTML = ''; return say(AWAY); }", part)
-        self.assertLess(part.index("if (off)"), part.index("No playlists yet."))
-        self.assertIn("const AWAY = 'Your playlists open when your Mac is reachable.';", ph)
-        self.assertIn("#mlNew[hidden]", ph)
+        self.assertNotIn("open when your Mac is reachable", ph)
+        self.assertNotIn("mlSheet", ph)  # (one Playlists screen, not a second list of yours)
+        part = ph[ph.index("window.ownLists = "):]
+        self.assertEqual(part.count("'/m/api/my-playlists'"), 1)  # (only a link is read by the Mac itself)
+        self.assertIn("api('/m/api/lists', {who, v:", part)
+        for id in ("plAdd", "plEdit", "plMore", "plNew", "plRename", "plUsb", "plKeep", "plCopy", "plDel", "addTo", "acctMl"):
+            self.assertIn(f'id="{id}"', ph)
+            self.assertIn(f"$('#{id}').onclick", part)
+        self.assertIn("if (!sure) { sure = true;", part)  # (Delete asks first)
+
+    def test_the_mac_page_has_the_usb_button(self):
+        self.assertIn("op: 'usb'", read("mylists.js") + read("dj.html"))
 
 
 def run(code):

@@ -732,12 +732,13 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
     when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
     grid in); sc_add(url): a SoundCloud playlist the phone asked for, kept to bring in (an error or None); safe: Sync
-    history for the phone away from home (_safe); came(): the SoundCloud playlists as they are there (scimport.phone).
+    history for the phone away from home (_safe); came(): the SoundCloud playlists as they are there (scimport.phone);
+    mine(state, call, log): your own playlists both ways (listsync.run).
     True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
@@ -746,7 +747,7 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, s
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came, mine=mine)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -1086,6 +1087,15 @@ def _imports(dir, came=None):
         return None
 
 
+def _all_lists(dir, st, decks, came=None):
+    """The decks' playlists and the SoundCloud ones, for the phone's choice (either can be chosen on it, by name; two
+    of one name: the songs of both): None while either couldn't be read."""
+    if decks is None or not st.get("imports"):
+        return decks
+    sc = _imports(dir, came)
+    return None if sc is None else decks + [{"name": p["name"], "files": [i for i in p["items"] if isinstance(i, str)]} for p in sc]
+
+
 def _send_lists(dir, st, decks, came=None):
     """The decks' playlists up (and the SoundCloud ones as they are there, with the songs still on their way, once the
     cloud takes them), when they changed here or in the cloud (another Mac's, or one that left), or a week
@@ -1111,7 +1121,7 @@ def _send_lists(dir, st, decks, came=None):
         _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -1140,6 +1150,15 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
         _log(dir, f"CLOUD PROBLEM: Sync history was not sent for the phone ({e})")
     except Exception as e:  # never silent: in cloud.log
         _log(dir, f"CLOUD PROBLEM: Sync history for the phone stopped ({e!r})"[:300])
+    if mine and isinstance(st.get("mine"), dict) and st["mine"].get("who"):  # (an older cloud keeps no playlists)
+        try:  # your own playlists, both ways (never holds up the songs)
+            mine(st["mine"], lambda *a: api(dir, *a), lambda m: _log(dir, m))
+        except CloudError as e:
+            if e.status == 401:
+                raise
+            _log(dir, f"CLOUD PROBLEM: your playlists were not synced ({e})")
+        except Exception as e:  # never silent: in cloud.log
+            _log(dir, f"CLOUD PROBLEM: your playlists stopped ({e!r})"[:300])
     listing = None
     try:  # the cue style both ways (never holds up the songs)
         sync_style(dir, st.get("styleAt", 0))
@@ -1255,7 +1274,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                 except Exception:
                     pass
             rows, had = listing.get("songs") or [], load(dir)
-            _, aud, _ = _audible(st, rows, decks, had.get("media") or {})
+            _, aud, _ = _audible(st, rows, _all_lists(dir, st, decks, came), had.get("media") or {})
             progress(dir, had.get("sent") or {}, [r["f"] for r in rows if aud(r["f"])], False, had.get("media") or {})
         except CloudError as e:
             if e.status == 401:
@@ -1297,7 +1316,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
     # the sound only for the songs the phone chose (an older cloud says nothing: all); before a choice, details only. A
     # song no longer chosen has its sound taken out of the cloud (never the Mac's file), unless that can't be sure (a
     # playlist not found) or too many would go at once with the choice unchanged (a list half read): logged, kept
-    choice, aud, (want, sure, up) = _audible(st, rows, decks, media)
+    choice, aud, (want, sure, up) = _audible(st, rows, _all_lists(dir, st, decks, came), media)
     missing_said = c.get("missing_said")
     drop = {rel for rel in up if rel in server and rel in here and not (want is None or rel in want)} if audio else set()
     had = sum(1 for rel in up if rel in server)

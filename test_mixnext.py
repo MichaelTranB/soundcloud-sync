@@ -110,7 +110,7 @@ class WherePagesLoadIt(unittest.TestCase):
     def test_add_to_playlist_reuses_the_playlist_actions(self):
         self.assertIn("myLists.pick([s.file]", page("dj.html"))
         self.assertIn("myLists.pick([f.file]", page("cueeditor.js"))
-        self.assertIn("window.crateAddTo = open;", page("m.html"))
+        self.assertIn("window.crateAddTo = f =>", page("m.html"))
 
 
 if __name__ == "__main__":

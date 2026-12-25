@@ -788,6 +788,22 @@ class Cloud(unittest.TestCase):
             self.assertEqual(sorted(made), ["song.aiff", "two.aiff"])
             self.assertTrue(all(s["aac"] for s in self.fake.songs.values()))
 
+    def test_a_soundcloud_playlist_not_on_the_decks_can_be_chosen(self):
+        rows = [{"f": f} for f in ("a.aiff", "b.aiff", "c.aiff")]
+        decks, came = [{"name": "JL", "files": ["a.aiff"]}], lambda: [
+            {"name": "HJ", "items": ["b.aiff", {"t": "On its way", "a": "", "url": "u"}]}, {"name": "JL", "items": ["c.aiff"]}]
+        def want(names, st={"imports": True}):
+            return cloud._audible({"choice": {"lists": names}}, rows, cloud._all_lists(self.dir, st, decks, came), {})[2][:2]
+        self.assertEqual(want(["HJ"]), ({"b.aiff"}, True))
+        self.assertEqual(want(["JL"]), ({"a.aiff", "c.aiff"}, True))  # (two of one name: the songs of both)
+        self.assertEqual(want(["HJ", "Gone"]), ({"b.aiff"}, False))
+        self.assertEqual(want(["HJ"], {}), (set(), False))  # (a cloud from before them)
+        self.assertIsNone(cloud._all_lists(self.dir, {"imports": True}, None, came))
+
+        def broken():
+            raise OSError("no")
+        self.assertIsNone(cloud._all_lists(self.dir, {"imports": True}, decks, broken))  # (what's up keeps its sound)
+
     def test_a_song_up_keeps_its_sound_when_the_mac_cant_be_sure(self):
         self.connect()
         decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]

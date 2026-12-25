@@ -29,7 +29,7 @@ let renders = 0;
 const document = {hidden: false, body: {classList: {contains: () => false}}}, render = () => { renders++; };
 const $ = id => (els[id] = els[id] || {});
 const full = e => e && e.name === 'QuotaExceededError', online = () => {}, persist = () => {};
-let songs = [], lists = null, taken = {}, cur = null, isOn = true, keeping = false;
+let songs = [], lists = null, imports = [], taken = {}, cur = null, isOn = true, keeping = false;
 let HOME = 'the Mac', coming = 0, lined = 0;  // (the Mac line's own test is below: here only that it's asked again)
 const many = n => Number(n || 0).toLocaleString('en-US'), macLine = () => { lined++; };
 const used = () => Object.values(taken).reduce((a, b) => a + b, 0);
@@ -376,7 +376,7 @@ class PhoneFill(unittest.TestCase):
         fn = html[i:html.index("\n}\n", html.index("async function ranks(", i)) + 3]
         js = ("const store = {played: {g: 2}};\nconst kv = async (k, d) => k in store ? store[k] : d;\n"
               "let songs = 'abcdefg'.split('').map(f => ({f, pl: 'ce'.includes(f) ? 'JL' : ''}));\n"
-              "let lists = [{name: 'All songs', files: ['a', 'b']}, {name: 'Newest', files: ['f', 'b']}, {name: 'JL', files: ['e', 'c']}];\n" + fn +
+              "let imports = null, lists = [{name: 'All songs', files: ['a', 'b']}, {name: 'Newest', files: ['f', 'b']}, {name: 'JL', files: ['e', 'c']}];\n" + fn +
               "(async () => { const out = [[...(await ranks()).keys()]];\n"
               "  choice = {all: true}; out.push([...(await ranks()).keys()]);\n"
               "  choice = {lists: ['JL']}; out.push([...(await ranks()).keys()]);\n"  # (only the chosen songs: the played one not chosen too)
@@ -416,7 +416,7 @@ const document = {querySelectorAll: sel => sel === '#pick [name=pick]' ? [Object
   querySelector: sel => sel === 'body.song' ? (inSong ? {} : null) : boxes.find(b => b.checked) || null};
 let inSong = false;
 const esc = s => String(s), put = async (st, v, k) => { kvs[k] = v; }, toast = () => {};
-let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], choice, me = null, filled = 0, counted = [], isOn = true, broke = false;
+let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], imports = null, choice, me = null, filled = 0, counted = [], isOn = true, broke = false;
 const loadLists = async () => {}, fill = () => { filled++; }, storeLine = () => { counted.push(choice); };
 const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push([p, b]); return {choice: b}; };
 """ + fn + r"""
