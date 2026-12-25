@@ -69,7 +69,8 @@ UNCOUNTED = WORST - STOP_WAIT - TICK - 5 * API_WAIT
 
 def limit(daily):
     """When sharing stops for the day: the cap, less MARGIN (a tenth of it at most: a test's tiny cap)."""
-    return daily - min(MARGIN, daily // 10)
+    return int(daily - min(MARGIN, daily // 10))  # (whole: slskd won't start on "4593.0")
+KEEPS_FAILING = 3  # times in a row slskd ended by itself before the page calls it a problem
 SERVER = ("vps.slsknet.org", 2271)  # Soulseek's server (slskd's own default)
 AUDIO = "mp3|flac|wav|aiff?|m4a|ogg|opus|alac|aac"
 # slskd applies these to every folder's and every file's whole path: a hidden one (.sockseek-staging, .index.sldl),
@@ -919,7 +920,7 @@ def config(music, home, daily=DAILY):
         # slskd's own daily limit (its MiB, per person: slskd 0.26.2 has no total one) stops anyone taking more
         # than the day's cap even if The Crate's count of uploads hangs.
         "transfers": {"upload": {"slots": SLOTS, "speed_limit": SPEED,
-                                 "limits": {"daily": {"megabytes": max(1, limit(daily) // 2**20)}}},
+                                 "limits": {"daily": {"megabytes": max(1, int(limit(daily) // 2**20))}}},
                       "download": {"slots": 1}},
         "retention": {"logs": 7},
         "soulseek": {"description": "Shared from The Crate.", "distributed_network": {"disable_children": True}},
@@ -1126,6 +1127,10 @@ def pause(dir, pid, wait=30):
         if _now() >= end:
             if _is_slskd(p):
                 Sharer._end(p)
+                try:  # (its id kept no more: Sharer.taken() knows it didn't end by itself)
+                    os.remove(os.path.join(dir, PIDF))
+                except OSError:
+                    pass
             return
         time.sleep(0.5)
 
@@ -1218,7 +1223,7 @@ class Sharer:
         self.key = self.port = None
         self.started = 0.0
         self.not_before = 0.0  # no start before this (the backoff)
-        self.fails = 0
+        self.fails = self.ends = 0  # tries in a row that came to nothing; the last ones that were slskd ending by itself
         self.refused = None  # the sign-in Soulseek turned down (who()): not tried again until it changes
         self.who_now = None
         self.logpos = 0
@@ -1245,7 +1250,7 @@ class Sharer:
         num = lambda k: w.get(k) if isinstance(w.get(k), (int, float)) else 0
         self.salt = w.get("salt") if isinstance(w.get("salt"), str) and len(w.get("salt")) == 32 else secrets.token_hex(16)
         self.refused = w.get("refused") if isinstance(w.get("refused"), str) else None
-        self.fails = int(num("fails"))
+        self.fails, self.ends = int(num("fails")), int(num("ends"))
         self.not_before = max(num("notBefore"), num("started") + GAP) if num("started") <= _now() else _now() + GAP
         self.started = num("started")
         if self.not_before > _now() + 2 * 3600:  # (a clock that went back: never a wait longer than any real one)
@@ -1262,7 +1267,7 @@ class Sharer:
         st = dict(self.state)
         if self.shared:
             st["shared"] = self.shared
-        st["wait"] = {"notBefore": self.not_before, "fails": self.fails, "refused": self.refused,
+        st["wait"] = {"notBefore": self.not_before, "fails": self.fails, "ends": self.ends, "refused": self.refused,
                       "started": self.started, "salt": self.salt}
         try:
             _dump(os.path.join(self.dir, STATE), st)
@@ -1285,6 +1290,9 @@ class Sharer:
             return
         if _alive(pid) and _is_slskd(pid):
             self._end(pid)
+            if self.ends:  # (stopped on purpose, not ending by itself: _failed(); the wait it had stays)
+                self.ends = 0
+                self._save()
         try:
             os.remove(os.path.join(self.dir, PIDF))
         except OSError:
@@ -1394,6 +1402,8 @@ class Sharer:
 
     def stop(self, state="off", **kw):
         with self.lock:
+            if self.running() or self.taken():  # (seen first: a search can end it while its uploads are counted, below)
+                self.ends = 0  # (stopped on purpose, not ending by itself: _failed())
             if self.proc:  # its last uploads counted (or charged) before it ends
                 try:
                     got = self.count_uploads() if self.proc.poll() is None else None
@@ -1424,6 +1434,10 @@ class Sharer:
 
     def running(self):
         return bool(self.proc and self.proc.poll() is None)
+
+    def taken(self):
+        """pause() ended it for a search, this loop not having stopped it in time (only stop() and pause() drop PIDF)."""
+        return self.proc is not None and not self.running() and not os.path.exists(os.path.join(self.dir, PIDF))
 
     # -- watching it
     def api(self, path):
@@ -1476,6 +1490,15 @@ class Sharer:
             pass
         self.good = _mono()
 
+    def _failed(self, ended=False):
+        """One more try that came to nothing: the next waits longer. ended: slskd ended by itself."""
+        self.fails, self.ends = self.fails + 1, self.ends + 1 if ended else 0
+        self._backoff(min(60 * 2 ** self.fails, 3600))
+
+    def _ending(self):
+        """What the page says once slskd ended by itself: again and again is a problem, not a short wait."""
+        return "error" if self.ends >= KEEPS_FAILING else "waiting"
+
     def _backoff(self, wait):
         self.not_before = max(self.not_before, _now() + max(wait, GAP))
 
@@ -1485,11 +1508,12 @@ class Sharer:
         self.tail = (self.tail + text)[-20000:]
         text = auth_text(text)  # (an upload's file name says nothing about the sign-in)
         if refused(text):
-            self.refused = self.who_now
+            self.refused, self.ends = self.who_now, 0
             note(self.dir, {"login": "refused"}, "share")
             return self.stop("refused")
         if KICK.search(text):
             note(self.dir, {"login": "kicked"}, "share")
+            self.ends = 0  # (Soulseek ended it, not slskd itself: _failed())
             self._backoff(KICKED)
             return self.stop("kicked", until=int(self.not_before))
         try:
@@ -1502,13 +1526,13 @@ class Sharer:
             self.api_down, self.out_since = self.api_down or _now(), 0.0
             if _now() - self.api_down > NO_ANSWER or self._overdue():
                 self.api_down = 0.0
-                self.fails += 1
-                self._backoff(min(60 * 2 ** self.fails, 3600))
+                self._failed()
                 return self.stop("waiting", until=int(self.not_before))
             return None
         self.api_down = 0.0
         if srv.get("isLoggedIn"):
             self.out_since = 0.0
+            self.ends = 0  # (it ran and signed in, whatever stops it from here on: _failed())
             # Counted every COUNT_EVERY, and at every turn once the deadline has come (a count that fails then stops
             # slskd: _uploads_unknown()), never only at the next scheduled count.
             if _now() - self.counted >= COUNT_EVERY or self._overdue():
@@ -1544,14 +1568,12 @@ class Sharer:
             self.out_since = _now()
             self._set("starting")
         if _now() - self.out_since > NO_ANSWER:
-            self.fails += 1
             off = OFFLINE.search(self.tail) or not reachable(self.server or SERVER)
             note(self.dir, {"login": "offline" if off else "noanswer"}, "share")
-            self._backoff(min(60 * 2 ** self.fails, 3600))
+            self._failed()
             return self.stop("offline" if off else "waiting", until=int(self.not_before))
         if self._overdue():  # (the uploads' deadline, not the sign-in's: nothing noted against the account)
-            self.fails += 1
-            self._backoff(min(60 * 2 ** self.fails, 3600))
+            self._failed()
             return self.stop("waiting", until=int(self.not_before))
 
     def _tidy(self):
@@ -1622,6 +1644,10 @@ class Sharer:
     def _step(self):
         with self.lock:
             pause = busy(self.dir) or self.held
+            if self.taken():
+                self.ends = 0  # (stopped on purpose, not ending by itself: _failed())
+                self.stop("paused")
+                self.not_before = max(self.not_before, _now() + 10)
             if self.want() and not pause and sent_today(self.dir) >= limit(self.daily):
                 if self.running():
                     self.stop("capped", until=int(_tomorrow()))
@@ -1638,12 +1664,17 @@ class Sharer:
             if self.running():
                 return self.check()
             if self.proc is not None:  # it ended by itself
-                self.fails += 1
-                self._backoff(min(60 * 2 ** self.fails, 3600))
-                return self.stop("waiting", until=int(self.not_before))
+                self._failed(ended=True)
+                return self.stop(self._ending(), until=int(self.not_before))
             if _now() >= self.not_before:
                 self.not_before = _now() + GAP  # (whatever start() finds: no sign-in, no slskd, a refused one)
                 self.start()
+                if self.ends and self.proc is None:  # slskd never ran (no sign-in saved, no music folder): what start()
+                    self.ends = 0  # said stays, and the endings before it aren't in a row with the next
+                    self._save()
+            elif self.ends and self.state.get("state") in ("paused", "off"):
+                # a search (or sharing switched off) came while it waited to try again: what it waits for is said again
+                self._set(self._ending(), until=int(self.not_before))
 
     def run(self):
         while not self.done.is_set():
@@ -1655,6 +1686,7 @@ class Sharer:
             except Exception as e:  # never lets the page's thread die; said in the state instead
                 # slskd is stopped first: a turn that failed midway (a link that should have gone and couldn't) must
                 # never leave it sharing unwatched. The backoff then holds the next start.
+                self.ends = 0  # (not slskd ending by itself: _failed())
                 self._backoff(300)
                 try:
                     self.stop("error", problem=repr(e)[:200])
@@ -1677,7 +1709,7 @@ class Sharer:
         with self.lock:
             self.held = max(0, self.held - 1)
             if changed:  # a new sign-in: tried again at once, whatever happened to the old one
-                self.refused, self.fails = None, 0
+                self.refused, self.fails, self.ends = None, 0, 0
                 self.not_before = _now() + 5
             self._save()
 
