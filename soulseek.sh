@@ -218,3 +218,6 @@ if [ "$(rows)" -gt 0 ]; then
 else
   say "Soulseek: nothing new to look for"
 fi
+# Files kept before the sound check was are listened to, a few a sync, once the searching is done (soulseek.py listen).
+[ -z "$SLSK_ONLY" ] && python3 "$DIR/soulseek.py" listen "$DIR" "$SLSK" >>"$LOG" 2>&1
+exit 0

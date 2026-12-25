@@ -5,6 +5,7 @@
                                  removes a Soulseek copy once the artist's own file has landed in the music folder
   soulseek.py record  DIR SLSK   updates DIR/soulseek.tsv (SoundCloud link, name, file) from sockseek's index
   soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
+  soulseek.py listen  DIR SLSK   listens to a few files kept before new ones were (listen_kept)
   soulseek.py banned  DIR SLSK   prints sockseek's options that keep thrown-back files from being taken again
   soulseek.py part    DIR SLSK HOW FILE   writes FILE, the searches of soulseek.csv this pass still has to make one way
                                  (HOW: turn, loose, short, late or last, see part()); only its first line when there are none
@@ -1310,8 +1311,9 @@ def dump(d, name, what):
 SOUND = "it doesn't sound like the playlist's song"  # (how a file listened to and found wrong is noted)
 HEARD = "soulseek-heard.json"  # link -> [the peer's file, how much of the song it holds (null: couldn't be told), when]
 HEAR_DAYS = 7  # one that couldn't be told (no internet, a private track) is tried again after this
-HEAR_MOST = 20  # kept files listened to in one go: SoundCloud turns away who asks for a hundred at once, and a sync isn't
+HEAR_MOST = 20  # kept files listened to in a sync: SoundCloud turns away who asks for a hundred at once, and a sync isn't
 #   held up for long
+HEAR_SECS = 600  # no more are started past this, of new files either (they're kept, as when it can't be told)
 
 
 def whose(artist, title, remote, path=""):
@@ -1335,21 +1337,24 @@ def load_heard(d):
 def hear(d, todo):
     """todo: (link, file) -> the peer's name for it. How much of the song's own sound on SoundCloud each file holds
     (streamheard.py), noted so none is listened to twice. Each song is fetched first, a few seconds: never called with
-    the list locked. Three in a row that couldn't be told (no internet, SoundCloud turning us away): the rest wait for
-    the next time."""
+    the list locked. Three in a row that couldn't be told (no internet, SoundCloud turning us away), or HEAR_SECS gone:
+    the rest wait for the next time."""
     if not todo:
         return {}
     from concurrent.futures import ThreadPoolExecutor
-    out, left = {}, list(todo)
+    out, left, end = {}, list(todo), time.monotonic() + HEAR_SECS
     with ThreadPoolExecutor(3) as ex:
-        while left:
+        while left and time.monotonic() < end:
             now, left = left[:3], left[3:]
             out.update(zip(now, ex.map(lambda x: streamheard.of(d, *x), now)))
             if len(now) == 3 and all(out[x] is None for x in now):
                 break
     heard, now = load_heard(d), int(time.time())
     heard.update({x[0]: [todo[x], part, now] for x, part in out.items()})
-    dump(d, HEARD, heard)
+    try:
+        dump(d, HEARD, heard)
+    except OSError as e:  # (a full disk: only that they're listened to again)
+        print(f"what was listened to couldn't be noted: {e}")
     return out
 
 
@@ -1377,9 +1382,10 @@ def listen(d, slsk):
     return hear(d, todo)
 
 
-def listen_kept(d):
+def listen_kept(d, slsk=""):
     """The same, once, of the files kept before this check was: one that doesn't sound like its song is only marked
-    (suspects), the page asks before it goes."""
+    (suspects), the page asks before it goes. Once a sync, after its searches (soulseek.sh); never for a Search now,
+    where somebody is waiting for one song."""
     heard, came, names, fine = load_heard(d), load_from(d), load_names(d), okmark.paths(d)
     now, todo, got = time.time(), {}, load_got(d)
     for link, name, path in got:
@@ -1780,7 +1786,6 @@ def record(d, slsk):
         except OSError:
             pass
     check_all(d, slsk)
-    listen_kept(d)
     strays(d, slsk)
     if any(why == DAMAGED for why in suspects(d).values()):  # a damaged file already kept: thrown back by itself and
         print(f"thrown back, damaged: {bad(d, slsk, damaged_only=True)} file(s), looked for again")  # looked for anew
@@ -1924,7 +1929,7 @@ def progress(d, live):
 
 if __name__ == "__main__":
     # how many arguments each takes after DIR and SLSK (missed: any number of logs)
-    more = {"prepare": 0, "record": 0, "banned": 0, "part": 2, "crashed": 2}
+    more = {"prepare": 0, "record": 0, "listen": 0, "banned": 0, "part": 2, "crashed": 2}
     do, args = "".join(sys.argv[1:2]), sys.argv[2:]
     if len(args) < 2 or (do != "missed" and more.get(do) != len(args) - 2):
         sys.exit(__doc__)
@@ -1935,4 +1940,4 @@ if __name__ == "__main__":
     elif do == "crashed":
         sys.exit(0 if crashed(args[0], args[2], int(args[3])) else 1)
     else:
-        {"prepare": prepare, "record": record, "missed": missed}[do](*args)
+        {"prepare": prepare, "record": record, "listen": listen_kept, "missed": missed}[do](*args)

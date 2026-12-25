@@ -24,7 +24,6 @@ class Listen(unittest.TestCase):
         self.asked, self.sound, self.tags = [], {}, {}
         moved = lambda d, p, word="thrown back": shutil.move(p, os.path.join(self.bin, os.path.basename(p)))
         for p in (mock.patch.object(soulseek, "trash", side_effect=moved), mock.patch.object(soulseek, "check_all"),
-                  mock.patch.object(soulseek, "listen_kept"),
                   mock.patch.object(soulseek, "strays"), mock.patch.object(soulseek, "judge", return_value=""),
                   mock.patch.object(soulseek, "suspects", return_value={}),
                   mock.patch.object(soulseek, "inside", side_effect=lambda p: self.tags.get(p, (0.0, "", ""))),
@@ -220,17 +219,51 @@ class Kept(unittest.TestCase):
         self.assertEqual(list(soulseek.load_heard(self.d)), [songs[0][0]])
 
 
+    def test_out_of_time_no_more_are_started(self):
+        self.kept(*[(f"https://soundcloud.com/a/{i}", f"WHZLY - Song {i}", f"x{i}.flac") for i in range(9)])
+        self.sound.update({f"https://soundcloud.com/a/{i}": 0.9 for i in range(9)})
+        clock = iter((0, 0, soulseek.HEAR_SECS + 1))
+        with mock.patch.object(soulseek.time, "monotonic", side_effect=lambda: next(clock)):
+            soulseek.listen_kept(self.d)
+        self.assertEqual(len(self.asked), 3)
+        self.assertEqual(len(soulseek.load_heard(self.d)), 3)
+
+    def test_a_full_disk_stops_nothing(self):
+        self.kept((LINK, "WHZLY - Crank That", r"x\Sammy - Crank That.flac"))
+        self.sound[LINK] = 0.9
+        with mock.patch.object(soulseek, "dump", side_effect=OSError("No space left")), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            soulseek.listen_kept(self.d)
+        self.assertIn("No space left", said.getvalue())
+
+    def test_once_a_sync_after_its_searches_and_never_for_a_search_now(self):
+        """record() runs after every search, so it isn't where the kept ones are heard; soulseek.sh's last step is."""
+        self.kept((LINK, "WHZLY - Crank That", r"x\Sammy - Crank That.flac"))
+        with mock.patch.object(soulseek, "listen_kept") as one, contextlib.redirect_stdout(io.StringIO()):
+            soulseek.record(self.d, self.d)
+        one.assert_not_called()
+        with open(os.path.join(os.path.dirname(os.path.abspath(soulseek.__file__)), "soulseek.sh")) as f:
+            lines = [x for x in f.read().splitlines() if x.strip()]
+        asks = [i for i, x in enumerate(lines) if 'soulseek.py" listen' in x]
+        self.assertEqual(asks, [len(lines) - 2])
+        self.assertTrue(lines[asks[0]].startswith('[ -z "$SLSK_ONLY" ] && '))
+        self.assertEqual(lines[-1], "exit 0")
+
+
 class Of(unittest.TestCase):
     """What's fetched, and that no copy stays."""
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d)
 
+    @mock.patch.object(streamheard, "ready", new=lambda: True)
     def test_without_the_sign_in_first_and_the_copy_is_gone_after(self):
         calls = []
 
-        def fetch(d, sid, into, signed=True):
+        def fetch(d, sid, into, signed=True, secs=600):
             calls.append((sid, signed))
+            self.assertLessEqual(secs, 120)
+            self.assertFalse(into.startswith(self.d))  # (a run stopped midway leaves nothing in the app's folder)
             if not signed:
                 return ""  # a private track
             p = os.path.join(into, "a.mp3")
@@ -243,11 +276,21 @@ class Of(unittest.TestCase):
         self.assertFalse(os.path.exists(m.call_args[0][0]))
         self.assertEqual(os.listdir(self.d), [])
 
+    @mock.patch.object(streamheard, "ready", new=lambda: True)
     def test_nothing_fetched_or_not_soundcloud_is_none(self):
         with mock.patch.object(streamcues, "fetch", return_value="") as f:
             self.assertIsNone(streamheard.of(self.d, LINK, "/x.flac"))
             self.assertIsNone(streamheard.of(self.d, SPOTIFY, "/x.flac"))
         self.assertEqual(f.call_count, 2)  # (both for the SoundCloud one)
+
+    def test_nothing_is_fetched_when_it_couldnt_be_measured(self):
+        with mock.patch.object(swap, "ffmpeg", return_value=""), mock.patch.object(streamcues, "fetch") as f:
+            self.assertIsNone(streamheard.of(self.d, LINK, "/x.flac"))
+        with mock.patch.object(swap, "ffmpeg", return_value="/ffmpeg"), mock.patch.object(swap, "PY", ""), \
+                mock.patch("importlib.util.find_spec", return_value=None), mock.patch.object(streamcues, "fetch") as g:
+            self.assertIsNone(streamheard.of(self.d, LINK, "/x.flac"))
+        f.assert_not_called()
+        g.assert_not_called()
 
     def test_the_link_and_the_sign_in_reach_yt_dlp_as_asked(self):
         seen = []
@@ -300,6 +343,41 @@ class Score(unittest.TestCase):
     def test_half_of_it_is_unclear(self):
         half = self.np.concatenate([self.song[:45 * streamheard.RATE], self.other[:45 * streamheard.RATE]])
         self.assertTrue(streamheard.OTHER < self.score(self.song, half) < 0.8)
+
+    def notes(self, seed, speed=1.0, pitch=1.0, secs=90):
+        """A made-up tune: four notes and a beat at a time, changing five times a second. speed: how fast it goes by,
+        pitch: how high it is."""
+        np, rate = self.np, streamheard.RATE
+        r = np.random.default_rng(seed)
+        t = np.arange(int(secs * rate / speed)) / rate
+        i = np.minimum((t * speed * 5).astype(int), secs * 5 - 1)
+        out = np.zeros(len(t))
+        for _ in range(4):
+            tune, loud = r.uniform(100, 2500, secs * 5) * pitch, r.uniform(0, 1, secs * 5)
+            out += loud[i] * np.sin(2 * np.pi * np.cumsum(tune[i]) / rate)
+        return out * 3000
+
+    def test_the_same_song_a_little_faster_or_slower_is_still_it(self):
+        song = self.notes(5)
+        for speed in (0.96, 0.98, 0.995, 1.005, 1.02, 1.04):
+            for pitch in (speed, 1.0):  # (a record sped up goes higher with it, a DJ's tempo change doesn't)
+                with self.subTest(speed=speed, pitch=pitch):
+                    self.assertGreater(self.score(song, self.notes(5, speed, pitch)), 0.6)
+
+    def test_another_tune_isnt_it_at_any_speed(self):
+        self.assertLess(self.score(self.notes(5), self.notes(6)), streamheard.OTHER)
+
+    def test_a_silent_or_nearly_silent_file_cant_be_told(self):
+        # (its two sides cancel each other out in one channel, or it's a broken copy: judge()'s to say)
+        np = self.np
+        self.assertIsNone(self.score(self.song, np.zeros(90 * streamheard.RATE)))
+        self.assertIsNone(self.score(self.song, np.random.default_rng(3).normal(0, 4, 90 * streamheard.RATE)))
+
+    def test_only_the_first_fifteen_minutes_are_compared(self):
+        asked = []
+        with mock.patch.object(swap, "pcm", side_effect=lambda p, tool, secs, rate: asked.append(secs) or self.song):
+            streamheard.score("u", "f", tool="ffmpeg")
+        self.assertEqual(asked, [900, 900])
 
     def test_silence_or_a_few_seconds_cant_be_told(self):
         self.assertIsNone(self.score(self.np.zeros(60 * streamheard.RATE), self.song))
