@@ -356,18 +356,20 @@ def yours(dir, rel, strict=False):
     the decks share their cues, others()), whether this file has smart cues worked out or not. strict: an error when
     the shared cues are there but can't be read, not none."""
     import cueedit, cues, dj, smartedit
+    state = {}
     try:
         with open(os.path.join(dir, "cues-state.json")) as f:
-            track = (json.load(f).get("tracks") or {}).get(rel) or {}
+            state = json.load(f)
+        track = (state.get("tracks") or {}).get(rel) or {}
     except (OSError, ValueError, AttributeError) as e:
         if strict and not isinstance(e, FileNotFoundError):  # (no file: nothing was ever kept)
             raise
-        track = {}
+        state, track = {}, {}
     shown = cueedit.view(dir, rel, track.get("truth") if dj.options(dir)["cues"] else track.get("alone"))
     songs = smartedit.view(dir)["songs"]
     song = songs.get(rel) or {}
     timed = {k: c for k, c in shown.items() if isinstance(c, dict) and isinstance(c.get("ms"), (int, float))}
-    crates = set()
+    crates = cues.nameless_kept(state, rel, timed)
     for one in [song] + cues.smart_copies(songs)(rel):
         crates |= set(cues.smart_ours(one, "mac", rel, timed))
     ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))

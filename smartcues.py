@@ -153,6 +153,23 @@ def yours_at(dir, rel):
     return read
 
 
+class Once:
+    """by_yours()'s own for one song of a run: each lead's cues are read once, so what is checked (same_one()) and
+    what is worked out (points()) go by the same ones. failed: they couldn't be read the last time (by_yours() goes
+    on without them: not known, which is not none)."""
+    def __init__(self, own):
+        self.own, self.kept, self.failed = own, {}, False
+
+    def __call__(self, lead=None):
+        if lead not in self.kept:
+            try:
+                self.kept[lead] = list(self.own(lead))
+            except Exception:
+                self.failed = True
+                raise
+        return self.kept[lead]
+
+
 def one_bar(have):
     """True when your cues can't change where bar 1 is in points worked out before (same_one()): nothing to check."""
     return have.get("early") == "" or have.get("from") != "rekordbox"
@@ -1369,7 +1386,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
     too), ones with no new part are taken off at the next update; cues you set yourself are never touched. Returns
-    the song's new entry (saved), or None when the file can't be read or has no parts (a cued song then stays as
+    the song's new entry (saved), or None when the file or your cues can't be read or it has no parts (a cued song then stays as
     it was). hold: its cues stay and only the rule moves them (ruled()), for a song a fresh look would hear worse."""
     data = data or load(dir)
     have = data["songs"].get(rel) or {}
@@ -1380,8 +1397,11 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
             step = learnt(dir, rel)
         except Exception:
             step = {}
-        got = points(path, pssi, step, own=yours_at(dir, rel), **on(grids(dir).get(rel), path))
+        mine = Once(yours_at(dir, rel))
+        got = points(path, pssi, step, own=mine, **on(grids(dir).get(rel), path))
     except Exception:
+        return None
+    if mine.failed:  # (your cues can't be read just now)
         return None
     if hold:  # (its drops stay: Michael's rule on the cues as they are, ruled())
         got = ruled(have, got, step) if cued(have) else None
@@ -1497,7 +1517,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             changed = True
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
         same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
-        mine = (lambda lead=None, rel=rel, have=have: own(rel, have, lead)) if own is not None else yours_at(dir, rel)
+        mine = Once((lambda lead=None, rel=rel, have=have: own(rel, have, lead)) if own is not None else yours_at(dir, rel))
         late, agree = time.time() - t0 > budget, None  # (agree: same_one(), asked once at most; it reads two small
         slow = time.time() - t0 > budget + CHECKS  # files, so also past the budget, for a while: a dry run has none)
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb and not due(have) and \
@@ -1550,13 +1570,14 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                 if not due(have):
                     continue
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
+            mine.failed = False
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
                     got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
-            if got is not None and phrases and got.get("from") != "rekordbox":  # (its phrases unreadable now)
-                got = None
+            if got is not None and (mine.failed or phrases and got.get("from") != "rekordbox"):
+                got = None  # (your cues, or its phrases, unreadable now)
             if got is None and have.get("tries", 0) + 1 < TRIES:  # tried again next run
                 have["tries"] = have.get("tries", 0) + 1
                 changed = True
@@ -1602,20 +1623,25 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             songs[rel] = song
             changed = True
             continue
+        mine.failed = False
         try:
             got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         phrased = have.get("points") and have.get("size") == st.st_size and \
             have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
-        if (agree is False or phrased) and got.get("from") != "rekordbox" and have.get("tries", 0) + 1 < TRIES:
-            have.update(stale=True, tries=have.get("tries", 0) + 1)  # (rekordbox's phrases, its library or the file
-            songs[rel] = have  # can't be read just now: not by ear instead, again next run)
+        n = have.get("tries", 0) + 1
+        if n < TRIES and ((agree is False or phrased) and got.get("from") != "rekordbox" or
+                          mine.failed and have.get("points")):
+            have.update(stale=True, tries=n)  # (rekordbox's phrases, its library, the file or your cues can't be read
+            songs[rel] = have  # just now: not by ear, or without yours, instead; again next run)
             changed = True
             continue
         keep = {k: v for k, v in have.items() if k in KEEP}
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag,
                       "re": VERSION}  # (worked out now: no redo for this VERSION)
+        if mine.failed and got["points"] and n < TRIES:  # (a new song: kept, on no deck till yours can be read)
+            songs[rel].update(stale=True, tries=n)
         if have.get("again") is True and have.get("points"):  # (Redo auto cues on a song on no deck: as it was,
             songs[rel]["redid"] = json.loads(json.dumps(  # for its Undo, cues.undo)
                 {k: v for k, v in have.items() if k not in ("redid", "again", "sure") and k not in LATE}))
