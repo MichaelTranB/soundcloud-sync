@@ -8,6 +8,7 @@
   soulseek.py turn    DIR SLSK N  writes DIR/soulseek-turn.csv, what the pass's turn N (1 to 3) searches, and prints
                                  how many (turn)
   soulseek.py tally   DIR SLSK   prints how many songs the pass got, and how many it looked for
+  soulseek.py ways    DIR SLSK   prints how many other ways to write its songs the pass has still to try (ways_left)
   soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
   soulseek.py banned  DIR SLSK   prints sockseek's options that keep thrown-back files from being taken again
 
@@ -681,6 +682,15 @@ def in_pass(d):
     return head, [(r, *whose.get(tuple(r[:2]), (tuple(r[:2]), 1))) for r in rows]
 
 
+def ways_left(d):
+    """How many other ways to write its songs the pass going now has still to try: soulseek.sh keeps time for them. One
+    an earlier sync searched (passed_over()) needs none: it is left out of the later turns."""
+    import searchname
+    left = {r[0] for r in to_get(d)} - {g[0] for g in load_got(d)}
+    over = passed_over(d, searchname.only(d) is not None)
+    return sum(way == 2 and link in left and not over(link, query(*r[:2])) for r, link, way in in_pass(d)[1])
+
+
 def tally(d, slsk):
     """(songs the pass got, songs it looked for): prepare() leaves out the ones there already."""
     songs = {link for _, link, _ in in_pass(d)[1]}
@@ -800,6 +810,12 @@ def missed(d, slsk, *logs):
             before = part.get((link, kind), {})  # now, what it brought before no longer counts)
             part[link, kind] = {name: bool(end[name] - empty) if name in end else before[name]
                                 for name in (query(a, t) for a, t in alt) if name in end or name in before}
+    # every other way a song needs, in each pass: one that two songs share goes to the first of them (prepare), so the
+    # second may only be given it in the MP3 pass, once the first has its file
+    need = {}
+    for made in [*by_pass, ran]:
+        for link, (_, alt) in made.items():
+            need.setdefault(link, set()).update(query(a, t) for a, t in alt)
     for link, q in rows.items():
         mine = ran.get(link, ([], []))[0]
         if mine:  # put down to the name this run searched, not one given since (that one gets its own fresh look: due)
@@ -808,15 +824,16 @@ def missed(d, slsk, *logs):
         # pass under this very name: one given on the page between the two was only searched by the second)
         whole = link in res and all(link in o for o in each) and all(
             (not own or q in {query(a, t) for a, t in own} <= end.keys())
-            and {query(a, t) for a, t in alt} <= part.get((link, kind), {}).keys()
-            for kind, end, (own, alt) in zip(kinds, ends, (made.get(link, ([], [])) for made in by_pass)))
-        had = any(any(ways.values()) for (song, _), ways in part.items() if song == link)
+            and need.get(link, set()) <= part.get((link, kind), {}).keys()
+            for kind, end, (own, _) in zip(kinds, ends, (made.get(link, ([], [])) for made in by_pass)))
+        # (in this sync's passes: somebody had it in lossless says nothing once only MP3s are looked for)
+        had = any(any(part.get((link, kind), {}).values()) for kind in kinds)
         if whole or link in got or resting(thrown.get(link), now):  # (done with: the next time, every way again)
             part = {k: ways for k, ways in part.items() if k[0] != link}
         if link in res and (res[link] != empty or had):
             if whole:
                 through[link] = now
-            elif ran.get(link, ([], []))[1]:
+            elif need.get(link):
                 new[link] = (q, 0, now)  # its other ways weren't all tried: due at once (next_look), them too (prepare)
             continue  # found, or there but not downloaded: searched again every sync
         if whole:
@@ -824,7 +841,7 @@ def missed(d, slsk, *logs):
             new[link] = (q, n, now)
         elif link in old:
             new[link] = old[link]  # not searched by every pass this sync: kept as it was
-        elif ran.get(link, ([], []))[1]:  # asked for by name, every way at once, and the time was up: the next sync
+        elif need.get(link):  # asked for by name, every way at once, and the time was up: the next sync
             new[link] = (q, 0, now)  # goes on with the rest of them (prepare: a song without a miss has no other ways)
     tmp = os.path.join(d, "soulseek-missed.tsv.tmp")
     with open(tmp, "w") as f:
@@ -1887,16 +1904,17 @@ def progress(d, live):
             out[link] = ("missing", f"Not found yet: {what}. Looks for another copy {again}.")
         elif state == "failed" and reason != "no search results":
             out[link] = ("missing", WHY.get(reason, f"Soulseek: {reason}." if reason else "Not found on Soulseek."))
-        elif m:  # nothing on Soulseek the last time(s) it looked: when it looks again
+        elif m and m[1] > 0:  # nothing on Soulseek the last time(s) it looked: when it looks again (0: not every
+            # way was tried yet, see missed(), so nothing says it isn't there)
             when = next_look(m)
             again = "next sync" if when <= t else "on " + time.strftime("%b %-d", time.localtime(when))
             out[link] = ("missing", f"{WHY['no search results'][:-1]}; looks again {again}.")
-        else:  # not looked for yet, or only by an older search (SEARCH): looked for next sync
+        else:  # not looked for yet, not to the end, or only by an older search (SEARCH): looked for next sync
             out[link] = ("missing", "")
     return out
 
 if __name__ == "__main__":
-    if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn", "tally") or (
+    if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn", "tally", "ways") or (
             len(sys.argv) > 4 and sys.argv[1] not in ("missed", "turn", "record")) or (
             sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"], ["3"])) or (
             sys.argv[1] == "record" and sys.argv[4:] not in ([], ["turn"])):
@@ -1909,6 +1927,8 @@ if __name__ == "__main__":
         record(sys.argv[2], sys.argv[3], bool(sys.argv[4:]))
     elif sys.argv[1] == "tally":
         print(*tally(sys.argv[2], sys.argv[3]))
+    elif sys.argv[1] == "ways":
+        print(ways_left(sys.argv[2]))
     elif sys.argv[1] == "missed":
         missed(sys.argv[2], sys.argv[3], *sys.argv[4:])
     else:

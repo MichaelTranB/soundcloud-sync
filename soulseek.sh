@@ -112,13 +112,14 @@ search() {
 # Each pass goes in turns (soulseek.py turn): every song under its own name; then one other way to write it, only for
 # songs still missing, again and again until no way is left, so a song already got is never fetched again under its
 # next spelling; then, with any time left, the songs the first turn didn't come to (or was stopped in the middle of).
-# When there are other ways to try, the first turn stops at two thirds of the pass's time (TURN_END), not counting the wait before the
-# second one's searches (WINDOW): a long list otherwise used it all, the first songs never had their other ways tried,
-# so none was ever done with and every sync began with the same songs.
+# When there are other ways still to try (soulseek.py ways: not ones an earlier sync searched), the first turn stops at
+# two thirds of the pass's time (TURN_END), not counting the wait before the second one's searches (WINDOW): a long
+# list otherwise used it all, the first songs never had their other ways tried, so none was ever done with and every
+# sync began with the same songs.
 get() {
   rm -f "$TIMEUP"
   : >"$DIR/soulseek-pass.log"
-  local rc=0 back=0 turn=0 rows=0 said from bad="" cut="" crashed=""
+  local rc=0 back=0 turn=0 rows=0 ways said from bad="" cut="" crashed=""
   local made=34  # searches since the last wait, at most (before this pass: not known, so as many as can be)
   while (( turn < 3 )); do
     (( turn == 2 && rows > 0 )) || turn=$(( turn + 1 ))
@@ -139,8 +140,8 @@ get() {
     made=$(( made + rows * 5 ))
     TURN_END=$UNTIL
     local room=$(( UNTIL - $(date +%s) - WINDOW ))
-    (( turn == 1 && room > 0 )) && grep -q $'\t0$' "$DIR/soulseek-searched.tsv" 2>/dev/null &&
-      TURN_END=$(( $(date +%s) + room * 2 / 3 ))
+    (( turn == 1 && room > 0 )) && ways="$(python3 "$DIR/soulseek.py" ways "$DIR" "$SLSK" 2>>"$LOG")" &&
+      (( ${ways:-0} > 0 )) && TURN_END=$(( $(date +%s) + room * 2 / 3 ))
     from=$(wc -l <"$DIR/soulseek-pass.log")
     # What is searched is written down first: a file counts only for a search that was made (soulseek.py record).
     tail -n +2 "$DIR/soulseek-turn.csv" >>"$DIR/soulseek-started.csv" || { bad=" (couldn't note its searches)"; break; }

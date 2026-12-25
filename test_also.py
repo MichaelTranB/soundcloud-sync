@@ -4,7 +4,7 @@
 
 Temp folders stand in; the file check (soulseek.judge) and the tag reader (soulseek.inside) are replaced, so no
 sound is decoded, nothing of yours is read or written and the real Trash is never touched."""
-import csv, os, re, shutil, tempfile, time, unittest
+import csv, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 import searchname, soulseek
@@ -473,6 +473,85 @@ class Searched(unittest.TestCase):
         self.assertTrue(self.a_sync(20))
         self.assertNotIn("https://soundcloud.com/a/0", soulseek.load_missed(self.d))
         self.assertIn("https://soundcloud.com/a/0", soulseek.gone_through(self.d))
+
+    def test_a_song_there_only_in_lossless_is_a_miss_once_only_mp3s_are_looked_for(self):
+        """A Best sync stopped after somebody had it in lossless, then Fast was chosen: a whole MP3 search that found
+        nothing still read as there."""
+        link, = self.long_list("Tove Lo")
+        with open(os.path.join(self.d, soulseek.PARTWAY), "w") as f:
+            f.write(f"{link}\tlossless\tRAVENSCOON - Say It\t1\n")
+        self.assertTrue(self.a_sync(20))
+        self.assertEqual(soulseek.load_missed(self.d)[link][1], 8)
+        self.assertNotIn(link, soulseek.gone_through(self.d))
+
+    def a_best_sync(self, comes=()):
+        """Both passes to their end, nothing there; these links get their file under their own name in the first one.
+        Returns the other ways each pass searched."""
+        took, run = [], ""
+        for kind in ("lossless", "mp3"):
+            with open(os.path.join(self.d, searchname.PASS), "w") as f:
+                f.write(kind + "\n")
+            soulseek.prepare(self.d, self.music)
+            own = [soulseek.query(*w) for w in self.turn(1)]
+            if kind == "lossless":
+                soulseek.save_got(self.d, [[link, "x", os.path.join(self.d, "to-buy.tsv")] for link in comes])
+            self.ended(*own)
+            took.append(self.others())
+            self.ended(*own, *(soulseek.query(*w) for w in took[-1]))
+            with open(os.path.join(self.d, "soulseek-pass.log")) as f:
+                run += f.read()
+            with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
+                f.write(run)
+            if kind == "lossless":
+                shutil.copy(os.path.join(self.d, "soulseek-run.log"), os.path.join(self.d, "soulseek-lossless.log"))
+                shutil.copy(os.path.join(self.d, soulseek.SEARCHED), os.path.join(self.d, "soulseek-lossless.tsv"))
+        soulseek.missed(self.d, self.music, "soulseek-lossless.log", "soulseek-pass.log")
+        return took
+
+    def test_a_way_two_songs_share_is_searched_in_both_passes_before_a_miss(self):
+        """The title alone was the first song's in the lossless pass, and left out once that song had its file; the
+        second had it in the MP3 pass only, and was counted as missed."""
+        one, two = "https://soundcloud.com/a/one", "https://soundcloud.com/a/two"
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"Ada - Some Tune\t{one}\t\t200\nBea - Some Tune\t{two}\t\t200\n")
+        with open(os.path.join(self.d, soulseek.NAMES), "w") as f:
+            f.write(f"{one}\tAda\tSome Tune\t1\n{two}\tBea\tSome Tune\t1\n")
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH + f"{one}\tAda - Some Tune\t1\t1000\n{two}\tBea - Some Tune\t1\t1000\n")
+        shared = ("", "Some Tune")
+        lossless, mp3 = self.a_best_sync(comes=[one])
+        self.assertNotIn(shared, lossless)
+        self.assertIn(shared, mp3)
+        self.assertEqual(soulseek.load_missed(self.d)[two][1:], (1, 1000))  # (as it was: due again next sync)
+        self.assertEqual(self.a_best_sync(), [[shared], []])  # only what is left of it
+        self.assertEqual(soulseek.load_missed(self.d)[two][1], 2)
+
+    def test_time_is_kept_only_for_ways_still_to_try(self):
+        """Ones an earlier sync had searched still cut the first turn short, with nothing for the second to do."""
+        link, = self.long_list("Tove Lo")
+        soulseek.prepare(self.d, self.music)
+        ways = [soulseek.query(r[1], r[2]) for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4) if r[3] == "0"]
+        def said():
+            r = subprocess.run([sys.executable, soulseek.__file__, "ways", self.d, self.music], capture_output=True, text=True)
+            return int(r.stdout)
+        self.assertEqual((soulseek.ways_left(self.d), said()), (len(ways), len(ways)))
+        with open(os.path.join(self.d, soulseek.PARTWAY), "w") as f:
+            f.writelines(f"{link}\tmp3\t{way}\t0\n" for way in ways)
+        self.assertEqual((soulseek.ways_left(self.d), said()), (0, 0))
+        with open(os.path.join(self.d, searchname.PASS), "w") as f:
+            f.write("lossless\n")
+        self.assertEqual(soulseek.ways_left(self.d), len(ways))  # (searched for an MP3 only)
+        soulseek.save_got(self.d, [[link, "x", os.path.join(self.d, "to-buy.tsv")]])
+        self.assertEqual(soulseek.ways_left(self.d), 0)
+
+    def test_a_search_not_done_yet_never_says_the_song_isnt_there(self):
+        q = "Britney Spears - Toxic (Levity Remix)"
+        with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
+            f.write(f"[001] SongJob: failed [No search results]: {q}\n")
+        self.missed(LINK, q, 0)  # its own name was searched, its other ways are still to come (missed())
+        self.assertEqual(soulseek.progress(self.d, False)[LINK], ("missing", ""))
+        self.missed(LINK, q, 1)
+        self.assertIn("Not on Soulseek", soulseek.progress(self.d, False)[LINK][1])
 
     def test_a_way_searched_again_counts_by_what_it_brings_now(self):
         """Somebody had it under one way once: that one searched again by name and empty, the song still never counted

@@ -174,6 +174,8 @@ elif sys.argv[1] == "turn":  # (a second turn only when a test leaves songs for 
     print(os.environ.get("ROWS", "7") if sys.argv[4] == "1" or (sys.argv[4] == "2" and more) or (
         sys.argv[4] == "3" and os.path.exists(os.path.join(d, "bin", "third-turn"))) else 0)
     open(os.path.join(d, "soulseek-turn.csv"), "w").write("artist,title\nNobody,Noise " + sys.argv[4] + "\n")
+elif sys.argv[1] == "ways":  # (WAYS_LEFT 0: an earlier sync searched them all)
+    print(os.environ.get("WAYS_LEFT", "1" if os.environ.get("OTHER_WAYS") else "0"))
 elif sys.argv[1] == "tally":
     print(0, 1)
 elif sys.argv[1] == "missed":
@@ -345,6 +347,13 @@ class Passes(unittest.TestCase):
             self.assertIn("320 MP3 pass: stopped at its time limit", f.read())
         with open(os.path.join(self.dir, "bin", "cut")) as f:
             self.assertEqual(f.read().split("\n")[:4], ["1", "2", "2", "2"])
+
+    def test_ways_an_earlier_sync_searched_never_cut_the_first_turn_short(self):
+        """With none left to try, the first turn was still ended early: its download lost its place in the line, and
+        the same search was made again in the last turn."""
+        self.run_sh(True, env_more={**self.SHORT, "WAYS_LEFT": "0"}, sock=self.LONG)
+        with open(os.path.join(self.dir, "bin", "turns")) as f:
+            self.assertEqual(f.read(), "1")  # (it had the whole pass)
 
     def test_songs_a_cut_first_turn_never_came_to_get_the_time_that_is_left(self):
         """With no other ways to try for the songs it did finish, a third of the pass's time went unused."""
