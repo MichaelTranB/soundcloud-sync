@@ -376,7 +376,8 @@ def yours(dir, rel, strict=False):
             for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     out = []
     for k, c in timed.items():
-        if k in crates or any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
+        if k in crates or c.get("end") is None and any(  # (a loop is yours: The Crate puts none)
+                abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
             continue
         out.append(dict(c, pad=k))
     return out

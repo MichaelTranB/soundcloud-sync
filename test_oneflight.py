@@ -337,6 +337,17 @@ class Routes(unittest.TestCase):
             self.assertEqual(app.pad_cues("a.aiff")["pads"][0]["name"], "One")
             self.assertEqual(oneflight.version(self.tmp, "cue:a.aiff"), 2)
 
+    def test_a_loop_on_a_smart_cue_is_not_marked_the_crates(self):
+        cue = {"ms": 10000, "name": "Drop 1", "color": "#e62828"}
+        for name, got in (("cues-state.json", {"tracks": {"a.aiff": {"truth": {"hot:A": cue, "hot:B": {**cue, "end": 14000}}}}}),
+                          ("smart-cues.json", {"songs": {"a.aiff": {"points": [{"id": "0", "s": 10.0, "label": "Drop 1"}],
+                                                                    "put": ["0"], "bar": 2.0}}})):
+            with open(os.path.join(self.tmp, name), "w") as f:
+                json.dump(got, f)
+        with mock.patch.object(app, "rb_running", return_value=False), \
+                mock.patch.object(app.dj, "options", return_value={"cues": True}):
+            self.assertEqual([bool(c and c.get("smart")) for c in app.pad_cues("a.aiff")["pads"]][:3], [True, False, False])
+
     def test_a_save_after_a_merged_one_keeps_the_other_screens_cue(self):
         # Tab 2 sets pad A. Tab 1, still on the old version, sets pad B: merged. Tab 1 then sets pad C on the version
         # the merge answered. Its cue edit still waits (rekordbox open), so its save must not take tab 2's A out:

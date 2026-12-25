@@ -605,6 +605,39 @@ class Redo(unittest.TestCase):
                 self.assertNotIn("Build-up (9.1)", names)
                 self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
 
+    def test_undo_of_a_redo_in_two_runs_says_whose_a_nameless_cue_is(self):
+        """The Crate's nameless cue, named on the USB as the redo's first run went out: Undo of the run that finished
+        the redo puts it back as it was, and its mark (cues.nameless_note) with it."""
+        mac, usb = self.placed()
+        path, bare = os.path.join(self.dir, "cues-state.json"), {"ms": 200000, "name": "", "color": ""}
+        state = cues.load(path, {})
+        t = state["tracks"]["pure.mp3"]
+        for d in (t["truth"], t[mac.name], t[usb.name], mac.cues("pure.mp3"), usb.cues("pure.mp3")):
+            d["hot:H"] = dict(bare)
+        state["nameless"] = {"pure.mp3": {"hot:H": 200000}}
+        cues.save(path, state)
+        usb.cues("pure.mp3")["hot:H"] = {**bare, "name": "mine"}
+        self.due()
+
+        def opened(places, usb_, writes, backups, problems, is_open):
+            mac.writable = False
+            try:
+                return fake_apply(places, usb_, writes, backups, problems, is_open)
+            finally:
+                mac.writable = True
+        cues.apply = opened
+        self.sync([mac, usb])
+        cues.apply = fake_apply
+        self.sync([mac, usb])
+        state = cues.load(path, {})
+        self.assertEqual(state["tracks"]["pure.mp3"]["truth"]["hot:H"]["name"], "mine")
+        self.assertFalse(state.get("nameless"))
+        self.assertNotIn("rednames", smartcues.load(self.dir)["songs"]["pure.mp3"])
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        state = cues.load(path, {})
+        self.assertEqual(state["tracks"]["pure.mp3"]["truth"]["hot:H"], bare)
+        self.assertEqual(state.get("nameless"), {"pure.mp3": {"hot:H": 200000}})
+
     def test_a_mac_library_there_but_unreadable_holds_the_redo(self):
         """rekordbox's library on this Mac is there but can't be read: not taken for no rekordbox; the redo waits,
         and the problems line says so (review)."""
