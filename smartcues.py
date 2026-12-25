@@ -114,6 +114,107 @@ def anchor(parts):
     return 0.0
 
 
+def by_yours(song, own):
+    """Where rekordbox's first phrase starts half a bar early (anchor()), your own cues say which 1.1 is right: more
+    of them on rekordbox's bars than half a bar off them, and its bars are the song's, so bar 1 is its first downbeat
+    (Michael, Dec 24: "Postman", "Ur Alive" and 90 more had your 1.1 cue there and auto cues two beats before it and
+    before the drop). None of yours, or as many each way: as anchor() has it. own(lead): gives your cues' seconds
+    on rekordbox's clock, asked for only then (lead: the song's, as just heard)."""
+    parts, at = song.get("parts") or [], song["at"]
+    if own is None or not anchor(parts) or len(at) < 2 or song.get("rb") is False:  # (not on rekordbox's own bars)
+        return song
+    try:
+        if not on_bars(own(song.get("lead")), at):
+            return song
+    except Exception:  # (your cues can't be read just now)
+        return song
+    return carried(dict(song, parts=[(0.0, parts[0][1])] + [q for q in parts[1:] if q[0] > 0]))
+
+
+def on_bars(own, at):
+    """True when more of your cues (seconds) are on these downbeats than half a bar off them, each within half a beat
+    (as smartedit.start_tol) of the bars around it: a song whose tempo drifts has bars of other lengths later on. One
+    cue seen in several libraries (within 60 ms) counts once."""
+    import cuelearn
+    near, last = [], None
+    for ms in sorted(round(float(s) * 1000) for s in own):
+        if last is None or ms - last > 60:
+            near.append(cuelearn.barno(ms / 1000, at) % 1)
+            last = ms
+    return sum(x <= 0.125 or x >= 0.875 for x in near) > sum(0.375 <= x <= 0.625 for x in near)
+
+
+def yours_at(dir, rel):
+    """by_yours()'s own: your cues in the song, in seconds, read when they are needed. An error when they can't be read
+    just now: that's not known, not none."""
+    def read(lead=None):  # (they're kept on rekordbox's clock already)
+        import cuelearn
+        return [c["ms"] / 1000 for c in cuelearn.yours(dir, rel, strict=True)]
+    return read
+
+
+class Once:
+    """by_yours()'s own for one song of a run: each lead's cues are read once, so what is checked (same_one()) and
+    what is worked out (points()) go by the same ones. failed: they couldn't be read the last time (by_yours() goes
+    on without them: not known, which is not none)."""
+    def __init__(self, own):
+        self.own, self.kept, self.failed = own, {}, False
+
+    def __call__(self, lead=None):
+        if lead not in self.kept:
+            try:
+                self.kept[lead] = list(self.own(lead))
+            except Exception:
+                self.failed = True
+                raise
+        return self.kept[lead]
+
+
+def one_bar(have):
+    """True when your cues can't change where bar 1 is in points worked out before (same_one()): nothing to check."""
+    return have.get("early") == "" or have.get("from") != "rekordbox"
+
+
+def same_one(have, pssi, own):
+    """True when points worked out before (a song's saved entry) still count from the bar 1 by_yours() would take now:
+    a cue you set, or took off, since can change it. None: it couldn't be told just now (rekordbox's files of the
+    song, or your cues, can't be read). have["early"] says which it was: "" (rekordbox's first phrase
+    starts on a bar: your cues change nothing), "yours" or "music"; an entry from before it was kept is "music", and
+    gets "" here when that's what it is. pssi: rekordbox's two files of the song, or a function that finds them (only
+    asked when they're needed). Reads those two small files at most, never the song's sound."""
+    if one_bar(have):
+        return True
+    was = have.get("early")
+    try:
+        pssi = pssi() if callable(pssi) else pssi
+        if not pssi:
+            return None
+        mine = list(own(have.get("lead")))
+        if not mine:
+            return was != "yours"
+        rb = rb_grid(pssi[1])
+        at = [t for t, k in rb if k == 1]
+        if len(at) <= 8:  # (analyse() goes by another grid then, and by_yours() leaves its bar 1 alone)
+            have["early"] = "" if was != "yours" else was
+            return was != "yours"
+        if was is None:
+            t = pssi_parts(pssi[0], rb)[0][0][0]
+            if not anchor([(barpos(t, at), None)]):
+                have["early"] = ""
+                return True
+        return (was == "yours") == on_bars(mine, at)
+    except Exception:  # (not readable just now)
+        return None
+
+
+def barpos(t, at):
+    """The bar a phrase starts in, from 0 (a fraction of a bar where the grid moved since)."""
+    if len(at) < 2:
+        return 0.0
+    i = max(0, min(int(np.searchsorted(at, t + 1e-3)) - 1, len(at) - 2))
+    return i + (float((t - at[i]) / (at[i + 1] - at[i])) if at[i + 1] > at[i] else 0.0)
+
+
 def _change(F, x):
     """How much the bass and the loudness change at bar x (4 bars each side, by their median)."""
     n, i = len(F), int(np.ceil(x - 1e-6))
@@ -778,26 +879,30 @@ def label(F, cuts, sure=None, step=None):
     return names, cuts
 
 
-def rb_grid(dat):
-    """rekordbox's beat grid from its .DAT: [(seconds on its clock, beat in bar 1-4)]."""
+def anlz(path):
+    """One of rekordbox's analysis files. Raises when it isn't there, can't be read or has lost its end (a file cut
+    where a part ends looks whole: cues.anlz_short), never read as a song with no phrases."""
     import logging
     logging.disable(logging.WARNING)
     from pyrekordbox.anlz import AnlzFile
     import cues
-    with open(dat, "rb") as f:
-        tag = AnlzFile.parse(cues.uncued(f.read())).get_tag("PQTZ")
+    with open(path, "rb") as f:
+        data = f.read()
+    if cues.anlz_short(data):
+        raise ValueError("cut short")
+    return AnlzFile.parse(cues.uncued(data))
+
+
+def rb_grid(dat):
+    """rekordbox's beat grid from its .DAT: [(seconds on its clock, beat in bar 1-4)]."""
+    tag = anlz(dat).get_tag("PQTZ")
     beats_, _, times = tag.get()
     return [(float(t), int(b)) for b, t in zip(beats_, times)]
 
 
 def pssi_parts(ext, grid):
     """rekordbox's phrases: ([(seconds on rekordbox's clock, name or None)], mood) from its .EXT and its grid."""
-    import logging
-    logging.disable(logging.WARNING)
-    from pyrekordbox.anlz import AnlzFile
-    import cues
-    with open(ext, "rb") as x:
-        f = AnlzFile.parse(cues.uncued(x.read()))
+    f = anlz(ext)
     if "PSSI" not in f.tag_types:
         return [], 0
     tag = f.get_tag("PSSI").content
@@ -835,19 +940,14 @@ def analyse(path, pssi=None, grid=None):
     each bar's sound ("F", from bars(): rekordbox's own downbeats where it has the song's grid, as your cues are on
     them; else the grid the song is shown and written with, grid: dj-tempo.json's, tempo.py; else The Crate's own
     count), where each bar starts on rekordbox's clock ("at"), rekordbox's phrases as [(bar, name or None)]. pssi:
-    (ext, dat), rekordbox's analysis files for the song."""
-    rb = None
-    if pssi and pssi[1] and os.path.isfile(pssi[1]):
-        try:
+    (ext, dat), rekordbox's analysis files for the song ("unread": they couldn't be read, or aren't there)."""
+    rb, parts, unread = None, [], False
+    try:
+        if pssi and pssi[1]:
             rb = rb_grid(pssi[1]) or None
-        except Exception:
-            rb = None
-    parts = []
-    if rb and pssi[0] and os.path.isfile(pssi[0]):
-        try:
-            parts, _ = pssi_parts(pssi[0], rb)
-        except Exception:
-            parts = []
+            parts = pssi_parts(pssi[0], rb)[0] if rb and pssi[0] else []
+    except Exception:
+        unread = True
     g, W = beats.analyse(path)
     late = beats.LATE + g["lead"]
     starts, P = bars(g)
@@ -874,11 +974,9 @@ def analyse(path, pssi=None, grid=None):
     marks = []
     for t, name in parts:  # each phrase on the bar it starts in (a fraction of a bar where the grid moved since)
         if at:
-            i = max(0, min(int(np.searchsorted(at, t + 1e-3)) - 1, len(at) - 2)) if len(at) > 1 else 0
-            frac = (t - at[i]) / (at[i + 1] - at[i]) if len(at) > 1 and at[i + 1] > at[i] else 0
-            marks.append((i + float(frac), name))
+            marks.append((barpos(t, at), name))
     return carried({"F": F, "at": at, "parts": marks, "named": bool(parts) and all(n for _, n in parts),
-                    "bar": round(bar, 4), "lead": g["lead"]})
+                    "bar": round(bar, 4), "lead": g["lead"], "rb": len(downs) > 8, "unread": unread})
 
 
 def carried(song):
@@ -936,17 +1034,22 @@ def place(song, step=None):
     return merge(names, [at[c] for c in cuts], st["number"])
 
 
-def points(path, pssi=None, step=None, grid=None):
+def points(path, pssi=None, step=None, grid=None, own=None):
     """The song's parts in time order, on rekordbox's clock: {"points", "bar": a bar in seconds, "down": the first
-    downbeat (bar 1), "lead": rekordbox's clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound"}. pssi:
-    (ext, dat), rekordbox's analysis files for the song; grid: its settled grid (analyse()). The parts start on
-    downbeats."""
-    song = analyse(path, pssi, grid)
+    downbeat (bar 1), "lead": rekordbox's clock less ffmpeg's, "from": "rekordbox" (its phrases) or "sound", "early":
+    what bar 1 went by (same_one())}. pssi: (ext, dat), rekordbox's analysis files for the song; grid: its settled
+    grid (analyse()); own: your cues in it (by_yours()). The parts start on downbeats."""
+    heard = analyse(path, pssi, grid)
+    song = by_yours(heard, own)
     pts = place(song, step)
     if (step or {}).get("start") and len(song["at"]) and not any(abs(p["s"] - song["at"][0]) < song["bar"] / 2
                                                                   or p["label"] == "Start" for p in pts):
         pts.insert(0, {"s": round(max(float(song["at"][0]), 0.0), 3), "label": "Start"})  # "1.1 Bars" (smartedit.name)
     out = {"points": pts, "bar": song["bar"], "lead": song["lead"], "from": "rekordbox" if song["parts"] else "sound"}
+    out["early"] = ("" if not anchor(heard.get("parts") or []) or heard.get("rb") is False else
+                    "music" if song is heard else "yours")
+    if heard.get("unread"):  # (rekordbox's files of the song: find(); never saved)
+        out["unread"] = True
     if len(song["F"]) and len(song["at"]):  # (each bar's bass, for ruled()'s Drop lines: drop_line(); never saved)
         out["bass"], out["bass0"] = [round(float(v), 1) for v in song["F"][:, 1]], round(float(song["at"][0]), 3)
     if len(song["at"]):
@@ -964,6 +1067,7 @@ from smartedit import grids, gridtag, on  # noqa: E402,F401 (the settled grid a 
 
 
 FILE = "smart-cues.json"
+CHECKS = 20.0  # seconds past its budget that find() still checks which bar 1 your cues say (same_one())
 TRIES = 3  # runs a song cued before smartedit.FIX waits for its file or rekordbox's phrases before it stays as it is
 
 
@@ -977,9 +1081,9 @@ def load(dir):
 
 
 def save(dir, data):
-    for s in (data.get("songs") or {}).values():  # (points()'s bass curve is for working out only)
+    for s in (data.get("songs") or {}).values():  # (points()'s bass curve and "unread" are for working out only)
         if isinstance(s, dict):
-            s.pop("bass", None), s.pop("bass0", None)
+            s.pop("bass", None), s.pop("bass0", None), s.pop("unread", None)
     tmp = os.path.join(dir, FILE + ".tmp")
     with open(tmp, "w") as f:
         json.dump(data, f, ensure_ascii=False, indent=0, sort_keys=True)
@@ -1179,7 +1283,7 @@ def ruled(have, got, step=None):
     for q in out:  # (never before the song's start, as points() puts them: no deck can hold a cue there)
         q["s"] = max(q["s"], 0.0)
     out = {"points": sorted(out, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
-    out.update({k: have[k] for k in ("down", "from") if k in have})
+    out.update({k: have[k] for k in ("down", "from", "early") if k in have})
     return out
 
 
@@ -1283,7 +1387,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
     too), ones with no new part are taken off at the next update; cues you set yourself are never touched. Returns
-    the song's new entry (saved), or None when the file can't be read or has no parts (a cued song then stays as
+    the song's new entry (saved), or None when the file or your cues can't be read or it has no parts (a cued song then stays as
     it was). hold: its cues stay and only the rule moves them (ruled()), for a song a fresh look would hear worse."""
     data = data or load(dir)
     have = data["songs"].get(rel) or {}
@@ -1294,8 +1398,11 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
             step = learnt(dir, rel)
         except Exception:
             step = {}
-        got = points(path, pssi, step, **on(grids(dir).get(rel), path))
+        mine = Once(yours_at(dir, rel))
+        got = points(path, pssi, step, own=mine, **on(grids(dir).get(rel), path))
     except Exception:
+        return None
+    if mine.failed:  # (your cues can't be read just now)
         return None
     if hold:  # (its drops stay: Michael's rule on the cues as they are, ruled())
         got = ruled(have, got, step) if cued(have) else None
@@ -1331,7 +1438,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
 def fresh(dir, src, rel):
     """The song's parts as the setter works them out now, with the settings learnt and rekordbox's phrases (Replace
     all cues, in the Cue Editor): the ones worked out already when they still are, else worked out now; nothing is
-    saved. {"points", "bar", "lead"}."""
+    saved. {"points", "bar", "lead"}. An error when your cues can't be read just now (as redo()'s None)."""
     have = load(dir)["songs"].get(rel) or {}
     try:
         step = learnt(dir, rel)
@@ -1339,26 +1446,50 @@ def fresh(dir, src, rel):
         step = {}
     # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
     path = os.path.join(src, rel)  # ("pgs": the grid they were worked out on, as "pst" the settings)
+    import cuelearn
+    mine, got = Once(yours_at(dir, rel)), []
+
+    def pssi():  # (it reads rekordbox's whole library: once at most, and not at all for points that need no check)
+        if not got:
+            got.append(cuelearn.pssi_of(src, [rel]).get(rel))
+        return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
             have.get("pgs", "") == gridtag(grids(dir).get(rel), path):
-        return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
-    import cuelearn
-    return points(os.path.join(src, rel), cuelearn.pssi_of(src, [rel]).get(rel), step, **on(grids(dir).get(rel), os.path.join(src, rel)))
+        ok = same_one(have, pssi, mine)
+        if ok is None and not mine.failed:  # (the phrases missing, or your cues? only the first keeps the points)
+            try:
+                mine(have.get("lead"))
+            except Exception:
+                pass  # (mine.failed)
+        if mine.failed:
+            raise OSError("your cues can't be read just now")
+        if ok or ok is None and not have.get("stale"):  # (known to be from another bar 1: only once they're told to
+            # be right again)
+            return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
+    mine.failed = False
+    new = points(path, pssi(), step, own=mine, **on(grids(dir).get(rel), path))
+    if mine.failed:
+        raise OSError("your cues can't be read just now")
+    return new
 
 
-def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None):
+def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None, own=None):
     """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
-    ones learnt since), for up to budget seconds; the rest next run. A song whose cues are in is never worked out
-    again here, whatever changed (redo() does that, when you ask for it), except once after the fix (upgrade()): then,
-    as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
+    ones learnt since), for up to budget seconds; the rest next run ("stale" on one whose bar 1 changed). A song whose cues
+    are in is never worked out again here, whatever changed (redo() does that, when you ask for it), except once after
+    the fix (upgrade()): then, as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
     {rel: (ext, dat)} where rekordbox has analysed the song. before(data): run on the data just before it is saved
     (cues.smart_clear: the move and what it takes off land together). ahead(rel, song): run on a song cued before
-    the fix just before it is worked out again (cues.py reads your cues then). Returns the data (saved)."""
+    the fix just before it is worked out again (cues.py reads your cues then). own(rel, song, lead): your cues in the
+    song, in seconds (lead: its MP3 lead as just heard, else the one saved), as the decks have them now (a sync: what the page shows is from the last one); without it, as the page
+    shows them. Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
     first = set(data.get("both") or [])  # (the songs the page asks about: worked out first)
-    rels = sorted(rels, key=lambda r: (r not in first, not due(songs.get(r) or {})))
+    rels, wait = list(rels), None  # (wait: the first song put off; the next run goes on from it)
+    at = rels.index(data["next"]) if data.get("next") in rels else 0
+    rels = sorted(rels[at:] + rels[:at], key=lambda r: (r not in first, not due(songs.get(r) or {})))
     grid = grids(dir)
     import cuelearn, smartedit
     try:
@@ -1401,17 +1532,39 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             changed = True
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
         same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
+        mine = Once((lambda lead=None, rel=rel, have=have: own(rel, have, lead)) if own is not None else yours_at(dir, rel))
+        late, agree = time.time() - t0 > budget, None  # (agree: same_one(), asked once at most; it reads two small
+        slow = time.time() - t0 > budget + CHECKS  # files, so also past the budget, for a while: a dry run has none)
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb and not due(have) and \
                 not (have.get("again") is True and not cued(have)):  # (Redo auto cues on a song on no deck: afresh)
-            continue
+            early = have.get("early")
+            agree = True if cued(have) or one_bar(have) else None if slow else same_one(have, pssi.get(rel), mine)
+            if agree:
+                if have.pop("stale", None) is not None:
+                    have.pop("tries", None)
+                    changed = True
+                changed = changed or have.get("early") != early
+                continue
+            if agree is None and not late and have.get("tries", 0) + 1 < TRIES:  # (not to be told just now: on no
+                have.update(stale=True, tries=have.get("tries", 0) + 1)  # deck till it is, or worked out afresh
+                songs[rel] = have  # after TRIES runs)
+                changed = True
+                continue
         if cued(have) and not due(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
             if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)
                 have.pop("pst", None), have.pop("pgs", None)
             have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             changed = True
             continue
-        if time.time() - t0 > budget:
-            break
+        if late:  # (the rest next run; points your cues may say another bar 1 for, or from before rekordbox analysed
+            # the song or its file changed, go on no deck till they're checked, smartedit.waiting)
+            wait = wait or (rel if rel not in first and not due(have) else None)
+            other = have.get("rb", rb) != rb or have.get("size", st.st_size) != st.st_size
+            if not cued(have) and have.get("points") and not have.get("stale") and (other or not one_bar(have)):
+                have["stale"] = True
+                songs[rel] = have
+                changed = True
+            continue
         if cued(have):  # (worked out before FIX, or before VERSION was raised: once more, its cues The Crate put
             # and still as it put them follow)
             again = not upgrade(have)  # (smartedit.redo_due)
@@ -1434,13 +1587,14 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
                 if not due(have):
                     continue
             got, phrases = None, have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
+            mine.failed = False
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
-                    got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
+                    got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
-            if got is not None and phrases and got.get("from") != "rekordbox":  # (its phrases unreadable now)
-                got = None
+            if got is not None and (mine.failed or phrases and got.get("from") != "rekordbox"):
+                got = None  # (your cues, or its phrases, unreadable now)
             if got is None and have.get("tries", 0) + 1 < TRIES:  # tried again next run
                 have["tries"] = have.get("tries", 0) + 1
                 changed = True
@@ -1486,19 +1640,35 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None)
             songs[rel] = song
             changed = True
             continue
+        mine.failed = False
         try:
-            got = points(path, pssi.get(rel), step, **on(grid.get(rel), path))
+            got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
+        phrased = have.get("points") and have.get("size") == st.st_size and \
+            have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
+        n = have.get("tries", 0) + 1
+        if n < TRIES and ((agree is False or phrased) and got.get("from") != "rekordbox" or
+                          mine.failed and have.get("points")):
+            have.update(stale=True, tries=n)  # (rekordbox's phrases, its library, the file or your cues can't be read
+            songs[rel] = have  # just now: not by ear, or without yours, instead; again next run)
+            changed = True
+            continue
         keep = {k: v for k, v in have.items() if k in KEEP}
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag,
                       "re": VERSION}  # (worked out now: no redo for this VERSION)
+        if (mine.failed or got.get("unread")) and got["points"] and n < TRIES:  # (a new song: kept, on no deck till
+            songs[rel].update(stale=True, tries=n)  # yours, and rekordbox's phrases, can be read)
+            if got.get("unread"):  # (so it's worked out again, not taken as from them)
+                songs[rel]["rb"] = False
         if have.get("again") is True and have.get("points"):  # (Redo auto cues on a song on no deck: as it was,
             songs[rel]["redid"] = json.loads(json.dumps(  # for its Undo, cues.undo)
                 {k: v for k, v in have.items() if k not in ("redid", "again", "sure") and k not in LATE}))
         if tag:
             songs[rel]["st"] = tag
         changed = True
+    if wait and wait != data.get("next"):
+        data["next"], changed = wait, True
     if before is not None and before(data):
         changed = True
     if changed:

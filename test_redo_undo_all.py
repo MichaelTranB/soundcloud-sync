@@ -5,7 +5,8 @@ hold is ever written (the USB's "'I' format requires 0 <= number <= 4294967295")
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_redo_undo_all
 
 Libraries are in memory (test_smartcues.Fake): nothing of yours is read or written."""
-import os, struct, tempfile, time, unittest
+import os, struct, sys, tempfile, time, unittest
+from unittest import mock
 
 import cues, smartcues, smartedit
 from test_smartcues import Fake, fake_apply
@@ -89,6 +90,28 @@ class Chain(unittest.TestCase):
         self.assertEqual(usb.cues("a.mp3"), {"hot:A": HIS["hot:A"], "hot:B": mine})
         state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
         self.assertEqual(state["tracks"]["a.mp3"]["truth"]["hot:B"], mine)
+
+    def test_a_nameless_cue_put_back_is_the_crates_again(self):
+        """Its mark (cues.nameless_note) from before the first run comes back with it; another song's stays noted."""
+        now, bare = time.time(), {"ms": 70000, "name": "", "color": ""}
+        self.history(now)
+        path = os.path.join(self.dir, "cues-history.json")
+        runs = cues.load(path, [])
+        runs[1]["truth"]["a.mp3"]["hot:C"] = bare
+        runs[1]["changes"] += [{"rel": "a.mp3", "place": p, "key": "hot:C", "old": bare, "new": None, "redo": True}
+                               for p in ("mac", "usbdb@X")]
+        runs[1]["nameless"] = {"a.mp3": {"hot:C": 70000}, "b.mp3": {"hot:A": 1000}}
+        runs[2]["nameless"] = {"a.mp3": {"hot:C": 80000}}
+        cues.save(path, runs)
+        with mock.patch.object(sys, "path", [os.path.join(os.path.dirname(os.path.abspath(cues.__file__)), "tools")] + sys.path):
+            import restore_cues  # (it puts runs together from more than one history: the marks with them)
+        self.assertEqual([r.get("nameless") for r in restore_cues.merged([path, path], "")], [r.get("nameless") for r in runs])
+        self.places(dict(RUN2), dict(RUN2))
+        cues.undo(self.dir, self.src, "", is_open=lambda: False, only=["a.mp3"], since=now - 120)
+        state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+        self.assertEqual(state["tracks"]["a.mp3"]["truth"], {**HIS, "hot:C": bare})
+        self.assertEqual(state.get("nameless"), {"a.mp3": {"hot:C": 70000}})
+        self.assertEqual([r.get("nameless") for r in cues.load(path, [])[1:]], [{"b.mp3": {"hot:A": 1000}}, {}])
 
     def test_a_place_that_cant_be_written_keeps_the_runs_for_the_next_undo(self):
         now = time.time()

@@ -294,7 +294,8 @@ def examples(src, rels, pssi, mine, tick=None, used=None):
         if not have:
             continue
         try:
-            song = smartcues.analyse(os.path.join(src, rel), pssi.get(rel))
+            song = smartcues.by_yours(smartcues.analyse(os.path.join(src, rel), pssi.get(rel)),
+                                      lambda lead: [c["ms"] / 1000 for c in have])
         except Exception:
             continue
         if not len(song["F"]):
@@ -347,25 +348,34 @@ def pssi_of(src, rels):
             pass
 
 
-def yours(dir, rel):
+def yours(dir, rel, strict=False):
     """Your cues in a song as the Cue Editor shows them: the ones every deck shares (cues-state.json, cues.py), or
     rekordbox's own when cues aren't kept in step, with an edit of yours not carried yet already in; hot and memory
-    cues, less the smart cues The Crate put there that are still as it put them."""
-    import cueedit, dj, smartedit
+    cues, less the smart cues The Crate put there that are still as it put them (under an earlier name or at an
+    earlier time too, cues.smart_ours), in this file or in another copy of the song (the same name, another format:
+    the decks share their cues, others()), whether this file has smart cues worked out or not. strict: an error when
+    the shared cues are there but can't be read, not none."""
+    import cueedit, cues, dj, smartedit
+    state = {}
     try:
         with open(os.path.join(dir, "cues-state.json")) as f:
-            track = (json.load(f).get("tracks") or {}).get(rel) or {}
-    except (OSError, ValueError, AttributeError):
-        track = {}
+            state = json.load(f)
+        track = (state.get("tracks") or {}).get(rel) or {}
+    except (OSError, ValueError, AttributeError) as e:
+        if strict and not isinstance(e, FileNotFoundError):  # (no file: nothing was ever kept)
+            raise
+        state, track = {}, {}
     shown = cueedit.view(dir, rel, track.get("truth") if dj.options(dir)["cues"] else track.get("alone"))
-    song = smartedit.view(dir)["songs"].get(rel) or {}
+    songs = smartedit.view(dir)["songs"]
+    song = songs.get(rel) or {}
+    timed = {k: c for k, c in shown.items() if isinstance(c, dict) and isinstance(c.get("ms"), (int, float))}
+    crates = cues.smart_crates(rel, song, cues.smart_copies(songs)(rel), "mac", timed, state)
     ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))
             for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     out = []
-    for k, c in shown.items():
-        if not isinstance(c, dict) or not isinstance(c.get("ms"), (int, float)):
-            continue
-        if any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
+    for k, c in timed.items():
+        if k in crates or c.get("end") is None and any(  # (a loop is yours: The Crate puts none)
+                abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
             continue
         out.append(dict(c, pad=k))
     return out
@@ -382,26 +392,21 @@ def others(dir, skip=()):
     import cues, dj, smartedit
     try:
         with open(os.path.join(dir, "cues-state.json")) as f:
-            tracks = json.load(f).get("tracks") or {}
+            state = json.load(f)
+            tracks = state.get("tracks") or {}
     except (OSError, ValueError, AttributeError):
         return {}
     songs = smartedit.load(dir).get("songs") or {}
     side = "truth" if dj.options(dir)["cues"] else "alone"
-    stem = lambda r: os.path.splitext(os.path.basename(r))[0].lower()  # noqa: E731
-    twins = {}
-    for r in songs:
-        twins.setdefault(stem(r), []).append(r)
-    out = {}
+    twins, out = cues.smart_copies(songs), {}
     for rel, t in tracks.items():
         have = (t or {}).get(side) or {}
         if rel in skip or not isinstance(have, dict) or not have:
             continue
-        crate = set()
-        for r in [rel] + [r for r in twins.get(stem(rel), []) if r != rel]:
-            if isinstance(songs.get(r), dict):
-                crate |= set(cues.smart_ours(songs[r], "mac", rel, have))
-        mine = [dict(c, pad=k) for k, c in have.items() if k not in crate and isinstance(c, dict)
-                and isinstance(c.get("ms"), (int, float))]
+        have = {k: c for k, c in have.items() if isinstance(c, dict) and isinstance(c.get("ms"), (int, float))}
+        song = songs.get(rel) if isinstance(songs.get(rel), dict) else {}
+        crate = cues.smart_crates(rel, song, twins(rel), "mac", have, state)
+        mine = [dict(c, pad=k) for k, c in have.items() if k not in crate]
         if any(kinds(c.get("name"), code(c.get("color"))) & PARTS for c in mine):
             out[rel] = mine
     return out

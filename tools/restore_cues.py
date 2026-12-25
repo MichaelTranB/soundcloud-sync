@@ -50,6 +50,8 @@ def merged(paths, since):
                 m["truth"].setdefault(r, t)
             for r, w in (run.get("redone") or {}).items():
                 m["redone"].setdefault(r, w)
+            for r, k in (run.get("nameless") or {}).items():
+                m.setdefault("nameless", {}).setdefault(r, k)
             m["alone"] = m.get("alone") or bool(run.get("alone"))
     for m in by.values():
         m.pop("seen")

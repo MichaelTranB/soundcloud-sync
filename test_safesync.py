@@ -1133,7 +1133,7 @@ class PreviewEqualsReal(unittest.TestCase):
         smartcues.save(d, {"songs": {r: made() for r in rels}, "since": 0})
         mac = Fake("mac", "mac", {r: {} for r in rels + ["new.mp3"]})
         mac.file = os.path.join(d, "master.db")
-        points = lambda path, pssi=None, step=None, grid=None: {  # noqa: E731
+        points = lambda path, pssi=None, step=None, **k: {  # noqa: E731
             "points": [dict(p) for p in OLD], "bar": round(BAR, 4), "lead": 0, "from": "sound", "down": DOWN}
         with mock.patch.object(cues, "apply", counting), mock.patch.object(cues, "GUARD", None), \
                 mock.patch.object(smartcues, "points", points), \
