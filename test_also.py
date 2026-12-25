@@ -208,6 +208,42 @@ class Searched(unittest.TestCase):
             soulseek.prepare(self.d, self.music)
         self.assertEqual(self.searched(), [("Foo - Bar", "Song")])
 
+    def by_name(self, **missed):
+        """Two songs, each with the other's name as its only other way; missed: one=, two= seconds ago."""
+        one, two = "https://soundcloud.com/a/one", "https://soundcloud.com/a/two"
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH)
+            for link, q in ((one, "Ada - Tune"), (two, "Tune - Ada")):
+                f.write(f"{link}\t{q}\t7\t{int(time.time() - missed[link[-3:]])}\n")
+        rows = [(one, "Ada - Tune", "Ada", "Tune", 200), (two, "Tune - Ada", "Tune", "Ada", 200)]
+        with mock.patch.object(soulseek, "to_get", return_value=rows), \
+                mock.patch.object(soulseek, "also", side_effect=lambda artist, title: [(title, artist)]):
+            soulseek.prepare(self.d, self.music)
+        return [(r[0][-3:], soulseek.query(*r[1:3])) for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)]
+
+    def test_a_song_left_out_never_takes_a_way_from_another(self):
+        """Every song's own name was kept for it, one that isn't searched this time too: nobody searched it then."""
+        old, both = 90 * 86400, [("one", "Ada - Tune"), ("one", "Tune - Ada")]
+        two = "https://soundcloud.com/a/two"
+        with self.subTest("not asked for"), mock.patch.object(searchname, "only", return_value={two[:-3] + "one"}):
+            self.assertEqual(self.by_name(one=old, two=old), both)
+        with self.subTest("its files thrown back"), \
+                mock.patch.object(soulseek, "strikes", return_value={two: (9, time.time(), "", "")}):
+            self.assertEqual(self.by_name(one=old, two=old), both)
+        with open(os.path.join(self.d, soulseek.ALSO), "w") as f:  # (nothing new to try for it)
+            f.write(f"{two}\tAda\tTune\t1000\n")
+        with self.subTest("missed a minute ago"):
+            self.assertEqual(self.by_name(one=old, two=60), both)
+        with self.subTest("searched too"):  # its own name is its own
+            self.assertEqual(self.by_name(one=old, two=old), [("one", "Ada - Tune"), ("two", "Tune - Ada")])
+
+    def test_two_waiting_songs_with_each_others_name_are_searched_once_each(self):
+        self.assertEqual(self.by_name(one=60, two=60), [("one", "Ada - Tune"), ("one", "Tune - Ada")])
+        self.assertEqual(self.by_name(one=-1, two=60), [("two", "Tune - Ada"), ("two", "Ada - Tune")])
+        self.assertEqual(self.by_name(one=-1, two=-1), [])
+        self.by_name(one=-1, two=90 * 86400)  # one's way is the other's own name this time: still a way it had
+        self.assertEqual(self.by_name(one=-1, two=-1), [])
+
     def test_an_old_file_under_a_spelling_never_searched_is_not_taken(self):
         """One left by an earlier run was taken in as the next pass began, and the song was never looked for there."""
         q = "Britney Spears - Toxic (Levity Remix)"
@@ -525,6 +561,61 @@ class Searched(unittest.TestCase):
         self.assertEqual(soulseek.load_missed(self.d)[two][1:], (1, 1000))  # (as it was: due again next sync)
         self.assertEqual(self.a_best_sync(), [[shared], []])  # only what is left of it
         self.assertEqual(soulseek.load_missed(self.d)[two][1], 2)
+
+    def crashed(self, shared, bea="No search results"):
+        """A lossless pass that crashed once its first song's title alone brought `shared`, run again with that title
+        the second song's and stopped before it came to it; then a whole MP3 pass. Returns the two links."""
+        one, two = "https://soundcloud.com/a/one", "https://soundcloud.com/a/two"
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write(f"Ada - Some Tune\t{one}\t\t200\nBea - Some Tune\t{two}\t\t200\n")
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH + f"{two}\tBea - Some Tune\t1\t1000\n")
+        seconds = f"{two}\tBea\tSome Tune\t1\n{two}\t\tSome Tune\t0\n"
+        ended = lambda **by: "".join(f"[001] SongJob: failed [{said}]: {name}\n" for name, said in (
+            ("Ada - Some Tune", by.get("ada")), ("Bea - Some Tune", by.get("bea")), ("Some Tune", by.get("title"))) if said)
+        said = lambda mine, text: "".join(f"(searched) {line}\n" for line in mine.splitlines()) + text
+        none = "No search results"
+        lossless = said(f"{one}\tAda\tSome Tune\t1\n{one}\t\tSome Tune\t0\n{two}\tBea\tSome Tune\t1\n",
+                        ended(ada=none, bea=bea, title=shared) + "Out of memory.\n") + said(seconds, ended(bea=none))
+        mp3 = said(seconds, ended(bea=none, title=none))
+        for name, text in (("soulseek-lossless.tsv", seconds), (soulseek.SEARCHED, seconds), ("soulseek-pass.log", mp3),
+                           ("soulseek-lossless.log", lossless), ("soulseek-run.log", lossless)):
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(text)
+        self.lossless_only = soulseek.progress(self.d, False)  # (the page, before the MP3 pass is over)
+        with open(os.path.join(self.d, "soulseek-run.log"), "a") as f:
+            f.write(mp3)
+        soulseek.missed(self.d, self.music, "soulseek-lossless.log", "soulseek-pass.log")
+        return one, two
+
+    def test_a_pass_run_again_after_a_crash_is_read_by_what_each_try_searched(self):
+        """The first try's results were read with the second's list: a name another song had by then counted as
+        searched for it."""
+        for shared in ("No search results", "All downloads failed"):
+            with self.subTest(shared):
+                one, two = self.crashed(shared)
+                self.assertEqual(soulseek.load_missed(self.d)[two][1:], (1, 1000))  # (as it was: not searched whole)
+                self.assertNotIn(one, soulseek.load_missed(self.d))  # (the second try never looked for it)
+                self.assertEqual(soulseek.gone_through(self.d), {})
+                self.assertNotIn((two, "lossless"), {k for k, ways in soulseek.partway(self.d).items() if ways})
+        self.assertIn("looks again", self.lossless_only[two][1])  # (nothing for its own name)
+        self.assertNotIn("looks again", self.lossless_only[one][1])
+        self.assertTrue(self.lossless_only[one][1])  # (it was there: only its downloads failed)
+
+    def test_a_song_there_before_the_crash_is_no_miss(self):
+        _, two = self.crashed("No search results", bea="All downloads failed")
+        self.assertNotEqual(soulseek.load_missed(self.d).get(two, ("", 0))[1], 2)
+
+    def test_the_misses_are_never_counted_without_a_pass_to_go_by(self):
+        """With no log named, "every pass searched it" was true of none: one search passed for all of them."""
+        self.crashed("No search results")
+        with open(os.path.join(self.d, "soulseek-missed.tsv")) as f:
+            before = f.read()
+        r = subprocess.run([sys.executable, soulseek.__file__, "missed", self.d, self.music], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("missed  DIR SLSK LOG", r.stderr)
+        with open(os.path.join(self.d, "soulseek-missed.tsv")) as f:
+            self.assertEqual(f.read(), before)
 
     def test_time_is_kept_only_for_ways_still_to_try(self):
         """Ones an earlier sync had searched still cut the first turn short, with nothing for the second to do."""

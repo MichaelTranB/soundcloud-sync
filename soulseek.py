@@ -9,7 +9,7 @@
                                  how many (turn)
   soulseek.py tally   DIR SLSK   prints how many songs the pass got, and how many it looked for
   soulseek.py ways    DIR SLSK   prints how many other ways to write its songs the pass has still to try (ways_left)
-  soulseek.py missed  DIR SLSK [LOG...]  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
+  soulseek.py missed  DIR SLSK LOG...  after both passes: notes each track Soulseek had nothing for (soulseek-missed.tsv)
   soulseek.py banned  DIR SLSK   prints sockseek's options that keep thrown-back files from being taken again
 
 Every file sockseek brings is looked at before it counts (judge): its real length and the song named inside it must
@@ -26,7 +26,7 @@ every sync costs the most and finds the least. So a track Soulseek had nothing a
 both passes) waits before it's searched again: 1 day after the first miss, then 2, 4, and at most 7 days. New
 tracks, and tracks that were there but whose sharers were offline, are searched every sync.
 """
-import contextlib, csv, fcntl, itertools, json, os, re, shutil, subprocess, sys, time, unicodedata
+import contextlib, csv, fcntl, json, os, re, shutil, subprocess, sys, time, unicodedata
 
 # Bumped when the search itself gets better: every track it missed before is then looked for again at once.
 SEARCH = "#search 2 (desperate, artist maybe wrong)\n"
@@ -551,35 +551,47 @@ def prepare(d, slsk):
     # One search per name as sockseek prints it (query): its log says only that, so "Foo" + "Bar - Song" and "Foo - Bar"
     # + "Song" can't be told apart there, and one that finished would count for both. The words searched are the same.
     said = lambda artist, title: query(artist, title).lower()
-    own = {said(artist, title) for _, _, artist, title, _ in rows}
-    seen, out, later, alts, ran = set(), [], 0, [], []
+    # First which songs are searched now (go), as only their own names are kept for them (own): a song that waits, or
+    # wasn't asked for, never takes a way to write it from another song.
+    ways, go, own = {}, set(), set()
     for link, name, artist, title, secs in rows:
-        key = said(artist, title)
-        if link in have or not title or key in seen or (only is not None and link not in only):
+        if link in have or not title or (only is not None and link not in only):
             continue
         # a track Soulseek had nothing for, or only wrong files, is also searched other ways (also()), at once
         # the first time; "fresh" until the passes of the sync that added them are counted (missed()). One you
         # gave a name is searched every way that name can be written (searchname.ways).
-        other = searchname.ways(artist, title, searchname.uploader(name), secs)[1:] if link in named \
+        ways[link] = [] if not (link in miss or link in thrown or (only and link in named)) else \
+            searchname.ways(artist, title, searchname.uploader(name), secs)[1:] if link in named \
             else also(artist, title) if secs else []
-        ways = [w for w in other if said(*w) not in own] \
-            if link in miss or link in thrown or (only and link in named) else []
+        if only is not None or not resting(thrown.get(link), now) and due(miss.get(link), query(artist, title), now):
+            go.add(link)
+            own.add(said(artist, title))
+    for link, _, artist, title, _ in rows:
         last = miss[link][2] if link in miss else 0
-        fresh = any((link, *w) not in tried or tried[(link, *w)] > last for w in ways)
-        if only is None and (resting(thrown.get(link), now) or not (fresh or due(miss.get(link), query(artist, title), now))):
+        fresh = any(said(*w) not in own and ((link, *w) not in tried or tried[(link, *w)] > last)
+                    for w in ways.get(link, ()))
+        if fresh and link not in go and not resting(thrown.get(link), now):
+            go.add(link)
+            own.add(said(artist, title))
+    seen, out, later, alts, ran = set(), [], 0, [], []
+    for link, name, artist, title, secs in rows:
+        key = said(artist, title)
+        if link not in ways or key in seen:
+            continue
+        if link not in go:
             later += 1
             continue  # (not in seen: another song whose name prints the same may be due now)
         seen.add(key)
         out.append((artist, title, secs))
         ran.append((link, artist, title, 1))
-        for w in ways:
-            if said(*w) not in seen:
+        for w in ways[link]:
+            if said(*w) not in own | seen:
                 seen.add(said(*w))
                 out.append((*w, secs))
                 alts.append((link, *w))
                 ran.append((link, *w, 0))
     wanted_links = {r[0] for r in rows}
-    keep = {k: t for k, t in tried.items() if k[0] in wanted_links and said(k[1], k[2]) not in own}
+    keep = {k: t for k, t in tried.items() if k[0] in wanted_links}
     for a in alts:
         keep.setdefault(a, now)
     with open(os.path.join(d, ALSO + ".tmp"), "w") as f:
@@ -748,27 +760,45 @@ def pass_asked(d, log):
     return own if os.path.exists(os.path.join(d, own)) else SEARCHED
 
 
-def outcomes(d, log, ended=None, skip=0):
-    """link -> set of (state, reason) for every finished sockseek job in DIR/log (one cancelled, as when the time was
-    up, never finished: it says nothing about the track). ended: a dict, given the same for each finished search's name.
-    skip: that many lines at its start are left out."""
-    label = {query(artist, title): link for link, artist, title in run_asked(d, pass_asked(d, log))}
-    out = {}
+WHOSE = "(searched) "  # soulseek.sh's lines at the head of each pass's part of the logs: the SEARCHED it goes by
+
+
+def lines_of(d, log):
+    """(line, {search name: link}) for each line of DIR/log, by what the pass it is from searched (WHOSE): in the
+    other pass, or the same one run again after a crash, a name can be another song's. A log without that is read by
+    pass_asked()."""
+    label, head = {query(artist, title): link for link, artist, title in run_asked(d, pass_asked(d, log))}, False
     try:
         with open(os.path.join(d, log), errors="replace") as f:
-            for line in itertools.islice(f, skip, None):
-                m = JOB.search(line)
-                if not m or m.group(1) not in ("succeeded", "failed") or "cancel" in (m.group(2) or "").lower():
-                    continue
-                rest = m.group(3).rstrip("\n")
-                lab = which(label, rest)
-                if lab is not None:
-                    how = (m.group(1), (m.group(2) or "").lower())
-                    out.setdefault(label[lab], set()).add(how)
-                    if ended is not None:
-                        ended.setdefault(lab, set()).add(how)
+            for line in f:
+                p = line[len(WHOSE):].rstrip("\n").split("\t") if line.startswith(WHOSE) else ()
+                if len(p) == 4:
+                    label = label if head else {}
+                    label[query(p[1], p[2])] = p[0]
+                head = len(p) == 4
+                yield line, label
     except OSError:
         pass
+
+
+def outcomes(d, log, ended=None):
+    """link -> set of (state, reason) for every finished sockseek job in DIR/log (one cancelled, as when the time was
+    up, never finished: it says nothing about the track). ended: a dict, given the same for each search's name that
+    finished in the log's last part (a pass that crashed and was run again: what it got through then)."""
+    out, part = {}, None
+    for line, label in lines_of(d, log):
+        if label is not part and ended is not None:
+            ended.clear()
+        part = label
+        m = JOB.search(line)
+        if not m or m.group(1) not in ("succeeded", "failed") or "cancel" in (m.group(2) or "").lower():
+            continue
+        lab = which(label, m.group(3).rstrip("\n"))
+        if lab is not None:
+            how = (m.group(1), (m.group(2) or "").lower())
+            out.setdefault(label[lab], set()).add(how)
+            if ended is not None:
+                ended.setdefault(lab, set()).add(how)
     return out
 
 
@@ -777,9 +807,9 @@ def gone_through(d):
     return {link: float(at) for link, at in rows_of(d, GONE, 2) if re.fullmatch(r"\d+", at)}
 
 
-def missed(d, slsk, *logs):
+def missed(d, slsk, log, *more):
     """After this sync's passes: a track whose every search came back empty is counted as missed (looked for
-    again later, see WAIT_DAYS); one found, or there but not downloaded, is searched again every sync. With logs
+    again later, see WAIT_DAYS); one found, or there but not downloaded, is searched again every sync. By the logs
     (one per pass), a track only counts as missed once each of those passes searched it: a pass stopped by the time
     limit leaves the rest as they were, and the next sync searches them first. The other ways it did get to are kept
     (PARTWAY) until all of the song's are done: begun again every sync, a long list's first songs never got to their
@@ -787,16 +817,11 @@ def missed(d, slsk, *logs):
     rows = {link: query(artist, title) for link, name, artist, title, _ in to_get(d)}
     old, now = load_missed(d), time.time()
     new, through = {}, {link: at for link, at in gone_through(d).items() if link in rows}
+    logs = (log, *more)  # (never none: with no pass to go by, one search would pass for all of them)
     each, ends = [], [{} for _ in logs]
     for log, end in zip(logs, ends):
         each.append(outcomes(d, log, end))
-    # everything the run said, each pass's part read with that pass's own searches (the first log is the run's up to
-    # the end of its first pass; the rest of the run has more than the last log when a pass was run again)
-    skip = 0
-    if len(logs) > 1:
-        with open(os.path.join(d, logs[0]), errors="replace") as f:
-            skip = sum(1 for _ in f)
-    res = outcomes(d, "soulseek-run.log", skip=skip)
+    res = outcomes(d, "soulseek-run.log")  # everything the run said (more than the logs when a pass was run again)
     for o in each:
         for link, said in o.items():
             res.setdefault(link, set()).update(said)
@@ -823,9 +848,9 @@ def missed(d, slsk, *logs):
         # (every way it was to be searched: a pass stopped before its second turn (turn) tried only its own; and each
         # pass under this very name: one given on the page between the two was only searched by the second)
         whole = link in res and all(link in o for o in each) and all(
-            (not own or q in {query(a, t) for a, t in own} <= end.keys())
+            (not made or q in {query(a, t) for a, t in made.get(link, ([], []))[0]} <= end.keys())
             and need.get(link, set()) <= part.get((link, kind), {}).keys()
-            for kind, end, (own, _) in zip(kinds, ends, (made.get(link, ([], [])) for made in by_pass)))
+            for kind, end, made in zip(kinds, ends, by_pass))
         # (in this sync's passes: somebody had it in lossless says nothing once only MP3s are looked for)
         had = any(any(part.get((link, kind), {}).values()) for kind in kinds)
         if whole or link in got or resting(thrown.get(link), now):  # (done with: the next time, every way again)
@@ -1821,39 +1846,34 @@ def progress(d, live):
     """SoundCloud link -> (state, why) for each track still to get, from sockseek's logs: "searching" or
     "downloading" while a sync is on it right now, "queued" when this sync will look for it, else "missing" with
     the reason from the last time Soulseek looked. live: a sync is running and its Soulseek step has started."""
-    label = {query(artist, title): link for link, artist, title in run_asked(d)}
     looked = set()  # the searches the pass going now has come to
 
     def events(log, looked=None):
         last, ended, going = {}, {}, {}  # link -> its latest state; its latest search that ended; the one still going
-        try:
-            with open(os.path.join(d, log), errors="replace") as f:
-                for line in f:
-                    if line.startswith(TURN_OVER):  # (stopped midway: as if that search was never begun)
-                        for link, lab in going.items():
-                            last.pop(link, None)
-                            if link in ended:
-                                last[link] = ended[link]
-                            (looked if looked is not None else set()).discard(lab)
-                        going = {}
-                        continue
-                    m = JOB.search(line)
-                    if not m or "cancel" in (m.group(2) or "").lower():
-                        continue
-                    lab = which(label, m.group(3).rstrip("\n"))
-                    if lab is None:
-                        continue
-                    link = label[lab]
-                    last[link] = (m.group(1), (m.group(2) or "").lower())
-                    if m.group(1) in ("succeeded", "failed"):
-                        ended[link] = last[link]
-                        going.pop(link, None)
-                    else:
-                        going[link] = lab
-                    if looked is not None:
-                        looked.add(lab)
-        except OSError:
-            pass
+        for line, label in lines_of(d, log):
+            if line.startswith(TURN_OVER):  # (stopped midway: as if that search was never begun)
+                for link, lab in going.items():
+                    last.pop(link, None)
+                    if link in ended:
+                        last[link] = ended[link]
+                    (looked if looked is not None else set()).discard(lab)
+                going = {}
+                continue
+            m = JOB.search(line)
+            if not m or "cancel" in (m.group(2) or "").lower():
+                continue
+            lab = which(label, m.group(3).rstrip("\n"))
+            if lab is None:
+                continue
+            link = label[lab]
+            last[link] = (m.group(1), (m.group(2) or "").lower())
+            if m.group(1) in ("succeeded", "failed"):
+                ended[link] = last[link]
+                going.pop(link, None)
+            else:
+                going[link] = lab
+            if looked is not None:
+                looked.add(lab)
         return last
     # soulseek-run.log: every finished pass (of this sync while one runs, else of the last one);
     # soulseek-pass.log: the pass running now (lossless first, then 320 MP3 for what that didn't find).
@@ -1917,7 +1937,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 4 or sys.argv[1] not in ("prepare", "record", "missed", "banned", "turn", "tally", "ways") or (
             len(sys.argv) > 4 and sys.argv[1] not in ("missed", "turn", "record")) or (
             sys.argv[1] == "turn" and sys.argv[4:] not in (["1"], ["2"], ["3"])) or (
-            sys.argv[1] == "record" and sys.argv[4:] not in ([], ["turn"])):
+            sys.argv[1] == "record" and sys.argv[4:] not in ([], ["turn"])) or (
+            sys.argv[1] == "missed" and not sys.argv[4:]):
         sys.exit(__doc__)
     if sys.argv[1] == "banned":
         print("\n".join(banned(sys.argv[2])))

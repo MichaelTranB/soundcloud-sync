@@ -118,7 +118,9 @@ search() {
 # sync began with the same songs.
 get() {
   rm -f "$TIMEUP"
-  : >"$DIR/soulseek-pass.log"
+  # Its searches first, and whose each is: a pass run again after a crash may give a name to another song, and
+  # soulseek-run.log keeps both tries (soulseek.py lines_of).
+  sed 's/^/(searched) /' "$DIR/soulseek-searched.tsv" >"$DIR/soulseek-pass.log" 2>/dev/null
   local rc=0 back=0 turn=0 rows=0 ways said from bad="" cut="" crashed=""
   local made=34  # searches since the last wait, at most (before this pass: not known, so as many as can be)
   while (( turn < 3 )); do

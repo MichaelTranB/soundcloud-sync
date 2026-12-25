@@ -122,10 +122,11 @@ class Missed(unittest.TestCase):
     def test_a_miss_is_put_down_to_the_name_searched_not_one_given_since(self):
         tsv(self.d, "to-buy.tsv", ["old - Name", ONE, "", "185"])
         tsv(self.d, soulseek.SEARCHED, [ONE, "Old", "Name", 1])
-        with open(os.path.join(self.d, "soulseek-run.log"), "w") as f:
-            f.write("[001] SongJob: failed [No search results]: Old - Name\n")
+        for log in ("soulseek-run.log", "soulseek-pass.log"):
+            with open(os.path.join(self.d, log), "w") as f:
+                f.write("[001] SongJob: failed [No search results]: Old - Name\n")
         searchname.save(self.d, ONE, "New", "Name")  # renamed while the run went on
-        soulseek.missed(self.d, self.d)
+        soulseek.missed(self.d, self.d, "soulseek-pass.log")
         got = soulseek.load_missed(self.d)
         self.assertEqual(got[ONE][:2], ("Old - Name", 1))
         self.assertTrue(soulseek.due(got[ONE], "New - Name", time.time()))  # (the new name gets its own look now)

@@ -154,6 +154,9 @@ d = sys.argv[2]
 if sys.argv[1] == "prepare":
     open(os.path.join(d, "soulseek.csv"), "w").write("artist,title\nNobody,Noise\n")
     open(os.path.join(d, "soulseek-started.csv"), "w").close()
+    open(os.path.join(d, "bin", "prepares"), "a").write("x")
+    n = os.path.getsize(os.path.join(d, "bin", "prepares"))
+    open(os.path.join(d, "soulseek-searched.tsv"), "w").write(f"L{n}\tNobody\tNoise\t1\n")
     if os.environ.get("OTHER_WAYS"):  # (songs with other ways to write them: a second turn to come)
         open(os.path.join(d, "bin", "second-turn"), "w").close()
         open(os.path.join(d, "soulseek-searched.tsv"), "w").write("L\tNobody\tNoise 1\t1\nL\tNobody\tNoise 2\t0\n")
@@ -405,6 +408,19 @@ class Passes(unittest.TestCase):
 
     def test_a_crash_that_says_nothing_is_tried_again(self):
         self.crashes_once("kill -ABRT $$")
+
+    def test_each_try_of_a_pass_says_what_it_searched(self):
+        """prep writes the list again before the second try, and the run's log keeps both: read by the later list
+        alone, the first try's results were put down to other songs."""
+        self.run_sh(sock='#!/bin/sh\nB="$(dirname "$0")"\necho "$@" >>"$B/sockseek-args"\necho "Job List: "\n'
+                         '[ -f "$B/ran" ] && exit 0\ntouch "$B/ran"\nkill -ABRT $$\n')
+        def said(log):
+            with open(os.path.join(self.dir, log)) as f:
+                return [line.split("\t")[0].rstrip() for line in f if line.startswith(("(searched) ", "Job List: "))]
+        first, again, mp3 = (["(searched) L%d" % n, "Job List:"] for n in (1, 2, 3))
+        self.assertEqual(said("soulseek-lossless.log"), first + again)
+        self.assertEqual(said("soulseek-pass.log"), mp3)
+        self.assertEqual(said("soulseek-run.log"), first + again + mp3)
 
     def test_a_song_called_out_of_memory_is_no_crash(self):
         calls, _ = self.run_sh(True, sock='#!/bin/sh\necho "$@" >>"$(dirname "$0")/sockseek-args"\n'
