@@ -76,7 +76,7 @@ class PhoneSwitch(unittest.TestCase):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
             html = f.read()
         acct = "".join(ln + "\n" for ln in html.splitlines() if ln.startswith(("let acct = ", "const setAcct = ")))
-        code = acct + grab(html, "function closeSong(") + grab(html, "async function openSong(") + \
+        code = acct + grab(html, "function closeSong(") + grab(html, "let opening = 0;") + \
             grab(html, "async function takeSongs(")
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "switch.js")

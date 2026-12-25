@@ -105,15 +105,22 @@ SCENARIOS = r"""
   reset(['a', 'b', 'c'], ['a', 'b', 'c']); store.edits.push({f: 'c'}); renders = 0;
   out.room = {made: await makeRoom(1), kept: Object.keys(taken).sort(), renders};
   // songs gone from the library: a few let their saved sound go; most of them at once (a list come back short): none
-  const day = fs => { store.kv.goneAt = Object.fromEntries(fs.map(f => [f, Date.now() - 25 * 3600e3])); };  // (missing since yesterday)
+  const day = () => { for (const f in store.kv.goneAt) if (store.kv.goneAt[f] > 0) store.kv.goneAt[f] -= 25 * 3600e3; };  // (a day goes by)
+  const over = async () => { await fill(); day(); await fill(); };
   const ten = 'abcdefghij'.split(''); est = () => ({usage: used(), quota: 50 * GB});
   reset(ten.slice(0, 8), ten); await fill(); out.goneToday = Object.keys(taken).length;
-  reset(ten.slice(0, 8), ten); day(ten); await fill(); out.goneFew = {kept: Object.keys(taken).sort(), cached: cache.size};
-  reset([], ten); day(ten); songs = [{f: 'zz'}]; await fill(); out.goneAll = {kept: Object.keys(taken).filter(f => f !== 'zz').sort(), cached: [...cache.keys()].filter(u => !u.endsWith('zz')).length};
-  reset(ten.slice(0, 7), ten); day(ten); await fill(); out.goneThree = Object.keys(taken).filter(f => ten.includes(f)).length;
+  reset(ten.slice(0, 8), ten); await over(); out.goneFew = {kept: Object.keys(taken).sort(), cached: cache.size};
+  reset([], ten); songs = [{f: 'zz'}]; await over(); day(); await fill(); out.goneAll = {kept: Object.keys(taken).filter(f => f !== 'zz').sort(), cached: [...cache.keys()].filter(u => !u.endsWith('zz')).length};
+  reset(ten.slice(0, 7), ten); await over(); out.goneThree = Object.keys(taken).filter(f => ten.includes(f)).length;
   const many = [...Array(60)].map((_, i) => 's' + i);
-  reset(many.slice(0, 49), many); day(many); await fill(); out.goneEleven = Object.keys(taken).length;
-  reset(many.slice(0, 50), many); day(many); await fill(); out.goneTen = Object.keys(taken).length;
+  reset(many.slice(0, 49), many); await over(); out.goneEleven = Object.keys(taken).length;
+  reset(many.slice(0, 50), many); await over(); out.goneTen = Object.keys(taken).length;
+  // taken off one by one, more than ten in a day: the ones waiting their day don't hold each other (or a later one)
+  // back, nor do ones held from a list that came back short; those stay, and count again once the list has had them
+  reset(many, many); const off = async k => { songs = many.slice(0, k).map(f => ({f})); await fill(); };
+  for (let k = 59; k >= 45; k--) await off(k); out.oneByOne = [Object.keys(taken).length]; day(); await fill(); out.oneByOne.push(Object.keys(taken).length);
+  await off(30); day(); await fill(); out.oneByOne.push(Object.keys(taken).length); await off(29); day(); await fill(); out.oneByOne.push(Object.keys(taken).length);
+  await off(45); await off(43); day(); await fill(); out.oneByOne.push(Object.keys(taken).length);
   // nothing made to go for a song whose sound never came, or that can't fit even with every lower one gone
   reset(['a', 'b', 'c', 'd'], ['c', 'd']); store.kv.played = {a: 1}; est = () => ({usage: used(), quota: GB + 125 * MB});
   hooks.aac = () => { throw new TypeError('offline'); };
@@ -349,6 +356,8 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(self.out["goneThree"], 10)  # 3 of 10 (over a fifth): none
         self.assertEqual(self.out["goneEleven"], 60)  # 11 at once (over 10): none
         self.assertEqual(self.out["goneTen"], 50)  # 10 of 60: they go
+        # 15 taken off one by one go a day later; 15 gone at once stay, and the next one alone still goes; back and off again: goes
+        self.assertEqual(self.out["oneByOne"], [60, 45, 45, 44, 43])
 
     def test_not_now_is_kept_as_said(self):  # (the page's own store: a kept false stays false)
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:

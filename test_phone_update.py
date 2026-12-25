@@ -34,7 +34,7 @@ const up = v => u => ({text: u === '/m/' ? page(v) : JSON.stringify({v})});
 OPEN = r"""
 function open(mark) {
   const on = {}, els = {'#q': {id: 'q', value: ''}, '#rows': {scrollTop: 0}, '#plRows': {scrollTop: 0}, '#signin': {hidden: true}, '#toastBtn': {hidden: true},
-    '#toast': {classList: {contains: () => says.on}}};
+    '#toast': {classList: {contains: c => c === 'stays' ? !!says.stays : says.on}}};
   opened = {A: {paused: true, pause() { this.paused = true; }}, dialog: null, active: null, busy: false, own: false, els, on};
   timers = []; says = {on: false, all: []}; classes = new Set(); asked = []; order = []; loads.length = 0;
   const document = {hidden: false, body: {classList: {contains: c => classes.has(c)}}, get activeElement() { return opened.active; },
@@ -44,9 +44,9 @@ function open(mark) {
   globalThis.plists = {busy: () => opened.busy}; globalThis.ownLists = {busy: () => opened.own};
   const toast = (text, btn, fn) => { says.on = true; els['#toastBtn'].hidden = !btn; says.all.push(text + (btn ? ' / ' + btn : '')); says.fn = fn; };
   const make = new Function('document', 'addEventListener', '$', 'A', 'location', 'toast', 'gridFlush', 'render', `
-    let writing = 0, flushing = null, filling = false, keeping = false, gridT = 0, makeWay = () => false;
+    let opening = 0, writing = 0, flushing = null, filling = false, keeping = false, gridT = 0, makeWay = () => false;
     ${BLOCK}
-    return {set: o => { if ('writing' in o) writing = o.writing; if ('filling' in o) filling = o.filling; }, makeWay: () => makeWay(), askPage, updateNow, putBack, start: () => { putBack(); askReady = true; return askPage(); }};`);
+    return {set: o => { if ('writing' in o) writing = o.writing; if ('filling' in o) filling = o.filling; if ('opening' in o) opening = o.opening; }, makeWay: () => makeWay(), askPage, updateNow, putBack, start: () => { putBack(); askReady = true; return askPage(); }};`);
   return Object.assign(opened, make(document, (k, f) => { on[k] = f; }, s => els[s], opened.A, {reload: () => { order.push('load'); loads.push(clock); timers = []; }}, toast, () => { order.push('grid'); }, () => { order.push('list'); }));
 }
 const back = async () => { opened.document.hidden = true; opened.on.visibilitychange(); opened.document.hidden = false; opened.on.visibilitychange(); await settle(); };
@@ -81,9 +81,13 @@ SCENARIOS = r"""
     'a box open': [o => { o.dialog = {}; }, o => { o.dialog = null; }], 'words typed': [o => { o.active = {id: 'x', value: 'My set', matches: () => true}; }, o => { o.active = null; }],
     'a playlist edited': [o => { o.busy = true; }, o => { o.busy = false; }], 'a playlist sent': [o => { o.own = true; }, o => { o.own = false; }],
     'an edit written': [o => o.set({writing: 1}), o => o.set({writing: 0})], 'a song saving': [o => o.set({filling: true}), o => o.set({filling: false})],
+    'a song on its way': [o => o.set({opening: 1}), o => o.set({opening: 0})],
     'an Undo': [o => { says.on = true; o.els['#toastBtn'].hidden = false; }, () => { says.on = false; }]};
   for (const [k, [start, end]] of Object.entries(mid)) { fresh(); server = up(NEW); p = open(OLD); start(p); p.start(); await pass(600e3); const held = loads.length, way = p.makeWay();
     const said = [...says.all]; end(p); if (k !== 'an Undo') says.on = false; await pass(13e3); out.waits[k] = [held, loads.length, said, way]; }
+  // the note at the month's limit stays until it's tapped: it holds neither the update nor, with a song on, its button
+  fresh(); server = up(NEW); p = open(OLD); says.on = says.stays = true; p.els['#toastBtn'].hidden = false; p.start(); await pass(30e3); out.limit = [loads.length];
+  fresh(); server = up(NEW); p = open(OLD); says.on = says.stays = true; p.els['#toastBtn'].hidden = false; p.A.paused = false; p.start(); await pass(30e3); out.limit.push(loads.length, says.all);
   // a finger on it: ten quiet seconds first
   fresh(); server = up(NEW); p = open(OLD); p.on.pointerdown(); p.start(); await pass(8e3); out.finger = [loads.length]; await pass(6e3); out.finger.push(loads.length);
   // Update pressed with a song on: the song stops, what is being written is finished, then it loads
@@ -144,6 +148,9 @@ class PhoneUpdate(unittest.TestCase):
                 # (songs being saved stop for it between two, only when the page itself is all it waits for)
                 self.assertEqual(way, k in ("a playlist sent", "an edit written", "a song saving"))
         self.assertEqual(self.out["finger"], [0, 1])
+
+    def test_a_note_that_stays_holds_nothing_back(self):
+        self.assertEqual(self.out["limit"], [1, 0, ["New version / Update"]])
 
     def test_update_finishes_what_is_being_written_first(self):
         self.assertEqual(self.out["pressed"], [True, 0, True, 1, "kept grid load"])

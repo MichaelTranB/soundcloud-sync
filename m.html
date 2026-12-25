@@ -1218,19 +1218,20 @@ async function ranks() {
 }
 // Songs gone from the library let their saved sound go, but never many in one fill: a list that came back short (the
 // Mac's music drive away, a list half read) would otherwise empty the phone at once. More than GONE_MAX, or a fifth of
-// the saved songs (beyond two), gone at once: none go; they stay until the list has them again, and go one at a time,
-// ranked last, only when room is needed for another (dropOne). Nor does one go before it has been missing a day
-// (GONE_WAIT): a song on its way to a new name, a playlist not read yet or picked again an hour later would be fetched
-// twice. Another account's songs are not this one's to let go: they only make room.
-const GONE_MAX = 10, GONE_WAIT = 24 * 3600e3;
+// the saved songs (beyond two), newly gone from one list: none of those go (kept as HELD); they stay until the list has
+// them again, and go one at a time, ranked last, only when room is needed for another (dropOne). Nor does one go before
+// it has been missing a day (GONE_WAIT): a song on its way to a new name, a playlist not read yet or picked again an hour
+// later would be fetched twice. The ones already waiting their day don't count: songs taken off one by one all go.
+// Another account's songs are not this one's to let go: they only make room.
+const GONE_MAX = 10, GONE_WAIT = 24 * 3600e3, HELD = -1;
 async function goneNow(at, keep) {
   const by = await kv('takenBy', {}), was = await kv('goneAt', {}), now = Date.now(), since = {}, n = Object.keys(taken).length;
   for (const f of Object.keys(taken)) if (!at.has(f) && !keep.has(f) && (by[f] === undefined || by[f] === acct)) since[f] = Math.min(was[f] || now, now);
-  const gone = Object.keys(since);
+  const gone = Object.keys(since), fresh = gone.filter(f => !was[f]);
+  if (fresh.length > GONE_MAX || (fresh.length > 2 && fresh.length > n / 5)) {
+    console.warn(`${fresh.length} of ${n} saved songs missing from the library: kept for now`); for (const f of fresh) since[f] = HELD; }
   if (gone.length || Object.keys(was).length) await put('kv', since, 'goneAt').catch(() => {});
-  if (gone.length > GONE_MAX || (gone.length > 2 && gone.length > n / 5)) {
-    console.warn(`${gone.length} of ${n} saved songs missing from the library: kept for now`); return []; }
-  return gone.filter(f => now - since[f] >= GONE_WAIT);
+  return gone.filter(f => since[f] !== HELD && now - since[f] >= GONE_WAIT);
 }
 // In the cloud a song is listed with its version (v) once its sound is up: one without is still on the Mac, so it isn't
 // asked for (no 404, nothing put off) and is saved as soon as it comes. The Mac's own page makes the sound when asked.
@@ -1477,7 +1478,9 @@ $('#later').onclick = async () => { await put('kv', false, 'fill'); storeLine();
 // ---- one song ------------------------------------------------------------------------------------------------------
 let url = null;
 let asked = 0, to = -1;  // (each song asked for has its turn, so a slow one never opens over a later one; to: its place in the list)
-async function openSong(i) {
+let opening = 0;  // (a song tapped and still on its way: the page doesn't update itself under it)
+const openSong = async i => { opening++; try { return await openIt(i); } finally { opening--; } };
+async function openIt(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
   const turn = ++asked; to = i;
@@ -2092,7 +2095,7 @@ let toastTimer = 0;
 function toast(text, btn, fn, keep) {  // (keep: stays until its button; never without one)
   $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
   $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
-  $('#toast').classList.add('on'); clearTimeout(toastTimer);
+  $('#toast').classList.add('on'); $('#toast').classList.toggle('stays', !!(keep && btn)); clearTimeout(toastTimer);
   if (!keep || !btn) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
 }
 
@@ -2287,8 +2290,10 @@ async function askPage() {
 const inSong = () => !A.paused || document.body.classList.contains('song');
 const typing = () => { const e = document.activeElement; return !!e && e.id !== 'q' && e.matches('input:not([type=checkbox]):not([type=range]), textarea') && !!e.value
   || !$('#signin').hidden && [...document.querySelectorAll('#signin input')].some(i => i.id !== 'siEmail' && i.value); };
+// (a note that stays until it's tapped, the month's limit, is not one: it would hold every update back)
+const saying = () => $('#toast').classList.contains('on') && !$('#toast').classList.contains('stays');
 const busyHere = () => inSong() || !!document.querySelector('dialog[open]') || typing() || since(touched) < QUIET
-  || ($('#toast').classList.contains('on') && !$('#toastBtn').hidden) || !!(globalThis.plists && plists.busy());
+  || opening > 0 || (saying() && !$('#toastBtn').hidden) || !!(globalThis.plists && plists.busy());
 // (and what the page is in the middle of itself)
 const working = () => writing > 0 || !!flushing || filling || keeping || !!gridT || !!(globalThis.ownLists && ownLists.busy());
 const went = () => { try { return JSON.parse(localStorage.getItem('crate-went')) || {}; } catch (e) { return {}; } };
@@ -2297,7 +2302,7 @@ makeWay = () => updating || (!!next && !busyHere() && !wentTo(next));
 function goCalm() {
   clearTimeout(calmT); if (!next || updating) return;
   if (!document.hidden) {
-    if ((inSong() || wentTo(next) || !noted) && told !== next && !document.querySelector('dialog[open]') && !$('#toast').classList.contains('on')) {
+    if ((inSong() || wentTo(next) || !noted) && told !== next && !document.querySelector('dialog[open]') && !saying()) {
       told = next; toast('New version', 'Update', updateNow); }
     if (!busyHere() && !working() && !wentTo(next)) {
       const w = Object.fromEntries(Object.entries(went()).filter(([, t]) => since(t) < DAY)); w[next] = Date.now();
