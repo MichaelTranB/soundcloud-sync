@@ -27,7 +27,7 @@ MAX = 10
 # What to_get() and status() read: state() in app.py reads them again only when one of these changed.
 PASS = ".soulseek-pass"  # the pass going now: "lossless" or "mp3" (soulseek.sh writes it, removes it at the end)
 INPUTS = ("to-buy.tsv", soulseek.BETTER, "ignored.json", soulseek.NAMES, ASKED, QUEUE, RUNNING, WAITING, ".running",
-          "soulseek.tsv", "soulseek.csv", soulseek.ALSO, soulseek.SEARCHED, PASS, "soulseek-pass.log",
+          "soulseek.tsv", "soulseek.csv", soulseek.ALSO, soulseek.SEARCHED, soulseek.STARTED, PASS, "soulseek-pass.log",
           "soulseek-missed.tsv")
 SPLIT = re.compile(r"\s+(?:&|and|x|vs\.?|b2b|with|feat\.?|ft\.?|featuring)\s+|\s*[,&]\s*", re.I)
 
@@ -208,7 +208,7 @@ def _searched(d, log, labels):
                 m = soulseek.JOB.search(line)
                 if m and m.group(1) == "searching":
                     rest = m.group(3).rstrip("\n")
-                    out |= {lab for lab in labels if rest == lab or rest.startswith(lab + ": ")}
+                    out |= {soulseek.which(labels, rest)} - {None}
     except OSError:
         pass
     return out

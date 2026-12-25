@@ -230,6 +230,16 @@ class RightSong(unittest.TestCase):
         self.thrown = []
 
     def record(self, tags, judge=True):
+        """The run searched everything prepare() put on its list (soulseek.sh notes it), and is over."""
+        try:
+            with open(os.path.join(self.d, "soulseek.csv"), newline="") as f:
+                rows = list(csv.reader(f))[1:]
+            with open(os.path.join(self.d, soulseek.STARTED), "w", newline="") as f:
+                csv.writer(f).writerows(rows)
+            with open(os.path.join(self.d, "soulseek-pass.log"), "a") as f:  # (and sockseek came to each)
+                f.writelines(f"[001] SongJob: searching: {soulseek.query(*r[:2])}\n" for r in rows)
+        except FileNotFoundError:
+            pass  # (no run in this test)
         stand = [mock.patch.object(soulseek, "check_all"), mock.patch.object(soulseek, "strays"),
                  mock.patch.object(soulseek, "suspects", return_value={}),
                  mock.patch.object(soulseek, "inside", return_value=(185.0, *tags)),
@@ -563,6 +573,15 @@ class EmptyQueue(unittest.TestCase):
                 return f.read().splitlines()
         except FileNotFoundError:
             return []
+
+    def test_a_stopped_runs_log_is_kept_until_it_is_read(self):
+        with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+            f.write("[001] SongJob: succeeded: Someone - Plain Song\n")
+        open(os.path.join(self.d, ".soulseek-again"), "w").close()
+        self.assertEqual(len(self.run_now()), 1)
+        with open(os.path.join(self.d, soulseek.BEFORE)) as f:
+            self.assertIn("Someone - Plain Song", f.read())
+        self.assertEqual(os.path.getsize(os.path.join(self.d, "soulseek-pass.log")), 0)
 
     def test_an_empty_queue_is_removed_and_searches_nothing(self):
         open(os.path.join(self.d, searchname.QUEUE), "w").close()
