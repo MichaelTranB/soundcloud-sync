@@ -17,7 +17,8 @@ const kv = async (k, d) => k in store.kv ? clone(store.kv[k]) : d;
 const put = async (s, v, k) => { if (hooks.put) hooks.put(s, k, v); if (s === 'kv') store.kv[k] = clone(v); else store.packs[v.f] = v; };
 const get = async (s, k) => store.packs[k];
 const all = async s => store.edits.slice();
-const caches = {open: async () => ({put: async (u, r) => { cache.set(u, r); }, delete: async u => cache.delete(u)})};
+const caches = {open: async () => ({put: async (u, r) => { cache.set(u, r); }, delete: async u => cache.delete(u),
+  match: async u => { const r = cache.get(u); return r && r.clone ? r.clone() : undefined; }})};
 const AUDIO = 'crate-audio', enc = encodeURIComponent, aacUrl = f => '/m/aac?f=' + enc(f), PACK_WAIT = 1;
 const api = async p => { gets.pack++; const f = decodeURIComponent(p.split('f=')[1]); if (hooks.pack) hooks.pack(f); return {f, wave: [1]}; };
 const savePack = async p => { store.packs[p.f] = p; };
@@ -30,6 +31,7 @@ const document = {hidden: false, body: {classList: {contains: () => false}}}, re
 const $ = id => (els[id] = els[id] || {});
 const full = e => e && e.name === 'QuotaExceededError', online = () => {}, persist = () => {};
 let songs = [], lists = null, imports = [], taken = {}, cur = null, isOn = true, keeping = false;
+let acct = '';
 let HOME = 'the Mac', coming = 0, lined = 0;  // (the Mac line's own test is below: here only that it's asked again)
 const many = n => Number(n || 0).toLocaleString('en-US'), macLine = () => { lined++; };
 const used = () => Object.values(taken).reduce((a, b) => a + b, 0);
@@ -103,13 +105,15 @@ SCENARIOS = r"""
   reset(['a', 'b', 'c'], ['a', 'b', 'c']); store.edits.push({f: 'c'}); renders = 0;
   out.room = {made: await makeRoom(1), kept: Object.keys(taken).sort(), renders};
   // songs gone from the library: a few let their saved sound go; most of them at once (a list come back short): none
+  const day = fs => { store.kv.goneAt = Object.fromEntries(fs.map(f => [f, Date.now() - 25 * 3600e3])); };  // (missing since yesterday)
   const ten = 'abcdefghij'.split(''); est = () => ({usage: used(), quota: 50 * GB});
-  reset(ten.slice(0, 8), ten); await fill(); out.goneFew = {kept: Object.keys(taken).sort(), cached: cache.size};
-  reset([], ten); songs = [{f: 'zz'}]; await fill(); out.goneAll = {kept: Object.keys(taken).filter(f => f !== 'zz').sort(), cached: [...cache.keys()].filter(u => !u.endsWith('zz')).length};
-  reset(ten.slice(0, 7), ten); await fill(); out.goneThree = Object.keys(taken).filter(f => ten.includes(f)).length;
+  reset(ten.slice(0, 8), ten); await fill(); out.goneToday = Object.keys(taken).length;
+  reset(ten.slice(0, 8), ten); day(ten); await fill(); out.goneFew = {kept: Object.keys(taken).sort(), cached: cache.size};
+  reset([], ten); day(ten); songs = [{f: 'zz'}]; await fill(); out.goneAll = {kept: Object.keys(taken).filter(f => f !== 'zz').sort(), cached: [...cache.keys()].filter(u => !u.endsWith('zz')).length};
+  reset(ten.slice(0, 7), ten); day(ten); await fill(); out.goneThree = Object.keys(taken).filter(f => ten.includes(f)).length;
   const many = [...Array(60)].map((_, i) => 's' + i);
-  reset(many.slice(0, 49), many); await fill(); out.goneEleven = Object.keys(taken).length;
-  reset(many.slice(0, 50), many); await fill(); out.goneTen = Object.keys(taken).length;
+  reset(many.slice(0, 49), many); day(many); await fill(); out.goneEleven = Object.keys(taken).length;
+  reset(many.slice(0, 50), many); day(many); await fill(); out.goneTen = Object.keys(taken).length;
   // nothing made to go for a song whose sound never came, or that can't fit even with every lower one gone
   reset(['a', 'b', 'c', 'd'], ['c', 'd']); store.kv.played = {a: 1}; est = () => ({usage: used(), quota: GB + 125 * MB});
   hooks.aac = () => { throw new TypeError('offline'); };
@@ -338,7 +342,8 @@ class PhoneFill(unittest.TestCase):
         self.assertEqual(self.out["shown"], 1)
 
     def test_songs_gone_from_the_library_never_empty_the_phone_in_one_go(self):
-        self.assertEqual(self.out["goneFew"]["kept"], list("abcdefgh"))  # 2 of 10 gone: their sound goes
+        self.assertEqual(self.out["goneToday"], 10)  # missing for less than a day: none yet
+        self.assertEqual(self.out["goneFew"]["kept"], list("abcdefgh"))  # 2 of 10 gone since yesterday: their sound goes
         self.assertEqual(self.out["goneFew"]["cached"], 8)
         self.assertEqual(self.out["goneAll"], {"kept": list("abcdefghij"), "cached": 10})  # the list came back short: none
         self.assertEqual(self.out["goneThree"], 10)  # 3 of 10 (over a fifth): none
@@ -638,6 +643,156 @@ const start = async () => { const E = {calls: [], songs: [], me: {mac: null, cho
         self.assertTrue(saved["later"])
         no = self.out["notNow"]
         self.assertEqual((no["kept"], no["asked"], no["btn"], no["later"]), (0, False, "Save", True))
+
+
+# No song's sound is fetched twice. Each case: the page as it was (songs saved), what changed, then the page opened again.
+TWICE = r"""
+const fs = require('fs');
+const reopen = async list => { songs = list; await renewed(); await fill(); };  // (a page load: takeSongs, then fill)
+const P = '0123456789abcdef', V = n => P.slice(0, 15) + n, W = (n, x = '0badf00d') => V(n) + '.' + x;
+const mac = (f, n, o = {}) => ({f, v: V(n), v2: W(n), ...o}), cloud = (f, n, o = {}) => ({f, v: n + 'aac456789abcdef', v2: W(n), ...o});
+const at = () => Object.keys(taken).sort();
+const bytes = async f => { const r = cache.get(aacUrl(f)); return r ? (await r.clone().blob()).size : 0; };
+const start = async (list, home = 'the Mac', who = '') => { reset([]); movedFor = null; HOME = home; acct = who; choice = undefined; lists = null; SIZE = 1000;
+  est = () => ({usage: used(), quota: 50 * 1024 ** 3}); await reopen(list); gets = {pack: 0, aac: 0}; };
+(async () => {
+  const out = {};
+  for (const [home, song, who] of [['the Mac', mac, ''], ['the cloud', cloud, 'u1']]) {
+    const o = out[home] = {};
+    // an update: a new worker with a bumped SHELL takes over (only its own old copy of the page goes), the page loads again
+    await start([song('a', 1), song('b', 2)], home, who);
+    const boxes = new Map([['crate-audio', cache], ['crate-shell-v3', new Map()]]), on = {}; let waits = [];
+    const box = k => { if (!boxes.has(k)) boxes.set(k, new Map()); const m = boxes.get(k); return {addAll: async fs => fs.forEach(f => m.set(f, 1)), put: async (u, r) => m.set(u, r)}; };
+    new Function('self', 'caches', 'location', fs.readFileSync(process.argv[process.argv.length - 1], 'utf8').replace('crate-shell-v3', 'crate-shell-v99'))(
+      {addEventListener: (k, f) => { on[k] = f; }, skipWaiting: async () => {}, clients: {claim: async () => {}}},
+      {open: async k => box(k), keys: async () => [...boxes.keys()], delete: async k => boxes.delete(k)}, {origin: 'http://x'});
+    for (const k of ['install', 'activate']) { on[k]({waitUntil: p => waits.push(p)}); await Promise.all(waits); }
+    songs = []; taken = clone(store.kv.taken); await reopen([song('a', 1), song('b', 2)]);
+    o.update = {boxes: [...boxes.keys()].sort(), kept: at(), aac: gets.aac, same: boxes.get('crate-audio') === cache && cache.size};
+    // in two playlists (and the synced one): saved once
+    await start([], home, who); lists = [{name: 'One', files: ['a']}, {name: 'Two', files: ['a']}];
+    await reopen([song('a', 1, {pl: 'JL', lists: ['One', 'Two']})]); await fill(); o.two = {kept: at(), aac: gets.aac};
+    lists = null;
+    // the app closed between the sound and its line in the list: used as it is, whole; a sound that isn't this recording's
+    // any more, or has no id with it, or was cut short, is fetched
+    await start([song('a', 1)], home, who); delete taken.a; await put('kv', taken, 'taken'); await reopen([song('a', 1)]);
+    o.killed = {kept: at(), aac: gets.aac, size: await bytes('a'), stored: Object.keys(store.kv.taken)};
+    delete taken.a; await reopen([song('a', 7)]); o.killedOld = {kept: at(), aac: gets.aac, id: cache.get(aacUrl('a')).headers.get('X-Crate-Id') === soundId(songs[0])};
+    await start([song('a', 1)], home, who); delete taken.a; cache.set(aacUrl('a'), new Response(new Uint8Array(1000))); await reopen([song('a', 1)]); o.killedNoId = gets.aac;
+    await start([song('a', 1)], home, who); delete taken.a; { const h = new Headers(cache.get(aacUrl('a')).headers); cache.set(aacUrl('a'), new Response(new Uint8Array(400), {headers: h})); }
+    await reopen([song('a', 1)]); o.killedShort = {aac: gets.aac, size: await bytes('a')};
+    // renamed, or moved to another genre folder: the sound, the cues and the waveform, its place in line go along
+    await start([song('House/a', 1), song('b', 2)], home, who); store.kv.played = {'House/a': 5}; store.packs['House/a'] = {f: 'House/a', wave: [9], cues: {pads: [7]}};
+    await reopen([song('Techno/a', 1), song('b', 2)]);
+    o.renamed = {kept: at(), aac: gets.aac, pack: gets.pack, cues: store.packs['Techno/a'], played: store.kv.played, size: await bytes('Techno/a'), old: cache.has(aacUrl('House/a')), stale: store.kv.packAt};
+    await reopen([song('Techno/a', 1), song('b', 2)]); o.renamedAgain = gets.aac;
+    // ... an edit waiting on the old name: nothing of the old one goes
+    await start([song('a', 1)], home, who); store.edits = [{f: 'a'}]; await reopen([song('z', 1)]); o.renamedEdit = {kept: at(), aac: gets.aac, edits: store.edits.length};
+    // ... while saving is paused, or with no signal: still moved, so it plays
+    await start([song('a', 1)], home, who); store.kv.fill = false; isOn = false; await reopen([song('z', 1)]); o.renamedOff = {kept: at(), aac: gets.aac}; isOn = true;
+    // ... another recording under the new name: fetched
+    await start([song('a', 1)], home, who); await reopen([song('z', 3)]); o.other = {aac: gets.aac, has: 'z' in taken};
+    // the same recording at two paths: the second is copied on the phone
+    await start([song('a', 1)], home, who); await reopen([song('a', 1), song('a copy', 1)]); o.twin = {kept: at(), aac: gets.aac};
+    // replaced at the same path: fetched again, once
+    await start([song('a', 1)], home, who); await reopen([song('a', 4)]); await fill(); o.replaced = {kept: at(), aac: gets.aac};
+    // signed out and in again: the list is empty meanwhile, then the same
+    await start([song('a', 1), song('b', 2)], home, who); await reopen([]); taken = clone(store.kv.taken); await reopen([song('a', 1), song('b', 2)]); o.again = {kept: at(), aac: gets.aac};
+    // ... the playlists not read yet when it starts: the songs chosen by them stay
+    await start([song('a', 1), song('b', 2)], home, who); choice = {lists: ['Set']}; await reopen([song('a', 1), song('b', 2)]);
+    lists = [{name: 'Set', files: ['a', 'b']}]; await fill(); o.lateLists = {kept: at(), aac: gets.aac}; lists = null;
+    // a newer page about to load: saving stops between two songs, and the rest is saved after, each once
+    await start([], home, who); let n = 0; hooks.aac = () => { n++; }; makeWay = () => n >= 2; await reopen([1, 2, 3, 4].map(i => song('s' + i, i)));
+    const first = at().length; makeWay = () => false; taken = clone(store.kv.taken); await reopen([1, 2, 3, 4].map(i => song('s' + i, i))); o.midway = {first, kept: at().length, aac: gets.aac};
+  }
+  // the Mac: two songs that only start the same are two recordings, and one listed in the old short form has no id
+  await start([{f: 'a', v: V(1), v2: W(1)}]); await reopen([{f: 'z', v: V(1), v2: W(1, 'feedface')}]); out.sameStart = gets.aac;
+  await start([{f: 'a', v: V(1)}]); await reopen([{f: 'z', v: V(1)}]); out.shortForm = gets.aac;
+  // the cloud: the Mac's id ahead of the sound that's up (an upload still to come) moves nothing by itself
+  await start([cloud('a', 1)], 'the cloud', 'u1'); await reopen([{f: 'z', v: 'f'.repeat(16), v2: W(1)}]); out.stale = gets.aac;
+  // another account on this phone: none of the first one's sounds or cues are used for it, and none of them go for it
+  await start([cloud('a', 1), cloud('b', 2)], 'the cloud', 'u1'); store.packs.a = {f: 'a', wave: [9], cues: {pads: ['theirs']}}; cache.set(aacUrl('q'), cache.get(aacUrl('b')).clone());
+  acct = 'u2'; store.kv.goneAt = {a: 1, b: 1}; await reopen([cloud('mine', 1), cloud('q', 2)]);
+  out.stranger = {aac: gets.aac, kept: at(), cues: (store.packs.mine || {}).cues || null, by: store.kv.takenBy};
+  acct = 'u1'; gets.aac = 0; await reopen([cloud('a', 1), cloud('b', 2)]); out.back = {aac: gets.aac, has: ['a', 'b'].every(f => f in taken)};
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+
+@unittest.skipUnless(NODE, "needs node")
+class NothingTwice(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index("// ---- songs on this phone, saved by themselves")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "twice.js")
+            with open(path, "w") as f:
+                f.write(STUBS + html[i:html.index("// ---- one song", i)] + TWICE)
+            r = subprocess.run([NODE, path, os.path.join(HERE, "sw.js")], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            raise AssertionError(r.stderr[-1500:])
+        cls.out = json.loads(r.stdout.strip().splitlines()[-1])
+
+    def each(self, key):
+        for home in ("the Mac", "the cloud"):
+            with self.subTest(home):
+                yield self.out[home][key]
+
+    def test_an_update_fetches_no_saved_song_again(self):
+        for o in self.each("update"):
+            self.assertEqual(o, {"boxes": ["crate-audio", "crate-shell-v99"], "kept": ["a", "b"], "aac": 0, "same": 2})
+        for o in self.each("midway"):  # (stopped for the new page between two songs: each one still once)
+            self.assertEqual(o, {"first": 2, "kept": 4, "aac": 4})
+
+    def test_a_song_in_two_playlists_is_fetched_once(self):
+        for o in self.each("two"):
+            self.assertEqual(o, {"kept": ["a"], "aac": 1})
+
+    def test_the_app_closed_halfway_uses_the_sound_it_has(self):
+        for o in self.each("killed"):
+            self.assertEqual(o, {"kept": ["a"], "aac": 0, "size": 1000, "stored": ["a"]})
+        for o in self.each("killedOld"):  # (replaced since: the new one, never the old sound under the new version)
+            self.assertEqual(o, {"kept": ["a"], "aac": 1, "id": True})
+        for o in self.each("killedNoId"):
+            self.assertEqual(o, 1)
+        for o in self.each("killedShort"):
+            self.assertEqual(o, {"aac": 1, "size": 1000})
+
+    def test_a_renamed_or_moved_file_keeps_its_sound_and_cues(self):
+        for o in self.each("renamed"):
+            self.assertEqual((o["kept"], o["aac"], o["pack"], o["size"], o["old"]), (["Techno/a", "b"], 0, 0, 1000, False))
+            self.assertEqual(o["cues"], {"f": "Techno/a", "wave": [9], "cues": {"pads": [7]}})
+            self.assertEqual((o["played"], o["stale"]), ({"Techno/a": 5}, {"Techno/a": 1}))  # its cues are read again, soon
+        for o in self.each("renamedAgain"):
+            self.assertEqual(o, 0)
+        for o in self.each("renamedEdit"):
+            self.assertEqual(o, {"kept": ["a", "z"], "aac": 0, "edits": 1})
+        for o in self.each("renamedOff"):
+            self.assertEqual(o, {"kept": ["z"], "aac": 0})
+        for o in self.each("twin"):
+            self.assertEqual(o, {"kept": ["a", "a copy"], "aac": 0})
+
+    def test_another_recording_is_always_fetched(self):
+        for o in self.each("other"):
+            self.assertEqual(o, {"aac": 1, "has": True})
+        for o in self.each("replaced"):
+            self.assertEqual(o, {"kept": ["a"], "aac": 1})
+        self.assertEqual((self.out["sameStart"], self.out["shortForm"], self.out["stale"]), (1, 1, 1))
+
+    def test_signed_out_and_in_again_fetches_nothing(self):
+        for key in ("again", "lateLists"):
+            for o in self.each(key):
+                self.assertEqual(o, {"kept": ["a", "b"], "aac": 0})
+
+    def test_another_account_gets_none_of_the_first_ones(self):
+        o = self.out["stranger"]
+        self.assertEqual((o["aac"], o["cues"]), (2, None))
+        self.assertEqual(o["kept"], ["a", "b", "mine", "q"])  # (the first one's stay for its return)
+        self.assertEqual(o["by"], {"a": "u1", "b": "u1", "mine": "u2", "q": "u2"})
+        self.assertEqual(self.out["back"], {"aac": 0, "has": True})
 
 
 if __name__ == "__main__":

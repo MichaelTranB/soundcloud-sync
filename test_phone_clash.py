@@ -184,6 +184,7 @@ class KeepOpen(unittest.TestCase):
         part += next(ln for ln in html.splitlines() if ln.startswith("addEventListener('beforeunload'"))
         js = r"""
 const on = {}, addEventListener = (ev, fn) => { on[ev] = fn; }, many = n => String(n), keeping = false;
+let updating = false;
 const el = {hidden: true, classList: {toggle() {}}, textContent: '', lastElementChild: {}};
 const $ = () => el, document = {querySelectorAll: () => [el]}, storeLine = () => {};
 const asks = () => { let n = 0; on.beforeunload({preventDefault() { n++; }}); return n; };
@@ -191,11 +192,12 @@ const asks = () => { let n = 0; on.beforeunload({preventDefault() { n++; }}); re
 const out = [asks()];
 keepOpen('edits', true); out.push(asks());
 keepOpen('songs', [2, 9]); keepOpen('edits', false); out.push(asks(), el.lastElementChild.textContent);
+updating = true; out.push(asks()); updating = false;  // (the page loading its own newer one: no question)
 keepOpen('songs', null); out.push(asks());
 console.log(JSON.stringify(out));"""
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-1500:])
-        self.assertEqual(json.loads(r.stdout), [0, 1, 1, "Saving songs · 2 of 9 · keep this open", 0])
+        self.assertEqual(json.loads(r.stdout), [0, 1, 1, "Saving songs · 2 of 9 · keep this open", 0, 0])
 
 if __name__ == "__main__":
     unittest.main()
