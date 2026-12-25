@@ -4,7 +4,7 @@ in any app wins and goes everywhere, the newest when two apps moved it; the self
 Only scratch copies in a temporary folder: never rekordbox on this Mac, never a real USB. Run with:
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_grid_main"""
-import json, os, shutil, sqlite3, struct, tempfile, time, unittest, zlib
+import json, os, shutil, sqlite3, struct, sys, tempfile, time, unittest, zlib
 from unittest import mock
 
 os.environ["REKORDBOX_DB"] = "/nonexistent/master.db"  # (never rekordbox's own library)
@@ -71,12 +71,91 @@ class Clock(unittest.TestCase):
         self.assertAlmostEqual(T.ms_of(g), 200.0, places=3)
         self.assertAlmostEqual(g["eng"], 0.02)
 
+    def alone(self, starts, song=None):
+        """A song rekordbox hasn't analysed: (the note, what was asked to be measured)."""
+        seen = {}
+
+        def measured(dir, src, ext, budget):
+            seen.update(ext)
+            return {r: starts[r] for r in ext if r in starts}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {}), \
+                mock.patch.object(tempo, "engine_starts", measured):
+            return tempo.settle({"dir": self.d, "src": self.d, "songs": [song or self.song]})[0], seen
+
+    def test_a_grid_of_the_crates_own_gets_engines_start_too(self):
+        own = json.loads(json.dumps(self.song["own_grid"]))
+        note, seen = self.alone({"a.mp3": 0.0512})
+        self.assertEqual(seen, {"a.mp3": ""})  # (no waveform of rekordbox's: as the file's header says)
+        self.assertNotIn("grid", note["a.mp3"])
+        self.assertEqual(self.song["own_grid"], own)  # (the analysis itself is left as it was)
+        g = tempo.plays(note, self.song)
+        for (a, _), (b, _) in zip(beats.times(g, "rekordbox")[1:9], beats.times(g, "engine")[1:9]):
+            self.assertAlmostEqual(a - b, 0.0512, places=6)
+        self.assertEqual(tempo.plays(note, dict(self.song, size=2)), own)  # (another file since: not its start)
+        half = tempo.fold(own, 0.5)  # (a tap just now, before the note is settled again)
+        self.assertEqual(tempo.plays(note, dict(self.song, own_grid=half)), {**half, "eng": 0.0512})
+        self.assertEqual(self.alone({"a.mp3": 0.0512})[0], note)  # (settled again: the same)
+
+    def test_a_grid_of_the_crates_own_without_a_start_or_lossless_is_as_it_was(self):
+        note, _ = self.alone({})
+        self.assertEqual(tempo.plays(note, self.song), self.song["own_grid"])
+        wav = dict(self.song, rel="a.wav")
+        note, seen = self.alone({"a.wav": 0.0512}, wav)
+        self.assertEqual((tempo.plays(note, wav), seen), (wav["own_grid"], {}))
+
     def test_a_lossless_song_needs_no_measuring(self):
         self.song = dict(self.song, rel="a.wav")
         with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {
                 "a.wav": dict(rekordbox_usb.BLANK, anlz=self.mac, bpm=tempo.grid(self.mac))}), \
                 mock.patch.object(tempo, "engine_starts", lambda *a: a[2] and self.fail("measured a WAV") or {}):
             tempo.settle({"dir": self.d, "src": self.d, "songs": [self.song]})
+
+
+class BigCover(unittest.TestCase):
+    """An MP3 with a cover over 1 MB was read as one without an encoder's start: its grid is drawn again, once."""
+
+    def test_only_a_grid_with_a_wrong_start_is_drawn_again(self):
+        import dj_analyze, io
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src, n = os.path.join(d, "music"), 1 << 21
+        os.makedirs(src)
+        frame = b"\xff\xfb\x90\x64" + bytes(32) + b"Xing" + bytes(116)
+        tag = b"ID3\x04\0\0" + bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127]) + bytes(n)
+        files = {"big.mp3": tag + frame + b"LAME3.100", "plain.mp3": tag + frame + bytes(9), "right.mp3": frame + b"LAME3.100",
+                 "flat.wav": bytes(64)}
+        cache = {}
+        for i, (rel, data) in enumerate(files.items()):
+            with open(os.path.join(src, rel), "wb") as f:
+                f.write(data + bytes(400))
+            st = os.stat(os.path.join(src, rel))
+            cache[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "v": dj_analyze.VERSION, "bpm": 100, "bpm2": 100, "rate": 44100,
+                          "comment": "kept", "grid_id": f"{i:016x}", "bpm3": 100,
+                          "grid": {**G, "lead": 0.048 if rel == "right.mp3" else 0.0, "v": dj_analyze.GRID_VERSION}}
+        note = os.path.join(d, "dj-analysis.json")
+        with open(note, "w") as f:
+            json.dump(cache, f)
+        drawn = []
+
+        def draw(path, rate, home, gid):
+            drawn.append((os.path.basename(path), rate, gid))
+            return {"grid": {**G, "lead": beats.lead(path), "v": dj_analyze.GRID_VERSION}, "grid_id": gid}
+
+        class Here:
+            def __init__(self, n): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            imap_unordered = staticmethod(map)
+        for _ in range(2):
+            with mock.patch.object(dj_analyze, "draw", draw), mock.patch.object(dj_analyze, "Pool", Here), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note]), \
+                    mock.patch.object(sys, "stdin", io.StringIO("\n".join(files) + "\n")), mock.patch("builtins.print"):
+                dj_analyze.main()
+        self.assertEqual(drawn, [("big.mp3", 44100, f"{0:016x}")])  # (in the same folder, and not a second time)
+        with open(note) as f:
+            now = json.load(f)
+        self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
+        self.assertEqual(now, cache)
 
 
 class Moved(unittest.TestCase):

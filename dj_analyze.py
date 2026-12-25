@@ -211,6 +211,12 @@ def gridded(c):
     return isinstance(c.get("grid"), dict) and c["grid"].get("v") == GRID_VERSION and bool(c.get("grid_id"))
 
 
+def early(path, c):
+    """Was this song's grid drawn without its MP3's start? (One with a big cover, before beats.lead read past it.)"""
+    import beats
+    return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
+
+
 def one(job):
     root, rel, had, home, gid = job
     path = os.path.join(root, rel)
@@ -285,6 +291,8 @@ def main():
         except OSError:
             continue
         c = cache.get(rel)
+        if c and early(os.path.join(root, rel), c):  # (its grid is drawn again, in the same folder)
+            c = {k: v for k, v in c.items() if k != "grid"}
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and ("bpm" in c or "listen_error" in c) and "tag_error" not in c and c.get("v") == VERSION:
             if ("bpm" not in c or "bpm2" in c) and (gridded(c) or "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400):  # (a failed grid is tried again a day on)
                 continue

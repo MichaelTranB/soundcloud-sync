@@ -537,7 +537,7 @@ def library(dir, src):
         song["bpm"], song["bpm_from"] = tempo.said(settled, song)
         if song["bpm_from"] == "grid" and song["own_grid"]:  # (a tap just now: shown at once, before tempo.py runs)
             song["bpm"] = float(song["own_grid"]["bpm"])
-        song["grid"] = tempo.grid_said(settled, song) or song["own_grid"]  # (rekordbox's grid, where it's the one)
+        song["grid"] = tempo.plays(settled, song)  # (rekordbox's grid, where it's the one)
         song["check"] = tempo.check(song)
         song["heard"] = genres.heard(song)
         if rel in fav or (home and rel.startswith(home + os.sep)):  # one of your Spotify Liked Songs
@@ -561,7 +561,7 @@ def library(dir, src):
         song["bpm"], song["bpm_from"] = tempo.said(settled, song)
         if song["bpm_from"] == "grid" and song["own_grid"]:
             song["bpm"] = float(song["own_grid"]["bpm"])
-        song["grid"] = tempo.grid_said(settled, song) or song["own_grid"]
+        song["grid"] = tempo.plays(settled, song)
         song["check"] = tempo.check(song)
     out.sort(key=lambda s: (s["artist"].lower(), s["title"].lower()))
     return out
@@ -737,7 +737,7 @@ def said_tempos(dir, songs):
     note = tempo.load(dir)
     for s in songs:
         s["bpm"], s["bpm_from"] = tempo.said(note, s)
-        s["grid"] = tempo.grid_said(note, s) or s.get("own_grid")
+        s["grid"] = tempo.plays(note, s)
         s["check"] = tempo.check(s)
 
 

@@ -94,6 +94,16 @@ def grid_said(note, song):
     return e.get("grid") if isinstance(e.get("grid"), dict) else None
 
 
+def plays(note, song):
+    """The beat grid a song's libraries get: rekordbox's (grid_said), else The Crate's own, with the start Engine DJ
+    has for this file (settle)."""
+    g, e = song.get("own_grid"), note.get(song["rel"])
+    own = e.get("own") if isinstance(e, dict) and e.get("size") == song.get("size") and e.get("mtime") == song.get("mtime") else None
+    if isinstance(g, dict) and isinstance(own, dict) and own.get("eng") is not None:
+        g = {**g, "eng": own["eng"]}
+    return grid_said(note, song) or g
+
+
 def taps(dir):
     """{song key: 0.5, 1 or 2}: your taps on the page's "check tempo" list."""
     try:
@@ -198,11 +208,12 @@ def decks(usb, songs, dir):
 
 
 def engine_starts(dir, src, ext, budget):
-    """{rel: seconds Engine DJ's clock runs behind rekordbox's} for MP3s with rekordbox's analysis (ext: {rel: its
-    .EXT, on this Mac or a rekordbox USB}): measured once per file against rekordbox's own waveform (mp3clock.py,
-    kept in mp3-clock.json, the same start the cues go by). Engine starts an MP3 a few ms from where rekordbox does,
-    differently per encoder; without this a rekordbox grid lands 10 to 50 ms late on the decks. One not measured
-    yet: none (engine.py then goes by the encoder's lead, as before), measured on a later run."""
+    """{rel: seconds Engine DJ's clock runs behind rekordbox's} for MP3s (ext: {rel: its .EXT, on this Mac or a rekordbox
+    USB, "" for one rekordbox hasn't analysed}): measured once per file against rekordbox's own waveform (mp3clock.py,
+    kept in mp3-clock.json, the same start the cues go by); without a waveform, as the file's header says. Engine
+    starts an MP3 a few ms from where rekordbox does, differently per encoder; without this a grid lands 10 to 50 ms
+    late on the decks. One not measured yet: none (engine.py then goes by the encoder's lead, as before), measured on
+    a later run."""
     if not ext or not src:
         return {}
     try:
@@ -256,19 +267,20 @@ def settle(job, master=None):
                 out[rel]["grid"] = gridedit.crate(you, g, you.get("eng"))
             elif rel in main and g:
                 out[rel]["grid"] = dict(gridedit.crate({"bpm": main[rel][0], "ms": main[rel][1]}, g), **{"from": "main"})
-                if rb and rel.lower().endswith(".mp3") and os.path.isfile(rb[:-4] + ".EXT"):
-                    starts[rel] = rb[:-4] + ".EXT"
+                starts[rel] = rb[:-4] + ".EXT" if rb else ""
             elif theirs:  # Engine DJ gets the beats rekordbox plays
                 out[rel]["grid"] = theirs
-                ext = (m.get("anlz") if m and m.get("anlz") else rb)[:-4] + ".EXT"
-                if rel.lower().endswith(".mp3") and os.path.isfile(ext):
-                    starts[rel] = ext
+                starts[rel] = (m.get("anlz") if m and m.get("anlz") else rb)[:-4] + ".EXT"
             elif now == had and isinstance((old.get(rel) or {}).get("grid"), dict):
                 out[rel]["grid"] = old[rel]["grid"]  # (rekordbox's library is out of reach just now)
             elif g:
                 out[rel]["own"] = g  # (none settled: the one its libraries get, dj.py; for smartedit.grids)
+                starts[rel] = rb[:-4] + ".EXT" if rb else ""
+    # (without rekordbox's waveform: the start the file's own header says, mp3clock.expected)
+    starts = {rel: ext if ext and os.path.isfile(ext) else "" for rel, ext in starts.items() if rel.lower().endswith(".mp3")}
     for rel, off in engine_starts(dir, job.get("src") or "", starts, job.get("budget", 120.0)).items():
-        out[rel]["grid"]["eng"] = round(off, 6)  # (rekordbox's beats on Engine's clock exactly: beats.times)
+        k = "grid" if "grid" in out[rel] else "own"
+        out[rel][k] = {**out[rel][k], "eng": round(off, 6)}  # (rekordbox's beats on Engine's clock exactly: beats.times)
     line = ""
     if out != old or not os.path.exists(os.path.join(dir, NOTE)):
         save(dir, out)

@@ -196,6 +196,19 @@ class LeadTest(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
+    def test_a_cover_over_a_megabyte_doesnt_hide_the_encoders_tag(self):
+        import tempfile
+        n = (3 << 20) + 77
+        size = bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
+        for enc, want in ((b"LAME3.100", 0.048), (b"Lavc62.11", 0.022), (bytes(9), 0.0)):
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+                f.write(b"ID3\x04\0\0" + size + b"\xff\xfb" * (n // 2) + bytes(n % 2)
+                        + b"\xff\xfb\x90\x64" + bytes(32) + b"Xing" + bytes(116) + enc + bytes(300))
+            try:
+                self.assertEqual(beats.lead(f.name), want)
+            finally:
+                os.unlink(f.name)
+
 
 if __name__ == "__main__":
     unittest.main()
