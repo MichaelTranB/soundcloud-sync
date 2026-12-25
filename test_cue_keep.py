@@ -234,6 +234,81 @@ class DeckSavesEarly(unittest.TestCase):
         self.assertEqual(sorted(w["mac"]), ["hot:E"])
         self.assertEqual(self.read(deck, grids={})[0], {**self.base, "hot:E": deck["hot:E"]})
 
+    def saved(self, by=None, **more):
+        """The deck as its save leaves it: every hot cue moved by BY, and MORE ({letter: ms}) by your own hand too."""
+        by = -self.LEAD if by is None else by
+        return {k: dict(v, ms=v["ms"] + by + more.get(k[4:], 0)) for k, v in self.base.items()}
+
+    def test_a_pad_you_nudge_doesnt_hide_a_save(self):
+        """One pad nudged in the session the deck then saved a start early (or late): yours stays where the deck has
+        it, the others go back, on a grid or none."""
+        self.base["hot:B"] = {"ms": self.at(64), "name": "Drop 1 (17.1)"}
+        for by in (-self.LEAD, self.LEAD):
+            for nudge in (20, -30, 120):
+                for grids in (None, {}):
+                    deck = self.saved(by, B=nudge)
+                    truth, w, got = self.read(deck, grids)
+                    self.assertEqual(truth, {**self.base, "hot:B": deck["hot:B"]}, (by, nudge, grids))
+                    self.assertEqual((got, sorted(w["engine@LEXAR"]), sorted(w["mac"])),
+                                     ({"engine@LEXAR": 1}, ["hot:A", "hot:D", "hot:G"], ["hot:B"]))
+
+    def test_a_pad_nudged_by_the_beat_is_put_where_you_set_it(self):
+        """10 ms from its beat by hand, then 47 early by the save: only the save's part is taken off it. One the deck
+        has on a beat now never leaves it."""
+        self.assertEqual(self.read(self.saved(D=10))[0],
+                         {**self.base, "hot:D": dict(self.base["hot:D"], ms=self.at(96) + 10)})
+        self.base["hot:D"]["ms"] = self.at(96) - 80
+        deck = self.saved(D=80 + self.LEAD)
+        self.assertEqual(self.read(deck)[0], {**self.base, "hot:D": deck["hot:D"]})
+
+    def test_a_start_cue_you_nudge_doesnt_hide_a_save(self):
+        self.base["hot:A"] = {"ms": self.at(0), "name": "1.1Bars"}
+        for nudge in (10, 20, 60, 200, 400):
+            for grids in (None, {}):
+                deck = {**self.saved(), "hot:A": dict(self.base["hot:A"], ms=self.at(0) + nudge)}
+                self.assertEqual(self.read(deck, grids)[0], {**self.base, "hot:A": deck["hot:A"]}, (nudge, grids))
+
+    def test_a_cue_is_never_put_before_the_songs_start(self):
+        """A beat 27 ms in, before the MP3's start (47): no deck can set a cue there, so the start cue you moved to 74
+        wasn't, and stays, whatever the save did to the others."""
+        self.grid["first"] -= 0.022
+        self.base = {k: dict(v, ms=v["ms"] - 22) for k, v in self.base.items()}
+        self.base["hot:A"] = {"ms": self.LEAD + 1, "name": "1.1Bars"}
+        deck = {**self.saved(self.LEAD), "hot:A": {"ms": 74, "name": "1.1Bars"}}
+        self.assertEqual(self.read(deck)[0], {**self.base, "hot:A": deck["hot:A"]})
+
+    def test_a_nudge_in_every_save_never_adds_up_on_the_others(self):
+        for start in (self.base["hot:A"], {"ms": self.at(0), "name": "1.1Bars"}):
+            self.base["hot:A"] = start
+            right = dict(self.base)
+            for _ in range(4):
+                deck = self.saved(A=20 + (self.LEAD if self.base["hot:A"]["ms"] < 1000 else 0))
+                self.base = self.read(deck)[0]
+                self.assertEqual({**self.base, "hot:A": None}, {**right, "hot:A": None})
+                self.assertIn(self.base["hot:A"]["ms"] - deck["hot:A"]["ms"], (0, self.LEAD))  # (47: on its beat)
+            held = self.base  # (and saved once more with no nudge: nothing moves)
+            self.assertEqual(self.read({k: dict(v, ms=max(self.LEAD, v["ms"] - self.LEAD)) for k, v in held.items()})[0],
+                             held)
+            self.base = right
+
+    def test_two_moved_alike_show_the_save_beside_two_of_yours(self):
+        """Even where one of yours ends up a start later than it was, or a beat and more away."""
+        self.base["hot:B"] = {"ms": self.at(64), "name": "Drop 1 (17.1)"}
+        for mine in ((20, -30), (120, 60), (2 * self.LEAD, 2 * self.LEAD), (700, -30)):
+            deck = self.saved(B=mine[0], D=mine[1])
+            for grids in (None, {}):
+                self.assertEqual(self.read(deck, grids)[0],
+                                 {**self.base, "hot:B": deck["hot:B"], "hot:D": deck["hot:D"]}, (mine, grids))
+
+    def test_one_in_place_makes_them_all_yours_whatever_the_rest_did(self):
+        self.base["hot:B"] = {"ms": self.at(64), "name": "Drop 1 (17.1)"}
+        for by in (-self.LEAD, self.LEAD):
+            for still in (0, 1, -1):
+                for more in ({}, {"D": 20}):
+                    deck = {**self.saved(by, **more), "hot:B": dict(self.base["hot:B"], ms=self.at(64) + still)}
+                    want = {**deck, "hot:B": self.base["hot:B"]}
+                    self.assertEqual(self.read(deck)[0], want, (by, still, more))
+
     def test_a_save_goes_back_without_a_grid(self):
         for by in (-self.LEAD, self.LEAD):
             deck = {k: dict(v, ms=v["ms"] + by) for k, v in self.base.items()}
@@ -283,13 +358,15 @@ class DeckSavesEarly(unittest.TestCase):
 
     def test_an_edit_is_never_taken_for_a_save(self):
         """Cues moved a beat, by amounts of their own, or on a song whose start isn't known: yours, as is a name, a
-        colour, a new cue or one taken off beside a save."""
+        colour, a new cue, one taken off or one moved half a beat beside a save."""
         self.base["hot:B"] = {"ms": self.at(64), "name": "Drop 1 (17.1)"}
         beat, lead = self.at(33) - self.at(32), self.LEAD
-        for ds in ((-beat,) * 4, (-lead, -lead + 4, -lead, -lead), (lead, lead, lead - 4, lead), (-30,) * 4,
-                   (-lead, -lead, -lead, -beat // 2), (-lead, -lead, -lead, 0), (-lead, -lead, lead, lead)):
+        for ds in ((-beat,) * 4, (-30,) * 4, (-lead - 4,) * 4, (lead + 4,) * 4, (-lead, -lead, -lead, 0),
+                   (-60, -30, 20, 70)):
             deck = {k: dict(v, ms=v["ms"] + d) for (k, v), d in zip(self.base.items(), ds)}
             self.assertEqual(self.read(deck, rate=48000.0)[0], deck, ds)
+        deck = self.saved(B=lead - beat // 2)
+        self.assertEqual(self.read(deck, rate=48000.0)[0], {**self.base, "hot:B": deck["hot:B"]})
         early = {k: dict(v, ms=v["ms"] - lead) for k, v in self.base.items()}
         deck = {**early, "hot:C": {"ms": self.at(80) + 100, "name": "Cue 3"}}
         deck["hot:A"], deck["hot:D"] = dict(deck["hot:A"], name="Mine"), dict(deck["hot:D"], color="#e62828")

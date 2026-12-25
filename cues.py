@@ -45,7 +45,6 @@ DECK = {"#ea4b4b": "#e62828", "#cab923": "#c3af04", "#c45fff": "#b432ff", "#08e1
 SAME_MS = 6  # (a library's own rounding of a cue it saved again; no move by hand is that small)
 DECK_START = 2292  # (samples: how far a Prime 4 was seen to move an MP3's cues it saved again; LAME's start is 2,257)
 ON_BEAT = 8  # (ms: a cue this near a beat of its song's grid is on it, by any library's rounding)
-AGAIN = 300  # (ms, a beat at 200 BPM: a cue at least this far from where it was is one set again elsewhere)
 TAKEN = set()  # (songs whose cues stay where a deck has them now, this run: near() hides no move (resaved()))
 # rekordbox's hot cue colours by code (Deep Symmetry / beat-link), and the 16 its colour menu offers.
 HOT = {1: "305aff", 2: "5073ff", 3: "508cff", 4: "50a0ff", 5: "50b4ff", 6: "50b0f2", 7: "50aee8", 8: "45acdb",
@@ -271,13 +270,13 @@ def resaved(dir, places, tracks, grids=None, starts=None):
     (first(): 47 or 51 ms), earlier or later: never your edits. The ones The Crate knows go back to where they were,
     and a new one of yours moves with them when that puts it on a beat and where it is now is on none (FEEL U LUV ME,
     Dec 25: his five new cues and The Crate's three all 47 ms early). What the deck holds is kept in the place's raw,
-    for merge() to write it right there. Its save moves every cue that can move, all by the same (that start, or the
-    deck's own figure for it: DECK_START); one still in place, or moved by another amount, means you moved them: all
-    stay as they are there (TAKEN). Two kinds say nothing: one at the song's start, that Engine can't hold earlier,
-    and one you set again elsewhere (AGAIN). A song's only cue can't show it: moved by the song's start, it's the
-    deck's. Where the save puts them on a beat from none, they're right there, so they stay. tracks: cues-state.json's
-    songs; starts: its "starts", each song's start as that place was last kept with: one measured anew since moves
-    every cue as much, and is no save of the deck's; grids: (tests)."""
+    for merge() to write it right there. It is such a save when at least two went by the same (that start, or the
+    deck's own figure for it: DECK_START) and none is still in place: any other is one you moved in between, and stays
+    where the deck has it, or goes on its beat as a new one does. One still in place: you moved them, all stay as they
+    are there (TAKEN); but one at the song's start says nothing, Engine can't hold it earlier. A single one that went
+    by the song's start is the deck's too. Where the save puts them on a beat from none, they're right there, so they
+    stay. tracks: cues-state.json's songs; starts: its "starts", each song's start as that place was last kept with:
+    one measured anew since moves every cue as much, and is no save of the deck's; grids: (tests)."""
     TAKEN.clear()
     for p in places:
         if p.kind != "engine":
@@ -294,29 +293,33 @@ def resaved(dir, places, tracks, grids=None, starts=None):
                 continue
             now = {k: v for k, v in h["cues"].items() if k.startswith("hot:")}
             moved = {k: v["ms"] - base[k]["ms"] for k, v in now.items() if base.get(k)}
-            moved = {k: d for k, d in moved.items() if abs(d) < AGAIN}
-            by = max(moved.values(), key=abs, default=0)
-            if abs(by) <= SAME_MS:
+            if all(abs(d) <= SAME_MS for d in moved.values()):
                 continue
-            alone = len([k for k in moved if by > 0 or base[k]["ms"] > lead + SAME_MS]) == 1
-            if alone:
-                save = lead in leads and abs(abs(by) - lead) <= SAME_MS
-                back, by = {k for k, d in moved.items() if d == by}, lead if by > 0 else -lead
-            else:  # (each within 1 ms of the farthest, one stopped by the song's start less)
-                save, back = any(abs(abs(by) - n) <= 2 for n in leads) and all(
-                    by - 1 <= d <= max(by, min(0, lead - base[k]["ms"])) + 1 for k, d in moved.items()), set(moved)
-            if not save:
-                if not alone:
+            by, like, can = 0, set(), set(moved)  # (the save's move, the cues that made it, those it can move)
+            for d in sorted(set(moved.values())):
+                free = {k for k in moved if d > 0 or base[k]["ms"] > lead + SAME_MS}
+                if any(abs(abs(d) - n) <= (SAME_MS if len(free) == 1 else 2) for n in leads):
+                    went = {k for k in free if d <= moved[k] and (  # (all of it, or as far as the song's start)
+                        moved[k] <= d + 1 or d < 0 and abs(now[k]["ms"] - lead) <= 1)}
+                    if len(went) > len(like):
+                        by, like, can = d, went, free
+            one = len(like) == 1
+            if not like or any(abs(moved[k]) <= (SAME_MS if one else 1) for k in can) \
+                    or one and (lead not in leads or abs(abs(by) - lead) > SAME_MS):
+                if len(can) > 1:
                     TAKEN.add(rel)
                 continue
-            far = {k: base[k] for k in back if base[k]["ms"] >= lead + abs(by) - SAME_MS}  # (not by the song's start)
-            if far and len(off_beat(rel, far, -by, *grid)) == len(far):  # (all on a beat now, on none before)
-                if alone:
-                    continue
+            by = by if not one else lead if by > 0 else -lead
+            far = {k: base[k] for k in like if base[k]["ms"] >= lead + abs(by) - SAME_MS}  # (not by the song's start)
+            lands = bool(far) and len(off_beat(rel, far, -by, *grid)) == len(far)  # (all on a beat now, none before)
+            if lands and one:
+                continue
+            back = {k for k, d in moved.items() if (abs(d) <= SAME_MS if k not in can else
+                                                    not lands and (k in like or abs(d - by) <= SAME_MS))}
+            if not one and back != set(moved):
                 TAKEN.add(rel)
-                back = set()
             fixed = {k: dict(now[k], ms=base[k]["ms"]) for k in back}
-            fresh = {k: v for k, v in now.items() if k not in back and abs(moved.get(k, by)) > SAME_MS}
+            fresh = {k: v for k, v in now.items() if k not in back and v["ms"] - by >= lead - SAME_MS}
             for k in off_beat(rel, fresh, by, *grid) if fresh else ():
                 fixed[k] = dict(now[k], ms=max(lead, now[k]["ms"] - by))
             p.raw[rel] = {k: now[k] for k in fixed}
