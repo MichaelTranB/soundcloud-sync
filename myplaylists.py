@@ -141,18 +141,28 @@ def _save(d, v):
 
 
 @contextlib.contextmanager
-def _edit(d):
-    """One change at a time (the page, the phone, an import and the decks' run): yields the record, saved after."""
+def _edit(d, mine=True):
+    """One change at a time (the page, the phone, an import and the decks' run): yields the record, saved after.
+    `mine`: a change of yours, so a playlist it changed has the time of it ("t": listsync.py goes by it). A song that
+    only landed or moved isn't one."""
     os.makedirs(d, exist_ok=True)
     with _mine, open(os.path.join(d, LOCK), "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         v = load(d)
         if v.get("damaged"):  # (never written over: the copy kept of it, and the change refused)
             raise Damaged(damaged(v))
-        before = json.dumps(v, sort_keys=True)
+        before, was = json.dumps(v, sort_keys=True), {p["id"]: (_look(p), p.get("t")) for p in v["lists"]} if mine else {}
         yield v
+        for p in v["lists"] if mine else ():
+            look, t = was.get(p["id"], ("", None))
+            if p.get("t") == t and _look(p) != look:
+                p["t"] = round(time.time(), 3)
         if json.dumps(v, sort_keys=True) != before:
             _save(d, v)
+
+
+def _look(p):
+    return json.dumps([p["name"], p.get("usb"), [key(i) for i in p["items"]]])
 
 
 def key(item):
@@ -307,8 +317,29 @@ def move(d, id, keys):
         return True
 
 
-def deck(d, songs=None, remember=True):
-    """For the decks: [(id, name, [rels])] in your order, the songs here only, each once. A Smartlist is filled
+def usb(d, id, on):
+    """On the USB and the decks, or in The Crate only: off, each deck's copy of it goes at the next sync as a deleted
+    playlist's does (ledger.mine: the songs stay). None when there is no such playlist."""
+    with _edit(d) as v:
+        p = find(v, id)
+        if not p:
+            return None
+        if on:
+            p.pop("usb", None)
+        else:
+            p["usb"] = False
+        return True
+
+
+def on_usb(d):
+    """What the decks have of your playlists, to tell whether a change is one for them."""
+    return [[p["id"], p["name"], [i.get("rel") for i in p["items"] if i.get("rel")], p.get("rules")] for p in load(d)["lists"]
+            if p.get("usb") is not False]
+
+
+def deck(d, songs=None, remember=True, all=False):
+    """For the decks: [(id, name, [rels])] in your order, the songs here only, each once; not one that is off the USB
+    (usb(); `all`: that one too, for the pages' and the phone's playlists). A Smartlist is filled
     from its rules over `songs` (the library: dj.library) and left out when no songs are given. One that is broken
     (why(): its page shows the error chip and its fix) keeps the songs the decks were last given for it
     (ON_DECKS, noted each time unless `remember` is off: the pages' look), never none, never every song: the note
@@ -322,6 +353,8 @@ def deck(d, songs=None, remember=True):
     ctx = _smart_ctx(d, v, songs) if songs is not None and any(p.get("rules") for p in v["lists"]) else None
     was, now, out, held = _on_decks(d) if ctx is not None else None, {}, [], None
     for p in v["lists"]:
+        if p.get("usb") is False and not all:
+            continue
         if p.get("rules"):
             if ctx is None:
                 continue
@@ -408,7 +441,7 @@ def coming(d):
 
 
 def view(d, songs=None):
-    """The playlists for the Mac page and the phone: [{id, name, n (here), N (in it), coming, state, error, from,
+    """The playlists for the Mac page and the phone: [{id, name, n (here), N (in it), coming, state, error, from, usb,
     items: [{key, rel} or {key, artist, title} on the way]}]. A Smartlist has smart: true and its rules, its songs
     worked out from `songs` (the library) when given."""
     out = []
@@ -420,7 +453,7 @@ def view(d, songs=None):
             rels = smart_rels(p["rules"], ctx) if ctx is not None and not bad else []
             out.append({"id": p["id"], "name": p["name"], "n": len(rels), "N": len(rels), "coming": 0,
                         "state": "error" if bad else "", "error": bad, "from": "", "url": "",
-                        "smart": True, "rules": p["rules"], "items": [{"key": r, "rel": r} for r in rels]})
+                        "usb": p.get("usb") is not False, "smart": True, "rules": p["rules"], "items": [{"key": r, "rel": r} for r in rels]})
             continue
         items = [{"key": key(i), "rel": i["rel"]} if i.get("rel") else
                  {"key": key(i), "artist": i.get("artist", ""), "title": i.get("title", "")} for i in p["items"]]
@@ -428,7 +461,7 @@ def view(d, songs=None):
         n = sum(1 for i in items if i.get("rel"))
         out.append({"id": p["id"], "name": p["name"], "n": n, "N": len(items), "coming": len(items) - n,
                     "state": f.get("state", ""), "error": f.get("error", ""), "from": f.get("service", ""),
-                    "url": f.get("url", ""), "items": items})
+                    "url": f.get("url", ""), "usb": p.get("usb") is not False, "items": items})
     return out
 
 
@@ -951,9 +984,10 @@ def fill(d, src, songs=None):
         imports = {i["id"]: i for i in scimport.load(d)["imports"]}
     except Exception:
         imports = {}
-    by_url = {s["url"]: s["rel"] for s in songs or [] if s.get("url")}
+    by_url = {t["url"]: t["rel"] for i in imports.values() for t in i.get("tracks") or [] if t.get("url") and t.get("rel")}
+    by_url.update({s["url"]: s["rel"] for s in songs or [] if s.get("url")})  # (a copy of one brought in: its songs' places)
     changed = 0
-    with _edit(d) as v:
+    with _edit(d, mine=False) as v:
         for p in v["lists"]:
             f = p.get("from") or {}
             sc = imports.get(f.get("sc") or "")

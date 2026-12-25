@@ -12,6 +12,7 @@ import * as signup from './signup.js';
 import * as password from './password.js';
 import * as sender from './sender.js';
 import * as safe from './safe.js';
+import * as mylists from './mylists.js';
 import {getPage, getMac, released} from './get.js';
 import {json, fail, cookie, esc} from './util.js';
 
@@ -94,12 +95,14 @@ async function route(req, env, ctx) {
     if (path === '/api/admin/asks') return isAdmin(env, user) ? json({asks: await openAsks(env)}) : fail(403, 'Only the administrator can do that.');
     if (path === '/api/devices') return auth.devices(env, user);
     if (path === '/m/api/sc') return scimport.get(env, user);
+    if (path === '/m/api/lists') return mylists.get(env, user, url.searchParams.get('v'));  // (your own playlists: read and changed with the Mac off)
     if (path === '/m/api/safe') return safe.get(env, user);  // (Sync history away from home: the Mac's, as it last told it)
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
     if (path === '/m/api/undo') return lib.undoOrSwap(req, env, user, false);
     if (path === '/m/api/swap') return lib.undoOrSwap(req, env, user, true);
     if (path === '/m/api/review') return lib.review(req, env, user);
+    if (path === '/m/api/lists') return mylists.change(req, env, user);
     if (path === '/m/api/sc') return scimport.add(req, env, user);
     if (path === '/m/api/sc/clear') return scimport.clear(req, env, user);
     if (path === '/m/api/safe') return safe.ask(req, env, user);  // (its Undo, Redo, Undo the rest: kept for the Mac; Cancel)
@@ -131,6 +134,8 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/remove') return lib.removeSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
   if (m === 'POST' && path === '/api/mac/lists') return lib.putLists(req, env, user);
+  if (m === 'GET' && path === '/api/mac/mylists') return mylists.macGet(env, user);  // (your own playlists, both ways)
+  if (m === 'POST' && path === '/api/mac/mylists') return mylists.macPut(req, env, user);
   if (m === 'POST' && path === '/api/mac/progress') return lib.macProgress(req, env, user);
   if (m === 'POST' && path === '/api/mac/sender') return sender.turn(req, env, user);  // (one Mac sends at a time)
   if (m === 'GET' && path === '/api/mac/sc') return scimport.macAsks(env, user);
