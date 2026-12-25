@@ -16,7 +16,9 @@ import engine  # noqa: E402
 from test_handmade import ENGINE, Base  # noqa: E402
 
 DECK = "../Contents/Emrys/CyberStep/CyberStep.mp3"
-EMPTY = engine.pack(struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8 + struct.pack(">dBd", 0, 0, 0))
+PADS = struct.pack(">q", 8) + (b"\0" + struct.pack(">d", -1) + bytes(4)) * 8
+EMPTY = engine.pack(PADS + struct.pack(">dBd", 0, 0, 0))
+MAIN = engine.pack(PADS + struct.pack(">dBd", 44100, 1, 44100))  # (only a main cue, one he set)
 
 
 class Lib(Base):
@@ -145,6 +147,7 @@ class Lib(Base):
         con.close()
         self.assertEqual(rows(), was)
         data = engine.ledger.load(self.dir)
+        data["engine@u-1"].pop("deck_was")
         data["engine@u-1"].update(deck_rows={(songs or [self.song])[0]["rel"]: deck},
                                   deck_files={str(deck): [path, size, length]})
         engine.ledger.save(self.dir, data)
@@ -194,13 +197,15 @@ class Copies(Lib):
         self.assertEqual(self.write(), "")
 
     def test_a_row_used_before_with_something_of_its_own_is_left_as_it_is(self):
-        """The deck analysed it, he played it, or it isn't as long as The Crate's file."""
+        """The deck analysed it, he played it or set a cue (the main one too), or it isn't as long as The Crate's
+        file."""
         deck = self.used(self.deck_row(DECK))
         shutil.copy2(self.db, self.db + ".as-it-was")
         kept = self.ledger()
         for sql in ("UPDATE Track SET isAnalyzed=1", "UPDATE Track SET isPlayed=1", "UPDATE Track SET length=300",
-                    "UPDATE PerformanceData SET beatData=x'01'", "UPDATE PerformanceData SET quickCues=x'01'"):
-            with self.subTest(sql):
+                    "UPDATE PerformanceData SET beatData=x'01'", "UPDATE PerformanceData SET quickCues=x'01'",
+                    f"UPDATE PerformanceData SET quickCues=x'{MAIN.hex()}'"):
+            with self.subTest(sql[:60]):
                 shutil.copy2(self.db + ".as-it-was", self.db)
                 engine.ledger.save(self.dir, {"engine@u-1": kept})
                 con = sqlite3.connect(self.db, isolation_level=None)
@@ -266,20 +271,160 @@ class Copies(Lib):
         self.write()
         self.is_crates(deck)
 
-    def test_a_song_thrown_back_takes_its_row_but_never_the_decks_file(self):
+    def taken_over(self):
+        """The deck's bare row made The Crate's, with a cue and a list of his given to it since; and another song, so
+        The Crate's folder still has one when this one goes. Returns (its id, how it was before, his list Friday)."""
         self.put("Someone - Else.mp3", 2)
         self.other = {"rel": "Someone - Else.mp3", "title": "Else", "artist": "Someone", "length": 205.0}
-        self.deck_row(DECK)
+        deck = self.sized(self.deck_row(DECK))
+        self.do("UPDATE Track SET fileType='mp3', bitrate=320, dateCreated=1234, isMetadataImported=0, pdbImportKey=77")
+        was = self.row(deck)
         self.write([self.song, self.other])
-        self.throw_back()
-        self.assertEqual(self.q("SELECT filename FROM Track"), [("Someone - Else.mp3",)])
+        self.assertEqual(self.row(deck)["path"], self.MINE)
+        self.do("UPDATE PerformanceData SET quickCues=? WHERE trackId=?", b"HIS CUES", deck)
+        return deck, was, self.add_to("Friday", deck)
+
+    def do(self, sql, *a):
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute(sql, a)
+        con.close()
+
+    def is_the_decks(self, deck, was, friday):
+        """The row is at the deck's own file again, as it was, in his lists with his rating and cues; it left only
+        The Crate's list."""
+        now = self.row(deck)
+        self.assertEqual({c: now[c] for c in engine.DECK_FILE}, {c: was[c] for c in engine.DECK_FILE})
+        self.assertEqual((now["path"], now["rating"]), (DECK, 3))
+        self.assertEqual(self.q("SELECT quickCues FROM PerformanceData WHERE trackId=?", deck), [(b"HIS CUES",)])
+        self.assertEqual((self.bass(), self.q("SELECT trackId FROM PlaylistEntity WHERE listId=?", friday)),
+                         (["CyberStep.mp3"], [(deck,)]))
+        self.assertEqual(self.crate_list(), [self.at("../SoundCloud Sync/Someone - Else.mp3")[0][0]])
+        self.assertEqual(self.q("SELECT count(*) FROM Track"), [(2,)])
         self.assertTrue(os.path.isfile(os.path.join(self.usb, DECK[3:])))
+
+    def trash(self):
+        """The Crate takes its file off the USB (a song thrown back, or Remove from USB). Returns where it is now."""
+        file = os.path.join(self.usb, self.MINE[3:])
+        os.rename(file, os.path.join(self.tmp, "trashed.mp3"))
+        engine.usbcopy.trashed(self.dir, engine.place.folder(self.usb), file)
+        return os.path.join(self.tmp, "trashed.mp3")
+
+    def test_a_song_thrown_back_gives_the_deck_its_row_back(self):
+        deck, was, friday = self.taken_over()
+        self.trash()
+        self.assertIn("1 back to the deck's own file", self.write([self.other]))
+        self.is_the_decks(deck, was, friday)
+        self.assertEqual(self.write([self.other]), "")  # (nothing more to do)
+        self.is_the_decks(deck, was, friday)
+
+    def test_a_file_deleted_by_hand_gives_the_deck_its_row_back(self):
+        deck, was, friday = self.taken_over()
+        os.rename(os.path.join(self.usb, self.MINE[3:]), os.path.join(self.tmp, "gone.mp3"))
+        said = self.write([self.song, self.other])  # (The Crate still has the song)
+        self.assertIn("1 back to the deck's own file", said)
+        self.assertNotIn("PROBLEM", said)
+        self.is_the_decks(deck, was, friday)
+        self.assertEqual(self.write([self.song, self.other]), "")
+
+    def test_a_song_back_on_the_usb_takes_the_same_row_again(self):
+        """Whatever is on the row by now (The Crate's grid, his cues): one row, its places and cues as they were."""
+        deck, was, friday = self.taken_over()
+        file = self.trash()
+        self.write([self.other])
+        self.analysed(deck)
+        os.rename(file, os.path.join(self.usb, self.MINE[3:]))
+        self.assertIn("1 of the deck's own rows now The Crate's", self.write([self.song, self.other]))
+        self.assertEqual((self.at(self.MINE), self.q("SELECT count(*) FROM Track")), ([(deck,)], [(2,)]))
+        self.assertEqual((self.bass(), self.q("SELECT trackId FROM PlaylistEntity WHERE listId=?", friday)),
+                         (["Emrys - CyberStep.mp3"], [(deck,)]))
+        self.assertIn(deck, self.crate_list())
+        self.assertEqual(self.q("SELECT beatData, quickCues FROM PerformanceData WHERE trackId=?", deck),
+                         [(b"his grid", b"HIS CUES")])
+        self.assertEqual(self.write([self.song, self.other]), "")
+        self.trash()  # (and the deck's again)
+        self.write([self.other])
+        self.is_the_decks(deck, was, friday)
+
+    def test_undo_of_the_sync_that_gave_it_back(self):
+        """With The Crate's file on the USB again the row is The Crate's as before that sync; without it, it stays at
+        the deck's file (at The Crate's it would only show as missing). His lists keep it either way."""
+        import safesync
+        for there in (True, False):
+            with self.subTest(there=there), mock.patch.object(safesync, "apps_open", lambda: []), \
+                    mock.patch.dict(os.environ, {"CRATE_SAFESYNC_IN": "1"}):
+                deck, was, friday = self.taken_over()
+                before, lists = self.row(deck), self.q("SELECT * FROM PlaylistEntity ORDER BY id")
+                mark = safesync.begin(self.dir, self.tmp)
+                file = self.trash()
+                self.write([self.other])
+                sid = safesync.end(self.dir, mark, self.tmp)
+                self.is_the_decks(deck, was, friday)
+                if there:
+                    os.rename(file, os.path.join(self.usb, self.MINE[3:]))
+                self.assertEqual(safesync.undo(self.dir, sid, self.tmp)[0], "")
+                if there:
+                    now = self.row(deck)
+                    self.assertEqual({c: now[c] for c in engine.DECK_FILE}, {c: before[c] for c in engine.DECK_FILE})
+                    self.assertEqual(self.q("SELECT * FROM PlaylistEntity ORDER BY id"), lists)
+                    self.assertEqual(self.write([self.song, self.other]), "")
+                else:
+                    self.is_the_decks(deck, was, friday)
+                self.tearDown()
+                self.setUp()
+
+    def test_both_files_gone_the_row_goes_as_any_of_the_crates(self):
+        deck, _, _ = self.taken_over()
+        self.trash()
+        os.rename(os.path.join(self.usb, DECK[3:]), os.path.join(self.tmp, "decks.mp3"))
+        self.assertIn("1 taken out", self.write([self.other]))
+        self.assertEqual(self.q("SELECT filename FROM Track"), [("Someone - Else.mp3",)])
+        self.assertNotIn("deck_was", self.ledger())
+
+    def test_a_deck_file_read_in_again_since_takes_his_places(self):
+        """Another row at the deck's own file by then: that one gets what he gave the row that goes."""
+        deck, _, friday = self.taken_over()
+        self.do("INSERT INTO Track (path, filename, title, artist, length, isAnalyzed, rating) VALUES "
+                "(?, 'CyberStep.mp3', 'CyberStep', 'Emrys', 204, 0, 0)", DECK)
+        again = self.at(DECK)[0][0]
+        self.trash()
+        self.assertIn("1 taken out", self.write([self.other]))
+        self.assertFalse(self.q("SELECT 1 FROM Track WHERE id=?", deck))
+        self.assertEqual((self.bass(), self.q("SELECT trackId FROM PlaylistEntity WHERE listId=?", friday)),
+                         (["CyberStep.mp3"], [(again,)]))
+        self.assertEqual(self.q("SELECT rating FROM Track WHERE id=?", again), [(3,)])
+
+    def test_a_run_stopped_once_the_row_was_made_the_crates_still_knows_the_decks_file(self):
+        real, calls = engine.ledger.keep, []
+
+        def keep(d, key, lib, **kw):
+            calls.append(key)
+            if len(calls) > 1:  # (the first is just before the change is kept)
+                raise OSError("stopped")
+            return real(d, key, lib, **kw)
+        with mock.patch.object(engine.ledger, "keep", keep), self.assertRaises(OSError):
+            self.taken_over()
+        deck = self.at(self.MINE)[0][0]
+        self.trash()
+        self.write([self.other])
+        self.assertEqual((self.at(DECK), self.bass()), ([(deck,)], ["CyberStep.mp3"]))
+
+    def test_the_decks_own_tags_are_never_blanked(self):
+        """The Crate has no genre or tempo for the song: the deck's stay, on the first sync and the ones after."""
+        deck = self.deck_row(DECK)
+        self.do("UPDATE Track SET genre='Riddim', bpm=140, bpmAnalyzed=140.0")
+        song = {k: v for k, v in self.song.items() if k != "genres"}
+        for _ in range(2):
+            self.write([song])
+            r = self.row(deck)
+            self.assertEqual((r["path"], r["genre"], r["bpm"], r["bpmAnalyzed"]), (self.MINE, "Riddim", 140, 140.0))
 
     def test_a_copy_with_its_own_grid_or_another_song_leaves_the_crate_its_own_row(self):
         kept = [self.deck_row(DECK, beat=b"his grid"),  # (a grid of its own: his work)
+                self.deck_row("../Contents/Emrys/Main/CyberStep.mp3"),  # (a main cue he set, below)
                 self.deck_row("../Contents/Emrys/CyberStep/CyberStep VIP.mp3", title="CyberStep (VIP)"),
                 self.deck_row("../Contents/Other/CyberStep.mp3", artist="Somebody Else"),
                 self.deck_row("../Contents/Emrys/Long/CyberStep.mp3", length=209)]  # (4 seconds longer)
+        self.do("UPDATE PerformanceData SET quickCues=? WHERE trackId=?", MAIN, kept[1])
         before = [self.q("SELECT * FROM Track WHERE id=?", t) for t in kept]
         self.write()
         mine = self.at("../SoundCloud Sync/Emrys - CyberStep.mp3")
