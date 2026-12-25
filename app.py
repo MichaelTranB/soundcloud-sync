@@ -5465,6 +5465,18 @@ def service_worker():
         return f.read().replace("__V__", hashlib.sha1(loading_page()).hexdigest()[:12]).encode()
 
 
+def phone_page():
+    """m.html with its own fingerprint in it (sw.js counted in), and that fingerprint: the page asks /m/version.json
+    whether a newer one is out (its "a newer page" part). cloud/build.mjs makes the same two."""
+    import hashlib
+    got = []
+    for name in ("m.html", "sw.js"):
+        with open(os.path.join(DIR, name), "rb") as f:
+            got.append(f.read())
+    v = hashlib.sha256(b"".join(got)).hexdigest()[:16]
+    return got[0].replace(b"__PAGE__", v.encode(), 1), v
+
+
 def no_dl(html):
     """Marks each page's <html> for its edition (edition.py). A paid edition (downloads off; not built today) gets
     class "no-dl", so nothing on it offers SoundCloud or Soulseek: its parts carry class dl-only, and the scripts
@@ -5794,6 +5806,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.end_headers()
         files = {"/m/": ("m.html", "text/html; charset=utf-8"), "/m/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
                  "/m/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json")}
+        if path == "/m/":
+            return self.send(200, phone_page()[0], files[path][1])
+        if path == "/m/version.json":  # (nothing private: which page this is, asked now and then by an open one)
+            return self.send(200, {"v": phone_page()[1]})
         if path in files:
             with open(os.path.join(DIR, files[path][0]), "rb") as f:
                 return self.send(200, f.read(), files[path][1])

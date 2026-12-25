@@ -325,6 +325,30 @@ class Aac(unittest.TestCase):
         self.assertFalse(os.path.exists(tmp))
         self.assertIsNone(phone.aac(os.path.join(d, "missing.wav")))
 
+    def test_a_tag_change_makes_the_very_same_copy(self):
+        """The cloud names a song's sound by the copy's bytes: a title, genre, cover or cue saved in the file's tags must
+        make the same ones, or every phone would fetch the song again."""
+        exe = phone.ffmpeg()
+        if not exe:
+            self.skipTest("no ffmpeg")
+        import shutil, subprocess
+        got = []
+        with tempfile.TemporaryDirectory() as d:
+            one, two, other = (os.path.join(d, n) for n in ("one.aiff", "two.aiff", "other.aiff"))
+            for args in (["-f", "lavfi", "-i", "sine=frequency=330:duration=3", one],
+                         ["-i", one, "-c", "copy", "-write_id3v2", "1", "-metadata", "title=Another", "-metadata", "genre=House", two],
+                         ["-f", "lavfi", "-i", "sine=frequency=440:duration=3", other]):
+                subprocess.run([exe, "-nostdin", "-v", "error", "-y", *args], check=True, timeout=60)
+            for path in (one, two, other):
+                tmp, out = phone.aac(path)
+                with open(out, "rb") as f:
+                    got.append((f.read(), phone.sound_id(path)))
+                shutil.rmtree(tmp)
+            with open(one, "rb") as f, open(two, "rb") as g:
+                self.assertNotEqual(f.read(), g.read())
+        self.assertEqual(got[0], got[1])
+        self.assertTrue(got[0][0] != got[2][0] and got[0][1] != got[2][1])  # another recording: another copy
+
 
 if __name__ == "__main__":
     unittest.main()
