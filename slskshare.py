@@ -1482,6 +1482,10 @@ class Sharer:
         self.fails, self.ends = self.fails + 1, self.ends + 1 if ended else 0
         self._backoff(min(60 * 2 ** self.fails, 3600))
 
+    def _ending(self):
+        """What the page says once slskd ended by itself: again and again is a problem, not a short wait."""
+        return "error" if self.ends >= KEEPS_FAILING else "waiting"
+
     def _backoff(self, wait):
         self.not_before = max(self.not_before, _now() + max(wait, GAP))
 
@@ -1491,11 +1495,12 @@ class Sharer:
         self.tail = (self.tail + text)[-20000:]
         text = auth_text(text)  # (an upload's file name says nothing about the sign-in)
         if refused(text):
-            self.refused = self.who_now
+            self.refused, self.ends = self.who_now, 0
             note(self.dir, {"login": "refused"}, "share")
             return self.stop("refused")
         if KICK.search(text):
             note(self.dir, {"login": "kicked"}, "share")
+            self.ends = 0  # (Soulseek ended it, not slskd itself: _failed())
             self._backoff(KICKED)
             return self.stop("kicked", until=int(self.not_before))
         try:
@@ -1642,11 +1647,13 @@ class Sharer:
                 return self.check()
             if self.proc is not None:  # it ended by itself
                 self._failed(ended=True)
-                # (again and again: said on the page as a problem, not as a short wait)
-                return self.stop("error" if self.ends >= KEEPS_FAILING else "waiting", until=int(self.not_before))
+                return self.stop(self._ending(), until=int(self.not_before))
             if _now() >= self.not_before:
                 self.not_before = _now() + GAP  # (whatever start() finds: no sign-in, no slskd, a refused one)
                 self.start()
+            elif self.ends and self.state.get("state") in ("paused", "off"):
+                # a search (or sharing switched off) came while it waited to try again: what it waits for is said again
+                self._set(self._ending(), until=int(self.not_before))
 
     def run(self):
         while not self.done.is_set():
@@ -1658,6 +1665,7 @@ class Sharer:
             except Exception as e:  # never lets the page's thread die; said in the state instead
                 # slskd is stopped first: a turn that failed midway (a link that should have gone and couldn't) must
                 # never leave it sharing unwatched. The backoff then holds the next start.
+                self.ends = 0  # (not slskd ending by itself: _failed())
                 self._backoff(300)
                 try:
                     self.stop("error", problem=repr(e)[:200])

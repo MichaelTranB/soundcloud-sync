@@ -362,6 +362,45 @@ class Sharing(unittest.TestCase):
         self.sh.step()
         self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
 
+    def ends_once(self):
+        """It starts, and ends by itself."""
+        self.go()
+        self.sh.step()
+        for _ in range(100):
+            if not self.sh.running():
+                break
+            time.sleep(0.02)
+        self.sh.step()
+
+    def test_the_problem_is_said_again_after_a_search(self):
+        """A search while it waited to try again left "a search is going" on the page, up to an hour after it ended."""
+        self.stub(exits=True)
+        for n, state in ((1, "waiting"), (slskshare.KEEPS_FAILING - 1, "error")):
+            for _ in range(n):
+                self.ends_once()
+            again = self.sh.not_before
+            with mock.patch.object(slskshare, "busy", return_value=1):
+                self.sh.step()
+                self.assertEqual(self.sh.state["state"], "paused")
+            self.sh.step()
+            self.assertEqual((self.sh.state["state"], self.sh.state["until"]), (state, int(again)))
+            self.assertEqual(self.sh.not_before, again)  # (and it is tried again no sooner, and no later)
+            self.assertFalse(self.sh.running())
+
+    def test_a_kick_between_two_ends_starts_the_count_again(self):
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        self.stub("Disconnected from the Soulseek server: Kicked from server.")
+        self.go()
+        self.sh.step()
+        self.settle()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("kicked", 0))
+        self.assertGreaterEqual(self.sh.not_before - time.time(), slskshare.KICKED - 5)
+        self.stub(exits=True)
+        self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
         starts = []
