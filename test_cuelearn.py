@@ -902,7 +902,7 @@ class Phrased(unittest.TestCase):
             song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
             song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
             with mock.patch.object(smartcues, "analyse", return_value=song):
-                out = smartcues.points("x.mp3", step={"number": True}, own=lambda: own)
+                out = smartcues.points("x.mp3", step={"number": True}, own=lambda lead: own)
             return out["down"], next(p["s"] for p in out["points"] if p["label"] == "Drop 1")
         self.assertEqual(got(1.02), (1.0, 33.0))  # (on rekordbox's bar 1: its bars hold)
         self.assertEqual(got(1.02, 17.0, 32.0), (1.0, 33.0))  # (most of yours on its bars)
@@ -913,10 +913,10 @@ class Phrased(unittest.TestCase):
 
     def test_your_cues_unreadable_change_nothing(self):
         song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
-        self.assertIs(smartcues.by_yours(song, lambda: 1 / 0), song)
+        self.assertIs(smartcues.by_yours(song, lambda lead: 1 / 0), song)
         self.assertIs(smartcues.by_yours(song, None), song)
         plain = self.song([(16, 32)], parts=[(0, "Intro"), (16, "Drop")])  # (no half bar: yours aren't even read)
-        self.assertIs(smartcues.by_yours(plain, lambda: 1 / 0), plain)
+        self.assertIs(smartcues.by_yours(plain, lambda lead: 1 / 0), plain)
 
     def test_a_tempo_that_drifts_still_counts_your_cues_on_its_bars(self):
         """Later bars longer than the first: each cue goes by the bars around it, not by the first bar's length."""
@@ -939,7 +939,7 @@ class Phrased(unittest.TestCase):
             song = self.song([(16, 32)], parts=parts)
             song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
             with mock.patch.object(smartcues, "analyse", return_value=song):
-                return smartcues.points("x.mp3", step={"number": True}, own=lambda: own)["early"]
+                return smartcues.points("x.mp3", step={"number": True}, own=lambda lead: own)["early"]
         half = [(-0.5, "Intro"), (16, "Drop")]
         self.assertEqual(early(half, 1.0), "yours")
         self.assertEqual(early(half), "music")
@@ -952,7 +952,7 @@ class Phrased(unittest.TestCase):
         rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
         with mock.patch.object(smartcues, "rb_grid", return_value=rb), \
                 mock.patch.object(smartcues, "pssi_parts", return_value=([(first, "Intro"), (33.0, "Drop")], 1)):
-            return smartcues.same_one(have, ("e", "d"), lambda: own), have.get("early")
+            return smartcues.same_one(have, ("e", "d"), lambda lead: own), have.get("early")
 
     def test_points_kept_only_while_your_cues_say_the_same_bar_1(self):
         self.assertEqual(self.same([1.0]), (False, None))  # (from before it was kept: half a bar early, yours isn't)
@@ -965,8 +965,17 @@ class Phrased(unittest.TestCase):
         self.assertEqual(self.same([1.0], first=1.0), (True, ""))  # (its first phrase on a bar: never asked again)
         self.assertEqual(self.same([1.0], "music", **{"from": "sound"}), (True, "music"))
         with mock.patch.object(smartcues, "rb_grid", side_effect=OSError):
-            self.assertTrue(smartcues.same_one({"from": "rekordbox"}, ("e", "d"), lambda: [1.0]))
-        self.assertTrue(smartcues.same_one({"from": "rekordbox"}, None, lambda: 1 / 0))
+            self.assertIsNone(smartcues.same_one({"from": "rekordbox"}, ("e", "d"), lambda lead: [1.0]))
+        self.assertIsNone(smartcues.same_one({"from": "rekordbox"}, None, lambda lead: [1.0]))  # (can't be told now)
+        self.assertIsNone(smartcues.same_one({"from": "rekordbox"}, ("e", "d"), lambda lead: 1 / 0))
+
+    def test_your_cues_are_asked_for_with_the_lead_just_heard(self):
+        """An MP3 worked out for the first time has no lead saved yet: yours would be read 38 ms off."""
+        song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
+        song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.038
+        asked = []
+        smartcues.by_yours(song, lambda lead: asked.append(lead) or [1.0])
+        self.assertEqual(asked, [0.038])
 
     def test_stored_points_are_worked_out_again_when_your_cues_say_another_bar_1(self):
         """"Postman": worked out before you set 1.1, so the points stored for it still counted half a bar early."""

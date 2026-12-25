@@ -118,13 +118,13 @@ def by_yours(song, own):
     """Where rekordbox's first phrase starts half a bar early (anchor()), your own cues say which 1.1 is right: more
     of them on rekordbox's bars than half a bar off them, and its bars are the song's, so bar 1 is its first downbeat
     (Michael, Dec 24: "Postman", "Ur Alive" and 90 more had your 1.1 cue there and auto cues two beats before it and
-    before the drop). None of yours, or as many each way: as anchor() has it. own: gives your cues' seconds on
-    rekordbox's clock, asked for only then."""
+    before the drop). None of yours, or as many each way: as anchor() has it. own(lead): gives your cues' seconds
+    on rekordbox's clock, asked for only then (lead: the song's, as just heard)."""
     parts, at = song.get("parts") or [], song["at"]
     if own is None or not anchor(parts) or len(at) < 2:
         return song
     try:
-        if not on_bars(own(), at):
+        if not on_bars(own(song.get("lead")), at):
             return song
     except Exception:  # (your cues can't be read just now)
         return song
@@ -146,26 +146,32 @@ def on_bars(own, at):
 
 def yours_at(dir, rel):
     """by_yours()'s own: your cues in the song, in seconds, read when they are needed."""
-    def read():
+    def read(lead=None):  # (they're kept on rekordbox's clock already)
         import cuelearn
         return [c["ms"] / 1000 for c in cuelearn.yours(dir, rel)]
     return read
 
 
+def one_bar(have):
+    """True when your cues can't change where bar 1 is in points worked out before (same_one()): nothing to check."""
+    return have.get("early") == "" or have.get("from") != "rekordbox"
+
+
 def same_one(have, pssi, own):
     """True when points worked out before (a song's saved entry) still count from the bar 1 by_yours() would take now:
-    a cue you set, or took off, since can change it. have["early"] says which it was: "" (rekordbox's first phrase
+    a cue you set, or took off, since can change it. None: it couldn't be told just now (rekordbox's files of the
+    song, or your cues, can't be read). have["early"] says which it was: "" (rekordbox's first phrase
     starts on a bar: your cues change nothing), "yours" or "music"; an entry from before it was kept is "music", and
     gets "" here when that's what it is. pssi: rekordbox's two files of the song, or a function that finds them (only
     asked when they're needed). Reads those two small files at most, never the song's sound."""
-    was = have.get("early")
-    if was == "" or have.get("from") != "rekordbox":
+    if one_bar(have):
         return True
+    was = have.get("early")
     try:
         pssi = pssi() if callable(pssi) else pssi
         if not pssi:
-            return True
-        mine = list(own())
+            return None
+        mine = list(own(have.get("lead")))
         if not mine:
             return was != "yours"
         rb = rb_grid(pssi[1])
@@ -178,8 +184,8 @@ def same_one(have, pssi, own):
                 have["early"] = ""
                 return True
         return (was == "yours") == on_bars(mine, at)
-    except Exception:  # (not readable just now: as it is)
-        return True
+    except Exception:  # (not readable just now)
+        return None
 
 
 def barpos(t, at):
@@ -1424,20 +1430,20 @@ def fresh(dir, src, rel):
         return got[0]
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
-            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and same_one(have, pssi, own):
+            have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and same_one(have, pssi, own) is not False:
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     return points(path, pssi(), step, own=own, **on(grids(dir).get(rel), path))
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None, own=None):
     """Works out the parts of the songs not cued yet (or changed since, or worked out with other settings than the
-    ones learnt since), for up to budget seconds; the rest next run ("stale" on one whose bar 1 changed). A song whose cues are in is never worked out
-    again here, whatever changed (redo() does that, when you ask for it), except once after the fix (upgrade()): then,
-    as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
+    ones learnt since), for up to budget seconds; the rest next run ("stale" on one whose bar 1 changed). A song whose cues
+    are in is never worked out again here, whatever changed (redo() does that, when you ask for it), except once after
+    the fix (upgrade()): then, as in redo(), only the cues still as The Crate put them move and are renamed; yours are never touched. pssi:
     {rel: (ext, dat)} where rekordbox has analysed the song. before(data): run on the data just before it is saved
     (cues.smart_clear: the move and what it takes off land together). ahead(rel, song): run on a song cued before
-    the fix just before it is worked out again (cues.py reads your cues then). own(rel, song): your cues in the song,
-    in seconds, as the decks have them now (a sync: what the page shows is from the last one); without it, as the page
+    the fix just before it is worked out again (cues.py reads your cues then). own(rel, song, lead): your cues in the
+    song, in seconds (lead: its MP3 lead as just heard, else the one saved), as the decks have them now (a sync: what the page shows is from the last one); without it, as the page
     shows them. Returns the data (saved)."""
     data = data or load(dir)
     songs = data["songs"]
@@ -1485,12 +1491,14 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             changed = True
         rb, gs = bool(pssi.get(rel)), gridtag(grid.get(rel), path)
         same = have.get("v") == VERSION and have.get("st", "") == tag and have.get("gs", "") == gs
-        mine = (lambda rel=rel, have=have: own(rel, have)) if own is not None else yours_at(dir, rel)
+        mine = (lambda lead=None, rel=rel, have=have: own(rel, have, lead)) if own is not None else yours_at(dir, rel)
+        late, agree = time.time() - t0 > budget, None  # (agree: same_one(), asked once at most, and not when late)
         if same and have.get("size") == st.st_size and have.get("rb", rb) == rb and not due(have) and \
                 not (have.get("again") is True and not cued(have)):  # (Redo auto cues on a song on no deck: afresh)
             early = have.get("early")
-            if cued(have) or same_one(have, pssi.get(rel), mine):  # (your cues say another bar 1 now: afresh too)
-                changed = have.pop("stale", None) is not None or changed or have.get("early") != early
+            agree = True if cued(have) or one_bar(have) else None if late else same_one(have, pssi.get(rel), mine)
+            if agree or agree is None and not late:  # (not to be told now: as it is, one that waits goes on waiting)
+                changed = agree and have.pop("stale", None) is not None or changed or have.get("early") != early
                 continue
         if cued(have) and not due(have):  # its cues are in: a new version, settings, grid or analysis changes nothing
             if int(have.get("v") or 0) < FIX:  # (kept as you edited them; a Replace works them out afresh, on the downbeat)
@@ -1498,9 +1506,9 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             changed = True
             continue
-        if time.time() - t0 > budget:  # (the rest next run; points your cues say another bar 1 for go on no deck
-            if not cued(have) and have.get("points") and not have.get("stale") and \
-                    not same_one(have, pssi.get(rel), mine):  # till then, smartedit.waiting)
+        if late:  # (the rest next run; points your cues may say another bar 1 for go on no deck till they're
+            if not cued(have) and have.get("points") and not have.get("stale") and not one_bar(have):  # checked,
+                # smartedit.waiting)
                 have["stale"] = True
                 songs[rel] = have
                 changed = True

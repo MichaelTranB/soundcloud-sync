@@ -295,7 +295,7 @@ def examples(src, rels, pssi, mine, tick=None, used=None):
             continue
         try:
             song = smartcues.by_yours(smartcues.analyse(os.path.join(src, rel), pssi.get(rel)),
-                                      lambda: [c["ms"] / 1000 for c in have])
+                                      lambda lead: [c["ms"] / 1000 for c in have])
         except Exception:
             continue
         if not len(song["F"]):
