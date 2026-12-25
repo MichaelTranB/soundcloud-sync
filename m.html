@@ -23,6 +23,8 @@
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; min-height: 44px; }
   button.go { background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
   button:disabled { opacity: .4; }
+  /* (the finger still down from a long press on a cue: iOS would select the menu's words under it) */
+  button, #menu { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; } #menu input { user-select: text; -webkit-user-select: text; }
   input, select { background: #09090e; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 44px; min-width: 0; }
   .bar { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
   .grow { flex: 1; min-width: 0; }
@@ -91,7 +93,7 @@
   .wait button { min-height: 34px; padding: 4px 12px; }
   .keep { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 13px; } .keep[hidden] { display: none; }
   .keep i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); animation: keep 1.4s ease-in-out infinite; }
-  #store.saving { white-space: normal; }  /* (two lines beside Pause rather than "keep this o…") */
+  #store.saving, footer:has(> #later:not([hidden])) > #store { white-space: normal; }  /* (two lines beside the buttons rather than "keep this o…") */
   #store.saving::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%;
     background: var(--hot); vertical-align: middle; animation: keep 1.4s ease-in-out infinite; }
   @keyframes keep { 50% { opacity: .3; } }
@@ -120,7 +122,8 @@
   /* the bell (the cloud's messages) and the administrator's panel */
   #bell, #adminOpen { position: relative; min-height: 34px; padding: 4px 10px; line-height: 0; }
   #adminOpen { line-height: 1; font-size: 13px; }
-  #bell svg, #scOpen svg { width: 18px; height: 18px; }
+  #bell svg, #scOpen svg { width: 18px; height: 18px; } #help { min-height: 34px; padding: 4px 10px; }
+  #prev, #next { line-height: 0; } #prev svg, #next svg { width: 1.125rem; height: 1.125rem; }  /* (drawn: an iPhone turns these arrows into blue emoji) */
   #mlOpen svg { width: 18px; height: 18px; } #mlOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
   #scOpen, #histOpen { min-height: 2.125rem; padding: .25rem .625rem; line-height: 0; } #histOpen svg { width: 1.125rem; height: 1.125rem; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
@@ -241,11 +244,11 @@
   <canvas id="wave"></canvas>
   <canvas id="over"></canvas>
   <div class="bar">
-    <button id="prev" aria-label="Previous song">⏮</button>
+    <button id="prev" aria-label="Previous song"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5h2.5v14H5zM20 5v14L9 12z"/></svg></button>
     <button id="jb" aria-label="Back 4 beats">−4</button>
     <button id="play" class="go grow" aria-label="Play">▶</button>
     <button id="jf" aria-label="On 4 beats">+4</button>
-    <button id="next" aria-label="Next song">⏭</button>
+    <button id="next" aria-label="Next song"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.5 5H19v14h-2.5zM4 5l11 7L4 19z"/></svg></button>
   </div>
   <div class="loops" id="loops" role="group" aria-label="Loop"><button data-b="1" aria-label="Loop 1 beat">1</button><button data-b="2" aria-label="Loop 2 beats">2</button><button data-b="4" aria-label="Loop 4 beats">4</button><button data-b="8" aria-label="Loop 8 beats">8</button><button data-b="16" aria-label="Loop 16 beats">16</button><button data-x="0.5" aria-label="Halve the loop" disabled>½</button><button data-x="2" aria-label="Double the loop" disabled>×2</button></div>
   <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>

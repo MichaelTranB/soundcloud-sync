@@ -467,6 +467,14 @@ click(0); out.push([left(), stopped]);   // (the keyboard, or VoiceOver)
 console.log(JSON.stringify(out));""")
         self.assertEqual(out, [[True, True, 1], [False, False, 1], [True, 2], [False, 2]])
 
+    def test_an_iphone_neither_selects_the_menus_words_nor_draws_emoji_arrows(self):
+        css = self.page_part("<style>", "</style>")
+        rule = css[css.index("  button, #menu {"):]
+        self.assertIn("-webkit-user-select: none", rule[:rule.index("}")])
+        self.assertIn("#menu input { user-select: text; -webkit-user-select: text; }", css)  # (Move to bar still takes typing)
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            self.assertNotRegex(f.read(), "[\u23ed\u23ee\u23ea\u23e9]")
+
     def test_the_first_view_is_needs_review_only_when_something_waits(self):
         fn = self.page_part("let firstView = '';", "\n}\n") + "\n}\n"
         i = fn.index("  const sel = $('#filter')")

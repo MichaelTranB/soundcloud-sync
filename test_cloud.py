@@ -1112,7 +1112,8 @@ class Cloud(unittest.TestCase):
 const el = (tag, props = {}, ...kids) => Object.assign({tag, kids: [], append(...k) { this.kids.push(...k); }, replaceChildren(...k) { this.kids = k; },
   remove() { this.gone = true; }, querySelectorAll() { return this.kids.filter(k => k.tag === 'button'); }}, props, {kids});
 const box = el('div'), $ = () => box, calls = [], said = [], S = {cloud: {url: 'https://crate.test/'}}, toast = m => said.push(m);
-let fail = false, copied = null, asked = null, clip = true;
+let fail = false, copied = null, asked = null, clip = true, tables = 0;
+const drawAdmin = () => { tables++; };
 const cloudCall = async b => { if (fail) throw new Error('Try again.'); calls.push(b); return {name: 'Sam', mailed: false}; };
 const navigator = {clipboard: {writeText: async t => { if (!clip) throw new Error('no'); copied = t; }}}, prompt = (m, l) => { asked = l; };
 const setTimeout = () => 0, clearTimeout = () => {};
@@ -1123,7 +1124,7 @@ const setTimeout = () => 0, clearTimeout = () => {};
   const [sam, kim] = box.kids; out.rows = [text(sam), text(kim)];
   fail = true; await sam.kids[1].onclick(); out.failed = [said, sam.kids[1].disabled]; fail = false;
   await sam.kids[1].onclick(); out.yes = text(sam);
-  await kim.kids[2].onclick(); out.no = !!kim.gone; out.calls = calls;
+  await kim.kids[2].onclick(); out.no = !!kim.gone; out.calls = calls; out.tables = tables;
   drawJoins(undefined); out.none = box.kids.length;
   const b = {textContent: 'Invite a friend'}; await invite(b); out.invite = [b.textContent, copied];
   clip = false; await invite({}); out.asked = asked;
@@ -1136,7 +1137,9 @@ const setTimeout = () => 0, clearTimeout = () => {};
                                        ["Kim asked to join · kim@example.com · existing account", "Approve", "Decline"]])
         self.assertEqual(out["failed"], [["Try again."], False])
         self.assertEqual((out["yes"], out["no"], out["none"]), (["Sam · let in"], True, 0))
-        self.assertEqual(out["calls"], [{"call": "join", "op": "approve", "id": "a"}, {"call": "join", "op": "decline", "id": "b"}])
+        self.assertEqual(out["calls"], [{"call": "join", "op": "approve", "id": "a"}, {"call": "users"},  # (the people table, read again)
+                                        {"call": "join", "op": "decline", "id": "b"}])
+        self.assertEqual(out["tables"], 1)
         self.assertEqual((out["invite"], out["asked"]), (["Copied", "https://crate.test/"], "https://crate.test/"))
 
     def test_the_learnt_style_goes_with_the_account_and_a_fresh_install_takes_it(self):

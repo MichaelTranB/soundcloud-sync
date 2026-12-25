@@ -77,9 +77,9 @@ const PICS_PHONE = [
   svg(`${GLYPH(18, 13)}${GLYPH(41, 13)}${GLYPH(64, 13)}${GLYPH(18, 33)}${ICON(40, 32)}${GLYPH(64, 33)}`),
 ];
 const PIC_DOTS = svg('<circle cx="48" cy="18" r="3" fill="#f0eef8"/><circle cx="48" cy="30" r="3" fill="#f0eef8"/><circle cx="48" cy="42" r="3" fill="#f0eef8"/>');
-const STEPS_IOS = [  // (Safari's words; its Share sits under ••• in the small toolbar)
-  ['Tap Share', 'In Safari. Can’t see it? Tap ••• first.'],
-  ['Tap Add to Home Screen', 'Scroll down to find it, then tap Add.'],
+const STEPS_IOS = [  // (Safari's words; in the small toolbar its Share sits under ≡ on iOS 27, ••• on iOS 26)
+  ['Tap Share', 'In Safari. Can’t see it? Tap ≡ or ••• by the address first.'],
+  ['Tap Add to Home Screen', 'Not there? Tap View More, or scroll down. Then tap Add.'],
   ['Open The Crate', 'From your Home Screen. Sign in there once.'],
 ];
 const STEPS_ANDROID = [

@@ -645,7 +645,7 @@ main{max-width:380px;margin:12vh auto;padding:0 16px}h1{font-size:20px;margin:0 
 .btn,button{display:block;width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border-radius:10px;border:1px solid var(--line);
 background:var(--card);color:var(--fg);font:inherit;text-align:center;text-decoration:none;cursor:pointer}
 button,.btn.go{background:var(--acc);color:#fff;border:0}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;
-border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin-top:4px}
+border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;font-size:16px;margin-top:4px}
 label{display:block;margin:12px 0 4px;color:var(--mut);font-size:14px}.or{text-align:center;color:var(--mut)}
 .small{color:var(--mut);font-size:13px}.warn{color:var(--link);font-size:14px}a{color:var(--link)}h2{font-size:17px;margin:26px 0 4px}
 .code{font:600 30px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;margin:18px 0}

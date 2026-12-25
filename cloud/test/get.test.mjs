@@ -128,6 +128,7 @@ test('a phone: Add to Home Screen in three steps, Open The Crate, and this page\
   const html = (await jo('/get')).data, part = phonePart(html);
   const [ios, android] = part.match(/<ol[\s\S]*?<\/ol>/g);
   assert.match(ios, /id="ios">[\s\S]*<b>Tap Share<\/b>[\s\S]*<b>Tap Add to Home Screen<\/b>[\s\S]*<b>Open The Crate<\/b><span>From your Home Screen\. Sign in there once\./);
+  assert.match(ios, /Tap ≡ or ••• by the address first\.[\s\S]*Tap View More, or scroll down\./);  // (iOS 27's Safari, and older)
   assert.match(android, /id="android" hidden>[\s\S]*<b>Tap ⋮<\/b>[\s\S]*<b>Tap Add to Home screen<\/b>[\s\S]*<b>Open The Crate<\/b>/);
   for (const l of [ios, android]) assert.equal(l.match(/<li><svg /g).length, 3);
   assert.deepEqual(part.match(/<a class="btn go"[^>]*>[^<]*/g), ['<a class="btn go" href="/m/">Open The Crate']);  // (one red action)
@@ -158,6 +159,11 @@ test('a phone: Add to Home Screen in three steps, Open The Crate, and this page\
   assert.equal(copied, 'https://crate.test/get');
   assert.equal(await press({clipboard}), 'Copied ✓');
   assert.equal(await press({clipboard: {writeText: err('NotAllowedError')}}), 'https://crate.test/get');  // (neither works: the link itself, to read off)
+});
+
+test('a page\'s fields are 16px: an iPhone zooms in on anything smaller', async () => {
+  for (const path of ['/', '/signin'])
+    assert.match((await env.client()(path)).data, /input[^{}]*\{[^}]*font:inherit;font-size:16px/, path);
 });
 
 test('every way in links to it', async () => {
