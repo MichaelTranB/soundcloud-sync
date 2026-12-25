@@ -352,8 +352,9 @@ def offer(dir, src):
     return out if run or last or out["n"] or out["unsure"] or out["same"] or out["held"] else None
 
 
-def fetch(dir, sid, into):
-    """A copy of the stream the decks played (yt-dlp, his browser's sign-in), its path, or ""."""
+def fetch(dir, sid, into, signed=True, secs=600):
+    """A copy of the stream the decks played (yt-dlp, his browser's sign-in), its path, or "". sid: the track's
+    number, or its link. signed=False: without the sign-in, for a track anyone can play (streamheard.py)."""
     tool = _tool()
     if not tool:
         return ""
@@ -361,10 +362,11 @@ def fetch(dir, sid, into):
     os.makedirs(into, exist_ok=True)
     ff = swap.ffmpeg()
     try:
-        r = subprocess.run([tool, *_auth(dir), "-f", FORMAT, "--no-playlist", "--no-overwrites", "--no-warnings",
+        r = subprocess.run([tool, *(_auth(dir) if signed else []), "-f", FORMAT, "--no-playlist", "--no-overwrites", "--no-warnings",
                             *(["--ffmpeg-location", ff] if ff else []), "-o", os.path.join(into, "%(id)s.%(ext)s"),
-                            "--print", "after_move:filepath", "https://api.soundcloud.com/tracks/" + sid],
-                           capture_output=True, text=True, timeout=600)
+                            "--print", "after_move:filepath", "--",
+                            sid if "://" in sid else "https://api.soundcloud.com/tracks/" + sid],
+                           capture_output=True, text=True, timeout=secs)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     got = [l.strip() for l in r.stdout.splitlines() if l.strip()]

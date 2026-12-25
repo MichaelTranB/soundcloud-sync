@@ -10,7 +10,7 @@ const cut = (from, to) => { const i = html.indexOf(from), j = html.indexOf(to, i
 
 function phone(me) {
   const els = {}, el = id => (els[id] ??= {hidden: false, textContent: '', innerHTML: '', onclick: null,
-    classList: {on: false, add() { this.on = true; }, remove() { this.on = false; }}});
+    classList: {on: false, add() { this.on = true; }, remove() { this.on = false; }, toggle() {}}});
   const timers = [], asked = [];
   const api = async path => { if (path === '/api/ask') { asked.push(path); return {text: 'Sent. Michael will get back to you.'}; } return me; };
   const code = cut("const money = v =>", "$('#asks').onclick") + cut('let toastTimer = 0;', '// ---- waveforms');

@@ -40,9 +40,9 @@ def ffmpeg():
                                                        os.path.expanduser("~/.local/bin/ffmpeg")) if os.path.exists(p)), "")
 
 
-def pcm(path, tool, secs=LONGEST):
+def pcm(path, tool, secs=LONGEST, rate=RATE):
     import numpy as np
-    r = subprocess.run([tool, "-v", "error", "-nostdin", "-i", path, "-t", str(secs), "-ac", "1", "-ar", str(RATE),
+    r = subprocess.run([tool, "-v", "error", "-nostdin", "-i", path, "-t", str(secs), "-ac", "1", "-ar", str(rate),
                         "-f", "s16le", "-"], capture_output=True, timeout=300)
     return np.frombuffer(r.stdout, dtype="<i2").astype(np.float64)
 
