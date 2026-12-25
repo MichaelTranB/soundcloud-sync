@@ -1,11 +1,12 @@
 """The Engine DJ library on a USB (engine.py), the same song listed twice (Dec 22: Engine DJ read a rekordbox
 export in, its copies under /Contents, then The Crate brought the same songs): a song new to the library whose copy
-the deck has bare gets no second row; one listed twice already is never made one on a sync, only listed (a dry run)
-and made one when asked, backed up first, with Undo; and a library that fails its check after a change says so,
-never "closed database". Temp folders only; never a real USB.
+the deck has bare gets no second row: that row becomes The Crate's (Dec 25: at The Crate's file, so its grid and cues
+reach it), also one an older version used as it was; one with something of its own is left as it is. One listed twice
+already is never made one on a sync, only listed (a dry run) and made one when asked, backed up first, with Undo; and
+a library that fails its check after a change says so, never "closed database". Temp folders only; never a real USB.
 
     python3 -m unittest test_engine_copies"""
-import os, sqlite3, struct, sys, unittest
+import os, shutil, sqlite3, struct, sys, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -120,25 +121,159 @@ class Lib(Base):
         self.write([self.song, self.other])
         return self.deck_row(DECK), self.deck_row("../Contents/Someone/Else/Else.mp3", title="Else", artist="Someone")
 
+    def seen(self):
+        import engineseen
+        return engineseen.note(self.dir, self.usb)
+
+    def ledger(self):
+        return engine.ledger.one(self.dir, "engine@u-1")
+
+    def used(self, deck, songs=None):
+        """The library as an older version of The Crate left it (before Dec 25): its lists on the deck's bare row,
+        nothing in the row changed, the row and its file noted (deck_rows, deck_files)."""
+        def rows():
+            return [(t, c, self.q(f"SELECT * FROM {t} WHERE {c}=?", deck)[0])
+                    for t, c in (("Track", "id"), ("PerformanceData", "trackId"))]
+        was = rows()
+        self.write(songs)
+        self.assertEqual(self.crate_list(), [deck])
+        con = sqlite3.connect(self.db, isolation_level=None)
+        for t, c, r in was:
+            cols = [x[1] for x in con.execute(f"PRAGMA table_info({t})")]
+            con.execute(f"UPDATE {t} SET {', '.join(x + '=?' for x in cols)} WHERE {c}=?", (*r, deck))
+        path, size, length = con.execute("SELECT path, fileBytes, length FROM Track WHERE id=?", (deck,)).fetchone()
+        con.close()
+        self.assertEqual(rows(), was)
+        data = engine.ledger.load(self.dir)
+        data["engine@u-1"].update(deck_rows={(songs or [self.song])[0]["rel"]: deck},
+                                  deck_files={str(deck): [path, size, length]})
+        engine.ledger.save(self.dir, data)
+        os.remove(os.path.join(self.dir, "engine-seen.json"))
+        self.assertIn(deck, self.seen())  # (its cues noted as the deck's own, when Engine DJ wrote the row)
+        return deck
+
 
 class Copies(Lib):
-    def test_a_new_song_whose_bare_copy_the_deck_has_gets_no_second_row(self):
+    MINE = "../SoundCloud Sync/Emrys - CyberStep.mp3"
+    GRID = {"bpm": 120.0, "first": 0.1, "bar": 1, "lead": 0.0, "secs": 20, "rate": 44100, "samples": 20 * 44100}
+
+    def row(self, tid):
+        cols = [c for (_, c, *_) in self.q("PRAGMA table_info(Track)")]
+        return dict(zip(cols, self.q("SELECT * FROM Track WHERE id=?", tid)[0]))
+
+    def is_crates(self, deck):
+        """The deck's row is The Crate's now: the only row, at The Crate's file, once in each list that held it."""
+        file = os.path.join(self.usb, self.MINE[3:])
+        self.assertEqual(self.q("SELECT id, path, filename, fileType, fileBytes, length FROM Track"),
+                         [(deck, self.MINE, os.path.basename(file), "mp3", os.path.getsize(file), 205)])
+        self.assertEqual((self.crate_list(), self.bass()), ([deck], ["Emrys - CyberStep.mp3"]))
+        self.assertFalse({"deck_rows", "deck_files"} & set(self.ledger()))
+        self.assertTrue(os.path.isfile(os.path.join(self.usb, DECK[3:])))  # (the deck's own file stays)
+
+    def test_a_new_song_whose_bare_copy_the_deck_has_takes_its_row(self):
         deck = self.deck_row(DECK)
-        cols = self.q("SELECT * FROM Track WHERE id=?", deck)
+        said = self.write()
+        self.is_crates(deck)
+        self.assertIn("(0 new,", said)
+        self.assertIn("1 of the deck's own rows now The Crate's", said)
+        r = self.row(deck)
+        self.assertEqual((r["rating"], r["genre"], r["isMetadataImported"], r["pdbImportKey"]), (3, "Dubstep", 1, 0))
+        was = self.q("SELECT * FROM Track"), self.q("SELECT * FROM PlaylistEntity"), self.ledger()
+        self.assertEqual(self.write(), "")  # (nothing more to do)
+        self.assertEqual((self.q("SELECT * FROM Track"), self.q("SELECT * FROM PlaylistEntity"), self.ledger()), was)
+        self.analysed(deck)  # (the deck analysed it since: its own from then on, as any row of The Crate's)
         self.write()
-        self.assertEqual(self.q("SELECT count(*) FROM Track"), [(1,)])  # (no second row)
-        self.assertEqual(self.crate_list(), [deck])  # (The Crate's list uses the deck's row)
-        self.assertEqual(self.bass(), ["CyberStep.mp3"])
-        self.assertEqual(self.q("SELECT * FROM Track WHERE id=?", deck), cols)  # (its own columns as they were)
-        self.assertEqual(self.q("SELECT beatData FROM PerformanceData WHERE trackId=?", deck), [(None,)])
+        self.is_crates(deck)
+        self.assertEqual(self.q("SELECT beatData FROM PerformanceData"), [(b"his grid",)])
+
+    def test_a_row_used_before_and_still_bare_becomes_the_crates(self):
+        deck = self.used(self.deck_row(DECK))
+        self.assertEqual(self.row(deck)["path"], DECK)
         self.write()
-        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
-        con = sqlite3.connect(self.db, isolation_level=None)  # (the deck analysed it since: still the one it uses)
-        con.execute("UPDATE Track SET isAnalyzed=1 WHERE id=?", (deck,))
-        con.execute("UPDATE PerformanceData SET beatData=? WHERE trackId=?", (b"his grid", deck))
+        self.is_crates(deck)
+        self.assertEqual(self.write(), "")
+
+    def test_a_row_used_before_with_something_of_its_own_is_left_as_it_is(self):
+        """The deck analysed it, he played it, or it isn't as long as The Crate's file."""
+        deck = self.used(self.deck_row(DECK))
+        shutil.copy2(self.db, self.db + ".as-it-was")
+        kept = self.ledger()
+        for sql in ("UPDATE Track SET isAnalyzed=1", "UPDATE Track SET isPlayed=1", "UPDATE Track SET length=300",
+                    "UPDATE PerformanceData SET beatData=x'01'", "UPDATE PerformanceData SET quickCues=x'01'"):
+            with self.subTest(sql):
+                shutil.copy2(self.db + ".as-it-was", self.db)
+                engine.ledger.save(self.dir, {"engine@u-1": kept})
+                con = sqlite3.connect(self.db, isolation_level=None)
+                con.execute(sql)
+                con.close()
+                was = self.q("SELECT * FROM Track"), self.q("SELECT * FROM PerformanceData")
+                self.write()
+                self.assertEqual((self.q("SELECT * FROM Track"), self.q("SELECT * FROM PerformanceData")), was)
+                self.assertEqual((self.crate_list(), self.bass()), ([deck], ["CyberStep.mp3"]))
+                self.assertEqual({k: self.ledger()[k] for k in ("deck_rows", "deck_files")},
+                                 {k: kept[k] for k in ("deck_rows", "deck_files")})
+
+    def test_a_row_used_before_waits_for_the_crates_file(self):
+        """The song's file not on the USB yet: the deck's row stays as it is, in The Crate's lists too."""
+        deck = self.used(self.deck_row(DECK))
+        file = os.path.join(self.usb, self.MINE[3:])
+        os.rename(file, file + ".away")
+        self.write()
+        self.assertEqual((self.row(deck)["path"], self.crate_list(), self.ledger()["deck_rows"]),
+                         (DECK, [deck], {self.song["rel"]: deck}))
+        os.rename(file + ".away", file)
+        self.write()
+        self.is_crates(deck)
+
+    def test_a_row_made_the_crates_gets_its_grid_and_cues(self):
+        """As any row of The Crate's: analysed, read by cues.py, and its cues of before (none) never the newer edit,
+        whenever Engine DJ read the row in."""
+        import cues
+        deck = self.deck_row(DECK)
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("UPDATE Track SET lastEditTime=5000000000 WHERE id=?", (deck,))
         con.close()
+        song = {**self.song, "grid": self.GRID, "grid_dir": self.dir}
+        self.used(deck, [song])
+        rels = [self.song["rel"]]
+        self.assertEqual(self.seen()[deck], 5000000000.0)
+        self.assertEqual(cues.engine_read(self.usb, rels, {}, self.seen()), ({}, []))  # (not seen at all before)
+        self.assertIn("1 analysed by The Crate", self.write([song]))
+        self.assertEqual(self.row(deck)["isAnalyzed"], 1)
+        self.assertEqual(engine.beat_read(self.q("SELECT beatData FROM PerformanceData")[0][0])[0], 120.0)
+        seen, mp3 = self.seen(), {}
+        got, waiting = cues.engine_read(self.usb, rels, mp3, seen)
+        have = {**got, **mp3}
+        self.assertEqual((waiting, have[rels[0]]["id"], have[rels[0]]["cues"], have[rels[0]]["time"]), ([], deck, {}, 0.0))
+        cue = {"ms": 2000, "end": None, "name": "Drop 1", "color": None}
+        self.assertEqual(cues.engine_write(self.usb, have, {rels[0]: {"hot:A": cue}}, self.backups), [])
+        mp3 = {}
+        got = cues.engine_read(self.usb, rels, mp3, seen)[0]
+        now = {**got, **mp3}[rels[0]]["cues"]
+        self.assertEqual([(k, round(c["ms"]), c["name"]) for k, c in now.items()], [("hot:A", 2000, "Drop 1")])
+        self.write([song])  # (a sync after leaves them)
+        mp3 = {}
+        got = cues.engine_read(self.usb, rels, mp3, seen)[0]
+        self.assertEqual({**got, **mp3}[rels[0]]["cues"], now)
+
+    def test_a_change_that_fails_leaves_the_deck_row_as_it_was(self):
+        deck = self.used(self.deck_row(DECK))
+        was, kept = self.q("SELECT * FROM Track"), self.ledger()
+        with mock.patch.object(engine, "lists_in", side_effect=RuntimeError("stopped")):
+            with self.assertRaises(RuntimeError):
+                self.write()
+        self.assertEqual((self.q("SELECT * FROM Track"), self.ledger()), (was, kept))
         self.write()
-        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        self.is_crates(deck)
+
+    def test_a_song_thrown_back_takes_its_row_but_never_the_decks_file(self):
+        self.put("Someone - Else.mp3", 2)
+        self.other = {"rel": "Someone - Else.mp3", "title": "Else", "artist": "Someone", "length": 205.0}
+        self.deck_row(DECK)
+        self.write([self.song, self.other])
+        self.throw_back()
+        self.assertEqual(self.q("SELECT filename FROM Track"), [("Someone - Else.mp3",)])
+        self.assertTrue(os.path.isfile(os.path.join(self.usb, DECK[3:])))
 
     def test_a_copy_with_its_own_grid_or_another_song_leaves_the_crate_its_own_row(self):
         kept = [self.deck_row(DECK, beat=b"his grid"),  # (a grid of its own: his work)
@@ -222,10 +357,6 @@ class Copies(Lib):
                 overviewWaveFormData, beatData, quickCues, loops, activeOnLoadLoops ON PerformanceData FOR EACH ROW
             BEGIN UPDATE Track SET lastEditTime = strftime('%s') WHERE id = NEW.trackId; END;""")
         con.close()
-
-    def seen(self):
-        import engineseen
-        return engineseen.note(self.dir, self.usb)
 
     def test_its_own_merge_never_reads_as_a_deck_edit_on_the_next_sync(self):
         """Engine stamps The Crate's row (its rating, its play history) when a copy is made one with it: the next
@@ -444,8 +575,7 @@ class Copies(Lib):
 
     def test_a_remembered_deck_row_pointed_at_another_file_is_not_used(self):
         deck = self.deck_row(DECK)
-        self.write()
-        self.assertEqual(self.crate_list(), [deck])
+        self.used(deck)
         other = "../Contents/Nobody/Else/Something Else.mp3"  # (the deck's row moved to another song's file)
         os.makedirs(os.path.dirname(os.path.join(self.usb, other[3:])))
         with open(os.path.join(self.usb, other[3:]), "wb") as f:
@@ -471,7 +601,7 @@ class Copies(Lib):
 
     def test_a_remembered_deck_row_whose_file_changed_size_and_length_is_not_used(self):
         deck = self.sized(self.deck_row(DECK))
-        self.write()
+        self.used(deck)
         con = sqlite3.connect(self.db, isolation_level=None)  # (another song's file put at the same path)
         con.execute("UPDATE Track SET fileBytes=99, length=300 WHERE id=?", (deck,))
         con.close()
@@ -482,7 +612,7 @@ class Copies(Lib):
 
     def test_a_remembered_deck_row_with_no_file_kept_is_not_taken_as_it_is(self):
         deck = self.sized(self.deck_row(DECK))
-        self.write()
+        self.used(deck)
         data = engine.ledger.load(self.dir)  # (a record with the row and no file kept for it)
         data["engine@u-1"].pop("deck_files", None)
         engine.ledger.save(self.dir, data)
@@ -500,27 +630,20 @@ class Copies(Lib):
         self.assertEqual(self.crate_list(), [mine[0][0]])
         self.assertEqual(self.q("SELECT path FROM Track WHERE id=?", deck), [(other,)])  # (left as it is)
 
-    def test_a_remembered_row_taken_again_as_a_bare_copy_has_its_file_kept_anew(self):
-        deck = self.sized(self.deck_row(DECK))
-        self.write()
+    def test_a_remembered_row_at_another_file_still_bare_becomes_the_crates(self):
+        deck = self.used(self.sized(self.deck_row(DECK)))
         moved = "../Contents/Emrys/CyberStep/CyberStep (1).mp3"  # (the deck pointed it at its own second file)
-        os.rename(os.path.join(self.usb, DECK[3:]), os.path.join(self.usb, moved[3:]))
+        shutil.copy2(os.path.join(self.usb, DECK[3:]), os.path.join(self.usb, moved[3:]))
         con = sqlite3.connect(self.db, isolation_level=None)
         con.execute("UPDATE Track SET path=?, filename='CyberStep (1).mp3' WHERE id=?", (moved, deck))
         con.close()
-        self.write()  # (still bare and the same song for sure: used again, its file kept as it is now)
-        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
-        lib = engine.ledger.one(self.dir, "engine@u-1")
-        self.assertEqual(lib["deck_files"][str(deck)][0], moved)
-        self.analysed(deck)  # (then the deck analysed it, and he set a grid: still the one used, no second row)
-        self.write()
-        self.assertEqual((self.q("SELECT count(*) FROM Track"), self.crate_list()), ([(1,)], [deck]))
+        self.write()  # (no longer the one remembered, but bare and the same song for sure)
+        self.is_crates(deck)
 
     def test_a_remembered_deck_row_stays_through_any_rename_of_the_song(self):
         deck = self.sized(self.deck_row(DECK, title="Emrys", artist="CyberStep"))  # (both named the wrong way round)
         self.song = dict(self.song, title="Emrys", artist="CyberStep")
-        self.write()
-        self.assertEqual(self.crate_list(), [deck])
+        self.used(deck)
         self.analysed(deck)  # (his grid on it now)
         for title, artist in (("CyberStep", "Emrys"),  # (The Crate puts its name the right way round)
                               ("CyberStep (GRiZ Flip)", "Emrys, Someone")):  # (another version's name, by mistake)
@@ -547,8 +670,7 @@ class Copies(Lib):
         self.assertEqual(self.bass(), ["CyberStep.mp3", "Else.mp3"])
 
     def test_the_deck_row_used_is_followed_through_a_rename_and_a_run_it_was_missing(self):
-        deck = self.deck_row(DECK)
-        self.write()
+        deck = self.used(self.deck_row(DECK))
         self.analysed(deck)  # (no longer bare: only the one used before may be used)
         old = os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep.mp3")
         new = os.path.join(self.usb, "SoundCloud Sync", "Emrys - CyberStep (Original Mix).mp3")
