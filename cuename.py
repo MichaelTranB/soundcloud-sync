@@ -34,7 +34,7 @@ def counter(grid, lead=0.0):
 
 def part_of(name, color=None):
     """The one part a cue you named marks, "Start", or None (a name that says none, or more than one)."""
-    got = cuelearn.kinds(name, color)
+    got = cuelearn.kinds(name, cuelearn.code(color))  # (the colour as rekordbox's code: a red "20.1" is a Drop)
     one = next(iter(got)) if len(got) == 1 else None
     return one if one == "Start" or one in cuelearn.PARTS else None
 
@@ -125,31 +125,37 @@ def settle(note, truth, before, held):
 
 class Namer:
     """Names one run's cues. every: the ones that had no name before this feature too. secs: how long the run may
-    listen to songs; what is left waits for the next run."""
-    def __init__(self, dir, src, rels, look=None, bars=True, every=False, secs=90.0):
+    listen to songs; what is left waits for the next run. dry: only which get one (cues.preview), no song listened
+    to: "Drop" stands for each name."""
+    def __init__(self, dir, src, rels, look=None, bars=True, every=False, secs=90.0, dry=False):
         self.dir, self.src, self.rels, self.look, self.every, self.secs = dir, src, rels, look, every, secs
+        self.dry = dry
         self.tpl = bartag.chosen(dir) if bars else None
         self.until = self.grids = self.pssi = None
         self.count, self.failed = 0, []
 
-    def song(self, rel, truth, note, skip=()):
-        """{pad: name} to give in this song (skip: pads to leave as they are)."""
-        new = [k for k, v in truth.items() if k.startswith("hot:") and open_to(v) and k not in skip
+    def song(self, rel, truth, note, skip=(), asked=()):
+        """{pad: name} to give in this song (skip: pads to leave as they are; asked: ones waiting for your Go, which
+        keep the name they have and count as it)."""
+        new = [k for k, v in truth.items() if k.startswith("hot:") and open_to(v) and k not in skip and k not in asked
                and (self.every or at_spot(note.get("todo"), v["ms"])) and not at_spot(note.get("leave"), v["ms"])]
         path = os.path.join(self.src, rel)
         if not new or note.get("tries", 0) >= TRIES or not os.path.isfile(path):
             return {}
-        if self.until is None:
-            self.until, self.grids = time.time() + self.secs, smartedit.grids(self.dir)
-            self.pssi = cuelearn.pssi_of(self.src, self.rels)
-        elif time.time() > self.until:
-            return {}
-        grid = (self.grids.get(rel) or {}).get("grid")
+        if self.grids is None:
+            self.grids = smartedit.grids(self.dir, own=True)
+        grid = smartedit.on(self.grids.get(rel), path).get("grid")
         if not grid:  # (its grid isn't settled yet: a later run)
             return {}
+        if self.dry:
+            return dict.fromkeys(new, "Drop")
+        if self.until is None:
+            self.until, self.pssi = time.time() + self.secs, cuelearn.pssi_of(self.src, self.rels)
+        elif time.time() > self.until:
+            return {}
         gave = note.get("gave") or {}
-        cues = {k: (v["ms"] / 1000, v.get("name"), v.get("color"), k in new or k in gave) for k, v in truth.items()
-                if v and k.startswith("hot:") and "end" not in v and k not in skip}
+        cues = {k: (v["ms"] / 1000, v.get("name"), v.get("color"), k not in asked and (k in new or k in gave))
+                for k, v in truth.items() if v and k.startswith("hot:") and "end" not in v and k not in skip}
         try:
             got = names(smartcues.analyse(path, self.pssi.get(rel), grid), cues, grid, grid.get("lead") or 0.0,
                         smartcues.learnt(self.dir, rel), self.look, self.tpl)

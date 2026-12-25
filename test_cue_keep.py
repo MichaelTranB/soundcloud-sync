@@ -143,6 +143,17 @@ class DeckSavesEarly(unittest.TestCase):
                                  "hot:B": {"ms": self.at(12), "name": "Cue 2"}})
         self.assertEqual((truth["hot:A"]["ms"], truth["hot:B"]["ms"]), (self.at(4) + self.LEAD, self.at(12)))
 
+    def test_each_new_cue_is_judged_alone(self):
+        """The Crate's three came back early, but a new one already on the beat isn't pushed off it by them; one
+        early beside it still moves, and one on no beat either way stays."""
+        old = {k: self.early(n, self.base[k]["name"]) for k, n in (("hot:A", 32), ("hot:D", 96), ("hot:G", 256))}
+        truth, _, _ = self.read({**old, "hot:B": {"ms": self.at(64), "name": "Cue 2"}})
+        self.assertEqual(truth, {**self.base, "hot:B": {"ms": self.at(64), "name": "Cue 2"}})
+        truth, _, _ = self.read({**old, "hot:B": {"ms": self.at(64), "name": "Cue 2"}, "hot:C": self.early(80, "Cue 3"),
+                                 "hot:E": {"ms": self.at(128) + 200, "name": "Cue 5"}})
+        self.assertEqual({k: truth[k]["ms"] for k in ("hot:B", "hot:C", "hot:E")},
+                         {"hot:B": self.at(64), "hot:C": self.at(80), "hot:E": self.at(128) + 200})
+
     def test_one_cue_still_in_place_means_you_moved_the_others(self):
         deck = {"hot:A": self.early(32, "Intro (9.1)"), "hot:D": dict(self.base["hot:D"]),
                 "hot:G": dict(self.base["hot:G"])}

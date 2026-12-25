@@ -189,6 +189,33 @@ class AskFirst(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "needs node")
+class CueNames(unittest.TestCase):
+    def test_each_choice_is_one_click_and_posts_only_itself(self):
+        """Name unlabeled cues: New ones, All, Off. Each pick starts a deck run, so Off never goes by All, and the one
+        that is on already posts nothing."""
+        html = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
+        item = html[html.index("const namesOf ="):]
+        code = """
+let sent = []; const setOpt = (body, done) => { sent.push(body); }, barEg = (o, n) => n + ' (17.1)';
+%s
+const out = [{}, { cueNames: true, cueNamesAll: false }, { cueNames: true, cueNamesAll: true }, { cueNames: false, cueNamesAll: true }].map(o => {
+  const it = namesItem(o), list = it.sub();
+  return [it.label, 'run' in it, list.map(x => x.label), list.map(x => { sent = []; x.run(); return sent; })]; });
+console.log(JSON.stringify(out));
+""" % item[:item.index("})) });\n") + 7]
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        new, all, off = [{"cueNames": True, "cueNamesAll": False}], [{"cueNames": True, "cueNamesAll": True}], [{"cueNames": False}]
+        first = ["Name unlabeled cues: New ones ▸", False, ["✓ New ones", "All", "Off"], [[], all, off]]
+        self.assertEqual(json.loads(r.stdout), [
+            first, first,
+            ["Name unlabeled cues: All ▸", False, ["New ones", "✓ All", "Off"], [new, [], off]],
+            ["Name unlabeled cues: Off ▸", False, ["New ones", "All", "✓ Off"], [new, all, []]]])
+        more = html[html.index("const more = songMenu('smart-cues'"):]
+        self.assertIn("namesItem(o),", more[:more.index("more.title")])
+
+
+@unittest.skipUnless(NODE, "needs node")
 class QuickBars(unittest.TestCase):
     """The Cue Editor's −16 −8 +8 +16: a new cue on a bar's first beat, the playhead on the same beat, pads in time order."""
     G = {"bpm": 120, "t0": 0.25, "b0": 1}  # a bar: 2 s, bar 1 at 0.25

@@ -10,11 +10,17 @@ from unittest import mock
 
 import numpy as np
 
-import cuelearn, cuename, cues, smartcues, smartedit
+import cuelearn, cuename, cues, dj, rekordbox_usb, safesync, smartcues, smartedit, tempo
 from test_engine_sync import sound
 from test_smartcues import Fake, fake_apply
 
+try:
+    import sqlalchemy
+except ImportError:
+    sqlalchemy = None
+
 REL, TWIN = "song.flac", "song.mp3"
+GRIDS = smartedit.grids
 # 100 BPM, its first downbeat 1.252 s in, half a bar in front of it: the deck calls that short bar bar 1
 GRID = {"bpm": 100.0, "bar": 2, "eng": 0.051, "first": -0.027, "lead": 0.048, "secs": 158.0}
 AT = [1.252 + 2.4 * i for i in range(64)]
@@ -49,6 +55,12 @@ class Names(unittest.TestCase):
         self.assertNotIn("hot:D", got)
         self.assertEqual(got["hot:G"], "Drop 2 (44.1)")
 
+    def test_a_cue_you_only_coloured_counts_as_its_part(self):
+        """A red "20.1" of yours is a Drop, as Learn reads it: the next one is Drop 2."""
+        for color, want in (("#e62828", "Drop 2 (44.1)"), ("#305aff", "Drop 1 (44.1)"), (None, "Drop 1 (44.1)")):
+            got = self.names({"hot:D": (46.852, "20.1", color, False), "hot:G": (104.452, None, None, True)})
+            self.assertEqual(got, {"hot:G": want}, color)
+
     def test_a_cue_alone_is_told_by_what_starts_there(self):
         want = {k: nm.split(" ")[0] for k, nm in NAMES.items() if k != "hot:A"}
         for k in want:
@@ -82,7 +94,7 @@ class Sync(unittest.TestCase):
         for what, name, to in ((cues, "apply", fake_apply), (smartcues, "analyse", self.heard),
                                (cues, "gather", lambda *a, **k: (self.places, [], [])),
                                (cues, "smart_find", lambda dir, src, rels, places, budget, data=None, **k: data),
-                               (smartedit, "grids", lambda d: {r: {"grid": GRID} for r in (REL, TWIN)}),
+                               (smartedit, "grids", lambda d, **k: {r: {"grid": GRID} for r in (REL, TWIN)}),
                                (cuelearn, "pssi_of", lambda src, rels: {})):
             p = mock.patch.object(what, name, to)
             p.start()
@@ -201,6 +213,30 @@ class Sync(unittest.TestCase):
         self.run_sync()
         self.assertEqual((self.names()["hot:C"], self.names()["hot:G"]), ("Build-up 1 (12.1)", "BIG ONE"))
 
+    def test_a_cue_waiting_for_your_go_is_left(self):
+        """Two apps moved the same cue: it waits for your Go, and no name goes over either edit."""
+        self.set("hot:D")
+        self.run_sync(names=False)
+        self.mac.have[REL]["cues"]["hot:D"], self.deck.have[REL]["cues"]["hot:D"] = {"ms": 49252}, {"ms": 44452}
+        with mock.patch.object(cues, "GUARD", safesync.Guard()):
+            self.run_sync(names="all")
+            self.assertEqual(cues.GUARD.held, {(REL, "hot:D")})
+        self.assertEqual((self.on(self.mac, "hot:D"), self.on(self.deck, "hot:D")), ({"ms": 49252}, {"ms": 44452}))
+
+    def test_a_name_waiting_for_your_go_is_not_renumbered(self):
+        self.known()
+        self.set("hot:G")
+        self.run_sync()
+        self.assertEqual(self.names()["hot:G"], "Drop 1 (44.1)")
+        self.mac.have[REL]["cues"]["hot:G"]["ms"], self.deck.have[REL]["cues"]["hot:G"]["ms"] = 109252, 99652
+        was = dict(self.on(self.mac, "hot:G")), dict(self.on(self.deck, "hot:G"))
+        self.set("hot:D")
+        with mock.patch.object(cues, "GUARD", safesync.Guard()):
+            self.run_sync()
+            self.assertEqual(cues.GUARD.held, {(REL, "hot:G")})
+        self.assertEqual((self.on(self.mac, "hot:G"), self.on(self.deck, "hot:G")), was)
+        self.assertEqual(self.names()["hot:D"], "Drop 1 (20.1)")  # (the new one is named all the same)
+
     def test_undo_takes_the_names_off_and_they_stay_off(self):
         self.known()
         self.set("hot:C", "hot:D")
@@ -212,6 +248,88 @@ class Sync(unittest.TestCase):
                     self.assertFalse(self.on(p, k).get("name"), (p.name, k))
             self.assertEqual(self.on(self.deck, "hot:D")["ms"], 46852)
             self.run_sync()
+
+    def test_undo_of_a_renumbering_gives_the_earlier_name_back(self):
+        """"Drop 1" became "Drop 2" as a drop came in front: Undo makes it The Crate's "Drop 1" again, no name of yours."""
+        self.smart()
+        self.known()
+        self.set("hot:G")
+        self.run_sync(smart="all")
+        first = self.state()["labels"][REL]["gave"]
+        self.set("hot:D")
+        self.run_sync(smart="all")
+        self.assertEqual(self.names()["hot:G"], "Drop 2 (44.1)")
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        note, songs = self.state()["labels"][REL], smartcues.load(self.dir)["songs"]
+        self.assertEqual(note["gave"], first)
+        self.assertEqual(note["leave"], [self.on(self.mac, "hot:D")["ms"]])
+        for one in (songs[REL], songs[TWIN]):
+            self.assertIn(first["hot:G"], one["labeled"][REL])
+        for _ in range(2):
+            self.assertEqual((self.names()["hot:G"], self.names()["hot:D"]), ("Drop 1 (44.1)", None))
+            self.run_sync(smart="all")
+        self.assertIsNone({c["pad"]: c.get("name") for c in cuelearn.yours(self.dir, REL)}["hot:G"])
+        self.deck.have[REL]["cues"]["hot:D"].update(name="Drop", color="#e62828")  # (yours now: it counts, so G is 2 again)
+        self.set("hot:C")
+        self.run_sync(smart="all")
+        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop", "Drop 2 (44.1)"))
+
+    def test_the_sheet_counts_the_names_first(self):
+        """"What will change" (preview): the cues the sync then names, with no song listened to and nothing kept."""
+        def counting(places, usb, writes, backups, problems, is_open):
+            done = ({p.name for p in places if writes.get(p.name) and p.writable} if cues.DRY
+                    else fake_apply(places, usb, writes, backups, problems, is_open))
+            cues.WROTE.update((rel, k) for n in done for rel, ks in writes[n].items() for k in ks)
+            return done
+
+        def count(new, all):
+            with mock.patch.object(dj, "options", lambda d: {**dj.DEFAULTS, "cueNames": new, "cueNamesAll": all}), \
+                    mock.patch.object(dj.otherdj, "active", lambda d: []):
+                job = dj.cue_job(self.dir, self.src, "", [REL])
+            return cues.preview(self.dir, self.src, "", is_open=lambda: False, **cues.chosen(job))["cues"]
+
+        def kept():
+            files = {n: open(os.path.join(self.dir, n), "rb").read() for n in os.listdir(self.dir)
+                     if os.path.isfile(os.path.join(self.dir, n))}
+            return files, json.dumps([p.have for p in self.places], sort_keys=True)
+        self.smart()
+        self.set("hot:B", "hot:D")
+        self.run_sync(names=False)  # (two from before this feature)
+        self.set("hot:G")
+        with mock.patch.object(cuename.Namer, "song", lambda *a, **k: {}):
+            self.run_sync()  # (and a new one, in every library by now, whose name waits for a later run)
+        was = kept()
+        with mock.patch.object(cues, "apply", counting):
+            self.assertEqual([count(*o) for o in ((False, False), (False, True), (True, False), (True, True))], [0, 0, 1, 3])
+            self.assertEqual(kept(), was)
+            self.heard.assert_not_called()
+            dry = set(cues.WROTE)
+            self.run_sync(names="all")
+            self.assertEqual(set(cues.WROTE), dry)
+            self.assertEqual(count(True, True), 0)
+
+    def test_a_song_only_the_crate_analysed(self):
+        """No rekordbox or deck grid: The Crate's own, the one the decks play it with, names its cues all the same."""
+        own = {k: v for k, v in GRID.items() if k != "eng"}
+        path = os.path.join(self.src, REL)
+        song = {"rel": REL, "size": 0, "mtime": int(os.stat(path).st_mtime), "own_grid": own}
+        with mock.patch.object(rekordbox_usb, "mac", lambda *a, **k: {}):
+            note = tempo.settle({"dir": self.dir, "src": self.src, "songs": [song]})[0]
+        self.assertIsNone(tempo.grid_said(note, song))
+        self.assertEqual(GRIDS(self.dir), {})  # (no settled one: everything else goes on as before)
+        self.known()
+        self.set("hot:D")
+        with mock.patch.object(smartedit, "grids", GRIDS):
+            self.assertEqual(cues.off_beat(REL, {"hot:D": {"ms": 46852 + 47}, "hot:G": {"ms": 104452}}, 47, self.dir), ["hot:D"])
+            with open(path, "wb") as f:
+                f.write(b"x")  # (another file since: its grid isn't this one's)
+            self.run_sync()
+            self.assertFalse(self.names()["hot:D"])
+            open(path, "wb").close()
+            os.utime(path, (song["mtime"], song["mtime"]))
+            self.run_sync()
+        self.assertEqual(self.names()["hot:D"], "Drop 1 (20.1)")
+        self.assertEqual(self.heard.call_args.args[2], own)
 
     def test_a_name_you_take_off_stays_off(self):
         self.known()
@@ -288,6 +406,79 @@ class Sync(unittest.TestCase):
         yours = {c["pad"]: c.get("name") for c in cuelearn.yours(self.dir, REL)}
         self.assertEqual(yours["hot:D"], None)
         self.assertNotIn(REL, cuelearn.others(self.dir))
+
+
+class OnlyTheName(unittest.TestCase):
+    """A name put on a cue that is there already changes its name: its spot stays to the last sample, and its colour
+    as that app saved it. A cue you moved or coloured anew is written as ever."""
+    RATE = 44100
+
+    def test_engine(self):
+        red, yellow = bytes((255, 0xea, 0x4b, 0x4b)), bytes((255, 0xf4, 0xd3, 0x38))
+        pads = [["Cue 1", -35.8, yellow], ["Cue 2", 100000.5, red], ["", 200000.25, bytes(4)]] + \
+            [["", -1.0, bytes(4)] for _ in range(5)]
+        loops = [["", 300000.7, 400000.3, 1, 1, red]] + [["", -1.0, -1.0, 0, 0, bytes(4)] for _ in range(7)]
+        qc, lp = cues.quick_build(pads, cues.EMPTY_TAIL), cues.loops_build(loops)
+        have = cues.engine_cues(qc, lp, self.RATE)
+        loop = next(k for k in have if k.startswith("mem:"))
+        qc2, lp2, _ = cues.engine_apply(qc, lp, self.RATE, {k: dict(v, name="N") for k, v in have.items()})
+        self.assertEqual(cues.quick_parse(qc2), ([["N", *p[1:]] if i < 3 else p for i, p in enumerate(pads)],
+                                                 cues.quick_parse(qc)[1]))
+        self.assertEqual(cues.loops_parse(lp2), [["N", *loops[0][1:]]] + loops[1:])
+        moved = {"hot:B": {"ms": 5000, "color": "#28e214"}, loop: dict(have[loop], end=9500, color="#28e214")}
+        qc2, lp2, _ = cues.engine_apply(qc, lp, self.RATE, moved)
+        self.assertEqual(cues.quick_parse(qc2)[0][1], ["Cue 2", 220500.0, bytes((255, 0x28, 0xe2, 0x14))])
+        self.assertEqual(cues.loops_parse(lp2)[0], ["", 300000.7, 418950.0, 1, 1, bytes((255, 0x28, 0xe2, 0x14))])
+
+    def test_engine_with_a_measured_start(self):
+        off = 0.0512
+        cues.CLOCK[TWIN] = off
+        self.addCleanup(cues.CLOCK.clear)
+        pads = [["", 0.4, bytes((255, 1, 2, 3))], ["", 100000.5, bytes((255, 1, 2, 3))]] + [["", -1.0, bytes(4)]] * 6
+        qc = cues.quick_build(pads, cues.EMPTY_TAIL)
+        have = cues.engine_cues(qc, None, self.RATE, TWIN)
+        got = cues.engine_apply(qc, None, self.RATE, {k: dict(v, name="N") for k, v in have.items()}, off)[0]
+        self.assertEqual(cues.quick_parse(got)[0][:2], [["N", *p[1:]] for p in pads[:2]])
+
+    @unittest.skipUnless(sqlalchemy, "needs the analyser's Python (sqlalchemy)")
+    def test_rekordbox(self):
+        from types import SimpleNamespace
+        from sqlalchemy.orm import Session
+        ses = Session(sqlalchemy.create_engine("sqlite://"))
+        self.addCleanup(ses.close)
+        run = lambda sql, **p: ses.execute(sqlalchemy.text(sql), p)  # noqa: E731
+        lib = SimpleNamespace(session=ses)
+        # the USB's library (µs): a cue 0.4 ms past the ms, coloured with a code outside the menu's 16, and a loop
+        run("CREATE TABLE content (content_id INTEGER, path TEXT, analysisDataFilePath TEXT, cueUpdateCount INTEGER)")
+        run("CREATE TABLE cue (cue_id INTEGER PRIMARY KEY, content_id INTEGER, kind INTEGER, colorTableIndex INTEGER, "
+            "cueComment TEXT, inUsec INTEGER, outUsec INTEGER, in150FramePerSec INTEGER, out150FramePerSec INTEGER)")
+        run("INSERT INTO content VALUES (1, :p, '', 0)", p="/" + cues.place.NAME + "/" + REL)
+        run("INSERT INTO cue VALUES (1, 1, 1, 43, '', 1000400, -1, 151, NULL), (2, 1, 0, NULL, '', 2000400, 3000300, 301, 451)")
+        have = cues.usbdb_read(lib, [REL])
+        w = {k: dict(v, name="N") for k, v in have[REL]["cues"].items()}
+        cues.usbdb_write(lib, have, {REL: w})
+        self.assertEqual([tuple(r) for r in run("SELECT * FROM cue")],
+                         [(1, 1, 1, 43, "N", 1000400, -1, 151, None), (2, 1, 0, None, "N", 2000400, 3000300, 301, 451)])
+        cues.usbdb_write(lib, have, {REL: {"hot:A": {"ms": 4000, "name": "N", "color": "#28e214"}}})
+        self.assertEqual(tuple(run("SELECT colorTableIndex, inUsec, in150FramePerSec FROM cue WHERE cue_id = 1").one()),
+                         (22, 4000000, 600))
+        # rekordbox on this Mac: the same code, and its own count of frames
+        run("CREATE TABLE agentRegistry (registry_id TEXT, int_1 INTEGER, updated_at TEXT)")
+        run("CREATE TABLE contentCue (ID, ContentID, Cues, rb_cue_count, UUID, rb_data_status, rb_local_data_status, "
+            "rb_local_deleted, rb_local_synced, rb_local_usn, created_at, updated_at)")
+        run("CREATE TABLE djmdContent (ID, FolderPath, UUID, AnalysisDataPath, CueUpdated, rb_local_usn, updated_at, "
+            "rb_local_deleted)")
+        run("CREATE TABLE djmdCue (ID, ContentID, Kind, InMsec, InFrame, OutMsec, OutFrame, Color, ColorTableIndex, "
+            "Comment, updated_at, created_at, rb_local_usn, rb_local_deleted)")
+        run("INSERT INTO djmdContent VALUES ('1', :p, 'u', '', '0', 1, '', 0)", p="/m/" + REL)
+        run("INSERT INTO djmdCue VALUES ('7', '1', 1, 1000, 151, -1, 0, -1, 43, '', '', '', 1, 0)")
+        have = cues.mac_read(lib, "/m", [REL])
+        cues.mac_write(lib, have, {REL: {k: cues.project("mac", k, dict(v, name="N"), REL)
+                                         for k, v in have[REL]["cues"].items()}})
+        get = "SELECT InMsec, InFrame, OutMsec, OutFrame, Color, ColorTableIndex, Comment FROM djmdCue"
+        self.assertEqual(tuple(run(get).one()), (1000, 151, -1, 0, -1, 43, "N"))
+        cues.mac_write(lib, have, {REL: {"hot:A": {"ms": 4000, "end": 5000, "name": "N", "color": "#28e214"}}})
+        self.assertEqual(tuple(run(get).one()), (4000, 600, 5000, 750, -1, 22, "N"))
 
 
 if __name__ == "__main__":
