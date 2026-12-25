@@ -1173,6 +1173,30 @@ class SeratoHeldStart(SeratoRoundTrip):
         self.assertEqual(self.held(), set())
         self.assertEqual(self.measured(), ({"a.mp3": LEAD}, ["a.mp3"]))
 
+    def test_its_notes_lost_with_the_usb_out_its_pads_stay(self):
+        """The runs before the USB is back find it by rekordbox's cues, and keep that with the song."""
+        for p in (mock.patch.object(cues, "mac_open", lambda db: mock.Mock()),
+                  mock.patch.object(cues, "mac_read", lambda db, src, rels: {r: h for r, h in self.mac.have.items() if r in rels})):
+            p.start()
+            self.addCleanup(p.stop)
+        for lost in (("cues-state.json",), (*cues.SERATO_NOTES, "dj-analysis.json", "dj-tempo.json")):
+            self.setUp()
+            self.mine()
+            time.sleep(0.01)
+            serato.add_cues(self.p, {1: {"ms": 12500, "name": "B", "color": "#CC0000"}}, same_size=True, replace=True)
+            self.kept(), self.go()
+            for name in lost:
+                if os.path.exists(os.path.join(self.d, name)):
+                    os.remove(os.path.join(self.d, name))
+            self.away()
+            for _ in range(2):
+                self.kept()
+                self.assertEqual(self.go()[1], [])
+            self.away(back=True)
+            self.kept()
+            self.assertEqual(self.go()[1], [])
+            self.still({0: 9000, 1: 12500}, {"hot:A": 9000, "hot:B": 12500})
+
     def test_a_new_song_there_is_read_as_before(self):
         self.kept()
         big(os.path.join(self.src, "new.mp3"))

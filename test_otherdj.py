@@ -4,13 +4,13 @@ Every test runs on fake collection.nml / database.xml files under a temporary ho
 a temporary Applications folder (CRATE_APPS), USBs under a temporary VOLUMES, and the running programs faked
 (otherdj._ps): the Mac's own Traktor and VirtualDJ are never looked at.
 """
-import io, json, os, shutil, sqlite3, sys, tempfile, time, unittest
+import contextlib, io, json, os, shutil, sqlite3, sys, tempfile, time, unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
 
 os.environ.setdefault("REKORDBOX_DB", "/nonexistent-crate-test/master.db")  # (never this Mac's own library)
 
-import beats, cues, dj, dj_analyze, otherdj, safesync, smartcues
+import beats, cues, dj, dj_analyze, otherdj, safesync, smartcues, smartedit
 from test_smartcues import Fake, fake_apply
 
 LEAD = 0.048  # an MP3's encoder lead (LAME): rekordbox starts it 48 ms later than ffmpeg
@@ -885,14 +885,138 @@ class HeldStart(Synced):
         """It can't tell what else its cues went to: it keeps its start. One with no cue anywhere is new: measured."""
         self.write_nml([self.entry("b.aiff")])
         self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": 0.0}, []))
+        self.lose(*self.NOTES)
+        os.remove(os.path.join(self.dir, "dj-analysis.json"))
         for n in (RuntimeError("the library can't be read"), sqlite3.DatabaseError("file is not a database")):
             self.mac.have["c.mp3"]["cues"] = {}
             with mock.patch.object(cues, "mac_open", side_effect=n), mock.patch("builtins.print"):
                 self.assertEqual(self.measured()[0]["c.mp3"], 0.0, n)
+        self.assertEqual(self.saved(), set())  # (held for now only: it couldn't tell)
         with mock.patch.object(cues, "mac_open", side_effect=FileNotFoundError("no rekordbox here")):
             self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": LEAD}, ["c.mp3"]))
         self.lose(*self.NOTES)  # (and as a song that has just come)
         self.assertEqual(self.measured()[0]["c.mp3"], LEAD)
+
+    def saved(self):
+        with open(os.path.join(self.dir, "dj-analysis.json")) as f:
+            return {r for r, c in json.load(f).items() if "held" in c}
+
+    @contextlib.contextmanager
+    def without(self):
+        """Traktor's library out of reach."""
+        with mock.patch.object(cues, "OTHERS", []), mock.patch.object(otherdj, "active", lambda d: []):
+            yield
+
+    def held_on(self, text=None):
+        """The song in Traktor, and the notes of its cues lost (or left as text) while Traktor can't be reached."""
+        self.lose(*self.NOTES)
+        os.remove(os.path.join(self.dir, "dj-analysis.json"))
+        self.fresh()
+        self.kept()
+        self.assertEqual(self.saved(), set())  # (its notes tell: nothing is kept with it)
+        self.lose("cues-state.json") if text is None else put(os.path.join(self.dir, "cues-state.json"), text)
+        with self.without():
+            self.kept()
+            self.assertEqual(self.go()[1], [])
+
+    def test_its_notes_lost_it_keeps_its_start_on_every_later_run(self):
+        """The first run after that writes new notes, which don't say Traktor has it: the hold is kept with the song."""
+        for text in (None, '{"tracks": {"c.mp3"', '{"tracks": {}}'):
+            for broken in (False, True):  # (Traktor out of reach, or its library can't be read)
+                with self.subTest(text=text, broken=broken):
+                    self.held_on(text)
+                    with open(self.nml) as f:
+                        whole = f.read()
+                    if broken:
+                        put(self.nml, whole[:len(whole) // 2])
+                    with self.without() if not broken else mock.patch("builtins.print"):
+                        for _ in range(2):
+                            self.kept()
+                            self.assertEqual(self.go()[1], [])
+                    put(self.nml, whole)
+                    self.still(self.ALL, self.RB)
+                    self.assertEqual(self.saved(), {"c.mp3"})
+
+    def test_a_run_cut_short_keeps_the_hold(self):
+        self.fresh()
+        self.kept()
+        self.lose("cues-state.json")
+        with self.without(), mock.patch.object(dj_analyze, "one", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            measure(self.dir, self.src, ["b.aiff", "c.mp3", "d.mp3"], self.vols)
+        with self.without():
+            self.go()  # (the cues have notes again, and none says Traktor has it)
+            self.kept()
+
+    def test_the_hold_follows_the_song(self):
+        """Its tags written anew, a rename, made lossless and an MP3 again, and a new copy that stands for it."""
+        self.held_on()
+        rels = lambda now: ["b.aiff", now]  # noqa: E731
+        with self.without():
+            with open(self.path("c.mp3"), "ab") as f:
+                f.write(bytes(100))
+            self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": 0.0}, ["c.mp3"]))
+            for was, now, note in (("c.mp3", "e.mp3", "dj-moved.tsv"), ("e.mp3", "e.aiff", "dj-converted.tsv"),
+                                   ("e.aiff", "f.mp3", "dj-replaced.tsv")):
+                os.remove(self.path(was))
+                big(self.path(now)) if now.endswith("mp3") else put(self.path(now), "x" * 4096)
+                put(os.path.join(self.dir, note), f"{was}\t{now}\n")
+                dj.follow(self.dir, self.src)
+                for _ in range(2):
+                    self.assertEqual(measure(self.dir, self.src, rels(now), self.vols)[0], {"b.aiff": 0.0, now: 0.0})
+                    self.assertEqual(self.saved(), {now})
+            for was, now, note in (("f.mp3", "g.mp3", ("dj-replaced.tsv", "f.mp3\tg.mp3\n")),  # (its file new in this run)
+                                   ("g.mp3", "h.mp3", ("twins.json", json.dumps({"merged": [{"gone": "g.mp3", "keep": "h.mp3"}]})))):
+                os.remove(self.path(was))
+                big(self.path(now))
+                put(os.path.join(self.dir, note[0]), note[1])
+                for _ in range(2):
+                    self.assertEqual(measure(self.dir, self.src, rels(now), self.vols)[0], {"b.aiff": 0.0, now: 0.0})
+                    self.assertEqual(self.saved(), {now})
+            big(self.path("new.mp3"))  # (another song isn't held for it)
+            self.assertEqual(measure(self.dir, self.src, rels("new.mp3") + ["h.mp3"], self.vols)[0],
+                             {"b.aiff": 0.0, "h.mp3": 0.0, "new.mp3": LEAD})
+
+    def test_only_redo_auto_cues_lets_it_go(self):
+        put(os.path.join(self.dir, "smart-cues.json"), json.dumps({"songs": {"c.mp3": {
+            "v": smartcues.VERSION, "points": [{"id": 1, "s": 30.0, "label": "Drop"}]}}}))
+        redo = lambda op="redo": smartedit.queue(self.dir, {"op": op, "files": ["c.mp3"]})  # noqa: E731
+        redo()  # (asked for before the notes were lost: the hold is newer)
+        self.held_on()
+        with self.without():
+            self.kept()
+            redo(), redo("unredo")
+            self.kept()
+            redo()
+        self.kept()  # (Traktor is there, and has it: that holds it still)
+        with self.without():
+            self.assertEqual(self.measured(), ({"b.aiff": 0.0, "c.mp3": LEAD}, ["c.mp3"]))
+            self.assertEqual((self.saved(), self.measured()), (set(), ({"b.aiff": 0.0, "c.mp3": LEAD}, [])))
+
+    def test_a_redo_lets_it_go_after_it_was_taken_too(self):
+        """(A start that couldn't be measured in the run of the redo is measured in a later one.)"""
+        self.held_on()
+        for since, want in ((1.0, 0.0), ("x", 0.0), (None, 0.0), (time.time() + 60, LEAD)):
+            put(os.path.join(self.dir, "smart-cues.json"), json.dumps({"songs": {"c.mp3": {"anew": since}, "b.aiff": None}}))
+            with self.without():
+                self.assertEqual(self.measured()[0]["c.mp3"], want, since)
+        self.assertIn("anew", smartcues.KEEP)
+
+    def test_a_hold_that_isnt_for_lost_notes_is_never_kept(self):
+        """Its notes there, or Traktor's library can't be read: a new song is measured once it can."""
+        self.fresh()
+        big(self.path("d.mp3"))
+        rels = ["b.aiff", "c.mp3", "d.mp3"]
+        with open(self.nml) as f:
+            whole = f.read()
+        put(self.nml, whole[:len(whole) // 2])
+        with mock.patch("builtins.print"):
+            for _ in range(2):
+                self.assertEqual(measure(self.dir, self.src, rels, self.vols)[0], {r: 0.0 for r in rels})
+                self.assertEqual(self.saved(), set())
+        put(self.nml, whole)
+        for drawn in (["d.mp3"], []):
+            self.assertEqual(measure(self.dir, self.src, rels, self.vols), ({"b.aiff": 0.0, "c.mp3": 0.0, "d.mp3": LEAD}, drawn))
+            self.assertEqual(self.saved(), set())
 
     def test_an_odd_note_never_stops_a_run(self):
         self.fresh()
@@ -902,7 +1026,7 @@ class HeldStart(Synced):
                            ('{"tracks": {"c.mp3": null}}', False), ('{"tracks": {"c.mp3": {"traktor": null}}}', True),
                            ('{"tracks": {"c.mp3": {"traktor": {}}}}', True), ('{"tracks": {"c.mp3": {"serato@X": null}}}', True),
                            ('{"tracks": {"c.mp3": {"mac": {"hot:A": {"ms": 4000}}, "truth": null}}}', False),
-                           ('{"otherRead": {"traktor": {"c.mp3": 1}}}', True), ('{"tracks": {}, "otherRead": {"traktor": null}}', False),
+                           ('{"otherRead": {"traktor": {"c.mp3": 1}}}', True), ('{"tracks": {}, "otherRead": {"traktor": null}}', True),
                            ('{"otherRead": {"traktor": null}}', True), ('{"otherRead": {"traktor": 5}}', True)):
             put(note, text)
             with mock.patch("builtins.print"):
@@ -913,7 +1037,7 @@ class HeldStart(Synced):
         for text in ("{}", '{"tracks": null}', '{"tracks": []}', None):
             self.lose("cues-state.json") if text is None else put(note, text)
             self.assertEqual(cues.held_elsewhere(self.dir, ["c.mp3"], self.src, self.vols), set(), text)
-        put(note, '{"tracks": {}}')
+        put(note, '{"tracks": {"other.mp3": {"truth": {}}}}')
         for win, lose, held in (("Traktor", "rekordbox", {"c.mp3"}), ("rekordbox", "VirtualDJ", {"c.mp3"}),
                                 ("rekordbox", "Serato", {"b.aiff", "c.mp3"}),  # (Serato is used: every song)
                                 ("rekordbox", "Engine DJ", set())):  # (a question that waits, nothing noted yet)

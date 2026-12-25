@@ -192,7 +192,7 @@ class BigCover(unittest.TestCase):
             job, cache = (d, "a.mp3", had, d, "e" * 16, redo, False), {"a.mp3": now}
             asked = []
             for held in (True, False):
-                def ask(dir, rels, src, volumes):
+                def ask(dir, rels, src, volumes, lost, anew):
                     asked.append((dir, rels, src, volumes))
                     return set(rels) if held else set()
                 with mock.patch.object(cues, "held_elsewhere", ask):
@@ -204,7 +204,7 @@ class BigCover(unittest.TestCase):
                                     ({"a.mp3": {**whole, "far": 0.048}}, {}, False)):  # (measured before: it stays so)
             with open(os.path.join(d, "dj-tempo.json"), "w") as f:
                 json.dump({"a.mp3": tempo_}, f)
-            with mock.patch.object(cues, "held_elsewhere", lambda dir, rels, src, volumes: set(rels)):
+            with mock.patch.object(cues, "held_elsewhere", lambda dir, rels, *a: set(rels)):
                 self.assertEqual(dj_analyze.settled([fresh], cache, d, "/v"), [fresh[:6] + (near,)], (cache, tempo_))
         with mock.patch.object(cues, "held_elsewhere", mock.Mock(side_effect=AssertionError("asked"))):
             with open(os.path.join(d, "b.mp3"), "wb") as f:
@@ -239,6 +239,9 @@ class BigCover(unittest.TestCase):
                                (g(0.0), g(0.0), {}), (g(0.048, far=0.048), g(0.048), {"far": 0.048})):
             got = dj_analyze.mark(os.path.join(d, "gone.aiff"), was, dict(now))  # (made lossless again: rekordbox.lag)
             self.assertEqual({k: got[k] for k in ("far", "left") if k in got}, want, (was, now))
+        for was, now, want in (({"held": 5}, g(0.0), 5), ({"held": 5}, {"grid_error": "x"}, 5), ({"held": 5}, g(0.048), None),
+                               (g(0.0, held=5), g(0.0, held=5), 5), (g(0.0), g(0.0), None)):  # (until it's measured)
+            self.assertEqual(dj_analyze.mark(os.path.join(d, "big.mp3"), was, dict(now)).get("held"), want, (was, now))
         note = os.path.join(d, "dj-analysis.json")
         for n, (data, want) in enumerate((({"e\u0301.mp3": {"far": 0.048}, "b.mp3": {}, "c.mp3": None, "d.mp3": {"far": "x"}},
                                            {"e\u0301.mp3": 0.048, "\u00e9.mp3": 0.048}), ([], {}), ({"b.mp3": {"far": 0.022}}, {"b.mp3": 0.022}))):

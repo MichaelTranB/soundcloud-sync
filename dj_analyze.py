@@ -223,16 +223,56 @@ def early(path, c):
     return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
 
 
+def holds(cache):
+    """{song: since when} its start is kept as it is because the notes of its cues were lost ("held", settled())."""
+    since = lambda t: t if isinstance(t, (int, float)) else 0  # noqa: E731
+    return {r: since(c["held"]) for r, c in cache.items() if isinstance(c, dict) and c.get("held")}
+
+
+def holding(dir, cache, src, rels):
+    """({song of rels: since when it is held}, the ones held no more): by its own note, or the one of a name it had
+    before (dj.moves) or of a copy that went for it (twins.passes), still in the cache on the first run after that.
+    Only Redo auto cues lets a song go ("anew", smartedit), asked for after the hold."""
+    had = holds(cache)
+    if not had:
+        return {}, set()
+    import cues, dj, smartedit, twins
+    was, asked = {}, {}
+    try:
+        for to in (dj.moves(dir, src), twins.passes(dir)):
+            for old, new in to.items():
+                was.setdefault(cues.nfc(new), []).append(cues.nfc(old))
+        asked = {r: s.get("anew") for r, s in smartedit.view(dir)["songs"].items() if isinstance(s, dict)}
+    except Exception as e:  # (a note that can't be read: each song goes by its own hold, and none is let go)
+        print(f"holds: {e!r}"[:300], file=sys.stderr)
+    by, on, off = {cues.nfc(r): t for r, t in had.items()}, {}, set()
+    for rel in rels:
+        names = [cues.nfc(rel)]
+        for name in names:  # (it grows: each name it had, and the ones before)
+            names += [n for n in was.get(name, ()) if n not in names]
+        since = [by[n] for n in names if n in by]
+        if since:
+            t = asked.get(rel)
+            off.add(rel) if isinstance(t, (int, float)) and t > max(since) else on.update({rel: max(since)})
+    return on, off
+
+
 def settled(jobs, cache, dir, volumes):
     """The jobs, with the start of a song another app has left as it is (cues.held_elsewhere): it isn't drawn again for
-    it, and one drawn again for another reason (or new) gets the start as it was read before."""
+    it, and one drawn again for another reason (or new) gets the start as it was read before. One held because the
+    notes of its cues are lost is noted in the cache ("held"), and stays so on later runs (holding())."""
     import beats
     full = {j[1]: beats.lead(os.path.join(j[0], j[1])) for j in jobs}
     ask = [j[1] for j in jobs if j[5] or full[j[1]] != beats.lead(os.path.join(j[0], j[1]), far=False)]
     if not ask:
         return jobs
     import cues
-    held, out = cues.held_elsewhere(dir, ask, jobs[0][0], volumes), []
+    on, off = holding(dir, cache, jobs[0][0], ask)
+    rest, lost, held, out = [r for r in ask if r not in on], set(), set(on), []
+    if rest:
+        held |= cues.held_elsewhere(dir, rest, jobs[0][0], volumes, lost, off)
+    for rel, t in {**{r: time.time() for r in lost - off}, **on}.items():
+        cache[rel] = {**(cache.get(rel) or {}), "held": t}
     kept = cues.load(os.path.join(dir, "dj-tempo.json"), {}) if held else {}
     for root, rel, had, home, gid, redo, near in jobs:
         if rel in held:
@@ -249,9 +289,12 @@ def mark(path, was, now):
     """Notes the start of a song whose big cover hid it ("far": seconds; was: the song's note before), so its cues in
     Serato, Traktor and VirtualDJ go by it from the first run on (cues.starts). No other song has it. One whose file
     has none any more (made lossless again) keeps it as "left": its old rekordbox row's times went by it
-    (rekordbox.lag)."""
+    (rekordbox.lag). A hold (settled()) stays with the song until its start is measured."""
     import beats
     grid = now.get("grid") or {}
+    now.pop("held", None)
+    if was.get("held") and not grid.get("lead"):
+        now["held"] = was["held"]
     lead = grid.get("lead") if grid else was.get("far")
     now.pop("far", None)
     if lead and (was.get("far") or not (was.get("grid") or {}).get("lead") and beats.lead(path, far=False) != lead):
@@ -360,7 +403,10 @@ def main():
             jobs.append((root, rel, c, home, c.get("grid_id", ""), redo, False))
             continue
         jobs.append((root, rel, None, home, (c or {}).get("grid_id", ""), False, False))  # (a changed file keeps its grid folder)
+    before = holds(cache)
     jobs = settled(jobs, cache, os.path.dirname(os.path.abspath(cache_path)), sys.argv[3] if len(sys.argv) > 3 else None)
+    if holds(cache) != before:  # (at once: after this run the cues have notes again, even if it is cut short here)
+        save(cache, cache_path)
     # those only added to: "again" where the second count is added, "grid" where only the beat grid is
     only = {j[1]: "again" if "bpm" in j[2] and "bpm2" not in j[2] else "grid" for j in jobs if j[2]}
     done = 0

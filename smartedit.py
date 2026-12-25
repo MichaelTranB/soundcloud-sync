@@ -239,7 +239,10 @@ def apply(data, ops):
             yours = [r for r in op.get("yours") or [] if isinstance(r, str)]
             for rel in list(files) + yours:
                 song = songs.get(rel)
-                if song and redo_ok(song, rel in yours) and song.get("again") is not True:
+                ok = song and redo_ok(song, rel in yours)
+                if ok:  # (when you asked: a start held since its cues' notes were lost is let go, dj_analyze.holding)
+                    song["anew"] = op.get("t") or 0
+                if ok and song.get("again") is not True:
                     song["again"] = True
                     if on_deck(song):
                         song["sure"] = True
@@ -251,6 +254,7 @@ def apply(data, ops):
                 if (songs.get(rel) or {}).get("again") is True:
                     songs[rel].pop("again")
                     songs[rel].pop("sure", None)
+                    songs[rel].pop("anew", None)
                     n += 1
         elif kind == "add":
             for rel in files:

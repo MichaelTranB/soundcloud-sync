@@ -2961,16 +2961,18 @@ def stick_id(usb):
         return ""
 
 
-def held_elsewhere(dir, rels, src=None, volumes=None):
+def held_elsewhere(dir, rels, src=None, volumes=None, lost=None, anew=()):
     """The songs of rels whose start isn't to be measured anew (dj_analyze.settled), because another app's cues or grid
     went by the start they have. By app, never pad by pad (nothing notes who set a pad): every song where The Crate
     has ever worked with Serato (serato_used); a song Traktor or VirtualDJ has, by the notes or in its library now, as
     it is or under a name it had before (dj.moves: its cue notes don't follow a rename); a song whose grid came from
     Engine DJ, or is kept there as you set it, with no measured start there. Where the notes of cues are lost, a song
-    with a cue in any library that's there (cued). When it can't tell (a note or a library can't be read), all of them;
-    it is asked again on the next run."""
+    with a cue in any library that's there (cued), which is put in lost too (a set): the next run has notes again, and
+    they won't say what the lost ones did, so dj_analyze keeps that hold with the song. (anew: songs you had worked out
+    again since such a hold, so lost notes alone don't hold them.) When it can't tell (a note or a library can't be
+    read), all of them; it is asked again on the next run."""
     try:
-        return _held_elsewhere(dir, rels, src, volumes)
+        return _held_elsewhere(dir, rels, src, volumes, set() if lost is None else lost, set(anew))
     except Exception as e:
         print(f"no start measured anew: {e!r}"[:300], file=sys.stderr)
         return set(rels)
@@ -3026,17 +3028,22 @@ def cued(src, rels, volumes=None):
     return out
 
 
-def _held_elsewhere(dir, rels, src, volumes):
+def _held_elsewhere(dir, rels, src, volumes, lost, anew):
     import dj, gridedit, mp3clock, safesync
-    at = os.path.join(dir, "cues-state.json")
-    state, asks = load(at, None), {}
+    state, asks = None, {}
+    try:
+        with open(os.path.join(dir, "cues-state.json")) as f:
+            state = json.load(f)
+    except (FileNotFoundError, ValueError):  # (half-written is as good as gone; one that can't be opened now isn't)
+        pass
     for q in safesync.held(dir):  # {app: the songs whose cues there wait for your Go}
         for s in [q["win"], *q["lose"]]:
             asks.setdefault(s.get("app"), set()).add(nfc(q["rel"]))
-    if "Serato" in asks or serato_used(dir, volumes) or not isinstance(state, dict) and os.path.exists(at):
-        return set(rels)
     part = lambda d, k: d.get(k) if isinstance(d, dict) and isinstance(d.get(k), dict) else {}  # noqa: E731
     tracks, seen = part(state, "tracks"), part(state, "otherRead")
+    serato, missing = "Serato" in asks or serato_used(dir, volumes), bool(src) and not tracks
+    if serato and not missing:
+        return set(rels)
     edits, carried, clocks = gridedit.load(dir), gridedit._read(dir, gridedit.CARRY), mp3clock.load(dir)
     was = {}
     for old, new in dj.moves(dir, src).items():
@@ -3058,16 +3065,20 @@ def _held_elsewhere(dir, rels, src, volumes):
             '"engine@' in json.dumps([e.get("by"), e.get("from"), e.get("keep")])
             for n in [rel, *names] for e in (part(edits, n), part(carried, n)))
     out = {r for r in rels if held(r)}
-    left = {r: names_of(r) for r in rels if r not in out} if src else {}
+    left = {r: names_of(r) for r in rels if missing or r not in out} if src else {}
     if left:  # (the notes don't hold these: the libraries themselves are asked, before a start is changed for good)
-        every, now = sorted({n for names in left.values() for n in names}), set()
+        every = sorted({n for names in left.values() for n in names})
+        which = lambda found: {r for r, names in left.items() if found & set(names)}  # noqa: E731
+        if missing:  # (first: another app's library that can't be read below takes none of these away)
+            mine = which(cued(src, every, volumes))
+            lost |= mine
+            out |= mine - anew
         for kind in OTHERS or otherdj.active(dir):
             have = otherdj.read_cues(kind, otherdj.library(kind), src, every, lambda r: 0.0)
-            now |= {r for r, h in have.items() if h["cues"] or h["reserved"]}
-        if not (isinstance(state, dict) and isinstance(state.get("tracks"), dict)):
-            now |= cued(src, every, volumes)
-        out |= {r for r, names in left.items() if now & set(names)}
-    return out
+            there = which({r for r, h in have.items() if h["cues"] or h["reserved"]})
+            lost |= there if missing else set()
+            out |= there
+    return set(rels) if serato else out
 
 
 def undoable(hist):
