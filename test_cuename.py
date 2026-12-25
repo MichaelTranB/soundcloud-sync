@@ -149,6 +149,105 @@ class Sync(unittest.TestCase):
         got = cues.engine_cues(pads, None, 44100, REL)
         self.assertEqual({k: v["ms"] for k, v in got.items()}, {"hot:A": 0, "hot:B": 9600})
 
+    def twin(self, *rels, **k):
+        return cues.sync(self.dir, self.src, "", rels=list(rels) or [TWIN], smart=False, keep=True,
+                         is_open=lambda: False, names=True, **k)
+
+    def pads(self, start, samples):
+        """What Engine's library reads as with this start: the deck's own spots, in samples."""
+        cues.CLOCK[TWIN] = start / 44100
+        return cues.engine_cues(cues.quick_build([(n, x, bytes((255, 1, 2, 3))) for n, x in samples] +
+                                                 [("", -1.0, bytes(4))] * (8 - len(samples)), cues.EMPTY_TAIL),
+                                None, 44100, TWIN)
+
+    def test_a_start_measured_anew_moves_nothing_on_the_deck(self):
+        """An MP3's start was the header's (2257 samples) and is measured later (1105): the deck's cues are where they
+        were, on the beats; the other libraries follow them, and the next run has nothing to do."""
+        self.addCleanup(cues.CLOCK.clear)
+        spots = [("Build", 27652 * 44.1), ("Drop", 46852 * 44.1)]
+        for p in self.places:
+            p.have = {TWIN: {"cues": {}}}
+        self.mac.have[TWIN]["cues"]["mem:500"] = {"ms": 500, "name": "mine"}
+        cues.CLOCK[TWIN] = 2257 / 44100
+        self.twin()
+        self.deck.have[TWIN]["cues"].update(self.pads(2257, spots))
+        self.twin()
+        self.assertEqual(self.mac.cues(TWIN)["hot:B"]["ms"], 46903)
+        self.deck.have[TWIN]["cues"].update(self.pads(1105, spots))
+        self.twin()
+        for k, (_, x) in zip(("hot:A", "hot:B"), spots):
+            self.assertLessEqual(abs(cues.eng_pos(self.deck.cues(TWIN)[k]["ms"], 44100, 1105 / 44100) - x), 23)
+            self.assertEqual(self.mac.cues(TWIN)[k]["ms"], self.deck.cues(TWIN)[k]["ms"])
+            self.assertEqual(self.usb.cues(TWIN)[k]["ms"], self.deck.cues(TWIN)[k]["ms"])
+        self.assertFalse(self.twin()["line"])
+
+    def apart(self):
+        """An MP3 of whose start nothing is known, with cues you once set on the deck and never named."""
+        self.addCleanup(cues.CLOCK.clear)
+        self.mac.have, self.usb.have, self.deck.have = {TWIN: {"cues": {}}}, {TWIN: {"cues": {}}}, {}
+        self.deck.mp3 = {TWIN: {"cues": {k: {"ms": ms} for k, ms in SPOTS.items() if ms > 100}}}
+
+    def joins(self):
+        """Its start is known from now on: Engine is in step with it."""
+        cues.CLOCK[TWIN] = 0.051
+        self.deck.have = {TWIN: {"cues": {k: {"ms": v["ms"] + 51} for k, v in self.deck.mp3[TWIN]["cues"].items()}}}
+        self.deck.mp3 = {}
+
+    def test_old_cues_of_an_mp3_that_joins_engine_are_not_new(self):
+        for old in (False, True):
+            with self.subTest(state_from_before=old):
+                self.apart()
+                self.twin()
+                self.twin()
+                if old:  # (a state no run of this version has been in)
+                    st = {k: v for k, v in self.state().items() if k not in ("met", "apart", "starts")}
+                    cues.save(os.path.join(self.dir, "cues-state.json"), st)
+                self.joins()
+                out = self.twin()
+                self.assertNotIn("named", out["line"] or "")
+                self.assertEqual({v.get("name") for v in self.deck.cues(TWIN).values()}, {None})
+                self.assertEqual(len(self.mac.cues(TWIN)), 7)  # (they come in all the same)
+                self.deck.have[TWIN]["cues"]["hot:A"] = {"ms": 4000}  # (one set there since: new)
+                self.assertIn("1 cue named", self.twin()["line"])
+                cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+                cues.CLOCK.clear()
+
+    def test_a_song_new_in_the_library_brings_old_cues(self):
+        """Added with cues without names from before: they stay so; those set after that run are named."""
+        self.known()
+        for p in self.places:
+            p.have[TWIN] = {"cues": {}}
+        cues.CLOCK[TWIN] = 0.0
+        self.addCleanup(cues.CLOCK.clear)
+        self.mac.have[TWIN]["cues"]["hot:D"] = {"ms": 46852}
+        self.assertNotIn("named", self.twin(REL, TWIN)["line"])
+        self.assertEqual(self.mac.cues(TWIN)["hot:D"].get("name"), None)
+        self.mac.have[TWIN]["cues"]["hot:C"] = {"ms": 27652}
+        self.assertIn("1 cue named", self.twin(REL, TWIN)["line"])
+
+    def test_a_song_just_copied_to_the_deck_gets_its_first_cues_named(self):
+        """New in the library, on the USB's Engine from the next run on, its start measured by then: what you set there
+        in between is new."""
+        self.known()
+        self.addCleanup(cues.CLOCK.clear)
+        self.mac.have[TWIN] = {"cues": {}}
+        self.twin(REL, TWIN)
+        cues.CLOCK[TWIN] = 0.051
+        self.deck.have[TWIN] = {"cues": {"hot:D": {"ms": 46852}}}
+        self.assertIn("1 cue named", self.twin(REL, TWIN)["line"])
+
+    def test_a_run_on_some_songs_forgets_no_other(self):
+        """The cue editor's run on one song: the others are known as before."""
+        self.known()
+        for p in self.places:
+            p.have[TWIN] = {"cues": {}}
+        cues.CLOCK[TWIN] = 0.0
+        self.addCleanup(cues.CLOCK.clear)
+        self.twin()
+        self.assertEqual(self.state()["met"], sorted([REL, TWIN]))
+        self.set("hot:D")
+        self.assertIn("1 cue named", self.run_sync()["line"])
+
     def test_an_mp3_whose_start_is_measured(self):
         """The Prime 4 counts an MP3's time from another start (here 51 ms): the same spot all the same."""
         for p in self.places:

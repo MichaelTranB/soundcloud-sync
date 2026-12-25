@@ -261,12 +261,14 @@ def loops_build(loops):
     return d
 
 
-def resaved(dir, places, tracks, grids=None):
+def resaved(dir, places, tracks, grids=None, starts=None):
     """A Prime 4 can save all of an MP3's hot cues again when you set one there, each moved by the MP3's start
     (first(): 47 or 51 ms), earlier or later: never your edits. The ones The Crate knows go back to where they were,
     and a new one of yours moves with them when that puts it on a beat and where it is now is on none (FEEL U LUV ME,
     Dec 25: his five new cues and The Crate's three all 47 ms early). What the deck holds is kept in the place's raw,
-    for merge() to write it right there. tracks: cues-state.json's songs; grids: (tests)."""
+    for merge() to write it right there. One you moved there by hand as far, from no beat onto one, stays where you put
+    it. tracks: cues-state.json's songs; starts: its "starts", each song's start as that place was last kept with: one
+    measured anew since moves every cue as much, and is no save of the deck's; grids: (tests)."""
     for p in places:
         if p.kind != "engine":
             continue
@@ -274,6 +276,9 @@ def resaved(dir, places, tracks, grids=None):
         for rel, h in p.have.items():
             lead, base = first(rel), (tracks.get(rel) or {}).get(p.name) or {}
             if lead <= 2 * SAME_MS or not base:
+                continue
+            was = ((starts or {}).get(p.name) or {}).get(rel)
+            if was is not None and abs(was - lead) > SAME_MS:
                 continue
             now = {k: v for k, v in h["cues"].items() if k.startswith("hot:")}
             known = {k: v["ms"] - base[k]["ms"] for k, v in now.items() if base.get(k)}
@@ -283,6 +288,9 @@ def resaved(dir, places, tracks, grids=None):
             if not by or any(abs(d) <= SAME_MS for d in sure.values()):  # (one still where it was: no such save)
                 continue
             back = {k for k, d in sure.items() if abs(d - by) <= SAME_MS}
+            back -= set(off_beat(rel, {k: base[k] for k in back}, -by, dir if grids is None else None, grids))
+            if not back:  # (each of them on a beat now and on none before: moved by hand)
+                continue
             back |= {k for k in edge if by < 0 and now[k]["ms"] <= lead + SAME_MS or abs(known[k] - by) <= SAME_MS}
             fixed = {k: dict(now[k], ms=base[k]["ms"]) for k in back}
             fresh = {k: v for k, v in now.items() if k not in back}
@@ -1686,19 +1694,56 @@ def nameless_note(state, rel, truth, bare=(), back=None):
         state["nameless"].pop(rel)
 
 
+def read_before(state):
+    """seen(place, song): whether an earlier run read that song's cues there, from the state as that run left it: what
+    has no name there now is new, or was seen without one. False for a place never read, a song only in the library
+    since, and an MP3 kept apart on Engine till now (its start wasn't known): their cues without a name can be old."""
+    places = {n for t in state["tracks"].values() for n in t if n != "truth"} | set(state.get("read") or ())
+    met = set(state["met"]) if "met" in state else None  # (None: a state from before this was kept)
+    apart = {n: set(rels) for n, rels in (state.get("apart") or {}).items()}
+    had = {rel for rel, t in state["tracks"].items() if any(n.startswith("engine@") for n in t)}
+
+    def seen(p, rel):
+        if p.name not in places or met is not None and rel not in met:
+            return False
+        if p.kind != "engine":
+            return True
+        return rel not in apart[p.name] if p.name in apart else rel in had or not rel.lower().endswith(NOT_ENGINE)
+    return seen
+
+
+def read_now(state, places, rels, full):
+    """Keeps in the state what read_before() and resaved() need next time: the songs this run had (full: all there
+    are), the ones Engine holds apart, and each MP3's start as its place's cues were kept with."""
+    state["met"] = sorted(set(rels) if full else set(rels) | set(state.get("met") or state["tracks"]))
+    for p in places:
+        if p.kind != "engine":
+            continue
+        apart = {rel for rel in getattr(p, "mp3", None) or {} if p.cues(rel) is None}
+        rest = () if full else set((state.get("apart") or {}).get(p.name) or ()) - set(rels)
+        state.setdefault("apart", {})[p.name] = sorted(apart | set(rest))
+        starts = state.setdefault("starts", {}).setdefault(p.name, {})
+        for rel in rels:
+            if (state["tracks"].get(rel) or {}).get(p.name) and (first(rel) or rel.lower().endswith(NOT_ENGINE)):
+                starts[rel] = first(rel)
+            elif p.cues(rel) is not None or full and rel not in state["tracks"]:
+                starts.pop(rel, None)
+
+
 def name_cues(namer, rel, records, places, truth, before, state, known, writes, bases, hist, n, held, skip, wait=False):
     """Gives a song's new cues without a name their names (cuename.py), right after merge() worked out what each place
     gets (writes, its history from n on): the name goes along with the cue, or alone where the cue is already. Undo
     takes only the name off (an added cue stays, as ever), or puts the one it had back. A cue two apps changed that
     waits for your Go gets none: it would go over both edits. Returns the cues named, {pad: ms}, and which of them had
     a name of The Crate's before, {pad: its "gave" entry}. records: the song's smart cue record and its copies'; known:
-    the places read on an earlier run; wait: only note which are new, named on a later run."""
+    the places read on an earlier run, as read_before() tells them (known(place, song)); wait: only note which are new,
+    named on a later run."""
     import cuename
     notes = state.setdefault("labels", {})
     note = notes.get(rel) or {}
 
     def bare_at(key, ms, deck):
-        return any(p.name in known and (p.kind == "engine" or not deck) and (v := (p.cues(rel) or {}).get(key))
+        return any(known(p, rel) and (p.kind == "engine" or not deck) and (v := (p.cues(rel) or {}).get(key))
                    and not v.get("name") and near(p.kind, rel, v["ms"], ms) for p in places)
     cuename.settle(note, truth, before, bare_at)
     gave = dict(note["gave"])
@@ -3243,7 +3288,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     # don't go in; the cues The Crate put still move)
     usb = (usb or "").rstrip("/")
     backups = backups or os.path.join(dir, "dj-backups")
-    rels = [nfc(r) for r in (rels if rels is not None else crate(src))]
+    full = rels is None
+    rels = [nfc(r) for r in (crate(src) if full else rels)]
     state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
     problems = []
     unread = set()
@@ -3251,7 +3297,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, unread=unread,
                                       **({"budget": 0} if DRY else {}))  # (a dry run times no MP3)
     if keep:
-        resaved(dir, places, state["tracks"])
+        resaved(dir, places, state["tracks"], starts=state.get("starts"))
     if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind not in ("mac",) + OTHER for p in places)):
         refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
         # the same wait as smart_start's)
@@ -3259,6 +3305,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits, holds = {}, [], set(), {}
         known = {n for t in state["tracks"].values() for n in t if n != "truth"} | set(state.get("read") or ())
+        seen_there = read_before(state)
         labels, renamed, namer = {}, {}, None
         if names and keep and not (FOLLOW or mend):
             import cuename
@@ -3502,7 +3549,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 old_truth[rel] = {**before, **{k: v for k, v in truth.items()
                                                if before.get(k) is None and v is not None and k not in swapped}}
             if namer:
-                given, was = name_cues(namer, rel, [s for s in [songs.get(rel), *twins_of(rel)] if s], places, truth, before, state, known, w, bases, hist, n,
+                given, was = name_cues(namer, rel, [s for s in [songs.get(rel), *twins_of(rel)] if s], places, truth, before, state, seen_there, w, bases, hist, n,
                                   held, {*holds[rel], *nameless_kept(state, rel, truth)}, rel in redone)
                 if given:
                     labels[rel] = given
@@ -3665,6 +3712,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
         if namer:  # (a library with no cues yet is known from now on too: the next ones there are new)
             state["read"] = sorted(known | {p.name for p in places})
+        read_now(state, places, rels, full)
         save(os.path.join(dir, "cues-state.json"), state)
         if pads:
             pad_take(dir, taken, writes, done, sfail, {r: pads[r].get("t") for r in force}, hist)

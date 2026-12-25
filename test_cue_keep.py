@@ -137,11 +137,33 @@ class DeckSavesEarly(unittest.TestCase):
         self.assertEqual(sorted(w["mac"]), ["hot:B", "hot:D"])
 
     def test_new_cues_already_on_the_beat_stay_where_you_set_them(self):
-        """BASS CANNON: The Crate's old cue was a start late; the deck's save put it on the beat, his new one too."""
+        """BASS CANNON: The Crate's old cue was a start late; the deck's save put it on the beat, his new one too: it
+        isn't pushed off the beat again."""
         self.base = {"hot:A": {"ms": self.at(4) + self.LEAD, "name": "1.1Bars"}}
         truth, w, _ = self.read({"hot:A": {"ms": self.at(4), "name": "1.1Bars"},
                                  "hot:B": {"ms": self.at(12), "name": "Cue 2"}})
-        self.assertEqual((truth["hot:A"]["ms"], truth["hot:B"]["ms"]), (self.at(4) + self.LEAD, self.at(12)))
+        self.assertEqual((truth["hot:A"]["ms"], truth["hot:B"]["ms"]), (self.at(4), self.at(12)))
+
+    def test_a_cue_you_drag_onto_the_beat_stays_there(self):
+        """The song's one cue, a start off the beat, moved onto it by hand: no save of the deck's. Without a grid that
+        can't be told, and it goes back as any such save does."""
+        self.base = {"hot:A": {"ms": self.at(32) + self.LEAD, "name": "Drop"}}
+        deck = {"hot:A": {"ms": self.at(32), "name": "Drop"}}
+        truth, w, got = self.read(deck)
+        self.assertEqual((truth["hot:A"]["ms"], got), (self.at(32), {"engine@LEXAR": 1}))
+        self.assertNotIn("engine@LEXAR", {n for n, v in w.items() if v})
+        truth, _, _ = self.read(deck, grids={})
+        self.assertEqual(truth["hot:A"]["ms"], self.at(32) + self.LEAD)
+
+    def test_a_start_measured_anew_is_no_save_of_the_decks(self):
+        """The Crate read these with another start than it knows now: every cue reads as much earlier, none was saved
+        again. The deck keeps its spots; the same with the start it was read with is put right."""
+        deck = {k: self.early(n, self.base[k]["name"]) for k, n in (("hot:A", 32), ("hot:D", 96), ("hot:G", 256))}
+        for was, right in ((0.0, False), (2 * self.LEAD, False), (self.LEAD + 1, True), (None, True)):
+            p = cues.Place("engine@LEXAR", "engine", {REL: {"cues": dict(deck), "time": 2.0}}, True)
+            cues.resaved(None, [p], {REL: {"engine@LEXAR": dict(self.base)}}, grids={REL: {"grid": self.grid}},
+                         starts={"engine@LEXAR": {} if was is None else {REL: was}})
+            self.assertEqual(p.cues(REL), self.base if right else deck, was)
 
     def test_each_new_cue_is_judged_alone(self):
         """The Crate's three came back early, but a new one already on the beat isn't pushed off it by them; one
