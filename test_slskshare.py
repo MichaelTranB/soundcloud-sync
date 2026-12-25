@@ -481,6 +481,21 @@ class Sharing(unittest.TestCase):
         self.ends_once()
         self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
 
+    def test_one_a_search_ends_while_its_uploads_are_counted_starts_the_count_again(self):
+        """The loop was already stopping it for the search, waiting to hear its last uploads, when pause() ended it."""
+        self.stub()
+        self.go()
+        self.sh.step()
+        self.assertTrue(self.sh.running())
+        self.sh.ends = slskshare.KEEPS_FAILING - 1
+
+        def ended():
+            self.sh.proc.kill()
+            self.sh.proc.wait(5)
+        with mock.patch.object(self.sh, "count_uploads", side_effect=ended):
+            self.sh.stop("paused")
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("paused", 0))
+
     def test_one_an_earlier_run_left_and_this_one_ends_starts_the_count_again(self):
         """The Crate started again while slskd was still signing in, after others that ended by themselves: ending
         that one is on purpose, so the next to end by itself is the first in a row. The wait it had stays. One that
@@ -2588,11 +2603,13 @@ def real():
     return None, None
 
 
-REAL, SUM = real()
-
-
-@unittest.skipUnless(REAL, "slskd isn't on this computer (soulseek-share.sh gets it)")
 class RealSlskd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binary, cls.sum = real()
+        if not cls.binary:
+            raise unittest.SkipTest("slskd isn't on this computer (soulseek-share.sh gets it)")
+
     def run_mode(self, mode, until):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
@@ -2607,10 +2624,10 @@ class RealSlskd(unittest.TestCase):
                 st = os.stat(os.path.join(music, f))
                 fh.write(f"{f}\t{st.st_size}\t{int(st.st_mtime)}\t1\n")
         with open(os.path.join(d, slskshare.DIGEST), "w") as fh:
-            fh.write(SUM)
+            fh.write(self.sum)
         srv = FakeServer(mode)
         self.addCleanup(srv.close)
-        sh = slskshare.Sharer(d, music, lambda: True, binary=REAL,
+        sh = slskshare.Sharer(d, music, lambda: True, binary=self.binary,
                               server=("127.0.0.1", srv.port))
         self.addCleanup(sh.stop)
         with mock.patch.object(slskshare, "keychain", lambda: ("crate-test", "not-a-password")):

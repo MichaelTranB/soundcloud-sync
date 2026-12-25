@@ -1402,6 +1402,8 @@ class Sharer:
 
     def stop(self, state="off", **kw):
         with self.lock:
+            if self.running() or self.taken():  # (seen first: a search can end it while its uploads are counted, below)
+                self.ends = 0  # (stopped on purpose, not ending by itself: _failed())
             if self.proc:  # its last uploads counted (or charged) before it ends
                 try:
                     got = self.count_uploads() if self.proc.poll() is None else None
@@ -1411,7 +1413,6 @@ class Sharer:
                     self.charge()
             p, self.proc = self.proc, None
             if p and p.poll() is None:
-                self.ends = 0  # (stopped on purpose, not ending by itself: _failed())
                 p.terminate()
                 try:
                     p.wait(STOP_WAIT - 5)
