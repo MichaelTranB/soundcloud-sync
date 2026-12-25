@@ -18,6 +18,7 @@ from unittest import mock
 import cues, dj, engine, engineseen, rekordbox, rekordbox_usb, safesync, serato, seratoswap, smartcues
 import place as songplace
 from test_cue_redo import BAR, DOWN, OLD
+from test_otherdj import LEAD, big, measure
 from test_smartcues import Fake, fake_apply
 
 REL = "song.aiff"
@@ -1059,6 +1060,134 @@ class SeratoRoundTrip(unittest.TestCase):
             self.run_(g)
             self.assertEqual(g.held, {("a.mp3", "hot:A")})
             self.assertEqual((self.pad(), self.mac.cues("a.mp3")["hot:A"]["ms"]), (30000, 4000))
+
+
+class SeratoHeldStart(SeratoRoundTrip):
+    """An MP3 whose start was read as 0 behind its big cover: while a Serato copy has a pad that may be yours it keeps
+    that start, so not one pad moves and an edit comes in as made; with none it gets its right start, everywhere."""
+    test_serato_in_and_out = test_both_changed_waits_then_go = test_the_first_run_after_an_upgrade_asks = None
+
+    def setUp(self):
+        super().setUp()
+        big(os.path.join(self.src, "a.mp3"))
+
+    def measured(self):
+        return measure(self.d, self.src, ["a.mp3"], self.d)
+
+    def kept(self):
+        self.assertEqual(self.measured(), ({"a.mp3": 0.0}, []))
+
+    def go(self, **k):
+        g = safesync.Guard(**k)
+        line = self.run_(g).get("line")
+        self.sigs = {f["sig"] for f in g.found}
+        return line, sorted(g.held)
+
+    def rekordbox(self):
+        return {k: v["ms"] for k, v in self.mac.cues("a.mp3").items()}
+
+    def pads(self):
+        return {i: v["ms"] for i, v in serato.cues(self.p).items()}
+
+    def still(self, pads, rekordbox):
+        for _ in range(3):
+            self.kept()
+            self.assertEqual(self.go(), ("", []))
+            self.assertEqual((self.pads(), self.rekordbox()), (pads, rekordbox))
+
+    def mine(self):
+        """rekordbox's cue given to Serato, a pad set by hand there and taken in, all on the start it had."""
+        self.measured_before()
+        self.go()
+        self.edit(9000, "Mine")
+        self.go()
+        self.assertEqual((self.pads(), self.rekordbox()), ({0: 9000}, {"hot:A": 9000}))
+
+    def measured_before(self):
+        put(os.path.join(self.d, "dj-tempo.json"), json.dumps({"a.mp3": {"grid": {"lead": 0.0}}}))
+        cues.lead_of.__defaults__[0].clear()
+
+    def test_a_pad_set_there_keeps_its_place(self):
+        self.mine()
+        self.still({0: 9000}, {"hot:A": 9000})
+
+    def test_an_edit_not_read_yet_comes_in_as_made(self):
+        for ask in (True, False):
+            self.setUp()
+            self.mine()
+            self.edit(9500, "Mine")
+            self.kept()
+            self.assertEqual(self.go(ask=ask)[1], [])
+            self.still({0: 9500}, {"hot:A": 9500})
+
+    def test_one_of_two_pads_edited(self):
+        self.mine()
+        for ms in (12000, 12500):
+            time.sleep(0.01)
+            serato.add_cues(self.p, {1: {"ms": ms, "name": "B", "color": "#CC0000"}}, same_size=True, replace=True)
+            self.kept(), self.go()
+        self.still({0: 9000, 1: 12500}, {"hot:A": 9000, "hot:B": 12500})
+
+    def test_rekordboxs_cue_on_a_pad_holds_it_too(self):
+        """(Nothing tells it from a pad set there and taken in: it stays as it is.)"""
+        self.measured_before()
+        self.go()
+        self.still({0: 4000}, {"hot:A": 4000})
+
+    def test_no_pad_there_yet_it_is_measured_and_right_in_the_same_run(self):
+        self.mac.have["a.mp3"]["cues"] = {"hot:A": {"ms": 5000, "name": "Deck", "color": "#CC0000"}}
+        self.assertEqual(self.measured(), ({"a.mp3": LEAD}, ["a.mp3"]))
+        self.go()
+        for _ in range(3):
+            self.assertEqual((self.pads(), self.rekordbox()), ({0: 4962}, {"hot:A": 5000}))
+            self.assertEqual(self.measured(), ({"a.mp3": LEAD}, []))
+            self.assertEqual(self.go(), ("", []))  # (its own pad is never read back as an edit)
+
+    def smart(self, usb=True):
+        """The song with The Crate's smart cue alone, on Serato's pad as it put it."""
+        put(os.path.join(self.d, "smart-cues.json"), json.dumps({"songs": {"a.mp3": {
+            "v": smartcues.VERSION, "lead": 0.0, "points": [{"id": 1, "s": 9.0, "label": "Drop"}], "put": [1]}}}))
+        pad = {"0": {"ms": 9000, "name": "Drop", "color": "#CC0000"}}
+        cue = {"hot:A": pad["0"]}
+        self.mac.have["a.mp3"]["cues"] = {"hot:A": dict(pad["0"])}
+        put(os.path.join(self.d, "cues-state.json"), json.dumps({"tracks": {"a.mp3": {"truth": cue, "mac": cue, "serato@LEXAR": pad}}}))
+        serato.add_cues(self.p, {0: dict(pad["0"])}, same_size=True, replace=True)
+
+    def held(self):
+        return cues.held_elsewhere(self.d, ["a.mp3"], self.d) == {"a.mp3"}
+
+    def test_the_crates_smart_cues_alone_dont_hold_it(self):
+        self.smart()
+        self.assertFalse(self.held())
+        self.assertEqual(self.measured(), ({"a.mp3": LEAD}, ["a.mp3"]))
+        for _ in range(3):
+            self.go()
+            self.assertEqual((self.pads(), self.rekordbox(), self.measured()),  # (on a deck: they stay where they are)
+                             ({0: 9000}, {"hot:A": 9000}, ({"a.mp3": LEAD}, [])))
+        self.smart()
+        self.edit(9500, "Drop")  # (moved there, not read yet)
+        self.assertTrue(self.held())
+        self.smart()
+        serato.add_cues(self.p, {1: {"ms": 12000, "name": "B", "color": "#CC0000"}}, same_size=True, replace=True)
+        self.assertTrue(self.held())  # (or one set beside it)
+        self.smart()
+        with mock.patch.object(serato, "cues", lambda p: {}):
+            self.assertTrue(self.held())  # (or it taken off there)
+
+    def test_it_waits_while_it_cant_tell(self):
+        self.smart()
+        away = self.usb + " out"
+        os.rename(os.path.join(self.usb, "_Serato_"), away)
+        self.kept()  # (that USB isn't in)
+        os.rename(away, os.path.join(self.usb, "_Serato_"))
+        with mock.patch.object(serato, "cues", side_effect=OSError("Input/output error")):
+            self.kept()  # (nor can its copy be read)
+        self.mine()
+        os.rename(self.p, self.p + ".away")
+        self.kept()  # (a pad of yours is noted, its copy isn't there)
+        os.rename(self.p + ".away", self.p)
+        self.smart()
+        self.assertEqual(self.measured(), ({"a.mp3": LEAD}, ["a.mp3"]))
 
 
 class FullSyncHeld(unittest.TestCase):

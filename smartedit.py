@@ -371,6 +371,15 @@ def on(e, path=None):
     return {"grid": e["grid"], **({"mine": True} if e.get("from") == "you" else {})}
 
 
+def start(e, path):
+    """smartcues.points()'s lead= for a song whose grid keeps the start it had (another app holds cues for it,
+    cues.held_elsewhere): its smart cues are worked out on that one too. {} for any other."""
+    import beats
+    g = on({**e, "grid": e.get("grid") or e.get("own")}, path).get("grid") if isinstance(e, dict) else None
+    was = beats.lead(path, far=False) if g and not g.get("lead") else None
+    return {} if was is None or was == beats.lead(path) else {"lead": was}
+
+
 def gridtag(e, path):
     """The settled grid a song's points were worked out on, as text (smartcues.find() works an uncued song out again
     when it changes); "" for none."""

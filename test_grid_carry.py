@@ -230,7 +230,7 @@ class Carry(unittest.TestCase):
             def drawn(had, g):
                 with mock.patch.object(beats, "analyse", lambda p, rate=0: (dict(g), W)), \
                         mock.patch.object(dj_analyze, "third", lambda p: None):
-                    return dj_analyze.one((d, "a.mp3", had, home, "a" * 16, bool(had.get("grid"))))[1]
+                    return dj_analyze.one((d, "a.mp3", had, home, "a" * 16, bool(had.get("grid")), False))[1]
             had = drawn({"bpm": 120, "bpm2": 120}, {**G, "lead": 0.0})
             made = set()
             a = rekordbox_usb.analysis(usb, mac, path, made=made)

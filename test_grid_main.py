@@ -105,6 +105,14 @@ class Clock(unittest.TestCase):
             note, _ = self.alone({"a.mp3": start}, song)
             self.assertEqual(tempo.plays(note, song).get("eng"), start if taken else None, (lead, start))
 
+    def test_a_settled_grid_that_keeps_its_old_start_gets_no_other_for_engine(self):
+        """(Another app holds its cues: cues.held_elsewhere.) No waveform to measure it by: as it was before."""
+        with open(os.path.join(self.d, gridedit.CARRY), "w") as f:
+            json.dump({"a.mp3": {"from": "serato@USB", "grid": [120.0, 200.0]}}, f)
+        for lead, taken in ((0.0, False), (0.048, True)):
+            note, _ = self.alone({"a.mp3": 0.0512}, dict(self.song, own_grid={**self.song["own_grid"], "lead": lead}))
+            self.assertEqual((note["a.mp3"]["grid"]["from"], note["a.mp3"]["grid"].get("eng")), ("main", 0.0512 if taken else None))
+
     def test_a_grid_of_the_crates_own_without_a_start_or_lossless_is_as_it_was(self):
         note, _ = self.alone({})
         self.assertEqual(tempo.plays(note, self.song), self.song["own_grid"])
@@ -146,7 +154,8 @@ class BigCover(unittest.TestCase):
             json.dump(cache, f)
         drawn = []
 
-        def draw(path, rate, home, gid):
+        def draw(path, rate, home, gid, near=False):
+            self.assertFalse(near)
             drawn.append((os.path.basename(path), rate, gid))
             return {"grid": {**G, "lead": beats.lead(path), "v": dj_analyze.GRID_VERSION}, "grid_id": gid}
 
@@ -157,7 +166,7 @@ class BigCover(unittest.TestCase):
             imap_unordered = staticmethod(map)
         for _ in range(2):
             with mock.patch.object(dj_analyze, "draw", draw), mock.patch.object(dj_analyze, "Pool", Here), \
-                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note]), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
                     mock.patch.object(sys, "stdin", io.StringIO("\n".join(files) + "\n")), mock.patch("builtins.print"):
                 dj_analyze.main()
         self.assertEqual(drawn, [("big.mp3", 44100, f"{0:016x}")])  # (in the same folder, and not a second time)
@@ -165,6 +174,51 @@ class BigCover(unittest.TestCase):
             now = json.load(f)
         self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
         self.assertEqual(now, cache)
+
+    def test_a_song_another_app_holds_cues_for_keeps_its_start(self):
+        """cues.held_elsewhere: not drawn again for its start; what else is due for it is still done, on that start."""
+        import cues, dj_analyze
+        from test_otherdj import big
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        big(os.path.join(d, "a.mp3"))
+        grid = lambda lead: {"grid": {**G, "lead": lead, "v": dj_analyze.GRID_VERSION}}  # noqa: E731
+        whole = {"bpm": 100, "bpm2": 100, **grid(0.0)}
+        for had, now, redo, want in (
+                (whole, whole, True, None),  # (nothing else to do)
+                ({"bpm": 100, **grid(0.0)}, {"bpm": 100, **grid(0.0)}, True, (False, True)),  # (its second count is)
+                ({"bpm": 100, "bpm2": 100}, {"bpm": 100, "bpm2": 100}, False, (False, True)),  # (a grid that failed)
+                (None, whole, False, (False, True)), (None, {**whole, **grid(0.048)}, False, (False, False))):  # (its file changed)
+            job, cache = (d, "a.mp3", had, d, "e" * 16, redo, False), {"a.mp3": now}
+            asked = []
+            for held in (True, False):
+                def ask(dir, rels, volumes):
+                    asked.append((dir, rels, volumes))
+                    return set(rels) if held else set()
+                with mock.patch.object(cues, "held_elsewhere", ask):
+                    out = dj_analyze.settled([job], cache, d, "/v")
+                self.assertEqual(out, [job] if not held else [job[:5] + want] if want else [], (had, now, held))
+            self.assertEqual(asked, [(d, ["a.mp3"], "/v")] * 2)
+        with mock.patch.object(cues, "held_elsewhere", mock.Mock(side_effect=AssertionError("asked"))):
+            with open(os.path.join(d, "b.mp3"), "wb") as f:
+                f.write(bytes(4000))
+            job = (d, "b.mp3", None, d, "", False, False)  # (its start was never in doubt)
+            self.assertEqual(dj_analyze.settled([job], {}, d, None), [job])
+        W = np.zeros((3000, 5), np.float32)
+        with mock.patch.object(beats, "analyse", lambda p, rate=0: ({**G, "lead": beats.lead(p)}, W)), \
+                mock.patch.object(dj_analyze, "third", lambda p: None):
+            self.assertEqual([dj_analyze.draw(os.path.join(d, "a.mp3"), 44100, os.path.join(d, "g"), "f" * 16, near)["grid"]["lead"]
+                              for near in (True, False)], [0.0, 0.048])
+
+    def test_a_run_tells_it_where_the_usbs_are(self):
+        import dj
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for vols in (None, "/v"):
+            with mock.patch.object(dj, "PY", __file__), mock.patch.object(dj.subprocess, "run") as run:
+                run.return_value = mock.Mock(stdout="", stderr="", returncode=0)
+                dj.analyse(d, d, vols)
+            self.assertEqual(run.call_args[0][0][2:], [d, os.path.join(d, dj.CACHE)] + ([vols] if vols else []))
 
     def test_a_grid_that_cant_be_drawn_again_stays(self):
         """A full disk midway: the song keeps the grid and the files it has, and is tried again a day on."""
@@ -207,12 +261,12 @@ class BigCover(unittest.TestCase):
                 if full and str(p).endswith("EXT.tmp") and dj_analyze.WAS not in str(p).split(os.sep):
                     raise OSError("No space left on device")
                 return real(p, *a, **k)
-            with mock.patch.object(dj_analyze, "Pool", Here), mock.patch.object(beats, "lead", lambda p: 0.048), \
+            with mock.patch.object(dj_analyze, "Pool", Here), mock.patch.object(beats, "lead", lambda p, far=True: 0.048), \
                     mock.patch.object(beats, "analyse", lambda p, rate=0: (dict(new), W)), \
                     mock.patch.object(anlz, "files", files), mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
                     mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch("builtins.open", disk), \
                     mock.patch.object(dj_analyze.time, "time", lambda: now), \
-                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note]), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
                     mock.patch.object(sys, "stdin", io.StringIO("a.mp3\n")), mock.patch("builtins.print"):
                 dj_analyze.main()
             with real(note) as f:
@@ -249,7 +303,7 @@ class BigCover(unittest.TestCase):
                 mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
                 mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch.object(dj_analyze, "tags", lambda p: {}), \
                 mock.patch.object(dj_analyze, "listen", lambda p: {"bpm": 100, "bpm2": 100}):
-            out = dj_analyze.one((d, "a.mp3", None, os.path.join(d, "grids"), gid, False))[1]
+            out = dj_analyze.one((d, "a.mp3", None, os.path.join(d, "grids"), gid, False, False))[1]
         self.assertEqual((out["grid"]["lead"], out["grid_id"]), (0.048, gid))
         for name in anlz.NAMES:
             with open(os.path.join(home, name)) as now, open(os.path.join(home, dj_analyze.WAS, name)) as was:

@@ -185,11 +185,14 @@ def third(path):
     return round(bpm, 2)
 
 
-def draw(path, rate, home, gid):
+def draw(path, rate, home, gid, near=False):
     """The song's beat grid and waveforms (beats.py), and its rekordbox and Engine DJ files written into
-    home/<gid>/ (anlz.py). Returns the cache's part: {"grid", "grid_id"} (and "bpm3" where Beat This is set up)."""
+    home/<gid>/ (anlz.py). Returns the cache's part: {"grid", "grid_id"} (and "bpm3" where Beat This is set up).
+    near: its start as it was read before (settled())."""
     import anlz, beats
     g, W = beats.analyse(path, rate)
+    if near:
+        g["lead"] = beats.lead(path, far=False)
     dat, ext = anlz.files(g, W, path, path)
     folder = os.path.join(home, gid)
     os.makedirs(folder, exist_ok=True)
@@ -220,6 +223,25 @@ def early(path, c):
     return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
 
 
+def settled(jobs, cache, dir, volumes):
+    """The jobs, with the start of a song another app holds cues for left as it is (cues.held_elsewhere): it isn't
+    drawn again for it, and one drawn again for another reason gets the start as it was read before."""
+    import beats
+    full = {j[1]: beats.lead(os.path.join(j[0], j[1])) for j in jobs}
+    ask = [j[1] for j in jobs if j[5] or full[j[1]] != beats.lead(os.path.join(j[0], j[1]), far=False)]
+    if not ask:
+        return jobs
+    import cues
+    held, out = cues.held_elsewhere(dir, ask, volumes), []
+    for root, rel, had, home, gid, redo, near in jobs:
+        if rel in held:
+            if redo and ("bpm" not in had or "bpm2" in had):  # (nothing else to do for it)
+                continue
+            redo, near = False, (((cache.get(rel) or {}).get("grid") or {}).get("lead") or 0) != full[rel]
+        out.append((root, rel, had, home, gid, redo, near))
+    return out
+
+
 def keep(folder):
     """A song's rekordbox files as they are, copied into the folder's WAS before its grid is drawn again: a USB's copy
     of them that has had cues set on it since is still known as The Crate's by these (rekordbox_usb.ours())."""
@@ -235,7 +257,7 @@ def keep(folder):
 
 
 def one(job):
-    root, rel, had, home, gid, redo = job  # (redo: its grid is there, and is drawn again: early())
+    root, rel, had, home, gid, redo, near = job  # (redo: its grid is there, and is drawn again: early(); near: draw())
     path = os.path.join(root, rel)
     gid = gid or uuid.uuid4().hex[:16]
     if had:  # listened to before: only what's missing is added (the second count, the beat grid)
@@ -250,7 +272,7 @@ def one(job):
             try:  # (a grid that can't be drawn again stays the one it has)
                 if redo:
                     keep(os.path.join(home, gid))
-                out.update(draw(path, had.get("rate", 0), home, gid))
+                out.update(draw(path, had.get("rate", 0), home, gid, near))
             except Exception as e:
                 out["grid_error"] = (str(e) or type(e).__name__)[:200]
                 out["grid_at"] = int(time.time())
@@ -273,7 +295,7 @@ def one(job):
             pass
     try:
         keep(os.path.join(home, gid))  # (a changed file keeps its grid's folder: main())
-        out.update(draw(path, out.get("rate", 0), home, gid))
+        out.update(draw(path, out.get("rate", 0), home, gid, near))
     except Exception as e:
         out["grid_error"] = (str(e) or type(e).__name__)[:200]
         out["grid_at"] = int(time.time())
@@ -316,9 +338,10 @@ def main():
             redo = not rest and early(os.path.join(root, rel), c)
             if ("bpm" not in c or "bpm2" in c) and (gridded(c) and not redo or rest):
                 continue
-            jobs.append((root, rel, c, home, c.get("grid_id", ""), redo))
+            jobs.append((root, rel, c, home, c.get("grid_id", ""), redo, False))
             continue
-        jobs.append((root, rel, None, home, (c or {}).get("grid_id", ""), False))  # (a changed file keeps its grid folder)
+        jobs.append((root, rel, None, home, (c or {}).get("grid_id", ""), False, False))  # (a changed file keeps its grid folder)
+    jobs = settled(jobs, cache, os.path.dirname(os.path.abspath(cache_path)), sys.argv[3] if len(sys.argv) > 3 else None)
     # those only added to: "again" where the second count is added, "grid" where only the beat grid is
     only = {j[1]: "again" if "bpm" in j[2] and "bpm2" not in j[2] else "grid" for j in jobs if j[2]}
     done = 0

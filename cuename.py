@@ -157,7 +157,8 @@ class Namer:
         cues = {k: (v["ms"] / 1000, v.get("name"), v.get("color"), k not in asked and (k in new or k in gave))
                 for k, v in truth.items() if v and k.startswith("hot:") and "end" not in v and k not in skip}
         try:
-            got = names(smartcues.analyse(path, self.pssi.get(rel), grid), cues, grid, grid.get("lead") or 0.0,
+            heard = smartcues.analyse(path, self.pssi.get(rel), grid, **smartedit.start(self.grids.get(rel), path))
+            got = names(heard, cues, grid, grid.get("lead") or 0.0,
                         smartcues.learnt(self.dir, rel), self.look, self.tpl)
         except Exception as e:  # (its sound can't be read: tried again on the next runs, then said)
             note["tries"] = note.get("tries", 0) + 1
