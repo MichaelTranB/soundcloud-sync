@@ -199,6 +199,21 @@
   #scRows .r b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; }
   #scRows .st { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
   #scRows .st.ok { color: #9be36b; border-color: #9be36b; } #scRows .st.bad { color: #ffc24a; border-color: #ffc24a; }
+  /* Songs | Playlists, and the Playlists screen (its script is at the end) */
+  #tabs { padding: 0 12px 10px; gap: 0; }
+  #tabs button { flex: 1; min-height: 2.25rem; padding: 0.375rem 0.75rem; font-weight: 600; font-size: 0.9375rem; color: var(--dim); }
+  #tabs button:first-child { border-radius: 10px 0 0 10px; } #tabs button:last-child { border-radius: 0 10px 10px 0; border-left: 0; }
+  #tabs button[aria-selected=true] { background: var(--hot); border-color: var(--hot); color: #fff; }
+  #pl { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  body.pls #pl { display: flex; } body.pls #finds, body.pls #rows { display: none; }
+  #plTop { padding-top: 0; } #plTop[hidden] { display: none; }
+  #plName { font-weight: 700; }
+  #plRows { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .row .no { flex: none; min-width: 1.75rem; text-align: right; font-size: 0.8125rem; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #plRows .tags { flex: none; max-width: 9rem; } #plRows .tag { flex: none; white-space: nowrap; }
+  #plRows .tag.tg { flex: 0 1 auto; min-width: 1.5rem; }  /* (long tags give way: the song's name stays readable) */
+  .row.way .cov, .row.way .grow { opacity: .45; } .row.way:active { background: none; }
+  .row.was { background: var(--panel); }
 </style>
 </head>
 <body>
@@ -214,7 +229,8 @@
 </form></section>
 <section id="list">
   <header class="bar"><h1 class="grow">The <span>Crate</span></h1><button id="adminOpen" hidden>Admin</button><button id="bell" aria-label="Messages" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="bellN" hidden></span></button><button id="mlOpen" aria-label="My playlists" title="My playlists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 12h12M3 18h7"/><circle cx="17" cy="18" r="3"/><path d="M20 18V8"/></svg></button><button id="scOpen" aria-label="SoundCloud to USB" title="SoundCloud to USB"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h9M18 13v8M14 17h8"/></svg></button><button id="histOpen" aria-label="Sync history" title="Sync history" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></button><span id="net">…</span><button id="help" aria-label="Help">?</button><button id="meOpen" aria-label="Your account" hidden></button></header>
-  <div class="bar" style="padding-top:0">
+  <div class="bar" id="tabs" role="tablist"><button type="button" role="tab" id="tabSongs" aria-selected="true">Songs</button><button type="button" role="tab" id="tabLists" aria-selected="false">Playlists</button></div>
+  <div class="bar" id="finds" style="padding-top:0">
     <input id="q" class="grow" type="search" placeholder="Search" autocomplete="off">
     <select id="filter" style="max-width:40%"></select>
     <select id="sort" aria-label="Sort by" style="max-width:20%;padding:10px 4px 10px 8px"><option value="">Sort</option><option value="bpm">BPM</option><option value="key">Key</option><option value="artist">Artist</option><option value="title">Title</option><option value="energy">Energy</option></select>
@@ -224,6 +240,10 @@
   <div id="safe"></div>
   <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Set up</button></div>
   <div id="rows"></div>
+  <div id="pl">
+    <div class="bar" id="plTop" hidden><button type="button" id="plBack" aria-label="All playlists">‹</button><div class="grow"><div class="one" id="plName"></div><div class="dim one" id="plSub"></div></div></div>
+    <div id="plRows"></div>
+  </div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
   <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button><button class="go" id="macPick" type="button" hidden>Choose your songs</button></div>
   <footer class="bar">
@@ -428,7 +448,7 @@ const mine = e => !e.who || e.who === acct;
 // one opened before any account was known is this account's now, as its edits are. The list isn't drawn here: its
 // songs are, once the saved sounds this account doesn't have are let go, so none of their cues is fetched before.
 // The one before's rows go at once, so none of its songs can be opened as this account's meanwhile)
-const setAcct = who => { if (who !== acct) { view = []; $('#rows').innerHTML = ''; } acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
+const setAcct = who => { if (who !== acct) { view = []; $('#rows').innerHTML = ''; if (acct && globalThis.plists) plists.reset(); } acct = who; if (cur && cur.who && cur.who !== acct) closeSong(false); else if (cur) cur.who = acct; };
 const editsFor = async f => (await all('edits')).filter(e => e.f === f && mine(e));
 
 // An edit's time is the server's clock (the phone's put right by the skew last seen), and each one is later than the
@@ -506,6 +526,7 @@ let HOME = 'the Mac', listAt = 0;  // (listAt: when the song list last came fres
 const cap = w => w[0].toUpperCase() + w.slice(1);
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
 let tagNames = {};  // {tag id: "Mood: Dark"}, sent once with the playlists: a song carries only its tags' ids (ti)
+let imports = null;  // the SoundCloud playlists as they are there: [{id, name, url, items: [a song's path, or {t, a} while it's on the way]}]
 let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
@@ -526,8 +547,14 @@ async function takeSongs(d) {
     for (const s of songs) if (s.f in rv) s.ok = rv[s.f] ? 1 : 0;
     sizes.clear(); for (const s of songs) if (s.z > 0) sizes.set(s.f, s.z);
     await renewed();
-    if (!lists) lists = (await kv('lists', null) || {}).lists || null;  // the kept ones first: no flash between two menus
+    if (!lists) takeLists(await kv('lists', null));  // the kept ones first: no flash between two menus
   } finally { fillFilter(); shown(); }
+}
+// the playlists as the server (or this phone, offline) has them; ones kept for another account are never this one's
+function takeLists(d) {
+  if (!d || !Array.isArray(d.lists) || (d.who !== undefined && d.who !== acct)) return false;
+  lists = d.lists; imports = Array.isArray(d.imports) ? d.imports : null;
+  return true;
 }
 // cues held for a song gone: the list asked for again (every 5 minutes at most) so they go once the song is back
 let listTry = 0;
@@ -829,6 +856,7 @@ async function signOut() {
   try { await api('/auth/signout', {}); }
   catch (x) { b.disabled = false; return toast(x.status ? x.message : 'Signing out needs the cloud: try again online.'); }
   await Promise.all(['songs', 'lists', 'choice'].map(k => del('kv', k).catch(() => {})));
+  if (globalThis.plists) plists.reset();
   signedOut();
 }
 $('#acctOut').onclick = signOut;
@@ -976,10 +1004,15 @@ async function loadLists() {
   let d = null;
   // (offline, or a Mac without it: the last ones kept, else the songs' own. Like /art, it answers only the page's own
   // server: a crate.api pointing elsewhere gets the kept lists and no covers.)
-  try { d = await api('/api/dj/playlists'); await put('kv', d, 'lists'); }
+  const who = acct;
+  try {
+    d = {...await api('/api/dj/playlists'), who};
+    if (d.imports === null) { const k = await kv('lists', null); d.imports = k && k.who === who ? k.imports : null; }  // (the Mac couldn't read them this time: the last ones)
+    if (who === acct) await put('kv', d, 'lists');
+  }
   catch (e) { d = await kv('lists', null); }
-  if (!d || !Array.isArray(d.lists)) return;
-  lists = d.lists; tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};
+  if (!takeLists(d)) return;
+  tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};
   fillFilter(); if (!document.body.classList.contains('song')) render();
 }
 let firstView = '';  // (none picked yet: Needs review, or All songs when nothing waits for a look)
@@ -1040,12 +1073,15 @@ function found(list, q, by) {
   const out = list.filter(s => { const h = hay(s); return words.every(w => nrg(w) ? nrg(w)(s.e) : h.includes(w)); });
   return SORTS[by] ? out.sort(SORTS[by]) : out;
 }
+// one song's row, here and in a playlist (no: its number there)
+const songRow = (s, i, no) => `<div class="row" data-i="${i}">${no ? `<span class="no">${no}</span>` : ''}<span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
+      <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
+      <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`;
 function render() {
+  if (globalThis.plists && plists.draw()) return;  // (the Playlists screen is up: its list is the one shown)
   const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
   view = found(inOrder(f), q, $('#sort').value);
-  $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
-      <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
-      <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
+  $('#rows').innerHTML = view.length ? view.map((s, i) => songRow(s, i)).join('')
     : `<p class="dim" style="padding:16px">${!songs.length ? 'No songs yet.' : f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
@@ -1353,9 +1389,11 @@ $('#take').onclick = async () => {
 $('#later').onclick = async () => { await put('kv', false, 'fill'); storeLine(); };
 // ---- one song ------------------------------------------------------------------------------------------------------
 let url = null;
+let asked = 0, to = -1;  // (each song asked for has its turn, so a slow one never opens over a later one; to: its place in the list)
 async function openSong(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
+  const turn = ++asked; to = i;
   let pack = null;
   try {
     pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
@@ -1366,19 +1404,20 @@ async function openSong(i) {
     await savePack(pack).catch(() => {});
   }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
-  if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
+  if (turn !== asked) return;
+  if (!pack) { to = idx; return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i)); }
   const q = await editsFor(s.f), last = q[q.length - 1], lastGrid = [...q].reverse().find(e => e.grid),
     undo = await kv(undoKey(who, s.f), null).catch(() => null);
-  if (who && acct !== who) return;  // (another account signed in meanwhile: not opened with the one before's cues)
-  idx = i;
+  const hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null), blob = hit && await hit.blob();
+  if (turn !== asked || who && acct !== who) return;  // (another song asked for, this one closed, or another account signed in meanwhile)
+  const at = view[i] && view[i].f === s.f ? i : view.findIndex(x => x.f === s.f);  // (its place now, if the list changed meanwhile)
+  if (at >= 0) i = at;
+  idx = to = i;
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
          grid: lastGrid ? lastGrid.grid : pack.cues.grid, W: bandWave(pack.wave), gridOn: (() => { try { return !!localStorage.getItem('gridOn'); } catch { return false; } })(),
          loop: null, undo: undo && Array.isArray(undo.list) ? undo : {list: [], at: null}};
   if (last) cur.mem = clone(last.mem);
   if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}
-  const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
-  const blob = hit && await hit.blob();
-  if (cur !== opened) return;  // (closed meanwhile, as another account signed in, or another song opened: left as it is)
   if (url) URL.revokeObjectURL(url), url = null;
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
@@ -1392,17 +1431,17 @@ async function openSong(i) {
   drawGridRow(); loopShow(); notes();  // (the pads and waveforms drawn with it)
 }
 function closeSong(draw = true) {
-  gridFlush(); A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
+  gridFlush(); A.pause(); asked++; cur = null; if ($('#menu').open) $('#menu').close();
   document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
-$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); pickDue(); };
-$('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
-$('#next').onclick = () => { A.pause(); openSong(idx + 1); };
+$('#back').onclick = () => { gridFlush(); A.pause(); asked++; document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (globalThis.plists) plists.back(); render(); pickDue(); };
+$('#prev').onclick = () => { A.pause(); openSong(to - 1); };
+$('#next').onclick = () => { A.pause(); openSong(to + 1); };
 $('#ok').onclick = async () => {
   const s = cur.s, on = !s.ok; s.ok = on ? Date.now() / 1000 : 0;
   const rv = await kv('reviews', {}); rv[s.f] = on; await put('kv', rv, 'reviews');
   $('#ok').classList.toggle('go', on); flush();
-  if (on && $('#filter').value === 'review' && idx < view.length - 1) { A.pause(); openSong(idx + 1); }
+  if (on && $('#filter').value === 'review' && !document.body.classList.contains('pls') && idx < view.length - 1) { A.pause(); openSong(idx + 1); }
 };
 
 // ---- time and the grid (the Cue Editor's rules: cueeditor.js) ------------------------------------------------------
@@ -2136,7 +2175,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
   await loadSongs(); refreshNet(); notes(); flush(); fill(); safeNote();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
-    if (i < 0) { $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
+    if (i < 0) { if (globalThis.plists) plists.reset(false); $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
     if (i >= 0) openSong(i); }
 })();
 </script>
@@ -2266,6 +2305,96 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {
     if (b.dataset.fix) { b.disabled = true; return del(b.dataset.fix, true); }
     if (b.dataset.out) { b.disabled = true; return change({op: 'remove', id: openId, keys: [b.dataset.out]}); }
   };
+})();
+</script>
+<script>
+// Playlists: one list of every playlist, his own, SoundCloud's and the ones on the USB, in their own order, from the
+// account (the Mac may be off) or as last kept on this phone. A song opens as it does from Songs; Previous and Next go
+// through the playlist, and back returns to the same spot. The screen left open is the one a reload comes back to.
+window.plists = (() => {
+  const MINE = 'My playlists / ', KEY = 'crate-pl', box = $('#plRows');
+  let on = false, open = '', top = {}, back = false;  // open: the playlist's key ('' : all of them); top: each one's scroll
+  try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); if (v) { on = !!v.on; open = String(v.open || ''); } } catch (e) {}
+  const keep = () => { try { localStorage.setItem(KEY, JSON.stringify({on, open})); } catch (e) {} };
+  // (a USB list's name beside the playlist's: the same, or with what the decks add to tell two of one name apart)
+  const near = (l, p) => l === p || l.startsWith(p) && /^( \((\d+|SoundCloud|genre)\))+$/.test(l.slice(p.length));
+  // Every playlist once: {key, name, kind, items: [path | {t, a}], usb}. A SoundCloud playlist that is also on the USB
+  // (its name there, with songs of it) is one entry, SoundCloud's, with any song only the USB's list has at its end.
+  function all() {
+    const own = [], sc = [], usb = [], synced = new Set(songs.map(s => s.pl).filter(Boolean)), here = new Set(songs.map(s => s.f));
+    const n = p => p.items.filter(x => here.has(x)).length, more = (a, b) => n(a) - n(b) || a.items.length - b.items.length;
+    for (const i of imports || []) {
+      if (!i || !i.name || !Array.isArray(i.items)) continue;
+      const p = {id: i.id, key: /^sync-/.test(i.id) ? 'n:' + i.name : 'i:' + i.id, name: i.name, kind: 'SoundCloud', items: i.items, usb: false};
+      const at = sc.findIndex(x => x.id === i.id), was = sc[at];  // (two Macs have it: the copy with the most songs here)
+      if (!was) sc.push(p); else if (more(p, was) > 0) sc[at] = p;
+    }
+    const deck = (lists || []).filter(l => l && Array.isArray(l.files)), mine = l => l.mine || l.name.startsWith(MINE);
+    const has = new Map(sc.map(p => [p, new Set(p.items.filter(x => typeof x === 'string'))])), is = new Map();
+    // (best first: the same songs, then only songs of it, then its very name and some of its songs; one USB list each)
+    const only = (l, h) => l.files.every(f => h.has(f)), fits = [(l, h) => h.size === l.files.length && only(l, h), only, (l, h, p) => l.name === p.name && l.files.some(f => h.has(f))];
+    for (const ok of fits) for (const l of deck) if (!is.has(l) && !mine(l) && l.files.length) {
+      const fit = sc.filter(p => near(l.name, p.name) && ![...is.values()].includes(p) && ok(l, has.get(p), p)), p = fit.find(p => p.name === l.name) || fit[0];
+      if (p) is.set(l, p);
+    }
+    for (const l of deck) {
+      if (mine(l)) { own.push({key: 'n:' + l.name, name: l.label || l.name.slice(MINE.length), kind: 'Mine', items: l.files, usb: true}); continue; }
+      const p = is.get(l);
+      if (p) { p.usb = true; p.items = [...p.items, ...l.files.filter(f => !has.get(p).has(f))]; continue; }
+      const key = (sc.some(x => x.key === 'n:' + l.name) ? 'u:' : 'n:') + l.name;
+      if (synced.has(l.name)) sc.push({key, name: l.name, kind: 'SoundCloud', items: l.files, usb: true});
+      else usb.push({key, name: l.name, kind: 'USB', items: l.files.filter(f => here.has(f)), usb: true});  // (a song not here any more is left out, as in Songs)
+    }
+    return [...own, ...sc, ...usb.filter(p => p.name !== 'All songs'), ...usb.filter(p => p.name === 'All songs')];
+  }
+  const count = p => { const way = p.items.filter(x => typeof x !== 'string').length, n = p.items.length;
+    return way ? `${many(n - way)} of ${many(n)} songs` : n === 1 ? '1 song' : many(n) + ' songs'; };
+  const cover = f => `<span class="cov">${f ? `<img src="${esc(API + '/art?f=' + enc(f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ''}</span>`;
+  const none = t => `<p class="dim" style="padding:16px">${t}</p>`;
+  function drawAll(ps) {
+    $('#plTop').hidden = true; view = [];
+    box.innerHTML = ps.map(p => `<div class="row" role="button" tabindex="0" data-pl="${esc(p.key)}">${cover(p.items.find(x => typeof x === 'string'))}<div class="grow"><div class="one">${esc(p.name)}</div>
+      <div class="dim one">${p.kind} · ${count(p)}</div></div><div class="tags">${p.usb && p.kind !== 'USB' ? '<span class="tag">USB</span>' : ''}</div></div>`).join('') || none('No playlists yet.');
+  }
+  function drawOne(p) {
+    const by = new Map(songs.map(s => [s.f, s])), v = [], rows = [];
+    p.items.forEach((x, n) => {
+      const s = typeof x === 'string' && by.get(x);
+      if (s) { rows.push(songRow(s, v.length, n + 1)); v.push(s); return; }
+      const [t, a, w] = typeof x === 'string' ? [x.split('/').pop().replace(/\.[^.]+$/, ''), '', 'Missing'] : [x.t || x.url || '', x.a || '', 'On the way'];
+      rows.push(`<div class="row way"><span class="no">${n + 1}</span>${cover('')}<div class="grow"><div class="one">${esc(t)}</div><div class="dim one">${esc(a)}</div></div><div class="tags"><span class="tag">${w}</span></div></div>`);
+    });
+    view = v;
+    $('#plTop').hidden = false; $('#plName').textContent = p.name; $('#plSub').textContent = p.kind + ' · ' + count(p);
+    box.innerHTML = rows.join('') || none('No songs yet.');
+  }
+  function draw() {  // (true: this screen is the one shown, so Songs isn't drawn)
+    document.body.classList.toggle('pls', on);
+    $('#tabSongs').setAttribute('aria-selected', String(!on)); $('#tabLists').setAttribute('aria-selected', String(on));
+    if (!on) return false;
+    const ps = all(), p = open && ps.find(x => x.key === open), at = back || box.dataset.at !== open ? top[p ? open : ''] || 0 : box.scrollTop;
+    if (open && !p && lists) { open = ''; keep(); }  // (gone: back to all of them)
+    const f = back && cur ? cur.s.f : ''; back = false;
+    if (p) drawOne(p); else drawAll(ps);
+    const was = !f ? -1 : view[idx] && view[idx].f === f ? idx : view.findIndex(s => s.f === f);
+    box.dataset.at = open; box.scrollTop = at;
+    const r = p && was >= 0 && box.querySelector(`[data-i="${was}"]`);  // (the song just closed: its row, in sight)
+    if (r) { r.classList.add('was');
+      if (r.offsetTop - box.offsetTop < at || r.offsetTop - box.offsetTop + r.offsetHeight > at + box.clientHeight) r.scrollIntoView({block: 'center'}); }
+    storeLine(); keepCues();
+    return true;
+  }
+  const go = (o, k) => { asked++; if (on) top[open] = box.scrollTop; delete box.dataset.at; on = o; if (k !== undefined) open = k; keep(); render(); };
+  $('#tabSongs').onclick = () => go(false);
+  $('#tabLists').onclick = () => go(true, on ? '' : undefined);  // (pressed again: all of them)
+  $('#plBack').onclick = () => { delete top[open]; go(true, ''); };
+  box.onclick = e => {
+    const r = e.target.closest('.row'); if (!r) return;
+    if (r.dataset.pl) return go(true, r.dataset.pl);
+    if (r.dataset.i !== undefined) { top[open] = box.scrollTop; openSong(+r.dataset.i); }
+  };
+  if (on) queueMicrotask(render);  // (once this is set)
+  return {draw, back: () => { back = true; }, reset: (all = true) => { if (all) lists = imports = null; on = false; open = ''; top = {}; keep(); draw(); }};
 })();
 </script>
 </body>

@@ -259,6 +259,7 @@ export async function macState(env, user) {
   const safe = askOf(u);
   const turn = turnOf(parse(u?.mac_progress, null));
   return json({email: user.email, name: ownName(u), bytes: user.bytes_used, quota: L.bytes, maxSongs: L.songs, lists: u?.lists_hash || null,
+    imports: true,  // (takes the SoundCloud playlists' own track lists beside the decks': putLists)
     ...(turn ? {turn} : {}),  // (a Mac of the account sending now: {by, label}; another Mac waits, asking nothing: sender.js)
     audio: L.audio,  // (false: songs' sound and covers stay on the Mac; only waveforms and playlists come up)
     cost: await meter(env, user.id),  // (this month's estimate against its limit: {usd, cap, warn, limited})
@@ -513,6 +514,22 @@ export function mergeLists(stored, mine, tag, keep = null) {
  * its own at least weekly while it's on: a Mac given away, or set up again under a new install id) has its part go
  * at the next Mac's put, never the sending Mac's own. The file is an object ({lists}), so more can sit beside lists. */
 export const STALE_DAYS = 60;
+
+/** The SoundCloud playlists' own track lists as a Mac sends them, cleaned: [{id, name, url, items}], in SoundCloud's
+ * order. An item is a song's path, or {t, a, url} while the song is still on its way. null: not a list of them. */
+export function cleanImports(v) {
+  if (!Array.isArray(v) || v.length > 500) return null;
+  const out = [], word = (x, n) => typeof x === 'string' ? x.slice(0, n) : '';
+  for (const i of v) {
+    if (!i || typeof i.id !== 'string' || !/^[\w-]{1,40}$/.test(i.id) || typeof i.name !== 'string' || !i.name
+        || !Array.isArray(i.items)) return null;
+    const link = u => typeof u === 'string' && u.length <= 500 && /^https:\/\//.test(u) ? u : '';
+    out.push({id: i.id, name: i.name.slice(0, 300), url: link(i.url), items: i.items.slice(0, 5000).map(x => typeof x === 'string' ? (okPath(x) ? x : null)
+      : x && typeof x === 'object' && typeof x.t === 'string' ? {t: word(x.t, 300), a: word(x.a, 200), url: link(x.url)} : null).filter(Boolean)});
+  }
+  return out;
+}
+
 export async function putLists(req, env, user) {
   const b = await body(req, 8_000_000);
   const h = b && b.hash, lists = b && b.lists, tag = b && b.mac;
@@ -529,6 +546,9 @@ export async function putLists(req, env, user) {
   if (tg !== undefined && (!tg || typeof tg !== 'object' || Array.isArray(tg) || Object.keys(tg).length > 20000)) return fail(400, 'bad request');
   for (const [id, name] of Object.entries(tg || {}))
     if (/^[0-9a-f]{1,20}$/.test(id) && typeof name === 'string' && name.length <= 200) tags[id] = name;
+  const last = b.imports === null;  // (this Mac couldn't read them this time: its last ones stay)
+  const imports = b.imports === undefined || last ? [] : cleanImports(b.imports);  // (each kept with the Mac it's from: by)
+  if (!imports) return fail(400, 'bad request');
   const L = limits(env);
   let text, n, hash, owners, seen, days;
   const make = async (u) => {  // (the file this put makes, from the lists there now: made again if they changed meanwhile)
@@ -537,25 +557,29 @@ export async function putLists(req, env, user) {
     const keep = new Set((Array.isArray(lby) ? lby : []).filter(k => k !== tag && sent(k) >= day - STALE_DAYS));
     const others = keep.size > 0;
     // (by: each Mac's own tags, {mac: {id: name}}, kept like its lists: a Mac that leaves or goes quiet takes its own)
+    const o = tag && (others || last) ? await r2(env, user.id).get(`u/${user.id}/lists.json`) : null, was = o ? parse(await o.text(), {}) : null;
+    const had = (Array.isArray(was?.imports) ? was.imports : []).filter(i => i);
+    let sc = last ? had.filter(i => i.by === tag) : imports.map(i => tag ? {...i, by: tag} : i);
     let out = clean, merged = false, by = tag && Object.keys(tags).length ? {[tag]: tags} : {};
     if (!tag) owners = [];  // (a Mac from before tags: its lists are the lists, as before)
-    else if (!others) {  // (this Mac alone: no old file read)
+    else if (!others) {  // (this Mac alone)
       out = clean.map(l => ({...l, by: tag}));
-      owners = clean.length || by[tag] ? [tag] : [];
+      owners = clean.length || by[tag] || sc.length ? [tag] : [];
     } else {
-      const o = await r2(env, user.id).get(`u/${user.id}/lists.json`), was = o ? parse(await o.text(), {}) : null;
       out = mergeLists(was?.lists, clean, tag, keep);
       const wb = was?.tagsBy && typeof was.tagsBy === 'object' && !Array.isArray(was.tagsBy) ? was.tagsBy : {};
       for (const [k, v] of Object.entries(wb))
         if (k !== tag && keep.has(k) && v && typeof v === 'object' && !Array.isArray(v)) by[k] = v;
-      owners = [...new Set([...out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)), ...Object.keys(by)])].sort();
+      sc = [...had.filter(i => i.by !== tag && keep.has(i.by)), ...sc]
+        .sort((x, y) => x.by < y.by ? -1 : x.by > y.by ? 1 : 0);
+      owners = [...new Set([...out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)), ...Object.keys(by), ...sc.map(i => i.by)])].sort();
       merged = true;
     }
     // (the phone reads one {id: name} map, every Mac's; in Mac order, so the same tags sent again make the same file)
     const macs = Object.keys(by).sort(), all = tag ? Object.assign({}, ...macs.map(k => by[k])) : tags;
     days = Object.fromEntries(owners.map(k => [k, k === tag ? day : sent(k)]));
-    text = JSON.stringify(!Object.keys(all).length ? {lists: out}
-      : {lists: out, tags: all, ...(macs.length ? {tagsBy: Object.fromEntries(macs.map(k => [k, by[k]]))} : {})});
+    text = JSON.stringify({lists: out, ...(sc.length ? {imports: sc} : {}),
+      ...(Object.keys(all).length ? {tags: all, ...(macs.length ? {tagsBy: Object.fromEntries(macs.map(k => [k, by[k]]))} : {})} : {})});
     const bytes = new TextEncoder().encode(text);
     n = bytes.byteLength;
     hash = merged ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('') : h;

@@ -323,6 +323,104 @@ class Lists(Base):
         self.assertEqual(got["Warmup (SoundCloud)"]["rels"], ["Artist A - First Song.aiff"])
 
 
+class OnThePhone(Base):
+    """The playlists as they are on SoundCloud, for the phone's Playlists screen."""
+
+    def setUp(self):
+        super().setUp()
+        self.item, _ = scimport.add(self.d, SET)
+        self.song("Artist A - First Song.aiff", 200)
+        self.write("soulseek.tsv", f"{A}\tArtist A - First Song\t{os.path.join(self.music, 'Artist A - First Song.aiff')}\n")
+        self.dumped(self.item, "Warmup", [entry(B, "2"), entry(A, "1"), entry(C, "3")],
+                    [meta(B, "2", "Artist B", "Second Song", 100)])
+        scimport.read(self.d)
+        scimport.settle(self.d, self.music, [])
+
+    def test_each_song_in_its_place_with_the_ones_on_their_way(self):
+        got = scimport.phone(self.d)
+        self.assertEqual([(p["id"], p["name"], p["url"]) for p in got], [(self.item["id"], "Warmup", "")])
+        b, a, c = got[0]["items"]
+        self.assertEqual((b["t"], b["a"], b["url"]), ("Second Song", "Artist B", B))
+        self.assertEqual(a, "Artist A - First Song.aiff")
+        self.assertTrue(c["t"])  # (never asked about yet: named by its page link)
+
+    def test_a_song_never_to_get_is_not_on_it(self):
+        import ignore
+        ignore.add(self.d, B, "Artist B - Second Song")
+        self.assertEqual(len(scimport.phone(self.d)[0]["items"]), 2)
+
+    def test_the_name_is_the_decks_own(self):
+        with mock.patch.object(dj.friend, "load", return_value={"lists": {"Warmup": {"from": "usb", "rels": []}}, "songs": {}}):
+            self.assertEqual(scimport.phone(self.d)[0]["name"], "Warmup (SoundCloud)")
+
+    def test_the_synced_playlist_only_while_songs_are_on_their_way(self):
+        rows = [{"url": A, "title": "First Song", "uploader": "Artist A", "playlist": "JL", "index": 2, "id": "1", "genre": "", "tags": []},
+                {"url": B, "title": "Second Song", "uploader": "Artist B", "playlist": "JL", "index": 1, "id": "2", "genre": "", "tags": []}]
+        songs = [{"key": A, "rel": "Artist A - First Song.aiff"}]
+        with mock.patch.object(dj, "listing", return_value=rows):
+            got = scimport.phone(self.d, songs)
+            self.assertEqual((got[0]["name"], got[0]["items"][1]), ("JL", "Artist A - First Song.aiff"))
+            self.assertEqual(got[0]["items"][0]["t"], "Second Song")
+            both = scimport.phone(self.d, songs + [{"key": B, "rel": "b.aiff"}])
+        self.assertEqual([p["name"] for p in both], ["Warmup"])  # (all here: the decks' own list has it)
+
+    def test_the_synced_playlist_whole_when_this_runs_listing_is_cut_short(self):
+        D, row = "https://soundcloud.com/artist-d/fourth", {"uploader": "x", "playlist": "JL", "id": "", "genre": "", "tags": []}
+        rows = [{**row, "url": C, "title": "Third", "index": 1}, {**row, "url": A, "title": "First Song", "index": 2}]
+        songs = [{"key": k, "rel": r, "playlist": "JL", "index": i} for k, r, i in ((A, "a.aiff", 2), (B, "b.aiff", 3), (D, "d.aiff", 4))]
+        with mock.patch.object(dj, "listing", return_value=rows):
+            got = scimport.phone(self.d, songs)[0]
+        self.assertEqual((got["name"], got["items"][0]["t"], got["items"][1:]), ("JL", "Third", ["a.aiff", "b.aiff", "d.aiff"]))
+        self.assertEqual(len(rows), 2)
+
+    def test_two_tracks_that_are_one_file_keep_a_place_each(self):
+        v = scimport.load(self.d)
+        v["imports"][0]["tracks"] = [{"url": A, "rel": "a.aiff"}, {"url": B, "rel": "a.aiff"}, {"url": A, "rel": "a.aiff"}, {"url": C, "rel": "c.aiff"}]
+        with mock.patch.object(scimport, "load", return_value=v):
+            self.assertEqual(scimport.phone(self.d)[0]["items"], ["a.aiff", "a.aiff", "c.aiff"])
+
+    def test_nothing_that_opens_a_private_one_leaves_the_mac(self):
+        for link, sent in (("https://soundcloud.com/a/song/s-Ab1", "https://soundcloud.com/a/song"),
+                           ("https://soundcloud.com/a/song?in=x&secret_token=s-Ab1", "https://soundcloud.com/a/song?in=x"),
+                           ("https://soundcloud.com/a/s-rack", "https://soundcloud.com/a/s-rack")):
+            self.assertEqual(scimport._said(link, {}, {})["url"], sent)
+        v = scimport.load(self.d)
+        v["imports"][0]["url"] = SET + "/s-Ab1"
+        with mock.patch.object(scimport, "load", return_value=v):
+            self.assertNotIn("s-Ab1", json.dumps(scimport.phone(self.d)))
+
+    def test_ones_that_cant_be_read_this_time_stay_as_they_were_sent(self):
+        sent, kept, st, decks = [], {}, {"lists": None, "imports": True}, [{"name": "All songs", "files": []}]
+
+        def api(dir, method, path, body=None, **kw):
+            sent.append(body)
+            return {"ok": True, "hash": body["hash"]}
+
+        with mock.patch.object(cloud, "api", side_effect=api), mock.patch.object(cloud, "change") as ch, mock.patch.object(cloud, "_log"), \
+                mock.patch.object(cloud, "load", side_effect=lambda d: dict(kept)), mock.patch.object(cloud, "token", return_value="t"):
+            ch.return_value.__enter__.return_value = kept
+            for fails in (False, True, True, False):  # (told once, then the good ones again)
+                with mock.patch.object(scimport, "phone", side_effect=OSError("disk") if fails else None, return_value=[{"id": "1"}]):
+                    cloud._send_lists(self.d, st, decks)
+        self.assertEqual([b.get("imports", "gone") for b in sent], [[{"id": "1"}], None, [{"id": "1"}]])
+
+    def test_sent_only_to_a_cloud_that_takes_them_and_once(self):
+        for st, there in (({"lists": None}, False), ({"lists": None, "imports": True}, True)):
+            sent, kept = [], {}
+
+            def api(dir, method, path, body=None, **kw):
+                sent.append(body)
+                return {"ok": True, "hash": body["hash"]}
+
+            with mock.patch.object(cloud, "api", side_effect=api), mock.patch.object(cloud, "change") as ch, \
+                    mock.patch.object(cloud, "load", side_effect=lambda d: dict(kept)), mock.patch.object(cloud, "token", return_value="t"):
+                ch.return_value.__enter__.return_value = kept
+                cloud._send_lists(self.d, st, [{"name": "All songs", "files": []}])
+                cloud._send_lists(self.d, {**st, "lists": sent[0]["hash"]}, [{"name": "All songs", "files": []}])
+            self.assertEqual(len(sent), 1)
+            self.assertEqual("imports" in sent[0], there)
+
+
 class Phone(Base):
     """The phone's asks, kept in the cloud for this Mac, come in and how each is going goes back."""
 

@@ -5557,7 +5557,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
             names = tags.name_map(tags.load(DIR))  # (your tags' names by id, as the cloud keeps them: only when some)
-            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {})})
+            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {}), "imports": cloud._imports(DIR, sc_came)})
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -6772,6 +6772,11 @@ def deck_lists():
     return out
 
 
+def sc_came():
+    """The SoundCloud playlists as they are there, for the phone: each song in its place, the ones on their way too."""
+    return scimport.phone(DIR, dj.library(DIR, OUT))
+
+
 def cloud_extra(rel):
     """What cloud.run sends of a song beside its cues: its file, clock shift, grid, smart cues and waveform."""
     p = song_path(rel)
@@ -6790,7 +6795,7 @@ _cloud_now = threading.Event()
 
 def cloud_once():
     if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import,
-                 safe=(safe_op, lambda: safe_state(dj.options(DIR)))):  # (Sync history for the phone away from home)
+                 safe=(safe_op, lambda: safe_state(dj.options(DIR))), came=sc_came):  # (Sync history for the phone away from home)
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
