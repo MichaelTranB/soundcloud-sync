@@ -240,6 +240,20 @@ class QuickBars(unittest.TestCase):
         self.assertEqual(out[:4], [0, "1.1", "1.2", "9.1"])
         self.assertAlmostEqual(out[4], -0.01)  # quick() takes this as the start
 
+    def test_a_cue_a_hair_before_bar_1_counts_as_bar_1(self):
+        """A cue at 0:00 with bar 1 at 0.015 s: "+8 bars" landed on 8.1, and the page called it 0.4"""
+        for bpm in (70, 100, 128, 174):
+            for t0 in (0.001, 0.015, 0.02):
+                g = json.dumps({"bpm": bpm, "t0": t0, "b0": 1})
+                self.assertEqual(cue_js("[barBeat(0, G), barBeat(downbeat(0, 8, G), G), barBeat(downbeat(0, 16, G), G)]".replace("G", g)),
+                                 ["1.1", "9.1", "17.1"], (bpm, t0))
+                with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:  # the phone counts the same
+                    phone = f.read()
+                js = "\n".join(re.search(rx, phone, re.M | re.S).group(0) for rx in
+                               (r"^const per = [^\n]*", r"^const firstDown = .*?return f; };", r"^const barOf = [^\n]*"))
+                self.assertEqual(json.loads(subprocess.run([NODE, "-e", "%s\nconsole.log(JSON.stringify([barOf(0, %s), barOf(-0.5, %s)]))" % (js, g, g)],
+                                                           capture_output=True, text=True, check=True).stdout), [1, 0], (bpm, t0))
+
     def test_a_new_cue_slots_in_by_time_and_the_rest_move_down(self):
         pads = [{"s": 1}, {"s": 9}, {"s": 41}, {"s": 73}, None, None, None, None]
         out = cue_js("[slot(P, 20), slide(P, slot(P, 20), {s: 20}).map(c => c && c.s), slot(P, 99), slide(P, 8, {s: 1})]"

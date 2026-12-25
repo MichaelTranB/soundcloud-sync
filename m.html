@@ -1815,7 +1815,7 @@ function menuTool(a, c, b) {
 }
 const here = () => { const t = A.currentTime || 0; return quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000; };
 const cueOn = s => ({s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000)), name: '', code: null});
-const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
+const barOf = (s, g) => { const d = s - firstDown(g); return Math.floor(Math.floor((Math.abs(d) <= 0.02 ? 0 : d) / per(g) + 0.02) / 4) + 1; };  // (a hair before bar 1 is bar 1)
 const FULL = 'All 8 pads are full: delete or move one first.';
 const slot = (pads, s) => { const i = pads.findIndex(c => c && c.s > s + 0.01); return i >= 0 ? i : pads.indexOf(null); };
 const slide = (pads, at, c) => {  // c on letter at, the pads after it down a letter to the first empty one (none: null)
