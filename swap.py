@@ -87,9 +87,11 @@ def offset(old, new, tool=None, drift=0.0):
     through, so the frames it loses move its sound by up to this much further on; it lines up at the start, and the
     start's answer is the one (a grid is laid from there)."""
     tool = tool or ffmpeg()
-    if not tool:
-        return None
-    a, b = pcm(old, tool), pcm(new, tool)
+    return lined(pcm(old, tool), pcm(new, tool), drift) if tool else None
+
+
+def lined(a, b, drift=0.0):
+    """offset(), of two songs' sound already read (pcm)."""
     d = min(len(a), len(b)) / RATE
     spots = [(0.0, SECS)] + [(d * f, WINDOW) for f in (1 / 3, 2 / 3) if d * f + WINDOW <= d]
     got = [lag(a[int(t * RATE):int((t + w) * RATE)], b[int(t * RATE):int((t + w) * RATE)]) for t, w in spots]

@@ -2815,7 +2815,7 @@ def health_fix(body):
     where = body.get("where")
     items = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act") not in (None, "", "wait")
              and i.get("act") != "goahead" and (not where or i.get("where") == where)
-             and (where or i.get("act") not in ("rebuild", "newusb"))]  # (only ever by their own button)
+             and (where or i.get("act") not in ("rebuild", "newusb")) and i.get("act") != "twins"]  # (by their own button)
     # (the USB's Go ahead has its own card; "shop", a song with no good copy anywhere, is the page's Bandcamp search,
     # opened by the page itself as the button is pressed: here it is only marked done, so the banner goes)
     if not items:
@@ -2990,10 +2990,75 @@ def dupes_now(lib, sm):
     except (OSError, ValueError, AttributeError):
         usb = []
     try:
-        return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [], engine=engine_copies())
+        two, eng = twins_now(), engine_copies()
+        if two and eng:  # (Engine DJ's copy that row makes one in every library: not listed a second time)
+            eng = (eng[0], [c for c in eng[1] if "/" + c["deck_file"] not in two["extras"]])
+        return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [], engine=eng) + (
+            [{"id": "twins", "where": "twins"} | {k: two[k] for k in ("n", "names", "left", "undo")}] if two else [])
     except Exception as e:  # (one list never takes the page down: the log says why)
         log_line(f"DUPES PROBLEM: {type(e).__name__}: {e}")
         return []
+
+
+_twins_seen = {"key": None, "got": None}
+
+
+def twins_now():
+    """The Crate's songs your main USB also has as an older copy (usb_twins.view, from the last USB check), read
+    again once that changed; None without the USB."""
+    import usb_twins
+    usb = usb_plugged()
+    try:
+        key = (usb, os.stat(os.path.join(DIR, usb_twins.FILE)).st_mtime_ns, int(time.time() // 60)) if usb else None
+    except OSError:
+        key = None
+    if _twins_seen["key"] != key:
+        _twins_seen.update(key=key, got=usb_twins.view(DIR, usb) if key else None)
+    return _twins_seen["got"]
+
+
+def twins_post(how):
+    """The Duplicates list's row for those: Merge and its Undo ("merge", "undo") in the background, in the analyser's
+    Python (usb_twins.py holds the decks' libraries itself), the progress on the page (dupesJob); × Keep both ("no")
+    and its Undo ("unno") at once."""
+    import usb_twins
+    usb, there = usb_plugged(), decks_open()
+    if how not in ("merge", "undo", "no", "unno"):
+        return "Nothing to do."
+    if not usb:
+        return "Plug in your USB first."
+    if how in ("no", "unno"):
+        return usb_twins.keep_both(DIR, usb, how == "no")
+    if there:
+        return f"Quit {there} first, then press it again."
+    if not os.path.exists(dj.PY):
+        return "The DJ tools aren't set up on this Mac yet."
+    if dj.busy(DIR) or _dupes_job.get("running"):
+        return BUSY
+    with open(os.path.join(DIR, "dj.log"), "a") as log:
+        p = subprocess.Popen([dj.PY, os.path.join(DIR, "usb_twins.py"), how, DIR, usb], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True)
+    _dupes_job.clear()
+    _dupes_job.update(running=True, done=0, of=0, n=0, left="", back=how == "undo")
+
+    def follow_it():
+        got = {}
+        for line in p.stdout:
+            try:
+                got = json.loads(line)
+            except ValueError:
+                continue
+            if "done" in got:
+                _dupes_job.update(done=got["done"], of=got["of"])
+        p.wait()
+        why = got.get("why", "it stopped partway") if "n" in got else "it stopped partway"
+        left = [f"{a} ({w})" for a, w in got.get("left") or []]
+        if why:
+            log_line(f"DUPES PROBLEM: the USB's older copies: {why}"[:300])
+        _dupes_job.update(running=False, n=got.get("n", 0), at=time.time(), why=why,
+                          left="; ".join(left[:4]) + ("…" if len(left) > 4 else ""))
+    threading.Thread(target=follow_it, daemon=True).start()
+    return None
 
 
 _engine_seen = {"key": None, "found": []}
@@ -3411,9 +3476,12 @@ def health_plain():
     except (OSError, ValueError):
         return None
     press = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
-             and i["act"] not in ("wait", "goahead", "rebuild", "newusb")]  # (those: only by their own button)
-    if not press:
-        return None
+             and i["act"] not in ("wait", "goahead", "rebuild", "newusb", "twins")]  # (those: only by their own button)
+    if not press:  # (older copies on your USB: after all else, and only while it's in; the page asks first)
+        import health
+        two = twins_now() if any(i.get("act") == "twins" for i in h.get("items") or []) else None
+        return {"say": f"{two['new']:,} {HEALTH_SAYS['Songs twice on the USB'][two['new'] > 1]}", "go": "health",
+                "do": "fix", "label": health.ACTS["twins"], "twins": True} if two and two["new"] else None
     by = {}
     for i in press:
         by.setdefault(i.get("part", ""), []).append(i)
@@ -4746,6 +4814,8 @@ def dj_post(path, body):
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:3] if isinstance(v, list) and len(v) >= 2 else None
+        if body.get("twins"):  # The Crate's songs also on your USB as an older copy (usb_twins.py): Merge, Undo
+            return twins_post(body["twins"])
         if body.get("engine"):  # one of Engine DJ's copies on your USB
             return dupes_engine_post(body)
         if body.get("no"):  # × Keep both

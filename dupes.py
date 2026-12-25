@@ -249,7 +249,7 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None, engine=N
         out += rows
         folded = {tags.nfc(os.path.join(engine[0], g["gone"])) for g in rows}
     for i in usb_items:
-        if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed" or \
+        if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed" or i.get("act") == "twins" or \
                 tags.nfc(i.get("where") or "") in folded or \
                 tags.nfc(os.path.basename(i.get("where") or "")) in back:  # (the same two, listed once: as Engine DJ's)
             continue

@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""The Crate's songs that are on the USB a second time, as an older copy outside its folder (a rekordbox export from
+before, under another name or bitrate): found here, made one only when the person says so (the Duplicates list and the
+health check's banner), with an Undo.
+
+  find    which older copy is the same recording as which of The Crate's songs. Either the very same sound
+          (samesound.py), or all of these: the names say the same song, version and remixer (twins.py), the lengths
+          are within GAP, and every quarter second of the two, lined up, is the same wave (proof()). One that starts
+          the same but is a mashup, a VIP or another cut fails that;
+  leave   an older copy that holds something The Crate's can't take over stays, and is listed with why (why_not()):
+          cues, loops, a beat grid set by hand or with another tempo, better sound;
+  merge   usb_dedupe.merge(pairs=): The Crate's copy stays with its cues and beat grid, every playlist place of the
+          other passes to it in every deck library, the older file goes to the USB's Trash;
+  undo    usb_dedupe.undo: every file, row, playlist place and beat grid as it was, while that Trash isn't emptied.
+
+usb-twins.json, per stick: {"pairs": [{"extra", "keeper", "how", "name", "of"}], "left": [{"extra", "name", "why"}],
+"undos": [{"name", "at", "pairs"}], "kept": [older copies he put back with Undo: no longer brought up, only still
+offered], "no": [those he wants to keep both of: not offered], "proofs": {...}, "todo": how many are still to listen to}. Runs in the analyser's Python:
+
+  usb_twins.py merge|undo DIR USB      each line it prints is JSON: {"done", "of"} on the way, {"n", "left", "why"} last"""
+import contextlib, fcntl, json, os, struct, sys, time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+FILE = "usb-twins.json"
+GAP = 0.15  # seconds two encodes of one recording may differ in length (an encoder pads the end)
+SAME = 0.9  # how alike every quarter second has to be (1: the same wave; a mashup's or a VIP's worst is near 0)
+QUIET = 0.1  # (a quarter second under this much of the song's level is too soft to tell)
+BUDGET = 600  # seconds of listening in one health check; the next one goes on from there
+LOSSLESS = (".flac", ".wav", ".aif", ".aiff")
+
+
+# ---- what is kept ----
+
+def load(dir):
+    try:
+        with open(os.path.join(dir, FILE)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def record(dir, usb):
+    import usbsongs
+    return load(dir).get(usbsongs.ident(usb)) or {}
+
+
+def change(dir, usb, do):
+    """do(this stick's record), kept whole (a check and a merge may both be at it)."""
+    import usbsongs
+    path = os.path.join(dir, FILE)
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        d = load(dir)
+        rec = d.setdefault(usbsongs.ident(usb), {})
+        do(rec)
+        usbsongs.jsave(path, d)
+    return rec
+
+
+def view(dir, usb):
+    """What the page shows of it: {"n": how many can be merged, "new": of those, never put back by Undo, "names",
+    "extras", "left": [[name, why]], "undo": how many the last merge can still put back}; None with nothing to show."""
+    rec = record(dir, usb)
+    pairs = offered(rec, usb)
+    last, kept, no = undoable(rec, usb), set(rec.get("kept") or []), set(rec.get("no") or [])
+    left = [[p["name"], p["why"]] for p in rec.get("left") or [] if p["extra"] not in no and os.path.isfile(usb + p["extra"])]
+    if not (pairs or left or last):
+        return None
+    return {"n": len(pairs), "new": sum(p["extra"] not in kept for p in pairs), "names": [p["name"] for p in pairs],
+            "extras": [p["extra"] for p in pairs], "left": left,
+            "undo": len(last["pairs"]) if last else 0}
+
+
+def offered(rec, usb):
+    no = set(rec.get("no") or [])
+    return [p for p in rec.get("pairs") or [] if p["extra"] not in no and os.path.isfile(usb + p["extra"])]
+
+
+def keep_both(dir, usb, on=True):
+    """× on the row: none of these is offered again (on False: its Undo)."""
+    import health
+
+    def do(rec):
+        rec["no"] = sorted({*(rec.get("no") or []), *(p["extra"] for k in ("pairs", "left") for p in rec.get(k) or [])}) if on else []
+    change(dir, usb, do)
+    if on:
+        health.settled(dir, "twins")
+
+
+def undoable(rec, usb):
+    return next((u for u in reversed(rec.get("undos") or [])
+                 if any(os.path.isfile(usb + p["trash"]) for p in u["pairs"] if p.get("trash"))), None)
+
+
+# ---- the same recording? ----
+
+def agree(a, b):
+    """The names say one song in one version ({"rel", "title", "artist"} each)."""
+    import twins as t
+    return bool(t._base(a)) and t._base(a) == t._base(b) and t._kind(a) == t._kind(b) and t.clean(a) == t.clean(b) \
+        and (t._versions(a) == t._versions(b) or t._who(t._bare(a)) == t._who(t._bare(b)))
+
+
+def named(path):
+    import dj_analyze
+    t = dj_analyze.tags(path)
+    return [t.get("title") or "", t.get("artist") or "", t.get("length") or 0]
+
+
+def proof(a, b):
+    """How alike the least alike quarter second of two songs is, once lined up (swap.pcm's sound; an encoder starts a
+    song a little later): 1 is the same wave, 0 when they don't line up or differ in length."""
+    import numpy as np
+    import swap
+    late = swap.lined(a, b) if len(a) and abs(len(a) - len(b)) <= GAP * swap.RATE else None
+    if late is None:
+        return 0.0
+    k, w = int(round(late * swap.RATE)), swap.RATE // 4
+    a, b = a[max(0, -k):], b[max(0, k):]
+    level, n = float(np.sqrt((a ** 2).mean())), min(len(a), len(b)) // w
+    a, b = (x[:n * w].reshape(n, w) for x in (a, b))
+    a, b = (x - x.mean(1, keepdims=True) for x in (a, b))
+    ea, eb = np.sqrt((a ** 2).mean(1)), np.sqrt((b ** 2).mean(1))
+    loud = np.maximum(ea, eb) > level * QUIET
+    r = ((a * b).mean(1) / (ea * eb + 1e-9))[loud]
+    return round(max(0.0, float(r.min())), 3) if len(r) else 0.0
+
+
+def listen(extra, keeper, tool):
+    """[how sure the two are one recording, whether the older one sounds better]."""
+    import dj_analyze
+    import swap
+    x, y = dj_analyze.tags(extra), dj_analyze.tags(keeper)
+    n, m = x.get("length") or 0, y.get("length") or 0
+    if not n or not m or abs(n - m) > GAP or max(n, m) > swap.LONGEST:
+        return [0.0, False]
+    whole = lambda p: p.lower().endswith(LOSSLESS)
+    better = not whole(keeper) and (whole(extra) or (x.get("bitrate") or 0) >= (y.get("bitrate") or 0) + 64)
+    return [proof(swap.pcm(extra, tool), swap.pcm(keeper, tool)), better]
+
+
+# ---- may this older copy go? ----
+
+def tempos(a, b):
+    """Why one beat grid can't stand for the other: (tempo, downbeat) each, None for one that changes."""
+    if not a:
+        return "its tempo changes along the song"
+    return "" if b and any(abs(a[0] / b[0] / m - 1) < 0.003 for m in (0.5, 1, 2)) else "its beat grid has another tempo"
+
+
+def why_not(decks, extra, keeper):
+    """What the older copy holds that The Crate's can't take over ("" when it may go). Asked when it is found and
+    again as it is merged."""
+    import engine
+    import gridedit
+    import place
+    import usb_dedupe as ud
+    e, k = (ud.low(p[len(decks.usb):]) for p in (extra, keeper))
+    why = decks.unfit(e, k)
+    if why:
+        return why
+    x, y = ud.look(decks, extra), ud.look(decks, keeper)
+    if x["cues"] or x["engine"] or ud.serato_own(extra)[1]:
+        return "it has cues of its own"
+    if x["serato"]:
+        return "it has a beat grid of its own in Serato"
+    if (x["grid"] and not y["grid"]) or (x["beat"] and not y["beat"]):
+        return "only it has a beat grid"
+    if x["grid"]:
+        why = tempos(*(gridedit.pqtz_of(b"PMAI" + struct.pack(">I", 8) + i["grid"]) for i in (x, y)))
+        if why:
+            return why
+    rb, eng = decks["rekordbox"], decks["Engine DJ"]
+    if rb and e in rb.rows:  # (rekordbox counts each change to a song's analysis: more than his others have)
+        if not hasattr(decks, "usual"):
+            ours = ud.low(place.folder(decks.usb, decks.dir)[len(decks.usb):]) + "/"
+            decks.usual = Counter(r["edits"] for q, r in rb.rows.items() if not q.startswith(ours)).most_common(1)[0][0]
+        if rb.rows[e]["edits"] > decks.usual:
+            return "its beat grid was changed in rekordbox"
+    if x["beat"]:
+        grids = [eng.con.execute("SELECT beatData FROM PerformanceData WHERE trackId = ?", (eng.rows[q]["id"],))
+                 .fetchone()[0] for q in (e, k)]
+        return "its beat grid was changed in Engine DJ" if engine.moved(grids[0]) else tempos(*map(engine.beat_read, grids))
+    return ""
+
+
+# ---- finding them ----
+
+def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers=3, tags=None, budget=BUDGET):
+    """songs: every song file on the USB; listed(path): a deck library names it; same: [[files with the very same
+    sound]]; tool: ffmpeg ("" without: only the very same sound is found); stop(): the USB was taken out; tags(path):
+    [title, artist, length] of one no library has details of. Keeps and returns this stick's record."""
+    import selfcheck
+    import twins
+    import usb_dedupe as ud
+    import usbcopy
+    import usbsongs
+    rel = lambda p: p[len(usb):]
+    inside = lambda p: p.startswith(crate + "/")
+    songs = [p for p in songs if listed(p)]
+    ours, there = [p for p in songs if inside(p)], set(songs)
+    found = {}  # {the older copy: (how sure, The Crate's, whether the older one is better, how)}
+    for g in same:
+        mine = sorted(p for p in g if p in there and inside(p))
+        found.update({p: (2.0, mine[0], False, "same") for p in g if mine and p in there and not inside(p)})
+
+    was = dict(record(dir, usb).get("proofs") or {})
+    proofs, todo = {}, []
+    if tool:
+        rows = usbsongs.rb_rows(usb) or usbsongs.engine_rows(usb)
+
+        def song(p):
+            r = rows.get(usbsongs.nfc(rel(p)).lstrip("/"))
+            if not r:
+                r = dict(zip(("title", "artist", "secs"), (tags or named)(p) or ("", "", 0)))
+            return {"rel": os.path.basename(p), "title": r["title"] or "", "artist": r["artist"] or "",
+                    "secs": r["secs"] or 0}
+        info = {p: song(p) for p in songs if p not in found}
+        by = {}
+        for p, s in info.items():
+            if not inside(p):
+                by.setdefault(twins._base(s), []).append(p)
+        for k in ours if by else ():
+            for e in by.get(twins._base(info[k]), ()):
+                gap = abs(info[k]["secs"] - info[e]["secs"]) if info[k]["secs"] and info[e]["secs"] else 0
+                if gap <= 2 and agree(info[k], info[e]):
+                    key, now = rel(k) + "\n" + rel(e), [*usbcopy.stat(k), *usbcopy.stat(e)]
+                    if (was.get(key) or [None])[0] == now:
+                        proofs[key] = was[key]
+                    else:
+                        todo.append((e, k, key, now))
+
+    def heard(job):
+        e, k, key, now = job
+        try:
+            return key, [now, *listen(e, k, tool)]
+        except (OSError, ValueError, RuntimeError):  # (one that can't be read isn't the same: nothing is offered)
+            return key, None if stop() else [now, 0.0, False]
+    end = time.time() + budget
+    with ThreadPoolExecutor(workers) as pool:
+        while todo and time.time() < end and not stop():
+            some, todo = todo[:24], todo[24:]
+            proofs.update({key: got for key, got in pool.map(heard, some) if got})
+            change(dir, usb, lambda rec: rec.update(proofs=proofs))
+    if stop():
+        return {}
+    for key, (_, sure, better) in proofs.items():
+        k, e = (usb + p for p in key.split("\n"))
+        if sure >= SAME and (e not in found or (sure, k) > found[e][:2] and found[e][3] != "same"):
+            found[e] = (sure, k, better, "sound")
+
+    pairs, left, decks = [], [], ud.Decks(dir, usb, look=True)
+    try:
+        if decks.why:  # (a library that can't be read whole: nothing new is offered on this stick now)
+            return {}
+        for e, (_, k, better, how) in sorted(found.items()):
+            name = selfcheck.song_name(k)
+            why = "it has better sound" if better else why_not(decks, e, k)
+            if why:
+                left.append({"extra": rel(e), "name": name, "why": why})
+            else:
+                pairs.append({"extra": rel(e), "keeper": rel(k), "how": how, "name": name,
+                              "of": [*usbcopy.stat(k), *usbcopy.stat(e)]})
+    finally:
+        decks.close()
+
+    def keep(rec):
+        there = lambda extra: os.path.isfile(usb + extra)  # (one merged while this was listening is gone)
+        rec.update(label=os.path.basename(usb.rstrip("/")), at=int(time.time()), proofs=proofs, todo=len(todo), left=left,
+                   pairs=[p for p in pairs if there(p["extra"])],
+                   **{k: [e for e in rec.get(k) or [] if there(e)] for k in ("kept", "no")})
+        rec["undos"] = [u for u in rec.get("undos") or [] if undoable({"undos": [u]}, usb)]
+    return change(dir, usb, keep)
+
+
+# ---- the button, and its Undo ----
+
+def may(dir, usb, what):
+    import usb_ask
+    import usbroles
+    vol = os.path.dirname(usb.rstrip("/"))
+    return usbroles.guard(dir, usb, what, vol, role="main") and usb_ask.ready(dir, usb)
+
+
+def merge(dir, usb, step=lambda done, of: None):
+    """Every pair made one: {"n": how many, "left": [[name, why]], "why": why nothing was done}."""
+    import health
+    import usb_dedupe as ud
+    import usbcopy
+    if not may(dir, usb, "Merging songs"):
+        return {"n": 0, "left": [], "why": "this isn't your main USB"}
+    pairs = {usb + p["extra"]: p for p in offered(record(dir, usb), usb)}
+    seen = []
+
+    def check(decks, e, k):
+        seen.append(e)
+        step(len(seen), len(pairs))
+        return why_not(decks, e, k) if pairs[e]["of"] == [*usbcopy.stat(k), *usbcopy.stat(e)] else \
+            "it changed since the last check"
+    got = ud.merge(dir, usb, [], [(e, usb + p["keeper"]) for e, p in pairs.items()], check)
+    done, left = {e for e, _ in got["done"]}, dict(got["unsure"])
+    if done or left:
+        u = ud.Undo.load(dir, got["undo"]) if got["undo"] else None
+        bins = {usb + p["extra"]: p["trash"] for p in u.d["pairs"]} if u else {}
+
+        def settle(rec):
+            rec["pairs"] = [p for p in rec.get("pairs") or [] if usb + p["extra"] not in done | set(left)]
+            rec["left"] = (rec.get("left") or []) + [
+                {"extra": pairs[e]["extra"], "name": pairs[e]["name"], "why": w} for e, w in left.items()]
+            if done:
+                rec.setdefault("undos", []).append({"name": got["undo"], "at": int(time.time()), "pairs": [
+                    pairs[e] | {"trash": bins.get(e, "")} for e in sorted(done)]})
+        change(dir, usb, settle)
+        health.settled(dir, "twins")
+    return {"n": len(done), "left": [[pairs[e]["name"], w] for e, w in left.items()], "why": got["why"]}
+
+
+def undo(dir, usb):
+    """The last merge put back: {"n": how many songs, "gone": how many the Trash no longer has, "why"}."""
+    import usb_dedupe as ud
+    if not may(dir, usb, "Undo"):
+        return {"n": 0, "gone": 0, "why": "this isn't your main USB"}
+    u = undoable(record(dir, usb), usb)
+    if not u:
+        return {"n": 0, "gone": 0, "why": "the USB's Trash was emptied"}
+    got = ud.undo(dir, usb, u["name"])
+    if not got["why"]:
+        back = {p[len(usb):] for p in got["back"]}
+
+        def settle(rec):
+            rec["undos"] = [x for x in rec.get("undos") or [] if x["name"] != u["name"]]
+            rec["pairs"] = [p for p in rec.get("pairs") or [] if p["extra"] not in back] + [
+                {a: b for a, b in p.items() if a != "trash"} for p in u["pairs"] if p["extra"] in back]
+            rec["kept"] = sorted({*(rec.get("kept") or []), *back})
+        change(dir, usb, settle)
+    return {"n": len(got["back"]), "gone": len(got["gone"]), "why": got["why"]}
+
+
+if __name__ == "__main__":
+    how, dir_, usb_ = sys.argv[1:4]
+    tell = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            said = merge(dir_, usb_, lambda done, of: print(json.dumps({"done": done, "of": of}), file=sys.__stdout__,
+                                                            flush=True)) if how == "merge" else undo(dir_, usb_)
+        tell(said)
+    except Exception as e:
+        print(f"{type(e).__name__}: {e}", file=sys.stderr)
+        tell({"n": 0, "left": [], "why": f"every library was put back as it was ({type(e).__name__})"})
+        sys.exit(1)

@@ -1105,6 +1105,7 @@ const plainOf = l => (S.plain || {})[l] || { say: 'Something stopped partway', g
 // Its one button does the fix itself (app.problem_fix: run again, quit rekordbox first, repair, health_fix...).
 async function fixProblem(line) {
   const pl = plainOf(line);
+  if (pl.twins) return twinsAsk();
   if (pl.shop) window.open(pl.shop, '_blank', 'noopener');
   if (await post('/api/dj/problem-fix', { line })) say(pl.shop ? 'Opened its search on Bandcamp.' : 'Putting it right now.');
 }
@@ -1182,7 +1183,7 @@ let saidAt = 0;
 // "newusb": New USB opens, for the new stick)
 const newUsb = () => { fixUsb = true; fixPick = ''; fixFrom = S.usb; fixBak = (S.backup && S.backup.mine) || S.usb; $('moreUsb').open = true; draw(); $('backup').scrollIntoView({ block: 'center' }); };
 const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
-  : i.act === 'newusb' ? newUsb()
+  : i.act === 'newusb' ? newUsb() : i.act === 'twins' ? twinsAsk()
   : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
     post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
     : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.'
@@ -2244,6 +2245,17 @@ async function dupKeep(g) {
   say('Kept both copies of "' + nameOf(g.copies[0]) + '".');
   $('note').append(' ', link('Undo', () => post('/api/dj/dupes', en ? { ...en, unno: true } : { unno: [g.keep, g.gone], why: g.asked }).then(ok => ok && say('Listed again.'))));
 }
+// The Crate's songs your USB also has as an older copy (usb_twins.py): one row and one button for the lot, its Undo
+const dupN = all => all.reduce((n, g) => n + (g.where === 'twins' ? g.n + g.left.length : 1), 0);
+async function twinsAsk() {
+  const g = (S.dupes || []).find(g => g.where === 'twins');
+  if (!g || !g.n) return say('Plug in your USB first.', true);
+  const list = el('ul', { className: 'ceAskList dupAsk' }, ...g.names.map(n => el('li', {}, el('b', { textContent: '✓' }), n)));
+  if (!await askFirst({ title: 'Merge ' + many(g.n, 'song') + ' on your USB?', text: 'The Crate\'s copy of each stays, with its cues and beat grid. Your playlists keep every song in its place. The older copies go to the USB\'s Trash.',
+    list, note: 'Undo is in Duplicates until you empty that Trash.', yes: 'Merge ' + num(g.n) })) return;
+  say('Merging started.');
+  if (await post('/api/dj/dupes', { twins: 'merge' })) { view = DUPES; draw(); }
+}
 async function dupAll(safe) {
   const list = el('ul', { className: 'ceAskList dupAsk' }, ...safe.map(g => { const m = dupMoves(g);
     return el('li', {}, el('b', { textContent: '✓' }), nameOf(g.copies[0]), el('span', { textContent: g.where === 'engine' ? ' · Engine DJ lists it once' + (m ? ' · ' + m + ' move' : '') + ', its file stays on the USB'
@@ -2257,8 +2269,9 @@ async function dupAll(safe) {
 function dupJob() {
   const j = S.dupesJob;
   if (!j) return '';
-  if (j.running) return el('span', { className: 'dupJob' }, el('span', { className: 'spin' }), 'Merging ' + num(Math.min(j.done + 1, j.of)) + ' of ' + num(j.of) + ' · keep The Crate open');
-  return el('span', { className: 'dupJob' + (j.left ? ' bad' : '') }, (j.n ? 'Merged ' + many(j.n, 'song') + '.' : 'Nothing merged.') + (j.left ? ' Left as they were: ' + j.left : ''));
+  if (j.running) return el('span', { className: 'dupJob' }, el('span', { className: 'spin' }), (j.back ? 'Putting back' : 'Merging') + (j.of ? ' ' + num(Math.min(j.done + 1, j.of)) + ' of ' + num(j.of) : '…') + ' · keep The Crate open');
+  return el('span', { className: 'dupJob' + (j.left || j.why ? ' bad' : '') }, (j.n ? (j.back ? 'Put back ' : 'Merged ') + many(j.n, 'song') + '.' : j.back ? 'Nothing put back.' : 'Nothing merged.')
+    + (j.why ? ' ' + j.why.charAt(0).toUpperCase() + j.why.slice(1) + '.' : '') + (j.left ? ' Left as they were: ' + j.left : ''));
 }
 function dupName(text, small, k, isOpen) {
   const n = el('div', { className: 'n', role: 'button', tabIndex: 0, title: text }, text, el('small', { textContent: small }));
@@ -2266,7 +2279,25 @@ function dupName(text, small, k, isOpen) {
   n.setAttribute('aria-expanded', isOpen); n.onclick = toggle; n.onkeydown = e => { if (e.key === 'Enter') toggle(); };
   return n;
 }
+function dupTwins(g) {
+  const k = dupKey(g), isOpen = dupOpen.has(k), li = el('li', { className: 'dup' }), busy = (S.dupesJob || {}).running;
+  const go = g.n && !busy ? el('button', { className: 'ghost go', textContent: 'Merge', onclick: twinsAsk }) : '';
+  const back = g.undo && !busy ? el('button', { className: 'ghost go', textContent: 'Undo', title: 'Put the older copies back', onclick: () => { say('Putting them back.'); post('/api/dj/dupes', { twins: 'undo' }); } }) : '';
+  const x = g.n + g.left.length && !busy ? el('button', { className: 'x', textContent: '×', title: 'Keep both' }) : '';
+  if (x) x.setAttribute('aria-label', 'Keep both copies of these'), x.onclick = async () => {
+    if (!await post('/api/dj/dupes', { twins: 'no' })) return;
+    say('Kept both copies.'); $('note').append(' ', link('Undo', () => post('/api/dj/dupes', { twins: 'unno' }).then(ok => ok && say('Listed again.')))); };
+  const small = g.n ? 'Also on your USB as an older copy' : g.undo ? 'The older copies are in the USB\'s Trash' : 'Both copies stay';
+  const what = g.n ? many(g.n, 'song') : g.undo ? many(g.undo, 'song') + ' merged' : many(g.left.length, 'song');
+  li.append(el('div', { className: 'top' }, el('span', { className: 'dupI', textContent: 'USB' }), dupName(what, small, k, isOpen), el('div', { className: 'gs' }), go, back, x));
+  if (isOpen) {
+    if (g.n) li.append(el('div', { className: 'dupC' }, el('b', { textContent: 'Merge' }), el('span', { className: 'dupF dupAsk', textContent: g.names.join(' · ') })));
+    g.left.forEach(([name, why]) => li.append(el('div', { className: 'dupC' }, el('b', { textContent: 'Both stay' }), el('span', { className: 'dupF', textContent: name }), el('span', { textContent: why }))));
+  }
+  return li;
+}
 function dupRow(g) {
+  if (g.where === 'twins') return dupTwins(g);
   const k = dupKey(g), isOpen = dupOpen.has(k), li = el('li', { className: 'dup' }), chip = el('span', { className: 'g', textContent: g.chip });
   if (g.where === 'usb') {  // the USB's own (health.py): made one by the check, with your decks closed
     const go = g.fix === 'fixable' ? el('button', { className: 'ghost go', textContent: 'Merge' }) : '';
@@ -2299,9 +2330,9 @@ function dupRow(g) {
   return li;
 }
 function drawDupes(ul, words) {
-  const all = S.dupes || [], hay = g => (g.where !== 'usb' ? [g.keep, g.gone, ...g.copies.map(c => c.title + ' ' + c.artist)] : [g.id, g.what || '']).join(' ').toLowerCase();
+  const all = S.dupes || [], hay = g => (g.where === 'twins' ? [...g.names, ...g.left.map(l => l[0])] : g.where !== 'usb' ? [g.keep, g.gone, ...g.copies.map(c => c.title + ' ' + c.artist)] : [g.id, g.what || '']).join(' ').toLowerCase();
   const rows = all.filter(g => !words.length || words.every(w => hay(g).includes(w))), safe = all.filter(g => g.safe);
-  const hd = el('li', { className: 'dupHd' }, el('span', { textContent: all.length ? many(all.length, 'song') + ' twice' : 'No song is here twice.' }), ask('hDupes', 'How Duplicates work'), dupJob());
+  const hd = el('li', { className: 'dupHd' }, el('span', { textContent: dupN(all) ? many(dupN(all), 'song') + ' twice' : 'No song is here twice.' }), ask('hDupes', 'How Duplicates work'), dupJob());
   if (safe.length && !(S.dupesJob || {}).running) { const b = el('button', { className: 'ghost', textContent: 'Merge all safe ones (' + num(safe.length) + ')' }); b.onclick = () => dupAll(safe); hd.append(b); }
   ul.append(hd, notes2('hDupes', ['Two files of one song, found by their names and tags or by their sound, at the same length. A radio edit and an extended mix are never listed.',
     'Merge keeps the better file and moves your cues, beat grid, tags and playlists onto it. A beat grid already on the copy that stays is kept. The other copy goes to the Trash, never deleted for good; Undo is in the song\'s ⋯ menu.',
@@ -2762,7 +2793,7 @@ function draw() {
   if (liked || view === LIKED) p.append(pill(S.likedName, liked, LIKED));
   if (none || view === 'none') p.append(pill(NONE, none, 'none', 'todo'));
   TODO.forEach(([key, label, is]) => { const n = songs.filter(is).length; if (n || view === key) p.append(pill(typeof label === 'function' ? label() : label, n, key, 'todo')); });
-  if ((S.dupes || []).length || view === DUPES) p.append(pill('Duplicates', (S.dupes || []).length, DUPES, 'todo'));
+  if ((S.dupes || []).length || view === DUPES) p.append(pill('Duplicates', dupN(S.dupes || []), DUPES, 'todo'));
   const extra = [...new Set(songs.flatMap(s => s.genres))].filter(g => !S.list.includes(g));
   [...S.list, ...extra].forEach(g => {
     const n = songs.filter(s => s.genres.includes(g)).length;

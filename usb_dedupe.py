@@ -348,7 +348,8 @@ class Older(Library):
             if k in self.rows:
                 self.twice.add(k)
                 k = f"#{t}"
-            self.rows[k] = {"id": t, "title": nfc(pdb.read(p.d, at_ + p.u16(at_ + 0x5E + 34))[0])}
+            text = lambda n: nfc(pdb.read(p.d, at_ + p.u16(at_ + 0x5E + 2 * n))[0])
+            self.rows[k] = {"id": t, "title": text(17), "anlz": text(14)}
             at[t] = k
         self.names = {str(i): r["name"] for i, r in pdb.tree(p).items() if not r["folder"]}
         self.lists = {str(i): [at.get(r[1], f"#{r[1]}") for r in sorted(rows)] for i, rows in pdb.entries(p).items()}
@@ -720,7 +721,9 @@ class Decks:
 
     def unfit(self, e, k):
         """Why the song e can't pass to k in every library ("" when it can)."""
-        said = lambda ls, what: f"{' and '.join(ls)} list{'s' if len(ls) == 1 else ''} {what}" if ls else ""
+        shown = {"rekordbox": "rekordbox (newest decks)", "export.pdb": "rekordbox (older decks)"}
+        said = lambda ls, what: f"{' and '.join(shown.get(l, l) for l in ls)} list{'s' if len(ls) == 1 else ''} {what}" \
+            if ls else ""
         return said([l.name for l in self.all if e in l.rows and k not in l.rows], "only this copy") or \
             said([l.name for l in self.all if {e, k} & l.twice], "it twice")
 
@@ -780,9 +783,10 @@ def held(dir, what, out):
 def look(decks, path):
     """What this copy holds, and where it is listed (choose())."""
     k, usb = low(path[len(decks.usb):]), decks.usb
-    rb, eng = decks["rekordbox"], decks["Engine DJ"]
+    rb, old, eng = decks["rekordbox"], decks["export.pdb"], decks["Engine DJ"]
     row = rb.rows.get(k) if rb else None
-    cues, grid = anlz_read(usb, row["anlz"]) if row and row["anlz"] else (set(), b"")
+    anlz = (row or old and old.rows.get(k) or {}).get("anlz")  # (an older stick has the older library alone)
+    cues, grid = anlz_read(usb, anlz) if anlz else (set(), b"")
     beat = eng.own(eng.rows[k]["id"]) if eng and k in eng.rows else ("", "")
     n, lists = decks.held(k)
     return {"cues": frozenset(cues | (rb.cues(row["id"]) if row else set())), "grid": grid, "engine": beat[0],
@@ -808,7 +812,8 @@ def merge(dir, usb, groups, pairs=(), check=None):
                     out["unsure"] += [(p, why) for p in g]
                 plan += [(p, stay) for p in g if stay and p != stay]
             if decks.why:
-                out["unsure"] += [(p, decks.why) for g in groups for p in g] + [(e, decks.why) for e, _ in pairs]
+                out["unsure"] += [(p, decks.why) for g in groups for p in g]
+                out["why"] = decks.why if pairs else ""
             else:
                 for e, k in pairs:
                     why = check(decks, e, k) if check else ""

@@ -43,8 +43,8 @@ ACTS = {"run": "Put it right", "quit": "Quit rekordbox to put it right", "goahea
         "get": "Get a good copy", "swap": "Use the new copy", "bad": "Get a new copy",
         "mac": "Put the Mac's good copy there", "repair": "Put back the last good backup", "again": "Check again",
         "rbrestore": "Open rekordbox to restore its library", "shop": "Find it to buy",
-        "rebuild": "Rebuild this USB", "newusb": "Use a new USB"}
-STANDALONE = ("rebuild", "newusb")  # (acts only ever by their own button, never in Put it right all)
+        "rebuild": "Rebuild this USB", "newusb": "Use a new USB", "twins": "Merge them"}
+STANDALONE = ("rebuild", "newusb", "twins")  # (acts only ever by their own button, never in Put it right all)
 # ("shop": no copy that plays anywhere and nowhere known to get one: the song's search on Bandcamp, lossless.)
 
 
@@ -1052,6 +1052,23 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                             "copied there by you): The Crate never takes one off by itself.",
                             None if spare or his_too and not unsure.get(p) else "")
 
+        # The Crate's songs he also has as an older copy of his own, under other tags or another bitrate: found here, made
+        # one only by his press (usb_twins.py). One item for them all; what he put back with Undo isn't brought up again
+        if crate and pointed and not blind and not read_only:
+            import usb_twins
+            try:
+                got = usb_twins.find(dir, usb, crate, [p for p in here if os.path.isfile(p)], on_deck, sets, tool, gone,
+                                     min(workers, 4), lambda p: cache.get(p, "tags", usb_twins.named, any))
+                cache.save()
+                new = {p["extra"] for p in got.get("pairs") or []} - {*(got.get("kept") or []), *(got.get("no") or [])}
+            except Exception as e:  # (the rest of the check goes on; the log says why)
+                log(dir, f"HEALTH PROBLEM: looking for older copies of The Crate's songs stopped ({type(e).__name__}: {e})")
+                new = ()
+            if new:
+                rep.tick("Songs twice on the USB", len(new))
+                rep.bad("Songs twice on the USB", f"{len(new):,} of The Crate's songs {'is' if len(new) == 1 else 'are'} "
+                                                  f"also there as an older copy", usb, "yours", "", "twins")
+
     # 6. The Crate's playlists hold the same songs in every deck library on the USB, and no second copy of one that
     # rekordbox made is left ("Pop (1)"): the next deck run writes them again and merges that copy (ledger.py)
     if usb and not blind:
@@ -1155,11 +1172,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 def gig(items, usb, name, whole=True):
     """Gig ready: the USB alone, as the decks will read it (the Mac doesn't count). Every song on it plays through,
     has a readable waveform and grid, every deck library reads and each of its rows points at a song that's there,
-    every playlist is the same in every library, and nothing is on it twice. None without a USB. whole: every file
+    every playlist is the same in every library, and nothing is on it twice (an older copy of his own beside one of
+    The Crate's is his to merge or keep: "twins" doesn't count). None without a USB. whole: every file
     of it was read this run (not when one couldn't be: it was pulled out mid-check, say), else never gig ready."""
     if not usb:
         return None
-    on = [i for i in items if i["fix"] != "fixed" and (i["where"] == usb or i["where"].startswith(usb + "/"))]
+    on = [i for i in items if i["fix"] != "fixed" and i.get("act") != "twins"
+          and (i["where"] == usb or i["where"].startswith(usb + "/"))]
     fixed = sum(1 for i in items if i["fix"] == "fixed" and i["where"].startswith(usb + "/"))
     n = len(on)
     # (what Put it right can do: never Rebuild this USB or Use a new USB, each only ever by its own button)
@@ -1172,6 +1191,22 @@ def gig(items, usb, name, whole=True):
             "say": f"{name} is gig ready: every song plays, has its waveform and is in the right playlists in every "
                    f"deck library" if not n else
                    f"{name} isn't gig ready yet: {n:,} {'thing' if n == 1 else 'things'} to put right"}
+
+
+def settled(dir, act):
+    """The one item with this button was put right by it: off the card and the banner at once, not only after the
+    next check."""
+    try:
+        with open(os.path.join(dir, "health.json")) as f:
+            h = json.load(f)
+        items = [i for i in h["items"] if i.get("act") != act or i.get("fix") == "fixed"]
+        n = len(h["items"]) - len(items)
+        if not n:
+            return
+        h.update(items=items, left=max(0, h["left"] - n), acts={a: k for a, k in h["acts"].items() if a != act})
+        write(os.path.join(dir, "health.json"), h)
+    except (OSError, ValueError, KeyError, TypeError):  # (no check yet, or an older one's: the next writes it anew)
+        pass
 
 
 def agreed(dir):

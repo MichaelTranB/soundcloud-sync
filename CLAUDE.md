@@ -398,11 +398,15 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   `usb_ask` gate, never a rekordbox row deleted. `.dj.lock` is held only per write. Only good results are cached
   (USB songs played again after 30 days). The rest is listed; HEALTH PROBLEM is logged only for newly broken items
   (`said`) and never hides a deck's own PROBLEM. `--read-only` changes nothing and logs nothing.
-  Also, USB only: the same bytes twice outside The Crate's folder (a rekordbox export's "1405 - X" and "1665 - X")
-  become one (`usb_dedupe.py`: the copy with his cues stays, else the one in more lists; every library's rows,
-  lists, tags, history, Engine's PerformanceData and Serato's crates pass to it; all four libraries copied aside to
-  `usb-dedupe-saved/` and put back on any failure; different cues on the two, or a library listing only the one
-  that would go: listed, untouched; only while rekordbox and Engine DJ are closed); analysis files no USB library
+  Also, USB only: the same sound twice outside The Crate's folder (a rekordbox export's "1405 - X" and "1665 - X";
+  `samesound.py` compares the audio without its tags) becomes one (`usb_dedupe.py`: the copy with his cues stays,
+  else the one in more lists; every library's rows, lists, tags, history, Engine's PerformanceData and Serato's
+  crates pass to it; all four libraries copied aside to `usb-dedupe-saved/` and put back on any failure; different
+  cues on the two, or a library listing only the one that would go: listed, untouched; only while rekordbox and
+  Engine DJ are closed). A Crate song the USB also has as an older copy, even another encode (`usb_twins.py`: same
+  name and version words, same length, both decoded and lined up) is only listed: Merge in Duplicates does it, never
+  the check, with an Undo (`usb-twins.json`); cues or a grid of his on the older copy: both stay. Try a change to
+  either on copies first: `tools/rehearse_usb_doubles.py`. Analysis files no USB library
   names, untouched an hour, go to the USB's Trash ("Stray analysis files"); The Crate's lists must hold the same
   count in every deck library and no "Pop (1)" copy may be left ("Playlists", fixed by the next deck run). `gig` in
   health.json sums up the USB alone ("gig ready", the line and one Put it right on the card).
