@@ -474,6 +474,88 @@ class Searched(unittest.TestCase):
         self.assertNotIn("https://soundcloud.com/a/0", soulseek.load_missed(self.d))
         self.assertIn("https://soundcloud.com/a/0", soulseek.gone_through(self.d))
 
+    def test_a_way_searched_again_counts_by_what_it_brings_now(self):
+        """Somebody had it under one way once: that one searched again by name and empty, the song still never counted
+        as missed; and only the way that was there is noted as there, not each one searched with it."""
+        link, = self.long_list("Tove Lo")
+        self.assertEqual(len(self.a_sync(1, said="All downloads failed")), 1)
+        import searchname
+        with mock.patch.object(searchname, "only", return_value={link}):
+            self.assertGreater(len(self.a_sync(20)), 1)  # ("Search now": every way again, none there)
+        self.assertEqual(soulseek.load_missed(self.d)[link][1], 1)
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH + f"{link}\tFlume - Say It ft. Tove Lo (RAVENSCOON FLIP)\t7\t1000\n")
+        soulseek.prepare(self.d, self.music)
+        own = soulseek.query(*self.turn(1)[0])
+        with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:
+            f.write(f"[001] SongJob: failed [All downloads failed]: {own}\n")
+        way = soulseek.query(*self.turn(2)[0])
+        with open(os.path.join(self.d, "soulseek-pass.log"), "a") as f:
+            f.write(f"[002] SongJob: failed [No search results]: {way}\n")
+        shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+        soulseek.missed(self.d, self.music, "soulseek-pass.log")
+        self.assertEqual(soulseek.partway(self.d)[link, "mp3"], {way: False})
+
+    def test_a_name_given_between_the_passes_is_no_miss_yet(self):
+        """The lossless pass searched the old name, the MP3 one the new: the new was counted as missed, never having
+        been searched in lossless."""
+        for name, title in (("soulseek-lossless.tsv", "Old"), (soulseek.SEARCHED, "New")):
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(f"{LINK}\tLevity\t{title}\t1\n")
+        first, second = (f"[001] SongJob: failed [No search results]: Levity - {t}\n" for t in ("Old", "New"))
+        def after(first, second):
+            for name, text in (("soulseek-lossless.log", first), ("soulseek-pass.log", second),
+                               ("soulseek-run.log", first + second)):
+                with open(os.path.join(self.d, name), "w") as f:
+                    f.write(text)
+            soulseek.missed(self.d, self.music, "soulseek-lossless.log", "soulseek-pass.log")
+            return soulseek.load_missed(self.d).get(LINK)
+        self.assertIsNone(after(first, second))
+        shutil.copy(os.path.join(self.d, soulseek.SEARCHED), os.path.join(self.d, "soulseek-lossless.tsv"))
+        self.assertEqual(after(second, second)[:2], ("Levity - New", 1))
+
+    def test_a_first_search_by_name_the_time_was_up_for_goes_on_next_sync(self):
+        """Its own name and one spelling were searched, the rest not: with no miss kept, the next sync searched its
+        own name alone and counted it as not there."""
+        import searchname
+        link, = self.long_list("Tove Lo")
+        os.remove(os.path.join(self.d, "soulseek-missed.tsv"))
+        with mock.patch.object(searchname, "only", return_value={link}), \
+                mock.patch.object(soulseek, "load_names", return_value={link: ("Flume", "Say It")}):
+            took = [w for _, w in self.a_sync(1)]
+            rest = [w for w in self.searched()[1:] if w not in took]
+        self.assertEqual(len(took), 1)
+        self.assertTrue(rest)
+        entry = soulseek.load_missed(self.d)[link]
+        self.assertEqual(entry[1], 0)
+        self.assertLess(soulseek.next_look(entry), time.time())  # (no wait, and not counted as missed)
+        with mock.patch.object(soulseek, "load_names", return_value={link: ("Flume", "Say It")}):
+            self.assertEqual([w for _, w in self.a_sync(20)], rest)
+        self.assertEqual(soulseek.load_missed(self.d)[link][1], 1)
+
+    def test_no_other_way_is_queued_once_the_last_turn_has_begun(self):
+        """Its own search only finished in the last turn: the page went on saying its other ways were still to come."""
+        link, other = self.long_list("Tove Lo", "Dua Lipa")
+        soulseek.prepare(self.d, self.music)
+        import searchname
+        with open(os.path.join(self.d, searchname.PASS), "w") as f:
+            f.write("mp3\n")
+        names = {whose: soulseek.query(a, t) for whose, a, t, own in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)
+                 if own == "1"}
+        state = lambda: soulseek.progress(self.d, True)[link][0]
+        self.turn(1)
+        self.said(names[other], over=True)
+        while self.turn(2):
+            pass
+        self.assertEqual(state(), "queued")
+        self.assertIn(names[link], [soulseek.query(*w) for w in self.turn(3)])
+        self.assertEqual(state(), "queued")
+        with open(os.path.join(self.d, "soulseek-pass.log"), "a") as f:
+            f.write(f"[009] SongJob: failed [No search results]: {names[link]}\n")
+        self.assertEqual(state(), "missing")
+        soulseek.prepare(self.d, self.music)  # (the next pass begins with every way to come again)
+        self.assertFalse(os.path.exists(os.path.join(self.d, soulseek.TURN_NO)))
+
     def test_each_pass_keeps_its_own_part_and_search_now_leaves_nothing_out(self):
         self.long_list("Tove Lo")
         took = [w for _, w in self.a_sync(1)]

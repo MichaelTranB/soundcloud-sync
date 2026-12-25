@@ -70,6 +70,7 @@ ALSO = "soulseek-also.tsv"  # the other ways each missed track was searched (als
 # what the last run searched for each track (prepare): link, artist, title, 1 for its own name. What that run brings
 # back counts only for the track it was searched for (record), even after a name changed or another run searched it
 TURN = "soulseek-turn.csv"  # the searches of the turn going now (turn)
+TURN_NO = "soulseek-turn.txt"  # which of a pass's turns that is (1 to 3)
 SEARCHED = "soulseek-searched.tsv"
 STARTED = "soulseek-started.csv"  # the searches handed to sockseek since the last prepare (soulseek.sh, just before it
 # starts), written as TURN is: a file counts only for a search that was really made
@@ -588,6 +589,8 @@ def prepare(d, slsk):
     os.replace(os.path.join(d, SEARCHED + ".tmp"), os.path.join(d, SEARCHED))
     if os.path.exists(os.path.join(d, BEFORE)):
         os.remove(os.path.join(d, BEFORE))  # (read above, and nothing in it is about the searches from here on)
+    if os.path.exists(os.path.join(d, TURN_NO)):
+        os.remove(os.path.join(d, TURN_NO))
     open(os.path.join(d, STARTED), "w").close()  # (none of these yet: soulseek.sh adds each turn's as it starts it)
     with open(os.path.join(d, "soulseek.csv"), "w", newline="") as f:
         w = csv.writer(f)
@@ -639,7 +642,7 @@ def turn(d, slsk, n):
     import searchname
     head, rows = in_pass(d)
     left = {r[0] for r in to_get(d)} - {g[0] for g in load_got(d)}
-    ended = set()
+    ended = {}
     if n > 1:
         outcomes(d, "soulseek-pass.log", ended)
         over = passed_over(d, searchname.only(d) is not None)
@@ -663,6 +666,8 @@ def turn(d, slsk, n):
     with open(os.path.join(d, TURN + ".tmp"), "w", newline="") as f:
         csv.writer(f).writerows([head, *mine])
     os.replace(os.path.join(d, TURN + ".tmp"), os.path.join(d, TURN))
+    with open(os.path.join(d, TURN_NO), "w") as f:
+        f.write(f"{n}\n")  # (progress(): no other way is tried any more once the last turn has begun)
     return len(mine)
 
 
@@ -735,8 +740,8 @@ def pass_asked(d, log):
 
 def outcomes(d, log, ended=None, skip=0):
     """link -> set of (state, reason) for every finished sockseek job in DIR/log (one cancelled, as when the time was
-    up, never finished: it says nothing about the track). ended: a set, given each finished search's name. skip: that
-    many lines at its start are left out."""
+    up, never finished: it says nothing about the track). ended: a dict, given the same for each finished search's name.
+    skip: that many lines at its start are left out."""
     label = {query(artist, title): link for link, artist, title in run_asked(d, pass_asked(d, log))}
     out = {}
     try:
@@ -748,9 +753,10 @@ def outcomes(d, log, ended=None, skip=0):
                 rest = m.group(3).rstrip("\n")
                 lab = which(label, rest)
                 if lab is not None:
-                    out.setdefault(label[lab], set()).add((m.group(1), (m.group(2) or "").lower()))
+                    how = (m.group(1), (m.group(2) or "").lower())
+                    out.setdefault(label[lab], set()).add(how)
                     if ended is not None:
-                        ended.add(lab)
+                        ended.setdefault(lab, set()).add(how)
     except OSError:
         pass
     return out
@@ -771,7 +777,7 @@ def missed(d, slsk, *logs):
     rows = {link: query(artist, title) for link, name, artist, title, _ in to_get(d)}
     old, now = load_missed(d), time.time()
     new, through = {}, {link: at for link, at in gone_through(d).items() if link in rows}
-    each, ends = [], [set() for _ in logs]
+    each, ends = [], [{} for _ in logs]
     for log, end in zip(logs, ends):
         each.append(outcomes(d, log, end))
     # everything the run said, each pass's part read with that pass's own searches (the first log is the run's up to
@@ -789,18 +795,20 @@ def missed(d, slsk, *logs):
     by_pass = [searched(d, pass_asked(d, log)) or {} for log in logs]
     kinds = ["mp3" if log == "soulseek-pass.log" else "lossless" for log in logs]
     part, thrown, got = partway(d), strikes(d), {g[0] for g in load_got(d)}
-    for kind, made, end, o in zip(kinds, by_pass, ends, each):
-        for link, (_, alt) in made.items():
-            before, had = part.get((link, kind), {}), bool(o.get(link, set()) - empty)
-            part[link, kind] = {name: before.get(name, False) or (had and name in end)
+    for kind, made, end in zip(kinds, by_pass, ends):
+        for link, (_, alt) in made.items():  # (each way by what its own latest search brought: searched again by name
+            before = part.get((link, kind), {})  # now, what it brought before no longer counts)
+            part[link, kind] = {name: bool(end[name] - empty) if name in end else before[name]
                                 for name in (query(a, t) for a, t in alt) if name in end or name in before}
     for link, q in rows.items():
         mine = ran.get(link, ([], []))[0]
         if mine:  # put down to the name this run searched, not one given since (that one gets its own fresh look: due)
             q = query(*mine[0])
-        # (every way it was to be searched: a pass stopped before its second turn (turn) tried only its own)
+        # (every way it was to be searched: a pass stopped before its second turn (turn) tried only its own; and each
+        # pass under this very name: one given on the page between the two was only searched by the second)
         whole = link in res and all(link in o for o in each) and all(
-            {query(a, t) for a, t in own} <= end and {query(a, t) for a, t in alt} <= part.get((link, kind), {}).keys()
+            (not own or q in {query(a, t) for a, t in own} <= end.keys())
+            and {query(a, t) for a, t in alt} <= part.get((link, kind), {}).keys()
             for kind, end, (own, alt) in zip(kinds, ends, (made.get(link, ([], [])) for made in by_pass)))
         had = any(any(ways.values()) for (song, _), ways in part.items() if song == link)
         if whole or link in got or resting(thrown.get(link), now):  # (done with: the next time, every way again)
@@ -816,6 +824,8 @@ def missed(d, slsk, *logs):
             new[link] = (q, n, now)
         elif link in old:
             new[link] = old[link]  # not searched by every pass this sync: kept as it was
+        elif ran.get(link, ([], []))[1]:  # asked for by name, every way at once, and the time was up: the next sync
+            new[link] = (q, 0, now)  # goes on with the rest of them (prepare: a song without a miss has no other ways)
     tmp = os.path.join(d, "soulseek-missed.tsv.tmp")
     with open(tmp, "w") as f:
         f.write(SEARCH)
@@ -1844,8 +1854,13 @@ def progress(d, live):
                      if going and (artist, title) in want]
             over = passed_over(d, bool(searchname._links(d, searchname.RUNNING)))
             own = {query(*r[1:3]) for r in rows_of(d, SEARCHED, 4) if r[3] == "1"}
-            queued, more = {link for link, _ in asked}, {link for link, q in asked if q not in looked
-                                                         and not over(link, None if q in own else q)}
+            try:
+                with open(os.path.join(d, TURN_NO)) as f:
+                    last = f.read().strip() == "3"  # (its last turn: only songs' own searches are left)
+            except OSError:
+                last = False
+            queued, more = {link for link, _ in asked}, {link for link, q in asked if q not in looked and (
+                not over(link) if q in own else not last and not over(link, q))}
         except (OSError, KeyError):
             pass
     miss, t, thrown = load_missed(d), time.time(), strikes(d)
