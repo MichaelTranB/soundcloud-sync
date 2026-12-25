@@ -217,50 +217,42 @@ def main(real, work):
     sets = sorted(sorted(g) for g in sounds.values() if len(g) > 1)
     took["reading sounds"] = round(time.time() - t)
 
-    # A: the health check's own step, by itself
-    his = [g for g in ([p for p in g if not inside(p)] for g in sets) if len(g) > 1 and any(map(listed, g))]
-    t = time.time()
-    a = usb_dedupe.merge(app, usb, his)
-    took["A"] = round(time.time() - t, 1)
-    second = everything(usb)
-    cut = lambda pairs: [(e[len(usb):], k[len(usb):]) for e, k in pairs]
-    say["A"] = {"sets": len(his), "files": sum(map(len, his)), "merged": len(a["done"]), "left": Counter(w for _, w in a["unsure"]),
-                "why": a["why"], **compared(first, second, cut(a["done"]))}
-
-    # B: found by the check, made one by the button
+    # found by the check, made one by the button
+    his = [sorted((p for p in g if not inside(p)), key=lambda p: (not listed(p), p)) for g in sets]
+    his = [g for g in his if len(g) > 1 and listed(g[0])]
     t = time.time()
     while True:
-        rec = usb_twins.find(app, usb, crate, [p for p in songs if os.path.isfile(p)], listed, sets, swap.ffmpeg())
+        rec = usb_twins.find(app, usb, crate, songs, listed, sets, swap.ffmpeg(), own=his)
         if not rec.get("todo"):
             break
-    took["B, listening"] = round(time.time() - t)
+    took["listening"] = round(time.time() - t)
+    untouched = everything(usb) == first and all(os.path.lexists(p) for p in songs)
     pairs = {p["extra"]: p for p in rec["pairs"]}
+    shown = usb_twins.view(app, usb) or {"usb": "", "sure": []}
     t = time.time()
-    b = usb_twins.merge(app, usb)
-    took["B, merging"] = round(time.time() - t, 1)
+    b = usb_twins.merge(app, usb, shown)
+    took["merging"] = round(time.time() - t, 1)
     third = everything(usb)
     went = [(e, p["keeper"]) for e, p in pairs.items() if not os.path.lexists(usb + e)]
-    say["B"] = {"offered": len(pairs), "of The Crate's songs": len({p["keeper"] for p in pairs.values()}),
-                "how": Counter(p["how"] for p in pairs.values()), "merged": b["n"], "why": b["why"],
-                "left when found": Counter(p["why"] for p in rec["left"]), "left when merged": Counter(w for _, w in b["left"]),
-                "same name, other sound": sum(1 for got in rec["proofs"].values() if got[1] < usb_twins.SAME),
-                **compared(second, third, went)}
+    say["Merge"] = {"nothing touched before it": untouched, "offered": len(pairs), "how": Counter(p["how"] for p in pairs.values()),
+                    "merged": b["n"], "why": b["why"],
+                    "left when found": Counter(p["why"] for p in rec["left"]), "left when merged": Counter(w for _, w in b["left"]),
+                    "same name, other sound": sum(1 for got in rec["proofs"].values() if got[1] < usb_twins.SAME),
+                    **compared(first, third, went)}
 
     t = time.time()
     u = usb_twins.undo(app, usb)
     took["Undo"] = round(time.time() - t, 1)
     fourth = everything(usb)
-    same, back = plain_rows(second), plain_rows(fourth)
-    say["Undo"] = {"put back": u["n"], "why": u["why"], "every playlist as before": second["lists"] == fourth["lists"],
+    same, back = plain_rows(first), plain_rows(fourth)
+    say["Undo"] = {"put back": u["n"], "why": u["why"], "every playlist as before": first["lists"] == fourth["lists"],
                    "tables not as before": [f"{lib}: {t}" for lib in same for t in same[lib] if same[lib][t] != back[lib].get(t)],
                    "songs missing": sum(1 for e in pairs if not os.path.lexists(usb + e))}
     say["seconds"] = took
     with open(os.path.join(work, "rehearsal.json"), "w") as f:
-        json.dump(say | {"left": [[p["name"], p["why"]] for p in rec["left"]], "merged B": went, "merged A": cut(a["done"]),
-                         "unsure A": [[p[len(usb):], w] for p, w in a["unsure"]], "lists": {
-                             lib: [[first["names"].get(lib, {}).get(i, i), len(o), len(second["lists"][lib].get(i, [])),
-                                    len(third["lists"][lib].get(i, []))] for i, o in ls.items()]
-                             for lib, ls in first["lists"].items()}}, f, ensure_ascii=False, indent=1)
+        json.dump(say | {"left": [[p["name"], p["why"]] for p in rec["left"]], "merged": went, "lists": {
+            lib: [[first["names"].get(lib, {}).get(i, i), len(o), len(third["lists"][lib].get(i, []))] for i, o in ls.items()]
+            for lib, ls in first["lists"].items()}}, f, ensure_ascii=False, indent=1)
     for part in say.values():
         if isinstance(part, dict) and "shorter" in part:  # (their names are the person's own: in the file only)
             part["shorter"] = Counter(f"{lib}, {was - now} fewer" for lib, _, was, now in part["shorter"])

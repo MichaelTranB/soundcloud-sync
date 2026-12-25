@@ -393,20 +393,23 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   pointing to a file that is there, and no song twice on the USB. Puts right only (on the USB, only copies The Crate put there itself: `usbcopy.mine`; his are listed): a song copy that won't play when its
   twin does (a copy The Crate made: same top-level name, time within 2 s; good one copied beside it first, then the
   bad one to the Trash), a broken analysis file of any song (`cues.anlz_mend`; the Mac's only while rekordbox is
-  closed), a second copy in The Crate's folder no deck lists (USB's Trash; none while a library can't be read); never
+  closed); never
   while rekordbox is open (asked again before each write; analysis files aside, settled 60 s), never past the
   `usb_ask` gate, never a rekordbox row deleted. `.dj.lock` is held only per write. Only good results are cached
   (USB songs played again after 30 days). The rest is listed; HEALTH PROBLEM is logged only for newly broken items
   (`said`) and never hides a deck's own PROBLEM. `--read-only` changes nothing and logs nothing.
-  Also, USB only: the same sound twice outside The Crate's folder (a rekordbox export's "1405 - X" and "1665 - X";
-  `samesound.py` compares the audio without its tags) becomes one (`usb_dedupe.py`: the copy with his cues stays,
-  else the one in more lists; every library's rows, lists, tags, history, Engine's PerformanceData and Serato's
-  crates pass to it; all four libraries copied aside to `usb-dedupe-saved/` and put back on any failure; different
-  cues on the two, or a library listing only the one that would go: listed, untouched; only while rekordbox and
-  Engine DJ are closed). A Crate song the USB also has as an older copy, even another encode (`usb_twins.py`: same
-  name and version words, same length, both decoded and lined up) is only listed: Merge in Duplicates does it, never
-  the check, with an Undo (`usb-twins.json`); cues or a grid of his on the older copy: both stay. Try a change to
-  either on copies first: `tools/rehearse_usb_doubles.py`. Analysis files no USB library
+  Songs twice on the USB are only found and counted by the check, a sync or plugging in: his one Merge in Duplicates
+  (one confirm with the files and their size, one Undo) makes them one, never anything else (`usb_twins.py`,
+  `usb-twins.json`). Two kinds go in it: the same sound twice outside The Crate's folder (a rekordbox export's "1405 -
+  X" and "1665 - X"; `samesound.py` compares the audio without its tags; the copy with his cues stays, else the one in
+  more lists), with a second copy in The Crate's folder no deck lists; and a Crate song also there as an older copy,
+  even another encode (same name and version words, same length, both decoded and lined up; The Crate's stays). Only the
+  pairs the confirm showed, on that stick, each unchanged and its sound read again; a file that changed stays, its rows
+  put back. `usb_dedupe.py`: every library's rows, lists, tags, history, Engine's PerformanceData and Serato's crates
+  pass to the copy that stays; all four libraries copied aside to `usb-dedupe-saved/` and put back on any failure; only
+  while rekordbox and Engine DJ are closed. Different cues on the two, cues or a grid of his on the older copy, or a
+  library listing only the one that would go: both stay, listed with why. Try a change on copies first:
+  `tools/rehearse_usb_doubles.py`. Analysis files no USB library
   names, untouched an hour, go to the USB's Trash ("Stray analysis files"); The Crate's lists must hold the same
   count in every deck library and no "Pop (1)" copy may be left ("Playlists", fixed by the next deck run). `gig` in
   health.json sums up the USB alone ("gig ready", the line and one Put it right on the card).

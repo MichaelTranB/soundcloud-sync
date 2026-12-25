@@ -1,5 +1,5 @@
-"""An older copy of one of The Crate's songs on the USB (usb_twins.py): which ones are the same recording, which stay,
-the merge someone asks for and its Undo. A made-up USB in a temp folder, sound made by ffmpeg; never a real USB.
+"""Songs twice on the USB (usb_twins.py): which ones are the same recording, which stay, the merge someone asks for and
+its Undo. A made-up USB in a temp folder, sound made by ffmpeg; never a real USB.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_usb_twins"""
 import os, sqlite3, subprocess, unittest, wave
@@ -88,9 +88,16 @@ class Twins(unittest.TestCase):
         self.rb("UPDATE content SET artist_id_artist = 1, length = 20 WHERE content_id IN (1, 2)")
 
     def find(self, **kw):
-        songs = [os.path.join(r, f) for r, _, fs in os.walk(self.usb) for f in fs if f.endswith((".mp3", ".flac"))]
+        songs = [os.path.join(r, f) for r, _, fs in os.walk(self.usb) for f in fs if f.endswith((".mp3", ".flac"))
+                 and ".Trashes" not in r]
         kw.setdefault("same", [])
-        return usb_twins.find(self.dir, self.usb, self.crate, songs, lambda p: True, tool=swap.ffmpeg(), **kw)
+        kw.setdefault("listed", lambda p: True)
+        return usb_twins.find(self.dir, self.usb, self.crate, songs, tool=swap.ffmpeg(), **kw)
+
+    def merge(self, shown=None, **kw):
+        """Merge pressed on the row as it is (shown: as it was)."""
+        return usb_twins.merge(self.dir, self.usb, shown or usb_twins.view(self.dir, self.usb) or
+                               {"usb": usbsongs.ident(self.usb), "sure": []}, **kw)
 
     def test_another_encode_of_the_same_recording_is_found_and_only_offered(self):
         before = self.all_now()
@@ -125,7 +132,7 @@ class Twins(unittest.TestCase):
         before, bytes_ = self.all_now(), self.read(HIS)
         self.find()
         steps = []
-        got = usb_twins.merge(self.dir, self.usb, lambda *a: steps.append(a))
+        got = self.merge(step=lambda *a: steps.append(a))
         self.assertEqual((got, steps), ({"n": 1, "left": [], "why": ""}, [(1, 1)]))
         self.assertFalse(os.path.exists(self.usb + HIS))
         now = self.all_now()
@@ -134,14 +141,15 @@ class Twins(unittest.TestCase):
         self.assertEqual(now["crate"], serato.crate([OURS.lstrip("/"), "Contents/Other.mp3"]))
         self.assertEqual(now["older"][1], {1: [1], 2: [1, 9]})
         self.assertEqual(usb_twins.view(self.dir, self.usb), {"n": 0, "new": 0, "names": [], "extras": [], "left": [],
-                                                                    "undo": 1})
+                                                              "undo": 1, "bytes": 0, "sure": [],
+                                                              "usb": usbsongs.ident(self.usb)})
         self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
         self.assertEqual(self.all_now(), before)
         self.assertEqual(self.read(HIS), bytes_)
         self.assertEqual({k: usb_twins.view(self.dir, self.usb)[k] for k in ("n", "new", "undo")},
                          {"n": 1, "new": 0, "undo": 0})  # (offered still, never brought up again)
         self.assertEqual(self.find()["kept"], [HIS])
-        self.assertEqual(usb_twins.merge(self.dir, self.usb)["n"], 1)
+        self.assertEqual(self.merge()["n"], 1)
 
     def read(self, rel):
         with open(self.usb + rel, "rb") as f:
@@ -150,7 +158,7 @@ class Twins(unittest.TestCase):
     def stays(self, why):
         before, rec = self.all_now(), self.find()
         self.assertEqual((rec["pairs"], [(p["extra"], p["why"]) for p in rec["left"]]), ([], [(HIS, why)]))
-        self.assertEqual((usb_twins.merge(self.dir, self.usb)["n"], self.all_now()), (0, before))
+        self.assertEqual((self.merge()["n"], self.all_now()), (0, before))
 
     def test_a_copy_with_cues_of_its_own_stays(self):
         self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (2, 1, 1000)")
@@ -166,7 +174,7 @@ class Twins(unittest.TestCase):
         self.find()
         self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (2, 1, 1000)")
         before = self.all_now()
-        self.assertEqual(usb_twins.merge(self.dir, self.usb),
+        self.assertEqual(self.merge(),
                          {"n": 0, "left": [["Artist - Song", "it has cues of its own"]], "why": ""})
         self.assertEqual(self.all_now(), before)
         self.assertTrue(os.path.isfile(self.usb + HIS))
@@ -175,7 +183,7 @@ class Twins(unittest.TestCase):
     def test_a_song_replaced_after_it_was_found_stays(self):
         self.find()
         saved(self.usb + HIS, sound(5), "128k", title="Song", artist="Artist")
-        self.assertEqual([w for _, w in usb_twins.merge(self.dir, self.usb)["left"]], ["it changed since the last check"])
+        self.assertEqual([w for _, w in self.merge()["left"]], ["it changed since the last check"])
 
     def test_a_grid_the_crates_copy_lacks_or_with_another_tempo_stays(self):
         grid = lambda bpm: usb_dedupe_grid(bpm)
@@ -228,16 +236,145 @@ class Twins(unittest.TestCase):
         self.find()
         before = self.all_now()
         with mock.patch("rekordbox_usb.running", lambda: True):
-            got = usb_twins.merge(self.dir, self.usb)
+            got = self.merge()
         self.assertTrue(got["why"] and not got["n"])
         with mock.patch("usbroles.guard", lambda *a, **k: False):
-            self.assertTrue(usb_twins.merge(self.dir, self.usb)["why"] and usb_twins.undo(self.dir, self.usb)["why"])
+            self.assertTrue(self.merge()["why"] and usb_twins.undo(self.dir, self.usb)["why"])
+        self.assertEqual(self.merge(usb_twins.view(self.dir, self.usb) | {"usb": "another"})["why"], "this is another USB now")
         self.assertEqual(self.all_now(), before)
         self.assertEqual(usb_twins.view(self.dir, self.usb)["n"], 1)
 
+    # ---- his own songs twice with the very same sound, in the same press ----
+
+    A, B = "/Contents/B/1405 - Mine.mp3", "/Contents/B/1665 - Mine.mp3"
+
+    def his_own(self):
+        """Two of his own with the very same sound, only a tag apart: B is in "Peak" and in Engine's list with cues in
+        Engine, A has a hot cue in rekordbox and stays."""
+        for rel, note in ((self.A, "one"), (self.B, "two")):
+            saved(self.usb + rel, sound(7), "192k", title="Mine", artist="B", comment=note)
+            os.utime(self.usb + rel, (1.7e9, 1.7e9))
+        for i, rel, stars in ((3, self.A, 0), (4, self.B, 5)):
+            self.rb("INSERT INTO content (content_id, title, path, rating, length, color_id) VALUES (:i, 'Mine', :p, :r, 20, 0)",
+                    i=i, p=rel, r=stars)
+        self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (3, 1, 1000)")
+        self.rb("INSERT INTO playlist_content VALUES (2, 4, 3)")
+        con = sqlite3.connect(self.mdb)
+        con.execute("INSERT INTO Track (id, path, filename) VALUES (4, '..' || ?, 'd'), (5, '..' || ?, 'e')", (self.A, self.B))
+        con.execute("INSERT INTO PlaylistEntity (id, listId, trackId, databaseUuid, nextEntityId, membershipReference) "
+                    "VALUES (4, 1, 5, 'u-1', 0, 0)")
+        con.execute("UPDATE PlaylistEntity SET nextEntityId = 4 WHERE id = 3")
+        con.execute("INSERT INTO PerformanceData (trackId, quickCues) VALUES (5, x'05')")
+        con.commit()
+        con.close()
+        return [[self.usb + self.A, self.usb + self.B]]
+
+    def on_it(self):
+        return {os.path.join(r, f)[len(self.usb):]: self.read(os.path.join(r, f)[len(self.usb):])
+                for r, _, fs in os.walk(self.usb) for f in fs if f.endswith(".mp3") and ".Trashes" not in r}
+
+    def test_one_press_merges_both_kinds_and_one_undo_puts_it_all_back(self):
+        own = self.his_own()
+        before, files = self.all_now(), self.on_it()
+        rec = self.find(same=own, own=own)
+        self.assertEqual({(p["extra"], p["keeper"], p["how"]) for p in rec["pairs"]},
+                         {(HIS, OURS, "sound"), (self.B, self.A, "copy")})
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))  # (found: nothing moved, nothing written)
+        view = usb_twins.view(self.dir, self.usb)
+        self.assertEqual((view["n"], view["bytes"]), (2, len(files[HIS]) + len(files[self.B])))
+        self.assertEqual(self.merge(), {"n": 2, "left": [], "why": ""})
+        self.assertEqual(set(self.on_it()), {OURS, self.A})
+        now = self.all_now()
+        self.assertEqual([(l, c) for l, c, _ in now["lists"]], [(1, 1), (2, 1), (2, 9), (2, 3)])
+        self.assertEqual(now["order"], ["../Contents/Other.mp3", ".." + OURS, ".." + self.A])
+        self.assertEqual([t[2:4] for t in now["tracks"] if t[0].endswith(self.A)], [(None, b"\x05")])
+        self.assertEqual(self.rb("SELECT rating FROM content WHERE content_id = 3"), [(5,)])
+        self.assertEqual(usb_twins.view(self.dir, self.usb)["undo"], 2)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 2, "gone": 0, "why": ""})
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    def test_only_what_the_confirm_showed_is_touched(self):
+        self.find()
+        shown = usb_twins.view(self.dir, self.usb)
+        own = self.his_own()
+        self.find(same=own, own=own)  # (a sync ran meanwhile and found one more)
+        self.assertEqual(usb_twins.view(self.dir, self.usb)["n"], 2)
+        self.assertEqual(self.merge(shown), {"n": 1, "left": [], "why": ""})
+        self.assertEqual(set(self.on_it()), {OURS, self.A, self.B})
+        before = self.all_now()
+        self.assertEqual(self.merge(shown), {"n": 0, "left": [], "why": "the list changed: look at it again"})
+        self.assertEqual((usb_twins.view(self.dir, self.usb)["n"], self.all_now()), (1, before))
+
+    def test_a_pair_that_turned_round_or_changed_since_waits_for_the_next_confirm(self):
+        own = self.his_own()
+        self.find(same=own, own=own)
+        shown = usb_twins.view(self.dir, self.usb)
+        os.utime(self.usb + self.B, (1.8e9, 1.8e9))
+        self.rb("DELETE FROM cue")
+        self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (4, 1, 1000)")
+        self.find(same=own, own=own)
+        self.assertEqual({p["extra"] for p in usb_twins.record(self.dir, self.usb)["pairs"]}, {HIS, self.A})
+        self.assertEqual(self.merge(shown)["n"], 1)
+        self.assertTrue({self.A, self.B} <= set(self.on_it()))
+
+    def test_his_own_changed_after_it_was_found_stays_the_rest_goes(self):
+        own = self.his_own()
+        for how in ("another song", "same size and time", "cues on it"):
+            with self.subTest(how):
+                self.find(same=own, own=own)
+                old = self.read(self.B)
+                if how == "another song":
+                    saved(self.usb + self.B, sound(8), "192k", title="Mine", artist="B")
+                elif how == "same size and time":  # (only its sound tells)
+                    with open(self.usb + self.B, "r+b") as f:
+                        f.seek(len(old) // 2)
+                        f.write(bytes(b ^ 255 for b in old[len(old) // 2:len(old) // 2 + 40]))
+                    os.utime(self.usb + self.B, (1.7e9, 1.7e9))
+                else:
+                    self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (4, 1, 5000)")
+                got = self.merge()
+                self.assertEqual([w for _, w in got["left"]], ["the copies hold different cues" if how == "cues on it" else
+                                                               "it changed since the last check"])
+                self.assertEqual(got["n"], 1 if how == "another song" else 0)  # (the other one went the first time)
+                self.assertTrue({self.A, self.B} <= set(self.on_it()))
+                self.assertEqual(self.rb("SELECT content_id FROM playlist_content WHERE playlist_id = 2 ORDER BY sequenceNo"),
+                                 [(1,), (9,), (4,)])
+                with open(self.usb + self.B, "wb") as f:
+                    f.write(old)
+                os.utime(self.usb + self.B, (1.7e9, 1.7e9))
+
+    def test_two_of_his_own_with_different_cues_are_listed_once_and_stay(self):
+        own = self.his_own()
+        self.rb("INSERT INTO cue (content_id, kind, inUsec) VALUES (4, 1, 5000)")
+        for _ in range(2):
+            rec = self.find(same=own, own=own)
+        self.assertEqual([(p["extra"], p["why"]) for p in rec["left"]], [(self.B, "the copies hold different cues")])
+        self.assertEqual([p["extra"] for p in rec["pairs"]], [HIS])
+
+    def test_the_crates_own_second_copy_goes_with_the_same_press(self):
+        import shutil
+        extra = self.usb + "/SoundCloud Sync/EDM/Artist - Song.mp3"
+        os.makedirs(os.path.dirname(extra))
+        shutil.copy2(self.usb + OURS, extra)
+        before, files = self.all_now(), self.on_it()
+        rec = self.find(spare=[(extra, self.usb + OURS)], listed=lambda p: p != extra)
+        self.assertEqual({p["how"] for p in rec["pairs"]}, {"sound", "spare"})
+        self.assertEqual(self.merge()["n"], 2)
+        self.assertEqual(set(self.on_it()), {OURS})
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["n"], 2)
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    def test_only_the_press_ever_merges_on_a_usb(self):
+        import glob
+        used = lambda what: {os.path.basename(p) for p in glob.glob(os.path.join(base.HERE, "*.py"))
+                             if not os.path.basename(p).startswith("test_") and what in open(p).read()}
+        self.assertEqual(used("usb_dedupe.merge(") | used("ud.merge("), {"usb_twins.py"})
+        self.assertEqual(used("usb_twins.merge("), set())
+        self.assertEqual(used('"usb_twins.py"'), {"app.py"})  # (the button's own process: app.twins_post)
+
     def test_undo_after_the_usbs_trash_was_emptied_says_so(self):
         self.find()
-        usb_twins.merge(self.dir, self.usb)
+        self.merge()
         bin_ = usb_twins.record(self.dir, self.usb)["undos"][0]["pairs"][0]["trash"]
         os.remove(self.usb + bin_)
         before = self.all_now()

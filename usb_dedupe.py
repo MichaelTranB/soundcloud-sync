@@ -10,13 +10,13 @@ USB points at it, the other goes to the USB's Trash. Any USB, any user: only wha
            the one that stays, in the same spot (fold(): never twice in one list), then its row goes. Every library
            is copied aside first and read back before any is kept; anything not as expected puts every one back and
            both files stay;
-  when     only while rekordbox and Engine DJ are closed (health.py's may(): the same rule as layout.arrange's held
-           list), under the decks' lock.
+  when     only when the person says so (the Duplicates list's one Merge: usb_twins.py), while rekordbox and Engine
+           DJ are closed, under the decks' lock. Each file is looked at again just before it moves: one that changed
+           meanwhile stays, with its rows and places put back, and on another stick nothing moves;
+  undo     each merge keeps its own (usb-dedupe-saved/undo-*.json): undo() puts every file, row, place, cue and
+           beat grid back as it was, while the USB's Trash isn't emptied.
 
-pairs= are the ones a person asked for (usb_twins.py: The Crate's copy stays, another encode of the song goes): each
-merge of those keeps its Undo (usb-dedupe-saved/undo-*.json), which undo() puts back.
-
-Run from health.py (section 5) and usb_twins.py in the analyser's Python."""
+Run from usb_twins.py in the analyser's Python."""
 import base64, contextlib, json, os, shutil, sqlite3, struct, subprocess, time, unicodedata, urllib.parse, zlib
 
 import decklock
@@ -245,7 +245,7 @@ class Rekordbox(Library):
                 self.run("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (:p, :c, :n)",
                          p=int(i), c=self.rows[k]["id"] if k in self.rows else int(k[1:]), n=n)
 
-    def fold(self, moves, perf=True):
+    def fold(self, moves, alike=()):
         moves = [(e, k) for e, k in moves if e in self.rows]
         was, rows, lists, run = self.touched(moves), dict(self.rows), dict(self.lists), self.run
         out = self.part(moves, was)
@@ -375,7 +375,7 @@ class Older(Library):
         for pg, i, at in p.rows(PLAYS) if PLAYS in p.tables else ():
             yield (pg, i, at, *struct.unpack_from("<3I", p.d, at))
 
-    def fold(self, moves, perf=True):
+    def fold(self, moves, alike=()):
         moves = [(e, k) for e, k in moves if e in self.rows]
         was, rows, lists = self.touched(moves), dict(self.rows), dict(self.lists)
         out, p = self.part(moves, was), pdb.Pdb(self.data)
@@ -427,6 +427,7 @@ class Older(Library):
 
 class EngineDJ(Library):
     name = "Engine DJ"
+    WITH = ("isAnalyzed", "bpm", "bpmAnalyzed", "key")  # (Track's own part of a beat grid)
 
     def __init__(self, dir, usb, path, look=False):
         self.dir, self.usb, self.path = dir, usb, path
@@ -503,7 +504,7 @@ class EngineDJ(Library):
         self.loose = len(self.con.execute("PRAGMA foreign_key_check").fetchall())
         self.con.execute("BEGIN IMMEDIATE")
 
-    def fold(self, moves, perf=True):
+    def fold(self, moves, alike=()):
         import engine, engineseen
         moves = [(e, k) for e, k in moves if e in self.rows]
         was, rows, lists, self.seen = self.touched(moves), dict(self.rows), dict(self.lists), {}
@@ -514,21 +515,38 @@ class EngineDJ(Library):
         seen = engineseen.times(self.dir, self.uuid)
         for e, k in moves:
             i, to = self.rows[e]["id"], self.rows[k]["id"]
-            more = perf and [bool(x) for x in self.own(i)] > [bool(x) for x in self.own(to)]
+            more = e in alike and [bool(x) for x in self.own(i)] > [bool(x) for x in self.own(to)]
             r = engine._fold(self.con, self.uuid, i, to)
             out["rows"].append({"key": e, "keeper": k, **r, "seen": seen.get(i)})
             if more and r["perf"]:  # (the very same sound: its cues and grid are right for the copy that stays)
-                cols = {c: engine._uncell(v) for c, v in r["perf"].items() if c != "trackId"}
-                self.con.execute(f"INSERT INTO PerformanceData (trackId, {', '.join(cols)}) VALUES (?{', ?' * len(cols)}"
-                                 f") ON CONFLICT(trackId) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}",
-                                 (to, *cols.values()))
-                have = [c for c in ("isAnalyzed", "bpm", "bpmAnalyzed", "key") if c in r["track"]]
-                self.con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in have)} WHERE id=?",
-                                 (*[engine._uncell(r["track"][c]) for c in have], to))
+                out["rows"][-1]["had"] = self.cells(to, r) | {"seen": seen.get(to)}
+                self.give(to, r)
                 self.seen[to] = seen.get(i)
         self.dirty = True
         self.expect(set(rows) - {e for e, _ in moves}, {i: fold(o, moves) if i in was else o for i, o in lists.items()})
         return out
+
+    def cells(self, i, like):
+        """A row's cues, grid and what goes with them, in the shape engine._fold() keeps (like: one of those)."""
+        import engine
+        cell = lambda q, cols: next(({c: engine._cell(v) for c, v in zip(cols, r)} for r in self.con.execute(
+            f"SELECT {', '.join(cols)} FROM {q} = ?", (i,))), None)
+        return {"perf": cell("PerformanceData WHERE trackId", list(like["perf"])),
+                "track": cell("Track WHERE id", [c for c in self.WITH if c in like["track"]])}
+
+    def give(self, i, r):
+        """Those of r, on the row i."""
+        import engine
+        cols = {c: engine._uncell(v) for c, v in (r["perf"] or {}).items() if c != "trackId"}
+        if cols:
+            self.con.execute(f"INSERT INTO PerformanceData (trackId, {', '.join(cols)}) VALUES (?{', ?' * len(cols)}) "
+                             f"ON CONFLICT(trackId) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols)}",
+                             (i, *cols.values()))
+        else:
+            self.con.execute("DELETE FROM PerformanceData WHERE trackId = ?", (i,))
+        have = [c for c in self.WITH if c in r["track"]]
+        self.con.execute(f"UPDATE Track SET {', '.join(c + '=?' for c in have)} WHERE id=?",
+                         (*[engine._uncell(r["track"][c]) for c in have], i))
 
     def order(self, i, want):
         """A list's own entries put in this order."""
@@ -557,6 +575,11 @@ class EngineDJ(Library):
                 rows[r["key"]] = {"id": i}
                 if not there:
                     self.seen[i] = r.get("seen")
+                    to, held = rows.get(now_of[r["keeper"]], {}).get("id"), ("beatData", "quickCues", "loops")
+                    now = to and r.get("had") and self.cells(to, r)["perf"]
+                    if now and all(now.get(c) == r["perf"].get(c) for c in held):  # (his own since the merge stay)
+                        self.give(to, r["had"])
+                        self.seen[to] = r["had"].get("seen")
         self.read()
         for i, o in want.items():
             if self.lists.get(i, []) != o and i not in self.broken:
@@ -649,7 +672,7 @@ class Serato(Library):
         return {"rows": [], "lists": was, "names": {i: i for i in was}, "moves": moves,
                 "keepers": {}, "kept": {}}
 
-    def fold(self, moves, perf=True):
+    def fold(self, moves, alike=()):
         was, lists = self.touched(moves), dict(self.lists)
         out, gone = self.part(moves, was), {e for e, _ in moves}
         for i in was:
@@ -793,69 +816,118 @@ def look(decks, path):
             "beat": beat[1], "serato": serato_own(path)[0], "in": n, "lists": lists}
 
 
-def merge(dir, usb, groups, pairs=(), check=None):
-    """groups: [[file, file, ...]] (absolute paths, each group the same sound). pairs: [(extra, keeper)] a person
-    asked to make one (check(decks, extra, keeper): why this one may not be, "" when it may), with an Undo. Returns
-    {"done": [(extra, keeper)], "unsure": [(file, why)], "why": "", "undo": its Undo's name}: why says why nothing
-    was written at all."""
-    out = {"done": [], "unsure": [], "why": "", "undo": ""}
+def copies(decks, group):
+    """Of files with the very same sound: ([(the one that goes, the one that stays)], [(one that can't, why)])."""
+    key = lambda p: low(p[len(decks.usb):])
+    stay, why = choose({p: look(decks, p) for p in group}) if len({key(p) for p in group}) == len(group) else \
+        (None, "they are one file")
+    if stay is None:
+        return [], [(p, why) for p in group[1:]]
+    said = {p: decks.unfit(key(p), key(stay)) for p in group if p != stay}
+    return [(p, stay) for p, why in said.items() if not why], [(p, why) for p, why in said.items() if why]
+
+
+def seen(p):
+    """What a file is known by from one moment to the next, as finely as the USB keeps it."""
+    try:
+        s = os.stat(p)
+        return s.st_size, s.st_mtime_ns
+    except OSError:
+        return None
+
+
+def merge(dir, usb, pairs, check, alike=(), who=None):
+    """pairs: [(extra, keeper)] (absolute paths) a person asked to make one; check(decks, extra, keeper): why this one
+    may not be, "" when it may, asked just before anything is written; alike: the extras that are the very same sound
+    as their keeper (read once more right before each goes); who: the stick they are on (usbsongs.ident()). Returns {"done": [(extra, keeper)], "unsure":
+    [(file, why)], "why": "", "undo": its Undo's name}: why says why nothing was written at all."""
+    import place
+    import usb_tidy
+    import usbsongs
+    out, who = {"done": [], "unsure": [], "why": "", "undo": ""}, who or usbsongs.ident(usb)
+    other = lambda: usbsongs.ident(usb) != who
     with held(dir, "Making a song twice on the USB one", out) as ok:
-        if not ok or not (groups or pairs):
+        if not ok or not pairs:
             return out
-        decks = Decks(dir, usb)
+        decks, key = Decks(dir, usb), lambda p: low(p[len(usb):])
         try:
-            plan, key = [], lambda p: low(p[len(usb):])
-            for g in groups if not decks.why else ():
-                info = {p: look(decks, p) for p in g}
-                stay, why = choose(info) if len({key(p) for p in g}) == len(g) else (None, "they are one file")
-                if stay is None:
-                    out["unsure"] += [(p, why) for p in g]
-                plan += [(p, stay) for p in g if stay and p != stay]
-            if decks.why:
-                out["unsure"] += [(p, decks.why) for g in groups for p in g]
-                out["why"] = decks.why if pairs else ""
-            else:
-                for e, k in pairs:
-                    why = check(decks, e, k) if check else ""
-                    out["unsure"] += [(e, why)] if why else []
-                    plan += [] if why else [(e, k)]
-            go, stays = [], {key(k) for _, k in plan}
-            for e, k in plan:
-                why = decks.unfit(key(e), key(k))
+            out["why"] = decks.why
+            go, was, stays = [], {}, {key(k) for _, k in pairs}
+            for e, k in pairs if not decks.why else ():
+                was[e] = seen(e), seen(k)
+                why = check(decks, e, k) or decks.unfit(key(e), key(k)) or \
+                    ("another copy points at it" if key(e) in stays or key(e) in {key(x) for x, _ in go} else "")
                 if why:
                     out["unsure"].append((e, why))
-                elif key(e) in stays or key(e) in {key(x) for x, _ in go}:
-                    out["unsure"].append((e, "another copy points at it"))
                 else:
                     go.append((e, k))
+            same = lambda e, k: None not in was[e] and was[e] == (seen(e), seen(k))
+            out["unsure"] += [(e, CHANGED) for e, k in go if not same(e, k)]
+            go = [(e, k) for e, k in go if same(e, k)]
+            if other():
+                out.update(unsure=[], why="this is another USB now")
+                return out
             if not go:
                 return out
-            moves = [(key(e), key(k)) for e, k in go]
+            moves, twins = [(key(e), key(k)) for e, k in go], {key(e) for e in alike}
             if decks["Serato"]:
                 decks["Serato"].paths = {key(k): nfc(k[len(usb):]).lstrip("/") for _, k in go}
-            keep = Undo.fresh(dir, usb, go) if pairs else None
+            keep = Undo.fresh(dir, usb, go)
             try:
-                decks.write(lambda l: l.fold(moves, perf=not pairs), keep and keep.start)
+                decks.write(lambda l: l.fold(moves, twins), keep.start)
             except BaseException:
-                keep and keep.drop()
+                keep.drop()
                 raise
-            import usb_tidy
-            for e, k in go:  # only now: the libraries point at the copy that stays
-                to = usb_tidy.trash(os.path.join(usb, "PIONEER"), e)
-                (out["done"] if to else out["unsure"]).append((e, k) if to else (e, "couldn't be moved"))
-                keep and keep.trashed(e, to)
-            if keep:
+            out["undo"], stay, home = keep.name, {}, place.folder(usb, dir)
+            try:
+                for e, k in go:  # only now: the libraries point at the copy that stays
+                    if other():  # (nothing more is touched: what is left is put back with Undo)
+                        stay.update({x: "the USB was taken out" for x, _ in go if x not in dict(out["done"])})
+                        break
+                    fit = same(e, k) and (key(e) not in twins or same_sound(e, k))
+                    to = fit and usb_tidy.trash(*((home, e, dir) if e.startswith(home + "/") else
+                                                (os.path.join(usb, "PIONEER"), e)))
+                    if to:
+                        out["done"].append((e, k))
+                        keep.trashed(e, to)
+                    else:
+                        stay[e] = "it couldn't be moved" if fit else CHANGED
+            finally:
                 keep.save()
-                out["undo"] = keep.name
+            out["unsure"] += list(stay.items())
+            if stay and not other():  # (their rows and places back, as if they had never been in it)
+                decks.close()
+                try:
+                    decks = Decks(dir, usb)
+                    if decks.why:
+                        raise RuntimeError(decks.why)
+                    put_back(decks, keep.d["parts"], {key(e) for e in stay})
+                except Exception:  # (the Undo keeps them all: it brings these back too)
+                    out["unsure"] = [(e, w + ("; press Undo to put its places back" if e in stay else ""))
+                                     for e, w in out["unsure"]]
+                else:
+                    keep.without({key(e) for e in stay})
+                    out["undo"] = keep.name if out["done"] else ""
             return out
         finally:
             decks.close()
 
 
+CHANGED = "it changed since the last check"
+
+
+def same_sound(a, b):
+    import samesound
+    try:
+        return samesound.prints(a)[0] == samesound.prints(b)[0]
+    except (OSError, ValueError):
+        return False
+
+
 # ---- Undo ----
 
 class Undo:
-    """What a merge someone asked for took away, kept until it is put back or the USB's Trash is emptied:
+    """What a merge took away, kept until it is put back or the USB's Trash is emptied:
     {"usb", "label", "when", "pairs": [{"extra", "keeper", "trash"}] (places on the USB), "parts": {library: ...}}."""
 
     def __init__(self, dir, name):
@@ -897,6 +969,14 @@ class Undo:
         if os.path.exists(self.path):
             os.remove(self.path)
 
+    def without(self, keys):
+        """These were put back already: no longer in it."""
+        self.d["pairs"] = [p for p in self.d["pairs"] if low(p["extra"]) not in keys]
+        for part in filter(None, self.d["parts"].values()):
+            part["moves"] = [m for m in part["moves"] if m[0] not in keys]
+            part["rows"] = [r for r in part["rows"] if r["key"] not in keys]
+        self.save() if self.d["pairs"] else self.drop()
+
     def trashed(self, extra, to):
         for p in self.d["pairs"]:
             if p["extra"] == extra[len(self.usb):]:
@@ -925,6 +1005,21 @@ def analysis_kept(dir, usb, clear=False):
     """The analysis files (without their ending) a standing Undo still needs: never cleared as nobody's."""
     return {nfc(usb + (c.get("analysisDataFilePath") or "")[:-4]).casefold() for u in standing(dir, usb, clear)
             for r in (u.d["parts"].get("rekordbox") or {}).get("rows", ()) for c in r["tables"]["content"]}
+
+
+def put_back(decks, parts, keys):
+    """The rows and places these extras had, in every library again (parts: an Undo's)."""
+    used, got = {0}, {}
+    for l in decks.all:
+        used |= {r["id"] for r in l.rows.values()} if l.name in ("rekordbox", "export.pdb") else set()
+
+    def given(key, was):  # (rekordbox's two libraries give a song the same number)
+        if key not in got:
+            got[key] = was if was not in used else max(used) + 1
+            used.add(got[key])
+        return got[key]
+    if keys:
+        decks.write(lambda l: parts.get(l.name) and l.unfold(parts[l.name], keys, given))
 
 
 def undo(dir, usb, name):
@@ -960,17 +1055,7 @@ def undo(dir, usb, name):
                     move(bin_, at)
                     moved.append((bin_, at))
                 back.append(p)
-            keys, used, got = {low(p["extra"]) for p in back}, {0}, {}
-            for l in decks.all:
-                used |= {r["id"] for r in l.rows.values()} if l.name in ("rekordbox", "export.pdb") else set()
-
-            def given(key, was):  # (rekordbox's two libraries give a song the same number)
-                if key not in got:
-                    got[key] = was if was not in used else max(used) + 1
-                    used.add(got[key])
-                return got[key]
-            if keys:
-                decks.write(lambda l: u.d["parts"].get(l.name) and l.unfold(u.d["parts"][l.name], keys, given))
+            put_back(decks, u.d["parts"], {low(p["extra"]) for p in back})
         except BaseException as e:
             for a, b in reversed(moved):
                 move(b, a)

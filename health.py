@@ -978,11 +978,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 rep.bad("Analysis files", why_not, p, "yours",
                         "Can't be mended in place: rekordbox analyses the song again when it loads it.", "")
 
-    # 5. no song twice on the USB: the same sound, whatever the tags around it say (samesound.py). Copies of his own
-    # (outside The Crate's folder, as a rekordbox export leaves them) become one: every deck library points at the
-    # copy with his cues and playlists, the other goes to the USB's Trash (usb_dedupe.py), only while rekordbox and
-    # Engine DJ are closed and every library on the USB reads; two copies with different cues are listed, never touched
-    merged, unsure = {}, {}
+    # 5. no song twice on the USB: the same sound, whatever the tags around it say (samesound.py), or an older copy of
+    # one of The Crate's under another name or bitrate. Only found and counted here: one item for them all, made one
+    # by his press and nothing else (usb_twins.py; what can't be is listed beside it with why, what he put back with
+    # Undo isn't brought up again). The rest (a folder he keeps, a copy he put there by hand) is listed as his
     if usb:
         import samesound
         here, by, sounds, whole = [p for p in usb_songs if os.path.isfile(p)], {}, {}, {}
@@ -998,76 +997,42 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
         cache.save()
         inside = lambda p: bool(crate) and p.startswith(crate + "/")
         on_deck = lambda p: nfc(p).casefold() in pointed
+        first = lambda p: (not on_deck(p), not inside(p), p)
         sets = sorted(sorted(g) for g in sounds.values() if len(g) > 1)
-        own = lambda g: [p for p in g if not inside(p) and p not in merged]
-        his = [g for g in map(own, sets) if len(g) > 1 and any(map(on_deck, g))]  # (a deck's song: not a folder he keeps)
-        if his and not blind and may():
-            import usb_dedupe
-            with hold(exclusive=True) as ok:  # (it writes the deck libraries: no backup reads them meanwhile)
-                try:
-                    got = usb_dedupe.merge(dir, usb, his) if ok and may() else {"done": [], "unsure": []}
-                except Exception as e:  # (every library was put back as it was: both copies stay, said below)
-                    log(dir, f"the same song twice on the USB couldn't be made one ({type(e).__name__}: {e}); "
-                             "every library was put back as it was")
-                    got = {"done": [], "unsure": []}
-            merged = {p: k for p, k in got["done"]}
-            unsure = {p: why_ for p, why_ in got["unsure"]}
+        his = [sorted((p for p in g if not inside(p)), key=first) for g in sets]
+        his = [g for g in his if len(g) > 1 and on_deck(g[0])]  # (a deck's song: not a folder he keeps)
+        equal = []  # (the very same file)
         for g in sets:
+            same = {}
             for p in g:
-                if p in merged:
-                    rep.tick("Songs twice on the USB")
-                    rep.bad("Songs twice on the USB", f"the same song as {rel(merged[p], usb)}: your playlists and "
-                                                      f"cues are on that copy now, this one went to the USB's Trash",
-                            p, "fixed")
-            his_, same, said_ = own(g), {}, set()
-            his_ = his_ if len(his_) > 1 and any(map(on_deck, his_)) else []
-            for p in g:
-                if p not in merged and os.path.isfile(p):
-                    same.setdefault(whole[p], []).append(p)
-            for twins_ in ([his_] if his_ else []) + [t for t in same.values() if len(t) > 1]:
-                keep = sorted(twins_, key=lambda p: (not on_deck(p), not inside(p), p))[0]
-                for p in twins_:
-                    if p == keep or p in said_ or inside(keep) and on_deck(p) and not inside(p):
-                        continue  # (his own older copy of one of The Crate's songs: usb_twins.py, below)
-                    said_.add(p)
-                    rep.tick("Songs twice on the USB")
-                    spare = inside(p) and not on_deck(p) and not blind \
-                        and usbcopy.mine(dir, crate, p)  # (a second copy he made by hand stays: usbcopy.py)
-                    if spare:
-                        with hold() as ok:
-                            to = ok and may() and usb_tidy.trash(crate, p, dir)
-                        if to:
-                            rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}: moved to the USB's"
-                                                              f" Trash", p, "fixed")
-                            continue
-                    his_too = twins_ is his_
-                    rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}", p,
-                            "fixable" if spare or his_too and not unsure.get(p) else "yours",
-                            "" if spare else
-                            f"Left as it is: {unsure[p]}. Keep the copy you want in rekordbox and delete the other "
-                            f"there." if unsure.get(p) else
-                            "Made one once rekordbox and Engine DJ are closed: your playlists and cues stay on the copy "
-                            "that keeps them." if his_too else
-                            "Both are yours (listed by a deck library, outside The Crate's folder or "
-                            "copied there by you): The Crate never takes one off by itself.",
-                            None if spare or his_too and not unsure.get(p) else "")
-
-        # The Crate's songs he also has as an older copy of his own, under other tags or another bitrate: found here, made
-        # one only by his press (usb_twins.py). One item for them all; what he put back with Undo isn't brought up again
-        if crate and pointed and not blind and not read_only:
+                same.setdefault(whole[p], []).append(p)
+            equal += [sorted(t, key=first) for t in same.values() if len(t) > 1]
+        spare = [(p, t[0]) for t in equal for p in t[1:]  # (a second copy he made by hand stays: usbcopy.py)
+                 if inside(p) and not on_deck(p) and not blind and usbcopy.mine(dir, crate, p)]
+        said_, new = set(), ()
+        if (pointed or spare) and not blind and not read_only:
             import usb_twins
             try:
-                got = usb_twins.find(dir, usb, crate, [p for p in here if os.path.isfile(p)], on_deck, sets, tool, gone,
-                                     min(workers, 4), lambda p: cache.get(p, "tags", usb_twins.named, any))
+                got = usb_twins.find(dir, usb, crate, here, on_deck, sets, tool, gone, min(workers, 4),
+                                     lambda p: cache.get(p, "tags", usb_twins.named, any), own=his, spare=spare)
                 cache.save()
+                said_ = {usb + p["extra"] for k in ("pairs", "left") for p in got.get(k) or []}
                 new = {p["extra"] for p in got.get("pairs") or []} - {*(got.get("kept") or []), *(got.get("no") or [])}
             except Exception as e:  # (the rest of the check goes on; the log says why)
-                log(dir, f"HEALTH PROBLEM: looking for older copies of The Crate's songs stopped ({type(e).__name__}: {e})")
-                new = ()
-            if new:
-                rep.tick("Songs twice on the USB", len(new))
-                rep.bad("Songs twice on the USB", f"{len(new):,} of The Crate's songs {'is' if len(new) == 1 else 'are'} "
-                                                  f"also there as an older copy", usb, "yours", "", "twins")
+                log(dir, f"HEALTH PROBLEM: looking for songs twice on the USB stopped ({type(e).__name__}: {e})")
+        for t in his + equal:
+            for p in t[1:]:
+                if p in said_ or inside(t[0]) and on_deck(p) and not inside(p):
+                    continue  # (in that one item, or his own older copy of one of The Crate's songs)
+                said_.add(p)
+                rep.tick("Songs twice on the USB")
+                rep.bad("Songs twice on the USB", f"the same song as {rel(t[0], usb)}", p, "yours",
+                        "Both are yours (listed by a deck library, outside The Crate's folder or copied there by you): "
+                        "The Crate never takes one off by itself.", "")
+        if new:
+            rep.tick("Songs twice on the USB", len(new))
+            rep.bad("Songs twice on the USB", f"{len(new):,} song{'' if len(new) == 1 else 's'} on it twice", usb,
+                    "yours", "", "twins")
 
     # 6. The Crate's playlists hold the same songs in every deck library on the USB, and no second copy of one that
     # rekordbox made is left ("Pop (1)"): the next deck run writes them again and merges that copy (ledger.py)

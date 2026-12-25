@@ -451,13 +451,13 @@ class Lists(unittest.TestCase):
 
     def test_the_usbs_own_are_listed_until_fixed(self):
         items = [{"part": "Songs twice on the USB", "where": "EDM/A - Song (1).mp3", "what": "the same file twice",
-                  "fix": "fixable", "do": ""},
+                  "fix": "yours", "do": ""},
                  {"part": "Songs twice on the USB", "where": "EDM/B.mp3", "what": "x", "fix": "fixed"},
                  {"part": "Covers", "where": "c.mp3", "what": "no cover", "fix": "fixable"}]
         self.cues({})
         twins.run(self.d, self.src, self.lib(), say=QUIET)
         got = dupes.groups(self.d, self.src, self.lib(), None, items)
-        self.assertEqual([(g["where"], g["id"], g["chip"]) for g in got], [("usb", "EDM/A - Song (1).mp3", "Made one next run")])
+        self.assertEqual([(g["where"], g["id"], g["chip"]) for g in got], [("usb", "EDM/A - Song (1).mp3", "Yours")])
 
 
 class Fingerprint(unittest.TestCase):

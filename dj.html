@@ -2254,16 +2254,15 @@ async function dupKeep(g) {
   say('Kept both copies of "' + nameOf(g.copies[0]) + '".');
   $('note').append(' ', link('Undo', () => post('/api/dj/dupes', en ? { ...en, unno: true } : { unno: [g.keep, g.gone], why: g.asked }).then(ok => ok && say('Listed again.'))));
 }
-// The Crate's songs your USB also has as an older copy (usb_twins.py): one row and one button for the lot, its Undo
+// The songs your USB has twice (usb_twins.py): one row and one button for the lot, its Undo
 const dupN = all => all.reduce((n, g) => n + (g.where === 'twins' ? g.n + g.left.length : 1), 0);
 async function twinsAsk() {
   const g = (S.dupes || []).find(g => g.where === 'twins');
   if (!g || !g.n) return say('Plug in your USB first.', true);
   const list = el('ul', { className: 'ceAskList dupAsk' }, ...g.names.map(n => el('li', {}, el('b', { textContent: '✓' }), n)));
-  if (!await askFirst({ title: 'Merge ' + many(g.n, 'song') + ' on your USB?', text: 'The Crate\'s copy of each stays, with its cues and beat grid. Your playlists keep every song in its place. The older copies go to the USB\'s Trash.',
-    list, note: 'Undo is in Duplicates until you empty that Trash.', yes: 'Merge ' + num(g.n) })) return;
-  say('Merging started.');
-  if (await post('/api/dj/dupes', { twins: 'merge' })) { view = DUPES; draw(); }
+  if (!await askFirst({ title: 'Merge ' + many(g.n, 'song') + ' on your USB?', text: many(g.n, 'extra file') + ' (' + size(Math.max(1, Math.round(g.bytes / 1e6))) + ') ' + (g.n === 1 ? 'goes' : 'go') + ' to the USB\'s Trash. Your cues, beat grids and playlists stay.',
+    list, note: 'Emptying that Trash frees the space. Until then, Undo is in Duplicates.', yes: 'Merge ' + num(g.n) })) return;
+  if (await post('/api/dj/dupes', { twins: 'merge', shown: { usb: g.usb, sure: g.sure } })) { say('Merging started.'); view = DUPES; draw(); }
 }
 async function dupAll(safe) {
   const list = el('ul', { className: 'ceAskList dupAsk' }, ...safe.map(g => { const m = dupMoves(g);
@@ -2291,12 +2290,12 @@ function dupName(text, small, k, isOpen) {
 function dupTwins(g) {
   const k = dupKey(g), isOpen = dupOpen.has(k), li = el('li', { className: 'dup' }), busy = (S.dupesJob || {}).running;
   const go = g.n && !busy ? el('button', { className: 'ghost go', textContent: 'Merge', onclick: twinsAsk }) : '';
-  const back = g.undo && !busy ? el('button', { className: 'ghost go', textContent: 'Undo', title: 'Put the older copies back', onclick: () => { say('Putting them back.'); post('/api/dj/dupes', { twins: 'undo' }); } }) : '';
+  const back = g.undo && !busy ? el('button', { className: 'ghost go', textContent: 'Undo', title: 'Put the other copies back', onclick: () => { say('Putting them back.'); post('/api/dj/dupes', { twins: 'undo' }); } }) : '';
   const x = g.n + g.left.length && !busy ? el('button', { className: 'x', textContent: '×', title: 'Keep both' }) : '';
   if (x) x.setAttribute('aria-label', 'Keep both copies of these'), x.onclick = async () => {
     if (!await post('/api/dj/dupes', { twins: 'no' })) return;
     say('Kept both copies.'); $('note').append(' ', link('Undo', () => post('/api/dj/dupes', { twins: 'unno' }).then(ok => ok && say('Listed again.')))); };
-  const small = g.n ? 'Also on your USB as an older copy' : g.undo ? 'The older copies are in the USB\'s Trash' : 'Both copies stay';
+  const small = g.n ? 'Twice on your USB' : g.undo ? 'The other copies are in the USB\'s Trash' : 'Both copies stay';
   const what = g.n ? many(g.n, 'song') : g.undo ? many(g.undo, 'song') + ' merged' : many(g.left.length, 'song');
   li.append(el('div', { className: 'top' }, el('span', { className: 'dupI', textContent: 'USB' }), dupName(what, small, k, isOpen), el('div', { className: 'gs' }), go, back, x));
   if (isOpen) {
@@ -2308,11 +2307,8 @@ function dupTwins(g) {
 function dupRow(g) {
   if (g.where === 'twins') return dupTwins(g);
   const k = dupKey(g), isOpen = dupOpen.has(k), li = el('li', { className: 'dup' }), chip = el('span', { className: 'g', textContent: g.chip });
-  if (g.where === 'usb') {  // the USB's own (health.py): made one by the check, with your decks closed
-    const go = g.fix === 'fixable' ? el('button', { className: 'ghost go', textContent: 'Merge' }) : '';
-    if (go) go.onclick = async () => { if (await askFirst({ title: 'Merge the two copies on your USB?', text: 'Every deck library on the USB points at the copy that stays, and the other goes to the USB\'s Trash. Each library is backed up first.',
-      note: 'It runs with rekordbox and Engine DJ closed. This one has no Undo.', yes: 'Merge' })) { ranAt = Date.now() / 1000; post('/api/dj/run', {}).then(ok => ok && say('Merging on your USB: done when its check finishes.')); } };
-    li.append(el('div', { className: 'top' }, el('span', { className: 'dupI', textContent: 'USB' }), dupName(fileOf(g.id), 'Twice on your USB', k, isOpen), el('div', { className: 'gs' }, chip), go));
+  if (g.where === 'usb') {  // the USB's own (health.py): both stay
+    li.append(el('div', { className: 'top' }, el('span', { className: 'dupI', textContent: 'USB' }), dupName(fileOf(g.id), 'Twice on your USB', k, isOpen), el('div', { className: 'gs' }, chip)));
     if (isOpen) li.append(el('div', { className: 'dupC' }, el('span', { textContent: (g.what || '').replace(/^\w/, c => c.toUpperCase()) + (g.do ? '. ' + g.do : '') })));
     return li;
   }

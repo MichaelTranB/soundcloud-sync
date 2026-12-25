@@ -35,7 +35,7 @@ HEALTH = textwrap.dedent("""
         time.sleep(0.5)  # (the writer is in its flock by now)
         with health.held(dir):  # (a step inside a step: never waits on itself)
             pass
-        print(usb_dedupe.merge(dir, usb, [])["why"], flush=True)
+        print(usb_dedupe.merge(dir, usb, [], lambda *a: "")["why"], flush=True)
 """)
 # A deck run as it waited before (dj.py: exclusive, blocking): it must get the lock once the check lets go.
 WRITER = textwrap.dedent("""
@@ -209,7 +209,7 @@ class NeverForever(Base):
         self.stuck(fcntl.LOCK_SH)  # (a backup reading the libraries)
         usb = os.path.join(self.t, "Stick")
         os.makedirs(usb)
-        got = usb_dedupe.merge(self.dir, usb, [])
+        got = usb_dedupe.merge(self.dir, usb, [], lambda *a: "")
         self.assertEqual(got["done"], [])
         self.assertIn("another run held the library", got["why"])
         self.assertIn("Making a song twice on the USB one couldn't start", self.said())

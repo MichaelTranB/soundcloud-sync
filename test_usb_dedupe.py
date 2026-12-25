@@ -176,8 +176,15 @@ class Dedupe(unittest.TestCase):
             con.close()
         return out
 
-    def go(self):
-        return usb_dedupe.merge(self.dir, self.usb, [[self.usb + ONE, self.usb + TWO]])
+    def go(self, check=lambda *a: ""):
+        """The two merged as usb_twins.py does with the very same sound twice."""
+        decks = usb_dedupe.Decks(self.dir, self.usb, look=True)
+        try:
+            two, no = usb_dedupe.copies(decks, [self.usb + ONE, self.usb + TWO])
+        finally:
+            decks.close()
+        return {"done": [], "unsure": no, "why": ""} if no else \
+            usb_dedupe.merge(self.dir, self.usb, two, check, {e for e, _ in two})
 
     def test_the_copy_with_his_cues_stays_and_every_library_points_at_it(self):
         self.made(cues_one=(1000, 2000))  # (TWO is in more lists, but ONE carries his cues: his cues win)
@@ -216,7 +223,7 @@ class Dedupe(unittest.TestCase):
         before = self.state()
         got = self.go()
         self.assertEqual(got["done"], [])
-        self.assertEqual({p for p, _ in got["unsure"]}, {self.usb + ONE, self.usb + TWO})
+        self.assertEqual(got["unsure"], [(self.usb + TWO, "the copies hold different cues")])
         self.assertEqual(self.state(), before)
         self.assertTrue(os.path.isfile(self.usb + ONE) and os.path.isfile(self.usb + TWO))
 
@@ -274,7 +281,8 @@ class Dedupe(unittest.TestCase):
     # ---- one a person asked for (another encode of the song), and its Undo ----
 
     def asked(self, **kw):
-        return usb_dedupe.merge(self.dir, self.usb, [], pairs=[(self.usb + TWO, self.usb + ONE)], **kw)
+        kw.setdefault("check", lambda *a: "")
+        return usb_dedupe.merge(self.dir, self.usb, [(self.usb + TWO, self.usb + ONE)], **kw)
 
     def tagged(self):
         self.rb("INSERT INTO myTag_content (myTag_id, content_id) VALUES (5, 2)")
@@ -303,6 +311,93 @@ class Dedupe(unittest.TestCase):
         con = sqlite3.connect(self.mdb)
         self.addCleanup(con.close)
         self.assertEqual(con.execute("SELECT quickCues FROM PerformanceData WHERE trackId = 1").fetchall(), [])
+
+    def engine(self, sql, *a):
+        con = sqlite3.connect(self.mdb)
+        try:
+            got = con.execute(sql, a).fetchall()
+            con.commit()
+            return got
+        finally:
+            con.close()
+
+    def test_the_very_same_sound_gives_its_engine_cues_and_undo_gives_the_old_ones_back(self):
+        self.made(cues_one=(1000,))
+        self.engine("INSERT INTO PerformanceData (trackId, trackData) VALUES (1, x'0909')")  # (ONE: no cues in Engine)
+        before = self.all_now()
+        got = self.go()
+        self.assertEqual(got["done"], [(self.usb + TWO, self.usb + ONE)])
+        self.assertEqual(self.engine("SELECT trackId, quickCues FROM PerformanceData"), [(1, b"\x01")])
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"])["why"], "")
+        self.assertEqual(self.all_now(), before)
+        self.assertEqual(self.engine("SELECT quickCues, trackData FROM PerformanceData ORDER BY trackId"),
+                         [(None, b"\x09\x09"), (b"\x01", None)])
+
+    def test_cues_set_on_the_copy_that_stayed_since_are_kept_by_undo(self):
+        self.made(cues_one=(1000,))
+        got = self.go()
+        self.engine("UPDATE PerformanceData SET quickCues = x'07' WHERE trackId = 1")
+        self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"])["back"], [self.usb + TWO])
+        self.assertEqual(self.engine("SELECT quickCues FROM PerformanceData ORDER BY trackId"), [(b"\x07",), (b"\x01",)])
+
+    def test_a_file_changed_while_it_was_checked_stays(self):
+        self.made(cues_one=(1000,))
+        before = self.state()
+
+        def check(decks, e, k):
+            with open(e, "ab") as f:
+                f.write(b"more")
+            return ""
+        got = self.go(check)
+        self.assertEqual((got["done"], got["unsure"]), ([], [(self.usb + TWO, usb_dedupe.CHANGED)]))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+
+    def test_a_file_changed_once_the_libraries_were_written_stays_with_its_rows_and_places(self):
+        for which, told in ((TWO, True), (ONE, True), (TWO, False)):  # (the one that would go, the one that would
+            with self.subTest((which, told)):                         # stay, then one only its sound tells)
+                self.setUp()
+                self.made(cues_one=(1000,))
+                before, real = self.all_now(), usb_dedupe.Decks.write
+
+                def write(decks, *a):
+                    real(decks, *a)
+                    was = os.stat(self.usb + which)
+                    with open(self.usb + which, "ab" if told else "r+b") as f:
+                        f.write(b"more")
+                    if not told:
+                        os.utime(self.usb + which, ns=(was.st_atime_ns, was.st_mtime_ns))
+                with mock.patch.object(usb_dedupe.Decks, "write", write):
+                    got = self.go()
+                self.assertEqual((got["done"], got["unsure"], got["undo"]), ([], [(self.usb + TWO, usb_dedupe.CHANGED)], ""))
+                self.assertTrue(os.path.isfile(self.usb + ONE) and os.path.isfile(self.usb + TWO))
+                self.assertEqual(self.all_now(), before)
+                self.assertEqual(usb_dedupe.standing(self.dir, self.usb), [])
+
+    def test_another_usb_in_its_place_is_never_written(self):
+        import usbsongs
+        self.made(cues_one=(1000,))
+        before = self.state()
+        self.assertEqual(self.asked(who="another")["why"], "this is another USB now")
+        now = [usbsongs.ident(self.usb)]
+        with mock.patch.object(usbsongs, "ident", lambda usb: now[0]):  # (swapped while the songs were read)
+            self.assertEqual(self.asked(check=lambda *a: now.__setitem__(0, "another") or "")["why"], "this is another USB now")
+        self.assertEqual(self.state(), before)
+        self.assertTrue(os.path.isfile(self.usb + TWO))
+
+    def test_the_usb_taken_out_before_the_files_moved_keeps_its_undo(self):
+        import usbsongs
+        self.made(cues_one=(1000,))
+        before, real, now = self.all_now(), usb_dedupe.Decks.write, [usbsongs.ident(self.usb)]
+        mine = now[0]
+        with mock.patch.object(usbsongs, "ident", lambda usb: now[0]):
+            with mock.patch.object(usb_dedupe.Decks, "write", lambda *a: (real(*a), now.__setitem__(0, "another"))):
+                got = self.asked()
+            self.assertEqual((got["done"], got["unsure"]), ([], [(self.usb + TWO, "the USB was taken out")]))
+            self.assertTrue(os.path.isfile(self.usb + TWO))
+            now[0] = mine
+            self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"])["back"], [self.usb + TWO])
+        self.assertEqual(self.all_now(), before)
 
     def test_undo_keeps_a_song_added_to_a_playlist_since(self):
         self.made()
