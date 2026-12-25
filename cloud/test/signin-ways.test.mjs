@@ -160,9 +160,9 @@ test('Forgot password?: the same statements for an account and a stranger, and t
     const req = new Request('https://crate.test/forgot', {method: 'POST', body: new URLSearchParams({email}).toString(),
       headers: {'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': '198.51.100.9'}});
     const res = await forgot(req, {DB: {prepare: st}, ADMIN_EMAIL: 'boss@example.com'}, {waitUntil: p => later.push(p)});
-    const after = sql.length;
+    const kept = () => sql.filter(q => !q.startsWith('DELETE FROM throttle')), after = kept().length;  // (the now and then clean-up isn't counted)
     await Promise.all(later);
-    return {status: res.status, text: await res.text(), sql: sql.filter(q => !q.startsWith('DELETE FROM throttle')), after, later: later.length};
+    return {status: res.status, text: await res.text(), sql: kept(), after, later: later.length};
   };
   const known = await ask('kim@example.com'), stranger = await ask('nobody@example.com');
   assert.deepEqual(stranger, known);

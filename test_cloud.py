@@ -1,11 +1,13 @@
 """The Crate cloud, the Mac's side (cloud.py), against a stand-in cloud: connecting with a code, only changed songs
 sent, the phone's edits merged back through phone.sync, songs gone from the Mac taken off, a signed-out Mac said."""
-import hashlib, json, os, re, tempfile, threading, time, unittest, urllib.parse
+import hashlib, json, os, re, shutil, subprocess, tempfile, threading, time, unittest, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import app, cloud, cuelearn, cueedit, phone
 from test_phone import A, B, keyed, pads
+
+NODE = shutil.which("node")
 
 
 LIMIT = "You've reached this month's limit. The app's administrator is covering your costs for now."
@@ -261,6 +263,37 @@ class Cloud(unittest.TestCase):
         decks = [{"name": "All songs", "files": ["two.aiff"]}]
         run()
         self.assertEqual(self.fake.lists, decks)
+
+    def test_the_playlists_go_before_the_first_songs_once_a_run(self):
+        """The phone asks "Which songs?" once the first songs are up: all the playlists are there to pick from."""
+        self.connect()
+        self.fake.choice = None
+        decks = [{"name": "House", "files": ["song.aiff"]}, {"name": "Techno", "files": ["two.aiff"]}]
+        run = lambda: cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: decks)
+        sent = lambda: [c[1] for c in self.fake.calls if c[1] in ("/api/mac/lists", "/api/mac/songs")]
+        run()
+        self.assertEqual(sent(), ["/api/mac/lists", "/api/mac/songs"])
+        self.assertEqual(self.fake.lists, decks)
+        # (before the choice the Mac counts no songs, so the phone never goes by the count alone: test_phone_fill.py)
+        self.assertEqual({(p["n"], p["N"]) for p in self.fake.progress}, {(0, 0)})
+        decks = decks[:1]
+        run()  # (no song to send: still sent)
+        self.assertEqual(sent(), ["/api/mac/lists", "/api/mac/songs", "/api/mac/lists"])
+        self.assertEqual(self.fake.lists, decks)
+
+    def test_playlists_the_cloud_refuses_never_hold_up_the_songs(self):
+        self.connect()
+        api, tried = cloud.api, []
+
+        def refuses(dir, method, path, *a, **k):
+            if path == "/api/mac/lists":
+                tried.append(len(self.fake.songs))
+                raise cloud.CloudError("bad request", 400)
+            return api(dir, method, path, *a, **k)
+        with mock.patch.object(cloud, "api", refuses):
+            cloud.run(self.dir, self.listing, self.current, keyed, self.extra, lambda: [{"name": "House", "files": ["song.aiff"]}])
+        self.assertEqual(tried, [0, 2])  # (before the songs, and again after them)
+        self.assertEqual(set(self.fake.songs), {"song.aiff", "two.aiff"})
 
     def test_tag_names_go_once_with_the_playlists_so_a_rename_rewrites_no_song(self):
         """A song row carries only its tags' ids (ti); their names go with the playlists: a renamed tag is one write,
@@ -1087,7 +1120,61 @@ class Cloud(unittest.TestCase):
             self.assertEqual(app.cloud_call({"call": "inbox"}), (200, {"unread": 1, "messages": self.fake.inbox}))
             code, got = app.cloud_call({"call": "users"})
             self.assertEqual((code, got["error"]), (403, "Only the administrator can do that."))
-        self.assertEqual(set(app.CLOUD_CALLS), {"inbox", "read", "users", "user", "act", "styles", "phone", "password", "reset"})
+        self.assertEqual(set(app.CLOUD_CALLS), {"inbox", "read", "users", "user", "act", "styles", "joins", "join", "phone", "password", "reset"})
+
+    def test_the_admin_panel_answers_friends_asking_to_join(self):
+        self.connect()
+        with mock.patch.object(app, "DIR", self.dir), mock.patch.object(cloud, "api", return_value={"ok": True}) as api:
+            self.assertEqual(app.cloud_call({"call": "joins"}), (200, {"ok": True}))
+            app.cloud_call({"call": "join", "id": "ab12", "op": "approve"})
+            app.cloud_call({"call": "join", "op": "decline"})
+        self.assertEqual([c.args[1:] for c in api.call_args_list], [
+            ("GET", "/api/mac/admin/requests"), ("POST", "/api/mac/admin/request", {"id": "ab12", "op": "approve"}),
+            ("POST", "/api/mac/admin/request", {"id": "", "op": "decline"})])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_invite_a_friend_and_asking_to_join_on_the_macs_page(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('id="adminInvite" type="button">Invite a friend</button>', html)
+        i = html.index("function drawJoins(")
+        fn = html[i:html.index("$('adminInvite').onclick", i)]
+        js = r"""
+const el = (tag, props = {}, ...kids) => Object.assign({tag, kids: [], append(...k) { this.kids.push(...k); }, replaceChildren(...k) { this.kids = k; },
+  remove() { this.gone = true; }, querySelectorAll() { return this.kids.filter(k => k.tag === 'button'); }}, props, {kids});
+const box = el('div'), $ = () => box, calls = [], said = [], S = {cloud: {url: 'https://crate.test/'}}, toast = m => said.push(m);
+let fail = false, copied = null, asked = null, clip = true, tables = 0;
+const drawAdmin = () => { tables++; };
+const cloudCall = async b => { if (fail) throw Object.assign(new Error('Try again.'), {status: fail}); calls.push(b); return {name: 'Sam', mailed: false}; };
+const navigator = {clipboard: {writeText: async t => { if (!clip) throw new Error('no'); copied = t; }}}, prompt = (m, l) => { asked = l; };
+const setTimeout = () => 0, clearTimeout = () => {};
+""" + fn + r"""
+(async () => {
+  const out = {}, text = r => r.kids.map(k => k.textContent);
+  drawJoins([{id: 'a', name: 'Sam', email: 'sam@example.com'}, {id: 'b', name: 'Kim', email: 'kim@example.com', existing: true}]);
+  const [sam, kim] = box.kids; out.rows = [text(sam), text(kim)];
+  fail = 503; await sam.kids[1].onclick(); out.failed = [[...said], sam.kids[1].disabled, !!sam.gone]; fail = false;
+  await sam.kids[1].onclick(); out.yes = text(sam);
+  await kim.kids[2].onclick(); out.no = !!kim.gone; out.calls = calls; out.tables = tables;
+  drawJoins([{id: 'c', name: 'Lee', email: 'lee@example.com'}]); const [lee] = box.kids;
+  fail = 404; await lee.kids[1].onclick(); out.answered = [!!lee.gone, said.length]; fail = false;   // (answered on the phone: said, and the row goes)
+  drawJoins(undefined); out.none = box.kids.length;
+  const b = {textContent: 'Invite a friend'}; await invite(b); out.invite = [b.textContent, copied];
+  clip = false; await invite({}); out.asked = asked;
+  console.log(JSON.stringify(out));
+})();"""
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        out = json.loads(r.stdout or "null")
+        self.assertIsNotNone(out, r.stderr)
+        self.assertEqual(out["rows"], [["Sam asked to join · sam@example.com", "Approve", "Decline"],
+                                       ["Kim asked to join · kim@example.com · existing account", "Approve", "Decline"]])
+        self.assertEqual(out["failed"], [["Try again."], False, False])
+        self.assertEqual(out["answered"], [True, 2])
+        self.assertEqual((out["yes"], out["no"], out["none"]), (["Sam · let in"], True, 0))
+        self.assertEqual(out["calls"], [{"call": "join", "op": "approve", "id": "a"}, {"call": "users"},  # (the people table, read again)
+                                        {"call": "join", "op": "decline", "id": "b"}])
+        self.assertEqual(out["tables"], 1)
+        self.assertEqual((out["invite"], out["asked"]), (["Copied", "https://crate.test/"], "https://crate.test/"))
 
     def test_the_learnt_style_goes_with_the_account_and_a_fresh_install_takes_it(self):
         self.connect()

@@ -7029,6 +7029,8 @@ CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, thr
     "user": lambda b: cloud.admin_user(DIR, str(b.get("id") or "")),
     "act": lambda b: cloud.admin_act(DIR, b),
     "styles": lambda b: cloud.admin_styles(DIR),
+    "joins": lambda b: cloud.admin_requests(DIR),  # the panel: friends asking to join, and Approve / Decline
+    "join": lambda b: cloud.admin_request(DIR, str(b.get("id") or ""), str(b.get("op") or "")),
     "phone": lambda b: cloud.phone_code(DIR),  # Sign in your phone: a code shown on the page, never logged
     "password": lambda b: cloud.set_password(DIR, str(b.get("password") or "")[:200], str(b.get("current") or "")[:200]),  # Options > Cloud: never logged
     "reset": lambda b: cloud.admin_reset(DIR, str(b.get("id") or ""), ask=b.get("ask") is True),  # the panel: a one-time link to set a new one

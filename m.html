@@ -23,6 +23,8 @@
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; min-height: 44px; }
   button.go { background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 700; }
   button:disabled { opacity: .4; }
+  /* (the finger still down from a long press on a cue: iOS would select the menu's words under it) */
+  button, #menu { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; } #menu input { user-select: text; -webkit-user-select: text; }
   input, select { background: #09090e; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 44px; min-width: 0; }
   .bar { display: flex; gap: 8px; align-items: center; padding: 10px 12px; }
   .grow { flex: 1; min-width: 0; }
@@ -37,6 +39,7 @@
   .siForgot { text-align: center; font-size: 13px; color: var(--dim); }
   header h1 { margin: 0; font-size: 20px; }
   #list > header.bar { flex-wrap: wrap; } #list > header.bar h1 { white-space: nowrap; flex: 1 0 auto; }  /* (narrow or zoomed: its buttons wrap as whole items, the name stays whole) */
+  @media (max-width: 30rem) { #list > header.bar { gap: 4px; } #list > header.bar button:not(#meOpen) { padding-inline: 8px; } #net:not(.off) { display: none; } }  /* (a phone upright: one row; Offline still shows) */
   header h1 span { color: var(--hot); }
   #net { font-size: 12px; border-radius: 99px; padding: 3px 9px; border: 1px solid var(--line); color: var(--dim); }
   #net.off { color: var(--warn); border-color: var(--warn); }
@@ -90,7 +93,7 @@
   .wait button { min-height: 34px; padding: 4px 12px; }
   .keep { display: flex; gap: 8px; align-items: center; padding: 6px 12px; font-size: 13px; } .keep[hidden] { display: none; }
   .keep i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); animation: keep 1.4s ease-in-out infinite; }
-  #store.saving { white-space: normal; }  /* (two lines beside Pause rather than "keep this o…") */
+  #store.saving, footer:has(> #later:not([hidden])) > #store { white-space: normal; }  /* (two lines beside the buttons rather than "keep this o…") */
   #store.saving::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%;
     background: var(--hot); vertical-align: middle; animation: keep 1.4s ease-in-out infinite; }
   @keyframes keep { 50% { opacity: .3; } }
@@ -104,6 +107,8 @@
   #macFirst b { flex: 1 1 12rem; min-width: 0; font-size: 1rem; }
   #macWhy { min-height: 28px; min-width: 28px; padding: 0 8px; border-radius: 99px; font-size: 13px; color: var(--dim); }
   #macWhy[hidden] { display: none; }
+  #macPick { margin: 6px 0 6px auto; }
+  .macRow:has(> #macPick:not([hidden])) > #macLine { white-space: normal; }  /* (two lines beside the button, as in the footer) */
   #notes, #asks, #joins, #safe { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   #safeList { margin: 4px 0; max-height: 50vh; overflow: auto; font-size: 13px; }
   #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -119,7 +124,8 @@
   /* the bell (the cloud's messages) and the administrator's panel */
   #bell, #adminOpen { position: relative; min-height: 34px; padding: 4px 10px; line-height: 0; }
   #adminOpen { line-height: 1; font-size: 13px; }
-  #bell svg, #scOpen svg { width: 18px; height: 18px; }
+  #bell svg, #scOpen svg { width: 18px; height: 18px; } #help { min-height: 34px; padding: 4px 10px; }
+  #prev, #next { line-height: 0; } #prev svg, #next svg { width: 1.125rem; height: 1.125rem; }  /* (drawn: an iPhone turns these arrows into blue emoji) */
   #mlOpen svg { width: 18px; height: 18px; } #mlOpen { min-height: 34px; padding: 4px 10px; line-height: 0; }
   #scOpen, #histOpen { min-height: 2.125rem; padding: .25rem .625rem; line-height: 0; } #histOpen svg { width: 1.125rem; height: 1.125rem; }
   #bellN { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--hot); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; }
@@ -131,13 +137,17 @@
   .msg.new { font-weight: 700; }
   .msg.new::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hot); }
   .msg span { flex: 1; }
+  @media (max-width: 30rem) {  /* (a phone upright: the song's name on its own line, not cut to three letters) */
+    #song > header { flex-wrap: wrap; row-gap: .125rem; } #song > header #back { margin-right: auto; }
+    #song > header .grow { order: 1; flex: 1 1 100%; display: flex; align-items: baseline; gap: .5rem; } #title { flex: 0 1 auto; } #sub { flex: 1 1 5rem; min-width: 0; }
+  }
   .adm { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .adm td, .adm th { padding: 5px 6px 5px 0; text-align: left; white-space: nowrap; }
   .adm th { color: var(--dim); font-weight: 600; }
   .adm tr.u td { border-top: 1px solid var(--line); }
   .adm td.who { white-space: normal; overflow-wrap: anywhere; }
   .adm .acts td { padding-top: 0; }
-  .adm .acts button + button { margin-left: 4px; }
+  .adm .acts td { white-space: normal; } .adm .acts button { margin: 0 4px 4px 0; }
   /* Your account (the cloud only): its initial in the header opens it */
   #meOpen { width: 30px; height: 30px; min-height: 0; padding: 0; border-radius: 50%; background: var(--hot); color: #fff; border: 0; font-weight: 700; font-size: 14px; line-height: 30px; }
   .arow { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; } .arow input { flex: 1; min-width: 0; }
@@ -212,10 +222,10 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="safe"></div>
-  <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Download for Mac</button></div>
+  <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Set up</button></div>
   <div id="rows"></div>
   <div class="wait" hidden><span class="grow"></span><button data-sync>Sync now</button></div>
-  <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button></div>
+  <div class="macRow"><div id="macLine" class="dim one grow" hidden></div><button id="macWhy" aria-label="Why" hidden>?</button><button class="go" id="macPick" type="button" hidden>Choose your songs</button></div>
   <footer class="bar">
     <div class="grow dim one" id="store" role="status">…</div>
     <button id="later" hidden>Not now</button>
@@ -236,11 +246,11 @@
   <canvas id="wave"></canvas>
   <canvas id="over"></canvas>
   <div class="bar">
-    <button id="prev" aria-label="Previous song">⏮</button>
+    <button id="prev" aria-label="Previous song"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5h2.5v14H5zM20 5v14L9 12z"/></svg></button>
     <button id="jb" aria-label="Back 4 beats">−4</button>
     <button id="play" class="go grow" aria-label="Play">▶</button>
     <button id="jf" aria-label="On 4 beats">+4</button>
-    <button id="next" aria-label="Next song">⏭</button>
+    <button id="next" aria-label="Next song"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.5 5H19v14h-2.5zM4 5l11 7L4 19z"/></svg></button>
   </div>
   <div class="loops" id="loops" role="group" aria-label="Loop"><button data-b="1" aria-label="Loop 1 beat">1</button><button data-b="2" aria-label="Loop 2 beats">2</button><button data-b="4" aria-label="Loop 4 beats">4</button><button data-b="8" aria-label="Loop 8 beats">8</button><button data-b="16" aria-label="Loop 16 beats">16</button><button data-x="0.5" aria-label="Halve the loop" disabled>½</button><button data-x="2" aria-label="Double the loop" disabled>×2</button></div>
   <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
@@ -271,7 +281,7 @@
   <form class="arow" id="acctF"><input id="acctIn" maxlength="40" autocomplete="name" aria-label="Name" placeholder="Your name" required><button id="acctSave" disabled>Save</button></form>
   <div class="dim" id="acctMail"></div><div class="dim" id="acctUse"></div>
   <p><button id="acctSongs">Songs on this phone</button> <button id="acctSc">SoundCloud to USB</button> <button id="acctMl">My playlists</button></p>
-  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Download for Mac</button></p><p><button id="acctOut">Sign out</button></p></dialog>
+  <div style="margin-top:10px" id="acctDevs"></div><p><button id="acctPhone" type="button">Sign in another phone</button> <button id="acctMac" type="button">Set up The Crate</button></p><p><button data-invite type="button">Invite a friend</button> <button id="acctOut">Sign out</button></p></dialog>
 <dialog id="histM" class="sheet" aria-label="Sync history"><div class="top"><b>Sync history</b><button data-close aria-label="Close">✕</button></div>
   <div id="histSay" class="dim" role="status" hidden></div><div id="histList"></div></dialog>
 <dialog id="safeM" class="sheet" aria-label="What will change"><div class="top"><b>What will change</b><button data-close aria-label="Close">✕</button></div>
@@ -283,11 +293,11 @@
   <form class="arow" id="mlNameF" hidden><input id="mlName" maxlength="80" autocomplete="off" placeholder="Playlist name" aria-label="New playlist name" required><button id="mlNameGo">Make</button></form>
   <form class="arow" id="mlF"><input id="mlIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud, Spotify or Apple Music link" aria-label="Playlist link" required><button id="mlGo">Make playlist</button></form>
   <div class="dim" id="mlSay" role="status" aria-live="polite"></div><div id="mlRows"></div></dialog>
-<dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close id="pickX" aria-label="Close">✕</button></div>
+<dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close aria-label="Close">✕</button></div>
   <label class="arow"><input type="radio" name="pick" value="all"> All songs</label>
   <label class="arow"><input type="radio" name="pick" value="lists"> Only these playlists</label>
   <div id="pickLists" class="picks"></div><p><button id="pickSave" disabled>Save</button></p></dialog>
-<dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
+<dialog id="admin" class="sheet" aria-label="Admin"><div class="top"><b>Admin</b><button data-invite type="button">Invite a friend</button><button id="styleExport">Export</button><button data-close aria-label="Close">✕</button></div>
   <div class="dim" id="admTop"></div><table class="adm"><tbody id="admRows"></tbody></table></dialog>
 <dialog id="admDel" class="sheet" aria-label="Delete account"><div class="top"><b>Delete account</b><button data-close aria-label="Close">✕</button></div>
   <p class="dim" id="admDelWhat"></p><input id="admDelIn" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%" aria-label="Type the address to delete">
@@ -505,7 +515,7 @@ async function loadSongs() {
   taken = await kv('taken', {});
   const me = d && d.cloud ? costNote() : null;
   await takeSongs(d);
-  if (me) me.then(m => { macLine(m); pickAsk(m); }).catch(() => {});  // (once the list says it's the cloud)
+  if (me) me.then(m => { pickAsk(m); macLine(m); }).catch(() => {});  // (once the list says it's the cloud)
   loadLists();
 }
 async function takeSongs(d) {
@@ -524,7 +534,8 @@ let listTry = 0;
 async function freshList() {
   if (Date.now() - Math.max(listAt, listTry) < (macBusy ? 60e3 : 300e3)) return;
   listTry = Date.now();
-  try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d); } catch (e) {}
+  try { const d = await api('/m/api/songs'); await put('kv', d, 'songs'); listAt = Date.now(); await takeSongs(d);
+    if (choice === null && songs.length) { await loadLists(); await pickDue(); } } catch (e) {}
 }
 // the cloud: this month's cost against the account's limit, said only at 80% and at the limit, always with its one
 // button: Ask for more (the request kept in the cloud for the administrator, one a day; asked again, the cloud says it's
@@ -547,8 +558,8 @@ function asks(list) {
   $('#asks').innerHTML = (list || []).map(a => `<div class="note"><span class="grow">${esc(a.line)}</span>
     <button data-give="${esc(a.id)}">Give $5 more</button></div>`).join('');
 }
-// the administrator: friends asking to join (the cloud's front page), each with Approve and Decline; Approve gives
-// their one-use join link (shown this once) to send them: the share sheet, else copied
+// the administrator: friends asking to join (the cloud's front page), each with Approve and Decline; let in, they sign
+// in with the email and password they asked with
 function joins(list) {
   $('#joins').innerHTML = (list || []).map(j => `<div class="note"><span class="grow">${esc(j.name)} asked to join · ${esc(j.email)}${j.existing ? ' · existing account' : ''}</span>
     <button data-join="approve" data-id="${esc(j.id)}">Approve</button><button data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('');
@@ -665,24 +676,32 @@ $('#asks').onclick = async e => {
 // hour and it hadn't finished, to open it. While it sends, the list comes fresh as songs arrive, so saving takes them.
 // Songs chosen for this phone the cloud has no sound for yet (coming, counted by storeLine) can only come from the Mac:
 // the line says how many and to keep the Mac on (or open it), with a "?" to the help.
-let macBusy = false, macAway = false, macN = -1, macAt = 0, macMe = null, coming = 0;
+let macBusy = false, macAway = false, macN = -1, macOn = false, macOwed = false, macAt = 0, macMe = null, coming = 0;
 const many = n => Number(n || 0).toLocaleString('en-US');
 function macLine(me) {
-  if (me) macMe = me; else me = macMe;  // (storeLine asks again with the last word from the cloud)
+  const told = !!me; if (me) macMe = me; else me = macMe;  // (storeLine asks again with the last word from the cloud)
   const m = me && me.mac, el = $('#macLine');
   if (!me || HOME !== 'the cloud' || !('mac' in me)) return;
-  const late = !m || m.ago > 1800, n = coming;
-  const away = macAway = (m ? late && (m.sending || !m.n) && m.n < m.N : !songs.length) || (late && n > 0);
-  macBusy = !away && (!!(m && m.sending && m.n < m.N) || n > 0);
+  const ask = choice === null && songs.length > 0;  // (not answered yet: the Mac sends no sound, so none is coming; one button asks)
+  const late = !m || m.ago > 1800, n = ask ? 0 : coming;
+  const names = !!(m && m.sending && !m.N), more = !!m && (m.n < m.N || names);  // (names: before "Which songs?" is answered the Mac sends the list and counts none)
+  const away = macAway = (m ? late && (m.sending || !m.n) && more : !songs.length) || (late && n > 0);
+  macBusy = !away && ((more && m.sending) || n > 0);
   el.textContent = n > 0 ? (away ? `${many(n)} ${n === 1 ? 'song waits' : 'songs wait'} on your Mac: open The Crate there` : `${many(n)} still coming from your Mac — keep the Mac on`)
-    : away ? 'Open The Crate on your Mac to send your songs' : macBusy ? `Your Mac is sending your songs: ${many(m.n)} of ${many(m.N)}` : '';
+    : away ? (ask ? '' : 'Open The Crate on your Mac to send your songs') : macBusy ? 'Your Mac is sending your songs' + (names ? '' : `: ${many(m.n)} of ${many(m.N)}`) : '';
   const first = !m && !songs.length && !n;  // (no Mac yet: one step, not a line about a Mac it hasn't got)
   $('#macFirst').hidden = !first; if (first) el.textContent = '';
-  el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0);
-  if (m && m.n !== macN) { if (macN >= 0) { listAt = 0; freshList(); } macN = m.n; }
+  el.hidden = !el.textContent; $('#macWhy').hidden = !(n > 0); $('#macPick').hidden = !ask;
+  // (word from the cloud: the list again when more is up, while only names come, once the Mac is done, and until it has songs.
+  // The word counts as heard once its list is here: a list that failed is owed, and asked for again)
+  if (told && m) {
+    const heard = () => { macN = m.n; macOn = m.sending; macOwed = false; };
+    macOwed = macOwed || !songs.length || (macN >= 0 && (m.n !== macN || m.sending !== macOn || (names && !late)));
+    if (macOwed) { listAt = listTry = 0; freshList().then(() => { if (listAt) heard(); }); } else heard();
+  }
 }
-async function macCheck() {  // (only while the Mac sends or is away, online, the cloud asked at most once a minute)
-  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway) || Date.now() - macAt < 60e3) return;
+async function macCheck() {  // (online, while the Mac sends or is away, a list is owed or no songs are here yet: the cloud asked at most once a minute)
+  if (HOME !== 'the cloud' || !isOn || !(macBusy || macAway || macOwed || !songs.length) || Date.now() - macAt < 60e3) return;
   macAt = Date.now();
   const me = await api('/api/me').catch(() => null);
   if (me) macLine(me);
@@ -693,18 +712,23 @@ function pickNames() {
   const pl = songs.filter(s => s.pl).map(s => s.pl), ls = (lists || []).map(l => l.name).filter(n => !/^all songs$/i.test(n));
   return [...new Set([...pl, ...ls])];
 }
-let pickLoose = false;  // (Save failed, or no signal: the first ask can be closed too, and comes back next time)
+let pickLoose = false, pickWas = '';  // (pickLoose: opened on this page; closed with no answer, it's asked again the next time the app opens)
 async function openPick() {
+  pickLoose = true;
   if (!lists) await loadLists().catch(() => {});
-  const c = choice || null, on = new Set(c && c.lists || []), names = pickNames();
-  pickLoose = pickLoose || !isOn; $('#pickX').hidden = !c && !pickLoose;
+  const c = choice || null, on = new Set(c && c.lists || []);
   for (const r of document.querySelectorAll('#pick [name=pick]')) r.checked = c ? (r.value === 'all') === !!c.all : false;
+  pickWas = ''; pickDraw(on);
+  if (!$('#pick').open) $('#pick').showModal();
+}
+function pickDraw(on = new Set()) {
+  const names = pickNames(), now = names.join('\n'); if (now && now === pickWas) return;
+  pickWas = now;
   // (a chosen playlist gone or renamed on the Mac: shown greyed, unticked, to pick again)
   const gone = [...on].filter(n => !names.includes(n));
   $('#pickLists').innerHTML = names.map(n => `<label><input type="checkbox" value="${esc(n)}"${on.has(n) ? ' checked' : ''}> ${esc(n)}</label>`).join('')
     + gone.map(n => `<label class="dim"><input type="checkbox" value="${esc(n)}"> ${esc(n)} (missing)</label>`).join('');
   pickState();
-  if (!$('#pick').open) $('#pick').showModal();
 }
 function pickState() {
   const all = $('#pick [value=all]').checked, some = $('#pick [value=lists]').checked;
@@ -715,11 +739,19 @@ function pickState() {
 async function pickAsk(m) {
   if (!m || !('choice' in m)) return;  // (a cloud that doesn't ask: all songs)
   choice = m.choice; await put('kv', choice, 'choice').catch(() => {});
-  if (choice === null && !$('#pick').open) openPick();
+  await pickDue();
+}
+// (nothing sent yet: nothing to choose from, so it's asked once the first songs are in; never over an open song. More
+// playlists in while it's open: drawn too, unless some are ticked)
+async function pickDue() {
+  const due = () => choice === null && songs.length && !document.querySelector('body.song');
+  if (due() && !lists) await loadLists().catch(() => {});
+  if (!due()) return;
+  if (!$('#pick').open) { if (!pickLoose) await openPick(); } else if (!document.querySelector('#pickLists input:checked')) pickDraw();
 }
 $('#pick').oninput = pickState;
-$('#pick').oncancel = e => { if (!choice && !pickLoose && isOn) e.preventDefault(); };  // (the first time: answered, never just closed)
 $('#acctSongs').onclick = () => { $('#acct').close(); openPick(); };
+$('#macPick').onclick = () => openPick();
 $('#pickSave').onclick = async () => {
   const b = $('#pickSave'), all = $('#pick [value=all]').checked;
   const body = all ? {all: true} : {lists: [...document.querySelectorAll('#pickLists input:checked')].map(x => x.value)};
@@ -727,9 +759,9 @@ $('#pickSave').onclick = async () => {
   try {
     const r = await api('/api/account/songs', body);
     choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
-    $('#pick').close(); fill();
+    $('#pick').close(); storeLine(); fill();
   } catch (x) {
-    b.disabled = false; b.textContent = 'Save'; pickLoose = true; $('#pickX').hidden = false;
+    b.disabled = false; b.textContent = 'Save';
     toast(x.status ? x.message : 'That needs the cloud: try again online.');
   }
 };
@@ -801,7 +833,16 @@ async function signOut() {
 }
 $('#acctOut').onclick = signOut;
 $('#acctPhone').onclick = () => { location.href = '/link'; };
-$('#acctMac').onclick = $('#macGet').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: Download for Mac and its steps)
+$('#acctMac').onclick = $('#macGet').onclick = () => { location.href = API + '/get'; };  // (the cloud's page: this phone's steps and the Mac's)
+// Invite a friend (your account, and the administrator's panel): the cloud's front page. They ask to join there and
+// wait for the administrator's Approve; the share sheet on a phone (closed: nothing), else copied
+async function invite(b) {
+  const l = new URL((API || '') + '/', location.href).href;
+  if (navigator.share && navigator.maxTouchPoints > 1) try { return await navigator.share({title: 'The Crate', url: l}); } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(l); } catch (_) { return prompt('Link to share', l); }
+  b.textContent = 'Copied'; clearTimeout(b.back); b.back = setTimeout(() => { b.textContent = 'Invite a friend'; }, 3000);
+}
+for (const b of document.querySelectorAll('[data-invite]')) b.onclick = () => invite(b);
 // Signed out: email and password right here (a Home Screen app keeps its own sign-in apart from Safari's, so it signs
 // in by itself, no page to leave to). The password goes to the cloud only.
 function signedOut() {
@@ -941,8 +982,10 @@ async function loadLists() {
   lists = d.lists; tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};
   fillFilter(); if (!document.body.classList.contains('song')) render();
 }
+let firstView = '';  // (none picked yet: Needs review, or All songs when nothing waits for a look)
 function fillFilter() {
-  const sel = $('#filter'), was = localStorage.getItem('crate-filter') || sel.value || 'review';
+  if (!firstView && songs.length) firstView = songs.some(needs) ? 'review' : 'all';
+  const sel = $('#filter'), was = localStorage.getItem('crate-filter') || firstView || 'review';
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
     sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
@@ -1003,7 +1046,7 @@ function render() {
   $('#rows').innerHTML = view.length ? view.map((s, i) => `<div class="row" data-i="${i}"><span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
       <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
       <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`).join('')
-    : `<p class="dim" style="padding:16px">${f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
+    : `<p class="dim" style="padding:16px">${!songs.length ? 'No songs yet.' : f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
 // The list's cues and waveforms are kept on the phone as it shows them (the sound is saved by fill()), so every
@@ -1091,7 +1134,10 @@ const fillOn = async () => { const v = await kv('fill', null); return v === null
 // "Which songs on this phone?" (the cloud's answer, kept for offline): undefined where it's never asked (the Mac's own
 // page, an older cloud: all songs), null before it's answered (nothing saved yet), {all: true} or {lists: [names]}
 let choice;
-const askedChoice = async () => { if (choice === undefined) choice = await kv('choice', undefined); return choice; };
+const askedChoice = async () => {  // (the cloud's answer, come while the kept one was read, stands)
+  if (choice === undefined) { const c = await kv('choice', undefined); if (choice === undefined) choice = c; }
+  return choice;
+};
 // the songs chosen, by their playlists (the decks' lists, or the synced playlist by name); null: all of them
 function chosenSongs(c) {
   if (!c || c.all) return null;
@@ -1349,7 +1395,7 @@ function closeSong(draw = true) {
   gridFlush(); A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
   document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
-$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); };
+$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); render(); pickDue(); };
 $('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
 $('#next').onclick = () => { A.pause(); openSong(idx + 1); };
 $('#ok').onclick = async () => {
@@ -1557,8 +1603,11 @@ function menuTitle() { const c = picked(); if (!c) return $('#menu').close();
     b.hidden = b.dataset.k === partNow(c); b.textContent = word; b.style.setProperty('--c', color); }
   const at = cur.grid ? barBeat(c.s, cur.grid) : ''; $('#menuBarIn').value = /^\d+\.\d+$/.test(at) ? at : ''; $('#menuBarWhy').hidden = true;
   menuTools(c); }
-function menu(at) { menuAt = at; $('#menuSw').hidden = true; $('#menuColor').ariaExpanded = 'false'; menuTitle(); if (picked()) $('#menu').showModal(); }
+let menuTap = false;  // (a press that began inside the menu: lifting the finger that held a pad open lands on a button here, and is no press)
+function menu(at) { menuAt = at; menuTap = false; $('#menuSw').hidden = true; $('#menuColor').ariaExpanded = 'false'; menuTitle(); if (picked()) $('#menu').showModal(); }
+$('#menu').onpointerdown = () => { menuTap = true; };
 $('#menu').onclick = e => {
+  if (e.detail > 0 && !menuTap) return e.preventDefault();
   const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return;
   const c = picked();
   if (c && (a === '-1' || a === '+1')) {  // a beat earlier or later; the menu stays for the next nudge
@@ -1891,7 +1940,7 @@ async function takePacks(packs) {
 const USBLINE = 'Your songs are already on this phone. No need to plug in your USB.';
 $('#help').onclick = $('#macWhy').onclick = () => $('#helpBox').showModal(); $('#helpOk').onclick = () => $('#helpBox').close();
 async function notes() {
-  const ns = await kv('notices', []), hint = !(await kv('usbHint', false));  // (said once, at the first run)
+  const ns = await kv('notices', []), hint = Object.keys(taken).length > 0 && !(await kv('usbHint', false));  // (said once, when the first songs are saved)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
       ? `Cues on “${esc(n.t)}” are kept on this phone until the song is back on ${HOME}.`
       : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>

@@ -512,6 +512,17 @@ def admin_act(dir, body):
     return r
 
 
+def admin_requests(dir):
+    """Friends asking to join (the cloud's front page), waiting for the administrator: {requests: [{id, name, email,
+    existing?}]} (403 for anyone else)."""
+    return api(dir, "GET", "/api/mac/admin/requests")
+
+
+def admin_request(dir, id, op):
+    """approve or decline one of them: {ok, requests} and, let in, {name, existing?, mailed}."""
+    return api(dir, "POST", "/api/mac/admin/request", {"id": str(id), "op": str(op)})
+
+
 def admin_styles(dir):
     """The administrator's export of the shared cue styles, every record on its own. Read only for him to look at:
     nothing here ever sets a cue from it."""
@@ -1077,6 +1088,7 @@ def _send_lists(dir, st, decks):
             with change(dir) as c2:
                 if token(dir):
                     c2["lists_sent"], c2["lists_got"], c2["lists_at"] = h, str(got.get("hash") or h), time.time()
+                    st["lists"] = c2["lists_got"]  # (as the cloud has them now: not sent twice in one run)
     except CloudError as e:
         if e.status not in (409, 413, 429, 503):
             raise
@@ -1463,6 +1475,12 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
             if not items and not ok:
                 if not turn():
                     return changed
+                if decks is not None:  # (first: the phone asks "Which songs?" once the first songs are up, from these)
+                    try:
+                        _send_lists(dir, st, decks)
+                    except CloudError as e:
+                        if e.status == 401:
+                            raise  # (else the songs still go, and step 3 tries them again)
                 progress(dir, sent, goes(), True, media)  # (sending: only once there's a song to send)
             ok = True
             items.append(item)
@@ -1480,7 +1498,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
         except Exception as e:
             _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
-    # 3. the decks' playlists (the phone's filter)
+    # 3. the decks' playlists (the phone's filter), unless they went before the songs
     if decks is not None and not rest:
         _send_lists(dir, st, decks)
 
