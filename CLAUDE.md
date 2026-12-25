@@ -339,8 +339,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   only in its spare room (size kept, written on a copy swapped in, time moved on). `export.pdb` holds no cues: not touched.
   Grid Undo/Reset are for Mac songs. Tests: `test_usbsongs.py`. Not yet tried on a real deck.
 - **Smart cues (`smartcues.py`, through `cues.py`; option `smartCues`, on):** as he cues (`phrased()`, step
-  `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, every cue on the 8-bar lines from 1.1, Build-up N
-  before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most
+  `grid: "phrase"`; `"free"` is the older setter): A is 1.1 Bars, each section counts from its own real drop, Build-up N
+  a phrase (8 or 16 bars) before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most
   8, kept 1.1 → Drop 1 → Build-up 1 → Drop 2 → Build-up 2 → Outro → Breakdown → Hit (`FIRST`). Lines from
   rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads (in time order; when some pads are his, by importance: `cues.IMPORTANCE`), skipped within a bar of his cue; full pads → rekordbox memory cues.
   Serato: only each Serato USB's copy, in its tag's spare room, written on a copy swapped in (`seratoswap.py`: same size, so `usb_tidy` never swaps
@@ -351,14 +351,20 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   inside the normal deck run (USB in, rekordbox closed, backups first): `dj.relearn` first runs Learn (marked songs
   ×`cuelearn.WEIGHT` + every song with a part cue of his, `cuelearn.others`), then `smartcues.rerun` moves only the
   unlocked ones (`cues.smart_lock`); new parts go in empty pads (`fill`) only where no cue is his. Tests: `test_cue_redo.py`.
-  **8-bar lines, every auto cue:** each sits on bar 1+8k from 1.1, the first downbeat with the grid carried back to the start (`smartcues.carried`, as `smartedit.bar` and the Cue Editor count; or 4 bars on, for a whole song whose
-  changes all sit there: `phase`); off-line parts snap to the nearest line (tie: the heard change), clashes keep the
-  more important cue and move the other one line (Build-up back, else on) or drop it (`smartcues.lines`); the check is
-  `off_lines`. Only a "Drop N Hit" (a fake drop's real hit: sub-bass jumps right after a short dip) may sit off a
+  **Lines, every auto cue:** where a song's drops share a count, each cue sits on bar 1+8k from 1.1, the first
+  downbeat with the grid carried back to the start (`smartcues.carried`, as `smartedit.bar` and the Cue Editor count; or
+  another offset the whole song shares: `phase`); where they don't, each section has its own lines, 8 bars apart, from
+  the bar its bass really comes in on (`smartcues.sections`; a drop with no rise goes to a clear one 1 to 3 bars off).
+  Off-line parts snap to the nearest line (tie: the heard change), clashes keep the more important cue and move the
+  other one line (Build-up back, else on) or drop it (`smartcues.lines`); the check is `off_lines`. Only a "Drop N Hit"
+  (a fake drop's real hit: sub-bass jumps right after a short dip) may sit off a
   line, and only on a pad left free. **Style:** `cuelearn.shape` (his habits in bars and part names) per genre group
   (`cuelearn.GROUPS`, the song's main genre; under `MIN_GROUP` songs → the overall style) goes to `style.json`
   (version, updated, bars and names only: `clean`); `load_style` takes a newer `style-cloud.json`/account copy;
   `summary` is the anonymous one to pool; `smartcues.learnt(dir, rel)` reads it.
+  **Colour follows the name, whatever the pad** (`smartedit.part_color`, `cues.tint`): a deck's own pad colour
+  (`DECK_DEFAULT`) or none is nobody's pick; a sync colours The Crate's own cues, yours only in a song you asked to redo.
+  `cuecheck.py` counts cues whose name, bar and colour disagree after each sync (`cue-check.json`).
 - **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
   Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
   0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.

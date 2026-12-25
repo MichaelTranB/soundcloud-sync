@@ -4000,6 +4000,14 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 unmapped.append(f"{os.path.splitext(os.path.basename(rel))[0]}: its new cues have no names (its sound "
                                 "couldn't be read)")
         unmapped = list(dict.fromkeys(unmapped))
+        noted = ""
+        if not DRY and not FOLLOW:
+            try:
+                import cuecheck
+                bad, noted = cuecheck.run(dir, state, data, tpl, set(rels) - set(pads) - set(mfix))
+                problems += [bad] if bad else []
+            except Exception as e:  # (the check never stops a run)
+                problems.append(f"the cue check couldn't run ({e!r})")
         if not DRY:
             with open(os.path.join(dir, "cues-unmapped.txt"), "w") as f:  # for the page: what couldn't be carried
                 f.write("".join(u + "\n" for u in unmapped))
@@ -4017,7 +4025,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         said = ", ".join([f"{namer.count} cue{'s' * (namer.count != 1)} named"] + ([said] if said else []))
     return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
             "held": len(held), "heldSongs": len({h[0] if isinstance(h, tuple) else h for h in held}),
-            "problems": problems, "smart": smartcues.counts(data)}
+            "problems": problems, "smart": smartcues.counts(data), "note": noted}
 
 
 def _drift_log(dir, off):
@@ -4518,6 +4526,8 @@ if __name__ == "__main__":
         for p in got.get("problems") or []:  # (a library that couldn't take them: dj.py says CUES PROBLEM)
             if any(w in p for w in FAILS):
                 print("PROBLEM: " + p.replace("\n", " ")[:300])
+        if got.get("note"):  # (for the log alone: cuecheck.py)
+            print("NOTE: " + got["note"])
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:
