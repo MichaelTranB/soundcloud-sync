@@ -453,6 +453,30 @@ class Sharing(unittest.TestCase):
         self.ends_once()
         self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
 
+    def test_one_an_earlier_run_left_and_this_one_ends_starts_the_count_again(self):
+        """The Crate started again while slskd was still signing in, after others that ended by themselves: ending
+        that one is on purpose, so the next to end by itself is the first in a row. The wait it had stays. One that
+        was gone already leaves the count as it was."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        with open(os.path.join(self.dir, slskshare.PIDF), "w") as f:
+            f.write("999999")
+        sh = self.sharer()
+        sh.clear_stale()
+        self.assertEqual(sh.ends, slskshare.KEEPS_FAILING - 1)
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "slskd"])  # (as ps shows it)
+        threading.Thread(target=left.wait, daemon=True).start()  # (reaped as it ends, so it is seen gone)
+        self.addCleanup(lambda: left.poll() is None and left.kill())
+        with open(os.path.join(self.dir, slskshare.PIDF), "w") as f:
+            f.write(str(left.pid))
+        time.sleep(0.2)  # (the stand-in is running as slskd)
+        sh = self.sharer()
+        waits = sh.not_before
+        sh.clear_stale()
+        self.assertEqual((sh.ends, sh.not_before), (0, waits))
+        self.assertEqual(self.sharer().ends, 0)  # (kept, whatever ends The Crate next)
+
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
         starts = []

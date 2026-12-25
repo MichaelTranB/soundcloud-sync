@@ -1286,6 +1286,9 @@ class Sharer:
             return
         if _alive(pid) and _is_slskd(pid):
             self._end(pid)
+            if self.ends:  # (stopped on purpose, not ending by itself: _failed(); the wait it had stays)
+                self.ends = 0
+                self._save()
         try:
             os.remove(os.path.join(self.dir, PIDF))
         except OSError:
