@@ -168,6 +168,40 @@ class Searched(unittest.TestCase):
         soulseek.save_got(self.d, [[LINK, name, os.path.join(self.d, "to-buy.tsv")]])
         self.assertEqual(self.turn(2), [])
 
+    def test_a_long_list_finishes_some_songs_before_it_starts_the_rest(self):
+        """Every song's first other way came before any song's second: the time was up with no song done, each sync."""
+        rows, names = [], ["Tove Lo", "Dua Lipa", "Kesha", "Rihanna"]
+        for i, who in enumerate(names):
+            link, name = f"https://soundcloud.com/a/{i}", f"Flume - Say It ft. {who} (RAVENSCOON FLIP)"
+            rows.append(f"{name}\t{link}\t\t204\n")
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.writelines(rows)
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH)
+            f.writelines(f"{r.split(chr(9))[1]}\t{r.split(chr(9))[0]}\t7\t{int(time.time() - 60)}\n" for r in rows)
+        soulseek.prepare(self.d, self.music)
+        self.ended(*(soulseek.query(*w) for w in self.turn(1)))
+        whose = {(a, t): (link, own) for link, a, t, own in (
+            line.rstrip("\n").split("\t") for line in open(os.path.join(self.d, soulseek.SEARCHED)))}
+        ways = [link for link, own in whose.values() if own == "0"]
+        with mock.patch.object(soulseek, "BATCH", 2):
+            rounds = []
+            while took := self.turn(2):
+                rounds.append([whose[w][0][-1] for w in took])
+        self.assertTrue(all(len(r) <= 2 for r in rounds), rounds)
+        self.assertEqual(sum(map(len, rounds)), len(ways))  # (every way still comes)
+        flat = "".join(sum(rounds, []))
+        self.assertLess(flat.rindex("0"), flat.index("3"))  # the first song is done with before the last begins
+
+    def test_a_song_that_waits_never_holds_back_one_with_the_same_printed_name(self):
+        name = "Foo - Bar - Song"
+        rows = [("https://soundcloud.com/a/one", name, "Foo", "Bar - Song", 200),
+                ("https://soundcloud.com/a/two", name, "Foo - Bar", "Song", 200)]
+        self.missed(rows[0][0], name, 7, time.time() - 60)
+        with mock.patch.object(soulseek, "to_get", return_value=rows), mock.patch.object(soulseek, "also", return_value=[]):
+            soulseek.prepare(self.d, self.music)
+        self.assertEqual(self.searched(), [("Foo - Bar", "Song")])
+
     def test_an_old_file_under_a_spelling_never_searched_is_not_taken(self):
         """One left by an earlier run was taken in as the next pass began, and the song was never looked for there."""
         q = "Britney Spears - Toxic (Levity Remix)"
@@ -263,6 +297,9 @@ class Searched(unittest.TestCase):
         for lines in ((going,), (going, cut), (f"[1] SongJob: searching: {q}",)):
             self.assertEqual(shown(*lines, soulseek.TURN_OVER, f"[1] SongJob: searching: {other}"), "queued")
         self.assertEqual(shown(going, soulseek.TURN_OVER, going), "downloading")  # its last turn has come
+        os.remove(os.path.join(self.d, searchname.PASS))  # cut off by the last turn: this sync searches no more
+        self.assertEqual(shown(going, soulseek.TURN_OVER), "missing")
+        open(os.path.join(self.d, searchname.PASS), "w").close()
         self.assertEqual(shown(f"[1] SongJob: failed [No search results]: {q}", soulseek.TURN_OVER), "missing")
 
     def test_only_songs_whose_own_search_finished_go_on_to_other_spellings(self):

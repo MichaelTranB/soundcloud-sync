@@ -518,7 +518,6 @@ def prepare(d, slsk):
         key = said(artist, title)
         if link in have or not title or key in seen or (only is not None and link not in only):
             continue
-        seen.add(key)
         # a track Soulseek had nothing for, or only wrong files, is also searched other ways (also()), at once
         # the first time; "fresh" until the passes of the sync that added them are counted (missed()). One you
         # gave a name is searched every way that name can be written (searchname.ways).
@@ -530,7 +529,8 @@ def prepare(d, slsk):
         fresh = any((link, *w) not in tried or tried[(link, *w)] > last for w in ways)
         if only is None and (resting(thrown.get(link), now) or not (fresh or due(miss.get(link), query(artist, title), now))):
             later += 1
-            continue
+            continue  # (not in seen: another song whose name prints the same may be due now)
+        seen.add(key)
         out.append((artist, title, secs))
         ran.append((link, artist, title, 1))
         for w in ways:
@@ -558,9 +558,14 @@ def prepare(d, slsk):
           + (f"; {later} not on Soulseek lately, looked for later" if later else ""))
 
 
+BATCH = 20  # songs whose other ways are gone through at a time
+
+
 def turn(d, slsk, n):
     """A pass's searches (soulseek.csv) go in turns: 1, each track's own search; 2, one other way it can be written,
-    only for tracks still to get by then (soulseek.sh asks for this turn again until no way is left); 3, the own
+    only for tracks still to get by then (soulseek.sh asks for this turn again until no way is left), the first BATCH
+    songs that have one left: with a long list's all at once, the time was up before any song had all its ways tried,
+    none was ever done with (missed()), and every sync did the same again; 3, the own
     searches the first turn didn't come to the end of (its share of the time was up, or sockseek stopped early), with
     the time that is left. All at once, a track already got was searched and fetched again under each other spelling,
     and the looser ones brought other songs (Dec 24: one song four times, three wrong ones). A track's other ways are
@@ -580,6 +585,8 @@ def turn(d, slsk, n):
         if n == 2:
             if way != 2 or link in owed or link in now or tuple(r[:2]) in tried:
                 continue
+            if len(now) == BATCH:
+                break
             now.add(link)
         elif way != 1 or (n == 3 and link not in owed):
             continue
@@ -1707,8 +1714,8 @@ def progress(d, live):
     # soulseek-run.log: every finished pass (of this sync while one runs, else of the last one);
     # soulseek-pass.log: the pass running now (lossless first, then 320 MP3 for what that didn't find).
     done, now = events("soulseek-run.log"), events("soulseek-pass.log", looked) if live else {}
-    # more: has another way still to be searched in the pass going now (a later turn; none once the passes are over,
-    # while the same sync goes on to the cues and the USB)
+    # queued: searched for in the pass going now; more: in a way still to come (a later turn). None once the passes are
+    # over, while the same sync goes on to the cues and the USB.
     queued, more = set(), set()
     if live:
         import searchname
@@ -1716,9 +1723,9 @@ def progress(d, live):
         try:
             with open(os.path.join(d, "soulseek.csv"), newline="") as f:
                 want = {(r["Artist"], r["Title"]) for r in csv.DictReader(f)}
-            queued = {link for link, artist, title in run_asked(d) if (artist, title) in want}
-            more = {link for link, artist, title in run_asked(d) if going and (artist, title) in want
-                    and query(artist, title) not in looked}
+            asked = [(link, query(artist, title)) for link, artist, title in run_asked(d)
+                     if going and (artist, title) in want]
+            queued, more = {link for link, _ in asked}, {link for link, q in asked if q not in looked}
         except (OSError, KeyError):
             pass
     miss, t, thrown = load_missed(d), time.time(), strikes(d)
