@@ -424,7 +424,89 @@ class Searched(unittest.TestCase):
         self.assertEqual(sync(["Artist 2"]), ["Artist 2", "Artist 3", "Artist 0", "Artist 1"])
         self.assertEqual(sync([])[0], "Artist 3")
 
-    def test_a_few_songs_always_finish_in_the_time_left(self):
+    def long_list(self, *names):
+        """Songs that each have several other ways, none of them another's too, all missed before. Returns their links."""
+        songs = {f"https://soundcloud.com/a/{i}": f"Flume - {title} ft. {who} (RAVENSCOON FLIP)"
+                 for i, (who, title) in enumerate(zip(names, ("Say It", "Never Be Like You", "Holdin On")))}
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.writelines(f"{name}\t{link}\t\t204\n" for link, name in songs.items())
+        with open(os.path.join(self.d, "soulseek-missed.tsv"), "w") as f:
+            f.write(soulseek.SEARCH)
+            f.writelines(f"{link}\t{name}\t7\t1000\n" for link, name in songs.items())
+        return list(songs)
+
+    def a_sync(self, rounds, said="No search results"):
+        """One pass with time for this many rounds of other ways. Returns [(link, way)] it searched them in."""
+        soulseek.prepare(self.d, self.music)
+        whose = {(r[1], r[2]): r[0] for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)}
+        names = [soulseek.query(*w) for w in self.turn(1)]
+        self.ended(*names, said=said)
+        took = []
+        for _ in range(rounds):
+            took += self.turn(2)
+        self.ended(*names, *(soulseek.query(*w) for w in took), said=said)
+        shutil.copy(os.path.join(self.d, "soulseek-pass.log"), os.path.join(self.d, "soulseek-run.log"))
+        soulseek.missed(self.d, self.music, "soulseek-pass.log")
+        return [(whose[w], w) for w in took]
+
+    def test_a_sync_goes_on_where_the_time_was_up_for_the_last_one(self):
+        """With time for two rounds a sync, the first songs were searched the same two ways each time, never their
+        last ones, and the songs after them never had a turn."""
+        links = self.long_list("Tove Lo", "Dua Lipa", "Kesha")
+        soulseek.prepare(self.d, self.music)
+        ways = [(r[0], (r[1], r[2])) for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4) if r[3] == "0"]
+        self.assertGreater(len([w for w in ways if w[0] == links[0]]), 2)
+        took, syncs = [], 0
+        with mock.patch.object(soulseek, "BATCH", 1):
+            while len(took) < len(ways) and syncs < len(ways):
+                took += self.a_sync(2)
+                syncs += 1
+        self.assertEqual(sorted(took), sorted(ways))  # each way once, none twice
+        self.assertEqual(set(soulseek.load_missed(self.d)), set(links))
+        self.assertTrue(all(n == 8 for _, n, _ in soulseek.load_missed(self.d).values()))  # (searched every way: missed)
+        self.assertEqual(soulseek.partway(self.d), {})  # done with: the next time, every way again
+
+    def test_a_song_found_in_an_earlier_part_is_no_miss(self):
+        """Somebody had it under a way the last sync searched: nothing under the rest doesn't make it "not there"."""
+        self.long_list("Tove Lo")
+        self.assertEqual(len(self.a_sync(1, said="All downloads failed")), 1)
+        self.assertTrue(self.a_sync(20))
+        self.assertNotIn("https://soundcloud.com/a/0", soulseek.load_missed(self.d))
+        self.assertIn("https://soundcloud.com/a/0", soulseek.gone_through(self.d))
+
+    def test_each_pass_keeps_its_own_part_and_search_now_leaves_nothing_out(self):
+        self.long_list("Tove Lo")
+        took = [w for _, w in self.a_sync(1)]
+        soulseek.prepare(self.d, self.music)
+        self.ended(*(soulseek.query(*w) for w in self.turn(1)))
+        import searchname
+        with open(os.path.join(self.d, searchname.PASS), "w") as f:
+            f.write("lossless\n")
+        self.assertEqual(self.turn(2), took)  # (searched for an MP3 only)
+        with open(os.path.join(self.d, searchname.PASS), "w") as f:
+            f.write("mp3\n")
+        open(os.path.join(self.d, soulseek.STARTED), "w").close()
+        self.assertNotIn(took[0], self.others())
+        open(os.path.join(self.d, soulseek.STARTED), "w").close()
+        with mock.patch.object(searchname, "only", return_value={"https://soundcloud.com/a/0"}):
+            self.assertIn(took[0], self.others())
+
+    def test_a_song_that_only_brings_wrong_files_stops_at_its_last_one(self):
+        """The third wrong file rests a song 30 days, but the pass went on, and a fourth started the count again."""
+        link, other = self.long_list("Tove Lo", "Dua Lipa")
+        soulseek.prepare(self.d, self.music)
+        self.ended(*(soulseek.query(*w) for w in self.turn(1)))
+        whose = {(r[1], r[2]): r[0] for r in soulseek.rows_of(self.d, soulseek.SEARCHED, 4)}
+        with open(os.path.join(self.d, soulseek.WRONG), "w") as f:
+            f.writelines(f"{link}\t{int(time.time())}\t{n}\tpeer\ta.flac\tcheck\tinside it is another song\n"
+                         for n in range(soulseek.STRIKES))
+        self.assertEqual({whose[w] for w in self.others()}, {other})
+        import searchname
+        open(os.path.join(self.d, soulseek.STARTED), "w").close()
+        with mock.patch.object(searchname, "only", return_value={link, other}):  # (asked for by name: still every way)
+            self.assertEqual({whose[w] for w in self.others()}, {link, other})
+
+    def test_a_few_songs_go_on_at_a_time_as_many_as_the_search_limit_fits(self):
         """Two rounds fit what soulseek.sh may search between two waits, at up to five searches a way."""
         with open(os.path.join(os.path.dirname(os.path.abspath(soulseek.__file__)), "soulseek.sh")) as f:
             most = int(re.search(r"--searches-per-time (\d+)", f.read()).group(1))
@@ -440,6 +522,18 @@ class Searched(unittest.TestCase):
             f.write("SongJob: succeeded: Foo - Bar - Song: peer1\\Music\\a.flac\n")
         with mock.patch.object(soulseek, "asked", return_value=[("https://soundcloud.com/a/2", "Foo - Bar", "Song")]):
             self.assertEqual([k for k in soulseek.sources(self.d)], [("foo", "bar - song")])
+
+    def test_who_sent_a_file_is_known_after_a_run_that_stopped_early(self):
+        """Its last pass is only in BEFORE by then: a wrong file was thrown back with nobody's name, and that person
+        was asked for it again."""
+        with open(os.path.join(self.d, "to-buy.tsv"), "w") as f:
+            f.write("Foo - Song\thttps://soundcloud.com/a/1\t\t204\n")
+        with open(os.path.join(self.d, soulseek.BEFORE), "w") as f:
+            f.write("SongJob: succeeded: Foo - Song: peer1\\Music\\a.flac\n")
+        self.assertEqual(soulseek.sources(self.d), {("foo", "song"): ("peer1", "Music\\a.flac")})
+        with open(os.path.join(self.d, "soulseek-pass.log"), "w") as f:  # (a later run's word goes before it)
+            f.write("SongJob: succeeded: Foo - Song: peer2\\b.flac\n")
+        self.assertEqual(soulseek.sources(self.d), {("foo", "song"): ("peer2", "b.flac")})
 
     def test_a_pass_counts_songs_not_the_ways_they_were_searched(self):
         """One song searched three ways and got read "got 1 of 4"."""

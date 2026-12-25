@@ -207,7 +207,8 @@ class Ignored(unittest.TestCase):
     def test_the_search_records_are_never_committed(self):
         for f in ("soulseek-searched.tsv", "soulseek-searched.tsv.tmp", "soulseek-also.tsv", ".searchname.lock",
                   "soulseek-asked.json.ab12", "soulseek-names.tsv.ab12", ".soulseek-pass", soulseek.GONE,
-                  soulseek.GONE + ".tmp", "soulseek-lossless.tsv", soulseek.BEFORE):
+                  soulseek.GONE + ".tmp", "soulseek-lossless.tsv", soulseek.BEFORE, soulseek.PARTWAY,
+                  soulseek.PARTWAY + ".tmp"):
             r = subprocess.run(["git", "-C", HERE, "check-ignore", "-q", "--no-index", f])
             self.assertEqual(r.returncode, 0, f)
 

@@ -277,6 +277,8 @@ soulseek-searched.tsv.tmp
 soulseek-lossless.tsv
 soulseek-gone-through.tsv
 soulseek-gone-through.tsv.tmp
+soulseek-partway.tsv
+soulseek-partway.tsv.tmp
 soulseek-started.csv
 soulseek-turn.csv
 soulseek-turn.csv.tmp
