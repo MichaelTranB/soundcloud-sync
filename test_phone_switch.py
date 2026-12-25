@@ -6,7 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = shutil.which("node")
 
 STUBS = r"""
-let log = [], cur = null, songs = [], view = [], idx = -1, url = null, lists = [], likedName = '', HOME = '', isOn = true;
+let log = [], cur = null, songs = [], view = [], idx = -1, url = null, asked = 0, to = -1, lists = [], likedName = '', HOME = '', isOn = true;
 const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
 const els = {};
 const $ = id => (els[id] = els[id] || {textContent: '', classList: {toggle() {}}, open: false, close() {}});

@@ -800,6 +800,10 @@ class Cloud(unittest.TestCase):
         self.assertEqual(want(["HJ"], {}), (set(), False))  # (a cloud from before them)
         self.assertIsNone(cloud._all_lists(self.dir, {"imports": True}, None, came))
 
+        def broken():
+            raise OSError("no")
+        self.assertIsNone(cloud._all_lists(self.dir, {"imports": True}, decks, broken))  # (what's up keeps its sound)
+
     def test_a_song_up_keeps_its_sound_when_the_mac_cant_be_sure(self):
         self.connect()
         decks = [{"name": "JL", "files": ["two.aiff"]}, {"name": "House", "files": ["song.aiff"]}]

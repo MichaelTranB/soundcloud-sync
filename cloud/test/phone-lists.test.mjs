@@ -85,3 +85,35 @@ test("the decks' lists carry yours as they are now: renamed, off the USB too, a 
   assert.deepEqual(p.own.over([{name: 'All songs', files: []}, {name: 'My playlists / Old name', files: ['A/1.mp3']}]),
     [{name: 'All songs', files: []}, {name: 'My playlists / New name', label: 'New name', mine: 'aaaaaa', files: ['A/2.mp3', 'A/1.mp3']}]);
 });
+
+// The Playlists screen's own list (m.html plists.all, count)
+const screen = ({imports = null, lists = [], songs = [], yours = null, own = {}}) => {
+  const src = cut("  // (a USB list's name beside the playlist's:", '  const kept = p =>') + cut('  let byOf = null, by = null;', '  const cover = f =>');
+  const rows = songs.map(s => typeof s === 'string' ? {f: s} : s);
+  return new Function('imports', 'lists', 'songs', 'ownLists', 'many', `const MINE = 'My playlists / ';\n${src}\nreturn {all, count};`)(imports, lists, rows,
+    {can: () => !!yours, look: () => yours || [], songOf: x => rows.find(s => s.f === (typeof x === 'string' ? x : x && x.rel)), ...own}, String);
+};
+const row = p => [p.name, p.kind, p.usb];
+
+test('no playlist is left out for having the name of another: yours, two imports, the decks\'', () => {
+  const s = screen({songs: ['A/1.mp3', 'A/2.mp3', 'B/1.mp3', 'B/2.mp3', 'C/1.mp3'],
+    imports: [{id: 'i1', name: 'Set', items: ['A/1.mp3', {t: 'Way'}, 'A/2.mp3']}, {id: 'i2', name: 'Set', items: ['B/1.mp3', 'B/2.mp3']}],
+    yours: [{id: 'm1', name: 'Set', items: [{rel: 'A/2.mp3'}], usb: false}, {id: 'm2', name: 'Set', items: []}],
+    lists: [{name: 'All songs', files: ['A/1.mp3', 'C/1.mp3']}, {name: 'Set', files: ['A/1.mp3', 'A/2.mp3']}, {name: 'Set (2)', files: ['B/1.mp3', 'B/2.mp3']}, {name: 'Set (genre)', files: ['C/1.mp3']},
+      {name: 'My playlists / Set', mine: 'm1', files: ['A/2.mp3']}]});
+  const all = s.all();
+  assert.deepEqual(all.map(row), [['Set', 'Mine', false], ['Set', 'Mine', true], ['Set', 'SoundCloud', true], ['Set', 'SoundCloud', true], ['Set (genre)', 'USB', true], ['All songs', 'USB', true]]);
+  assert.equal(new Set(all.map(p => p.key)).size, all.length);
+  assert.deepEqual(all.map(p => p.pick), [['My playlists / Set'], ['My playlists / Set'], ['Set'], ['Set', 'Set (2)'], ['Set (genre)'], ['All songs']]);
+});
+
+test('a USB playlist of the same name with other songs in it is its own', () => {
+  const s = screen({songs: ['A/1.mp3', 'B/1.mp3'], imports: [{id: 'i1', name: 'Set', items: ['A/1.mp3']}], lists: [{name: 'Set', files: ['B/1.mp3']}]});
+  assert.deepEqual(s.all().map(row), [['Set', 'SoundCloud', false], ['Set', 'USB', true]]);
+});
+
+test('how many: the songs that open, of the rows shown', () => {
+  const s = screen({songs: ['A/1.mp3', 'A/2.mp3'], yours: [{id: 'm1', name: 'Mine', items: [{rel: 'A/1.mp3'}, {rel: 'gone.mp3'}, {url: 'u', title: 'Way'}]}],
+    imports: [{id: 'i1', name: 'Sc', items: ['A/1.mp3', {t: 'Way'}, 'gone.mp3', 'A/2.mp3']}], lists: [{name: 'Usb', files: ['A/1.mp3', 'gone.mp3']}]});
+  assert.deepEqual(s.all().map(p => [p.items.length, s.count(p)]), [[3, '1 of 3 songs'], [4, '2 of 4 songs'], [1, '1 song']]);
+});

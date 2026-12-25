@@ -170,6 +170,12 @@ def key(item):
     return item.get("rel") or item.get("link") or item.get("url") or ""
 
 
+def bare(url):
+    """A link without what opens a private playlist or track, as the account and the phone have it (scimport.SECRET)."""
+    import scimport
+    return scimport.SECRET.sub(r"\1", url)
+
+
 def unique(v, name, skip=None):
     """`name`, or `name (2)`, `name (3)`... when another playlist has it (case and accents aside)."""
     base = clean_name(name) or "New playlist"
@@ -986,6 +992,8 @@ def fill(d, src, songs=None):
         imports = {}
     by_url = {t["url"]: t["rel"] for i in imports.values() for t in i.get("tracks") or [] if t.get("url") and t.get("rel")}
     by_url.update({s["url"]: s["rel"] for s in songs or [] if s.get("url")})  # (a copy of one brought in: its songs' places)
+    for u, r in list(by_url.items()):
+        by_url.setdefault(bare(u), r)  # (a copy made on the phone knows a private track by this)
     changed = 0
     with _edit(d, mine=False) as v:
         for p in v["lists"]:

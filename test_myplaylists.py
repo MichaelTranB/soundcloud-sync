@@ -691,6 +691,24 @@ class Fixes(Temp):
         self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])
         self.assertEqual(reading(page, rel), [{"url": page, "rel": rel}, {"url": other}])  # (once)
 
+    def test_a_phones_copy_of_a_private_playlist_gets_its_songs(self):
+        """The phone knows a private track by its link without its key: it is that song once it lands."""
+        import scimport
+        i, _ = scimport.add(self.d, "https://soundcloud.com/someone/sets/friday/s-AAA111bbb")
+        rel = self.put("Artist E - Fifth Song.mp3")
+        with scimport._edit(self.d) as v:
+            v["imports"][0].update(title="Friday", tracks=[{"url": "https://soundcloud.com/e/fifth-song/s-CCC222ddd", "id": "5", "rel": None}])
+        said = scimport.phone(self.d)[0]["items"][0]
+        self.assertEqual(said["url"], "https://soundcloud.com/e/fifth-song")
+        with mp._edit(self.d) as v:
+            v["lists"].append({"id": "c0c0c0c0", "name": "Copy", "made": 1, "items": [{"url": said["url"], "title": said["t"]}]})
+        mp.fill(self.d, self.src, [{"rel": rel}])
+        self.assertNotIn("rel", mp.load(self.d)["lists"][0]["items"][0])
+        with scimport._edit(self.d) as v:
+            v["imports"][0]["tracks"][0]["rel"] = rel
+        mp.fill(self.d, self.src, [{"rel": rel}])
+        self.assertEqual(mp.load(self.d)["lists"][0]["items"][0]["rel"], rel)
+
     def test_the_decks_get_the_librarys_own_spelling(self):
         import dj, unicodedata
         nfd = unicodedata.normalize("NFD", "Beyoncé - Halo.mp3")

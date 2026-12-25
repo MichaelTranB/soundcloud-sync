@@ -547,7 +547,8 @@ export async function putLists(req, env, user) {
   if (tg !== undefined && (!tg || typeof tg !== 'object' || Array.isArray(tg) || Object.keys(tg).length > 20000)) return fail(400, 'bad request');
   for (const [id, name] of Object.entries(tg || {}))
     if (/^[0-9a-f]{1,20}$/.test(id) && typeof name === 'string' && name.length <= 200) tags[id] = name;
-  const imports = b.imports === undefined ? [] : cleanImports(b.imports);  // (each kept with the Mac it's from: by)
+  const last = b.imports === null;  // (this Mac couldn't read them this time: its last ones stay)
+  const imports = b.imports === undefined || last ? [] : cleanImports(b.imports);  // (each kept with the Mac it's from: by)
   if (!imports) return fail(400, 'bad request');
   const L = limits(env);
   let text, n, hash, owners, seen, days;
@@ -557,19 +558,20 @@ export async function putLists(req, env, user) {
     const keep = new Set((Array.isArray(lby) ? lby : []).filter(k => k !== tag && sent(k) >= day - STALE_DAYS));
     const others = keep.size > 0;
     // (by: each Mac's own tags, {mac: {id: name}}, kept like its lists: a Mac that leaves or goes quiet takes its own)
-    let sc = imports.map(i => tag ? {...i, by: tag} : i);
+    const o = tag && (others || last) ? await r2(env, user.id).get(`u/${user.id}/lists.json`) : null, was = o ? parse(await o.text(), {}) : null;
+    const had = (Array.isArray(was?.imports) ? was.imports : []).filter(i => i);
+    let sc = last ? had.filter(i => i.by === tag) : imports.map(i => tag ? {...i, by: tag} : i);
     let out = clean, merged = false, by = tag && Object.keys(tags).length ? {[tag]: tags} : {};
     if (!tag) owners = [];  // (a Mac from before tags: its lists are the lists, as before)
-    else if (!others) {  // (this Mac alone: no old file read)
+    else if (!others) {  // (this Mac alone)
       out = clean.map(l => ({...l, by: tag}));
       owners = clean.length || by[tag] || sc.length ? [tag] : [];
     } else {
-      const o = await r2(env, user.id).get(`u/${user.id}/lists.json`), was = o ? parse(await o.text(), {}) : null;
       out = mergeLists(was?.lists, clean, tag, keep);
       const wb = was?.tagsBy && typeof was.tagsBy === 'object' && !Array.isArray(was.tagsBy) ? was.tagsBy : {};
       for (const [k, v] of Object.entries(wb))
         if (k !== tag && keep.has(k) && v && typeof v === 'object' && !Array.isArray(v)) by[k] = v;
-      sc = [...(Array.isArray(was?.imports) ? was.imports : []).filter(i => i && i.by !== tag && keep.has(i.by)), ...sc]
+      sc = [...had.filter(i => i.by !== tag && keep.has(i.by)), ...sc]
         .sort((x, y) => x.by < y.by ? -1 : x.by > y.by ? 1 : 0);
       owners = [...new Set([...out.flatMap(l => l.by ? [l.by] : Object.keys(l.parts)), ...Object.keys(by), ...sc.map(i => i.by)])].sort();
       merged = true;

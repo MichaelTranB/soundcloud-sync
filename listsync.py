@@ -21,7 +21,7 @@ import threading
 import time
 
 import myplaylists
-from myplaylists import find, key, nfc, unique
+from myplaylists import bare, find, key, nfc, unique
 
 BASE = "cloud-lists.json"  # {"who": the account, "v": its version, "lists": [as it had them]}
 PUT_MAX = 400_000  # characters of playlists in one request (the cloud's free plan has little time for each)
@@ -31,10 +31,11 @@ _one = threading.Lock()
 # ---- as the account and the phone write them ---------------------------------------------------------------------
 
 def _wire(item):
-    """One item here -> the account's: a path, or a song still on its way."""
+    """One item here -> the account's: a path, or a song still on its way (its link without what opens a private one,
+    which stays on this Mac: found again by _keys and _known)."""
     if item.get("rel"):
         return nfc(item["rel"])
-    out = {k: nfc(item[k]) for k in ("link", "url", "artist", "title") if item.get(k)}
+    out = {k: nfc(bare(item[k]) if k in ("link", "url") else item[k]) for k in ("link", "url", "artist", "title") if item.get(k)}
     if isinstance(item.get("secs"), (int, float)) and item["secs"] > 0:
         out["secs"] = item["secs"]
     return out
@@ -154,7 +155,7 @@ def merge(v, base, cloud, gone, now_key):
 
 def _unchanged(p, b, now_key):
     at, mine = {key(i): i for i in p["items"]}, wire(p)
-    return bool(p.get("rules")) or (mine["name"], mine["usb"], list(map(wkey, mine["items"]))) == (
+    return bool(p.get("rules")) or (mine["name"], mine["usb"], list(at)) == (
         b["name"], bool(b["usb"]), [now_key(wkey(w), at) for w in b["items"]])
 
 
@@ -163,10 +164,11 @@ def _keys(v, moves, rels):
     links = {}
     for p in v["lists"]:
         for i in p["items"]:
-            if i.get("rel"):
-                for k in ("link", "url"):
-                    if i.get(k):
-                        links.setdefault(i[k], nfc(i["rel"]))
+            for k in ("link", "url"):
+                if i.get(k) and i.get("rel"):
+                    links.setdefault(i[k], nfc(i["rel"]))
+                if i.get(k) and nfc(bare(i[k])) != key(i):
+                    links.setdefault(nfc(bare(i[k])), nfc(key(i)))
 
     def now_key(k, at):
         if k in at:
@@ -430,7 +432,7 @@ def _apply(d, op, songs):
 
 
 def _known(i):
-    return {nfc(i[k]) for k in ("rel", "link", "url") if i.get(k)}
+    return {nfc(u) for k in ("rel", "link", "url") if i.get(k) for u in {i[k], i[k] if k == "rel" else bare(i[k])}}
 
 
 def _add(p, items):

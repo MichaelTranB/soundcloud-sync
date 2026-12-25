@@ -200,7 +200,8 @@
   #plName { font-weight: 700; }
   #plRows { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .row .no { flex: none; min-width: 1.75rem; text-align: right; font-size: 0.8125rem; color: var(--dim); font-variant-numeric: tabular-nums; }
-  .row .tags, .row .tag { white-space: nowrap; flex: none; }
+  #plRows .tags { flex: none; max-width: 9rem; } #plRows .tag { flex: none; white-space: nowrap; }
+  #plRows .tag.tg { flex: 0 1 auto; min-width: 1.5rem; }  /* (long tags give way: the song's name stays readable) */
   .row.way .cov, .row.way .grow { opacity: .45; } .row.way:active { background: none; }
   .row.was { background: var(--panel); }
   #plAll[hidden], #plTop button[hidden], #plMenu button[hidden] { display: none; }
@@ -1012,7 +1013,11 @@ async function loadLists() {
   // server: a crate.api pointing elsewhere gets the kept lists and no covers.)
   const who = acct;
   if (globalThis.ownLists) ownLists.load();
-  try { d = {...await api('/api/dj/playlists'), who}; if (who === acct) await put('kv', d, 'lists'); }
+  try {
+    d = {...await api('/api/dj/playlists'), who};
+    if (d.imports === null) { const k = await kv('lists', null); d.imports = k && k.who === who ? k.imports : null; }  // (the Mac couldn't read them this time: the last ones)
+    if (who === acct) await put('kv', d, 'lists');
+  }
   catch (e) { d = await kv('lists', null); }
   if (!takeLists(d)) return;
   tagNames = d.tags && typeof d.tags === 'object' ? d.tags : {};
@@ -1393,9 +1398,11 @@ $('#take').onclick = async () => {
 $('#later').onclick = async () => { await put('kv', false, 'fill'); storeLine(); };
 // ---- one song ------------------------------------------------------------------------------------------------------
 let url = null;
+let asked = 0, to = -1;  // (each song asked for has its turn, so a slow one never opens over a later one; to: its place in the list)
 async function openSong(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
+  const turn = ++asked; to = i;
   let pack = null;
   try {
     pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
@@ -1406,19 +1413,20 @@ async function openSong(i) {
     await savePack(pack).catch(() => {});
   }
   catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
-  if (!pack) return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i));
+  if (turn !== asked) return;
+  if (!pack) { to = idx; return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i)); }
   const q = await editsFor(s.f), last = q[q.length - 1], lastGrid = [...q].reverse().find(e => e.grid),
     undo = await kv(undoKey(who, s.f), null).catch(() => null);
-  if (who && acct !== who) return;  // (another account signed in meanwhile: not opened with the one before's cues)
-  idx = i;
+  const hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null), blob = hit && await hit.blob();
+  if (turn !== asked || who && acct !== who) return;  // (another song asked for, this one closed, or another account signed in meanwhile)
+  const at = view[i] && view[i].f === s.f ? i : view.findIndex(x => x.f === s.f);  // (its place now, if the list changed meanwhile)
+  if (at >= 0) i = at;
+  idx = to = i;
   cur = {s, pack, who: acct, cues: pack.cues, pads: clone(last ? last.pads : pack.cues.pads), mem: clone(pack.cues.mem || []),
          grid: lastGrid ? lastGrid.grid : pack.cues.grid, W: bandWave(pack.wave), gridOn: (() => { try { return !!localStorage.getItem('gridOn'); } catch { return false; } })(),
          loop: null, undo: undo && Array.isArray(undo.list) ? undo : {list: [], at: null}};
   if (last) cur.mem = clone(last.mem);
   if (pack.look) try { localStorage.setItem(lookKey(), JSON.stringify(pack.look)); } catch {}
-  const opened = cur, hit = await caches.open(AUDIO).then(c => c.match(aacUrl(s.f))).catch(() => null);
-  const blob = hit && await hit.blob();
-  if (cur !== opened) return;  // (closed meanwhile, as another account signed in, or another song opened: left as it is)
   if (url) URL.revokeObjectURL(url), url = null;
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
@@ -1432,17 +1440,17 @@ async function openSong(i) {
   drawGridRow(); loopShow(); notes();  // (the pads and waveforms drawn with it)
 }
 function closeSong(draw = true) {
-  gridFlush(); A.pause(); cur = null; if ($('#menu').open) $('#menu').close();
+  gridFlush(); A.pause(); asked++; cur = null; if ($('#menu').open) $('#menu').close();
   document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (draw) render();
 }
-$('#back').onclick = () => { gridFlush(); A.pause(); document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (globalThis.plists) plists.back(); render(); pickDue(); };
-$('#prev').onclick = () => { A.pause(); openSong(idx - 1); };
-$('#next').onclick = () => { A.pause(); openSong(idx + 1); };
+$('#back').onclick = () => { gridFlush(); A.pause(); asked++; document.body.classList.remove('song'); history.replaceState(null, '', '#'); if (globalThis.plists) plists.back(); render(); pickDue(); };
+$('#prev').onclick = () => { A.pause(); openSong(to - 1); };
+$('#next').onclick = () => { A.pause(); openSong(to + 1); };
 $('#ok').onclick = async () => {
   const s = cur.s, on = !s.ok; s.ok = on ? Date.now() / 1000 : 0;
   const rv = await kv('reviews', {}); rv[s.f] = on; await put('kv', rv, 'reviews');
   $('#ok').classList.toggle('go', on); flush();
-  if (on && $('#filter').value === 'review' && idx < view.length - 1) { A.pause(); openSong(idx + 1); }
+  if (on && $('#filter').value === 'review' && !document.body.classList.contains('pls') && idx < view.length - 1) { A.pause(); openSong(idx + 1); }
 };
 
 // ---- time and the grid (the Cue Editor's rules: cueeditor.js) ------------------------------------------------------
@@ -2424,48 +2432,67 @@ window.plists = (() => {
   let on = false, open = '', top = {}, back = false, edit = false, shown1 = null, drag = null;
   try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); if (v) { on = !!v.on; open = String(v.open || ''); } } catch (e) {}
   const keep = () => { try { localStorage.setItem(KEY, JSON.stringify({on, open})); } catch (e) {} };
-  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   const onWay = x => typeof x !== 'string' && !(x && x.rel);  // (not downloaded yet)
-  // Every playlist once: {key, name, kind, items: [path | {t, a}], usb, pick: its name in the phone's choice, id: one of
-  // yours}. A SoundCloud playlist that is also on the USB (by its name there, or the same songs in the same order) is
-  // one entry, SoundCloud's.
+  // (a USB list's name beside the playlist's: the same, or with what the decks add to tell two of one name apart)
+  const near = (l, p) => l === p || l.startsWith(p) && /^( \((\d+|SoundCloud|genre)\))+$/.test(l.slice(p.length));
+  // Every playlist once: {key, name, kind, items: [path | {t, a}], usb, pick: its names in the phone's choice, id: one of
+  // yours}. A SoundCloud playlist that is also on the USB
+  // (its name there, with songs of it) is one entry, SoundCloud's, with any song only the USB's list has at its end.
   function all() {
-    const own = [], sc = [], usb = [], synced = new Set(songs.map(s => s.pl).filter(Boolean));
-    const deck = lists || [], files = p => p.items.filter(x => typeof x === 'string');
+    const own = [], sc = [], usb = [], synced = new Set(songs.map(s => s.pl).filter(Boolean)), here = new Set(songs.map(s => s.f));
+    const n = p => p.items.filter(x => here.has(x)).length, more = (a, b) => n(a) - n(b) || a.items.length - b.items.length;
+    for (const i of imports || []) {
+      if (!i || !i.name || !Array.isArray(i.items)) continue;
+      const p = {sc: i.id, key: /^sync-/.test(i.id) ? 'n:' + i.name : 'i:' + i.id, name: i.name, kind: 'SoundCloud', items: i.items, usb: false, pick: [i.name]};
+      const at = sc.findIndex(x => x.sc === i.id), was = sc[at];  // (two Macs have it: the copy with the most songs here)
+      if (!was) sc.push(p); else if (more(p, was) > 0) sc[at] = p;
+    }
+    const deck = (lists || []).filter(l => l && Array.isArray(l.files)), mine = l => l.mine || l.name.startsWith(MINE);
+    const has = new Map(sc.map(p => [p, new Set(p.items.filter(x => typeof x === 'string'))])), is = new Map();
+    // (best first: the same songs, then only songs of it, then its very name and some of its songs; one USB list each)
+    const only = (l, h) => l.files.every(f => h.has(f)), fits = [(l, h) => h.size === l.files.length && only(l, h), only, (l, h, p) => l.name === p.name && l.files.some(f => h.has(f))];
+    for (const ok of fits) for (const l of deck) if (!is.has(l) && !mine(l) && l.files.length) {
+      const fit = sc.filter(p => near(l.name, p.name) && ![...is.values()].includes(p) && ok(l, has.get(p), p)), p = fit.find(p => p.name === l.name) || fit[0];
+      if (p) is.set(l, p);
+    }
     const yours = ownLists.can() ? ownLists.look() : [], ids = new Set(yours.map(p => p.id)), names = new Set(yours.map(p => MINE + p.name));
-    for (const p of yours) own.push({key: 'm:' + p.id, id: p.id, smart: !!p.smart, pick: MINE + p.name, name: p.name, kind: p.smart ? 'Smart' : 'Mine', items: p.items, usb: p.usb !== false});
-    for (const p of imports || []) if (p && p.name && Array.isArray(p.items) && !sc.some(x => x.name === p.name)) sc.push({key: 'n:' + p.name, name: p.name, pick: p.name, kind: 'SoundCloud', items: p.items, usb: false});
+    for (const p of yours) own.push({key: 'm:' + p.id, id: p.id, smart: !!p.smart, pick: [MINE + p.name], name: p.name, kind: p.smart ? 'Smart' : 'Mine', items: p.items, usb: p.usb !== false});
     for (const l of deck) {
-      if (!l || !Array.isArray(l.files)) continue;
-      if (l.mine || l.name.startsWith(MINE)) {
-        if (!ids.has(l.mine) && !names.has(l.name)) own.push({key: 'n:' + l.name, name: l.label || l.name.slice(MINE.length), pick: l.name, kind: 'Mine', items: l.files, usb: true});
+      if (mine(l)) {  // (yours as the decks have it, when the account doesn't say)
+        if (!ids.has(l.mine) && (l.mine || !names.has(l.name))) own.push({key: 'n:' + l.name, name: l.label || l.name.slice(MINE.length), pick: [l.name], kind: 'Mine', items: l.files, usb: true});
         continue; }
-      const p = sc.find(x => x.name === l.name) || sc.find(x => l.files.length && same(files(x), l.files));
-      if (p) { p.usb = true; continue; }
-      (synced.has(l.name) ? sc : usb).push({key: 'n:' + l.name, name: l.name, pick: l.name, kind: synced.has(l.name) ? 'SoundCloud' : 'USB', items: l.files, usb: true});
+      const p = is.get(l);
+      if (p) { p.usb = true; if (l.name !== p.name) p.pick = [p.name, l.name]; p.items = [...p.items, ...l.files.filter(f => !has.get(p).has(f))]; continue; }
+      const key = (sc.some(x => x.key === 'n:' + l.name) ? 'u:' : 'n:') + l.name;
+      if (synced.has(l.name)) sc.push({key, name: l.name, pick: [l.name], kind: 'SoundCloud', items: l.files, usb: true});
+      else usb.push({key, name: l.name, pick: [l.name], kind: 'USB', items: l.files.filter(f => here.has(f)), usb: true});  // (a song not here any more is left out, as in Songs)
     }
     return [...own, ...sc, ...usb.filter(p => p.name !== 'All songs'), ...usb.filter(p => p.name === 'All songs')];
   }
-  const kept = p => !!(choice && !choice.all && (choice.lists || []).includes(p.pick));
-  const count = p => { const way = p.items.filter(onWay).length, n = p.items.length;
-    return way ? `${many(n - way)} of ${many(n)} songs` : n === 1 ? '1 song' : many(n) + ' songs'; };
+  const kept = p => !!(choice && !choice.all && (choice.lists || []).includes(p.pick[0]));
+  let byOf = null, by = null;
+  const songIn = (p, x) => {  // the song a place of a playlist is, when it is here
+    if (p.id) return ownLists.songOf(x);
+    if (byOf !== songs) { byOf = songs; by = new Map(songs.map(s => [s.f, s])); }
+    return typeof x === 'string' ? by.get(x) : undefined; };
+  const count = p => { const n = p.items.length, here = p.items.filter(x => songIn(p, x)).length;
+    return here < n ? `${many(here)} of ${many(n)} songs` : n === 1 ? '1 song' : many(n) + ' songs'; };
   const cover = f => `<span class="cov">${f ? `<img src="${esc(API + '/art?f=' + enc(f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ''}</span>`;
   const none = t => `<p class="dim" style="padding:16px">${t}</p>`;
   const words = x => typeof x === 'string' || x.rel ? [(x.rel || x).split('/').pop().replace(/\.[^.]+$/, ''), '', 'Missing']
     : [x.t || x.title || x.url || x.link || '', x.a || x.artist || '', 'On the way'];
   function drawAll(ps) {
     $('#plTop').hidden = true; $('#plAll').hidden = !ownLists.can(); view = []; shown1 = null;
-    const first = p => { const x = p.items.find(x => !onWay(x)), s = p.id && ownLists.songOf(x); return s ? s.f : typeof x === 'string' ? x : ''; };
+    const first = p => { const x = p.items.find(x => songIn(p, x)); return x ? songIn(p, x).f : ''; };
     box.innerHTML = ps.map(p => `<div class="row" role="button" tabindex="0" data-pl="${esc(p.key)}">${cover(first(p))}<div class="grow"><div class="one">${esc(p.name)}</div>
       <div class="dim one">${p.kind} · ${count(p)}</div></div><div class="tags">${kept(p) ? '<span class="tag" title="On this phone">⤓</span>' : ''}${p.usb && p.kind !== 'USB' ? '<span class="tag">USB</span>' : ''}</div></div>`).join('') || none('No playlists yet.');
   }
   function drawOne(p) {
-    const by = p.id ? null : new Map(songs.map(s => [s.f, s])), v = [], rows = [], yours = p.id && !p.smart;
+    const v = [], rows = [], yours = p.id && !p.smart;
     if (!yours) edit = false;
     shown1 = {...p, items: p.items.slice()};
     p.items.forEach((x, n) => {
-      const s = p.id ? ownLists.songOf(x) : typeof x === 'string' && by.get(x);
-      if (!s && typeof x === 'string' && p.kind === 'USB') return;  // (one not on this list any more is left out, as in Songs)
+      const s = songIn(p, x);
       const [t, a, w] = s ? [s.t, s.a, ''] : words(x);
       if (edit) rows.push(`<div class="row${s ? '' : ' way'}"><span class="no">${n + 1}</span>${cover(s && s.f)}<div class="grow"><div class="one">${esc(t)}</div><div class="dim one">${esc(a || w)}</div></div><button type="button" class="x" data-out="${n}" aria-label="Take out ${esc(t)}">×</button><button type="button" class="grip" data-grip="${n}" aria-label="Move ${esc(t)}">≡</button></div>`);
       else if (s) rows.push(songRow(s, v.length, n + 1));
@@ -2485,8 +2512,9 @@ window.plists = (() => {
     if (!on) return false;
     const ps = all(), p = open && ps.find(x => x.key === open), at = back || box.dataset.at !== open ? top[p ? open : ''] || 0 : box.scrollTop;
     if (open && !p && (open.startsWith('m:') ? ownLists.known() : lists)) { open = ''; edit = false; keep(); }  // (gone: back to all of them)
-    const was = back ? idx : -1; back = false;
+    const f = back && cur ? cur.s.f : ''; back = false;
     if (p) drawOne(p); else drawAll(ps);
+    const was = !f ? -1 : view[idx] && view[idx].f === f ? idx : view.findIndex(s => s.f === f);
     box.dataset.at = open; box.scrollTop = at;
     const r = p && was >= 0 && box.querySelector(`[data-i="${was}"]`);  // (the song just closed: its row, in sight)
     if (r) { r.classList.add('was');
@@ -2494,7 +2522,7 @@ window.plists = (() => {
     storeLine(); keepCues();
     return true;
   }
-  const go = (o, k) => { if (on) top[open] = box.scrollTop; delete box.dataset.at; on = o; edit = false; if (k !== undefined) open = k; keep(); render(); if (on) ownLists.fresh(15000); };
+  const go = (o, k) => { asked++; if (on) top[open] = box.scrollTop; delete box.dataset.at; on = o; edit = false; if (k !== undefined) open = k; keep(); render(); if (on) ownLists.fresh(15000); };
   $('#tabSongs').onclick = () => go(false);
   $('#tabLists').onclick = () => go(true, on ? '' : undefined);  // (pressed again: all of them)
   $('#acctMl').onclick = () => { $('#acct').close(); go(true, ''); };
@@ -2548,9 +2576,9 @@ window.plists = (() => {
   });
 
   // ---- a new one (named, or from a link), or another name ----
-  let asked = null;  // {rename: id} or {items, then}
+  let askFor = null;  // {rename: id} or {items}
   function ask(o) {
-    asked = o; const n = !o.rename, i = $('#plAskIn');
+    askFor = o; const n = !o.rename, i = $('#plAskIn');
     $('#plAskT').textContent = n ? 'New playlist' : 'Rename'; $('#plAskGo').textContent = n ? 'Make' : 'Save'; $('#plAskGo').disabled = false; $('#plAskSay').textContent = '';
     i.maxLength = n && !o.items ? 500 : LIST_NAME; i.placeholder = n && !o.items ? 'Name, or paste a link' : 'Name'; i.setAttribute('aria-label', i.placeholder); i.value = o.name || '';
     $('#plAsk').showModal(); i.focus(); i.select();
@@ -2558,7 +2586,7 @@ window.plists = (() => {
   $('#plNew').onclick = () => ask({});
   $('#plAskF').onsubmit = async e => {
     e.preventDefault();
-    const o = asked, v = $('#plAskIn').value.trim(), b = $('#plAskGo'), say = $('#plAskSay'); if (!v || b.disabled) return;
+    const o = askFor, v = $('#plAskIn').value.trim(), b = $('#plAskGo'), say = $('#plAskSay'); if (!v || b.disabled) return;
     b.disabled = true;
     try {
       if (o.rename) { const r = await ownLists.change({op: 'rename', list: o.rename, name: v}); if (r.no) say.textContent = r.say; else $('#plAsk').close(); return; }
@@ -2595,7 +2623,7 @@ window.plists = (() => {
   $('#plRename').onclick = () => { $('#plMenu').close(); ask({rename: shown1.id, name: shown1.name}); };
   $('#plUsb').onclick = async () => { const p = shown1, was = p.usb; if (!no(await ownLists.change({op: 'usb', list: p.id, on: !was}), '#plMenu')) pressed($('#plUsb'), !was); };
   $('#plKeep').onclick = async () => {  // its songs' sound on this phone: the same choice as "Songs on this phone"
-    const p = shown1, b = $('#plKeep'), was = choice && choice.lists || [], next = was.includes(p.pick) ? was.filter(x => x !== p.pick) : [...was, p.pick];
+    const p = shown1, b = $('#plKeep'), was = choice && choice.lists || [], next = kept(p) ? was.filter(x => !p.pick.includes(x)) : [...new Set([...was, ...p.pick])];
     if (!next.length) { $('#plMenu').close(); return openPick(); }  // (none left: which ones, then?)
     b.disabled = true;
     try {
@@ -2642,7 +2670,7 @@ window.plists = (() => {
     if (no(await flip(finding, f), '#plFind')) return;
     const is = b.getAttribute('aria-pressed') !== 'true'; pressed(b, is); b.lastElementChild.textContent = is ? '✓' : '+'; };
 
-  if (on) render();
+  if (on) queueMicrotask(render);  // (once this is set)
   return {draw, back: () => { back = true; }, reset: (all = true) => { if (all) { lists = imports = null; ownLists.over(null); } on = edit = false; open = ''; top = {}; keep(); draw(); }};
 })();
 </script>

@@ -258,6 +258,28 @@ class Round(Temp):
         self.run_(lambda: songs)
         self.assertEqual(self.c.asked, [])
 
+    def test_what_opens_a_private_song_stays_on_this_mac(self):
+        full, bare = "https://soundcloud.com/q/private/s-AbC123xyz", "https://soundcloud.com/q/private"
+        a = self.make("A", ["a.mp3", "b.mp3"])
+        with mp._edit(self.d) as v:
+            v["lists"][0]["items"].insert(1, {"url": full, "title": "R"})
+        self.run_()
+        self.assertNotIn("s-AbC", json.dumps(self.c.asked) + json.dumps(self.c.lists) + json.dumps(listsync.look(self.d)))
+        self.assertEqual(self.there(), [("A", ["a.mp3", bare, "b.mp3"])])
+        self.run_()
+        self.assertEqual(self.c.asked, [])
+        got = self.c.get(a)["items"]  # (moved on the phone: the same song here, still with its whole link)
+        self.c.set(a, items=[got[1], got[0], got[2]])
+        self.run_()
+        self.assertEqual(self.here(), [("A", [full, "a.mp3", "b.mp3"])])
+        listsync.apply(self.d, [{"id": "m1", "op": "move", "list": a, "keys": [bare], "after": "a.mp3"},
+                                {"id": "m2", "op": "add", "list": a, "items": [{"url": bare, "title": "R"}]}])
+        self.assertEqual(self.here(), [("A", ["a.mp3", full, "b.mp3"])])
+        self.run_()
+        self.c.delete(a)
+        self.run_()
+        self.assertEqual(self.here(), [])
+
     def test_a_smartlist_goes_up_filled_and_only_its_usb_comes_back(self):
         songs = [{"rel": f"{n}.mp3", "key": f"{n}.mp3", "genre": "House", "bpm": 120 + n, "name": str(n), "added": n} for n in range(3)]
         with mock.patch.object(mp, "view", return_value=[{"id": "5a5a5a5a5a", "items": [{"rel": "2.mp3"}, {"rel": "1.mp3"}]}]):

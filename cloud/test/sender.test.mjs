@@ -195,8 +195,16 @@ test("the SoundCloud playlists' own track lists: in their order with the songs s
   assert.deepEqual((await shown(web)).map(x => x[0]).sort(), ['Late', 'Preshow']);
   await send(a, A, [list('one', 'Preshow', ['a3.mp3', 'a1.mp3', 'a2.mp3'])]);  // (it came in: in its place; B's stays)
   assert.deepEqual(new Map(await shown(web)).get('Preshow'), ['a3.mp3', 'a1.mp3', 'a2.mp3']);
+  await send(a, A, null);  // (a Mac that couldn't read its own this time: its last ones stay, and the other's)
+  assert.deepEqual(new Map(await shown(web)), new Map([['Preshow', ['a3.mp3', 'a1.mp3', 'a2.mp3']], ['Late', ['b1.mp3']]]));
   await send(a, A, []);
   assert.deepEqual((await shown(web)).map(x => x[0]), ['Late']);
+  const alone = await signIn(env, 'imports4@example.com'), only = await macNamed(alone, 'only');  // (the same with one Mac)
+  await send(only, A, [list('one', 'Preshow', ['a1.mp3'])]);
+  assert.equal((await send(only, A, null)).status, 200);
+  assert.deepEqual(await shown(alone), [['Preshow', ['a1.mp3']]]);
+  await send(only, A, [list('one', 'Preshow', ['a2.mp3'])]);
+  assert.deepEqual(await shown(alone), [['Preshow', ['a2.mp3']]]);
   const other = await signIn(env, 'imports3@example.com');  // (another account never sees them)
   assert.deepEqual((await other('/api/dj/playlists')).data.imports || [], []);
   for (const bad of ['x', [{id: 'a b', name: 'x', items: []}], [{id: 'a', name: '', items: []}], [{id: 'a', name: 'x'}]])
