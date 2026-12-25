@@ -14,6 +14,8 @@ same cues taken for edits) go back as they were, for any library and any such ru
      run's own record of it), only when he ticks it, and stays proved once both are pruned; a fine-tune of a cue or
      two, a grid moved, a cue set since: never
   8. set by him on a deck: a song with a cue moved there by hand beside a re-save, listed apart, unticked
+  9. a cue on a beat of its song's grid now is never moved off it, whatever the run did; only its colour or name goes
+     back
 Run with the private Python:
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cue_mend
@@ -22,7 +24,7 @@ Libraries are in memory (test_smartcues.Fake) and temp folders: nothing of yours
 import json, os, sqlite3, struct, tempfile, unittest
 from unittest import mock
 
-import cues, cuemend, smartcues
+import beats, cues, cuemend, smartcues
 from test_smartcues import Fake, fake_apply
 
 RUN = "2026-12-21 16:20:04"
@@ -542,6 +544,59 @@ class Mend(unittest.TestCase):
         cuemend.plan(self.dir, smart=False, fresh=True)
         self.assertEqual(cuemend.status(self.dir, False)["failed"], said)
         self.assertIsNone(cues.load(self.path(cuemend.FILE), {}).get("doing"))
+
+    # ---- 9: a cue on the beat now stays on it ----
+
+    def grid(self, *rels, first=0.1):
+        """Settled grids at 120 BPM, a beat at `first` seconds: at(n) is beat n in ms."""
+        with open(self.path("dj-tempo.json"), "w") as f:
+            json.dump({r: {"grid": {"bpm": 120.0, "first": first - beats.LATE, "bar": 0, "lead": 0.0, "secs": 200.0}}
+                       for r in rels}, f)
+        return lambda n: round(first * 1000) + 500 * n
+
+    def test_a_cue_on_the_beat_now_keeps_its_place_and_only_its_colour_goes_back(self):
+        """Two cues were a start early and a deck's save put them on the beat; it took a third off it, and saved
+        another song's only cue onto the beat."""
+        at = self.grid("two.mp3", "pp.mp3")
+        a, b, c = ({"ms": at(8) - 51, "name": "Mine"}, {"ms": at(40) - 51, "name": "Drop", "color": RED},
+                   {"ms": at(80), "name": "Outro", "color": PURPLE})
+        self.seed({"two.mp3": {"hot:A": a, "hot:B": b, "hot:C": c}, "pp.mp3": {"hot:B": b}})
+        now = {"hot:A": {**a, "ms": at(8), "color": YELLOW}, "hot:B": {**b, "ms": at(40)},
+               "hot:C": {**c, "ms": at(80) + 51, "color": DECK_PURPLE}}
+        self.hurt({"two.mp3": now, "pp.mp3": {"hot:B": now["hot:B"]}})
+        p = cuemend.plan(self.dir, smart=False)
+        self.assertEqual([x["rel"] for x in p["songs"]], ["two.mp3"])
+        self.assertEqual((p["n"], p["songs"][0]["fix"]), (1, {"hot:A": {"ms": at(8), "name": "Mine"}, "hot:C": c}))
+        self.assertEqual({b["key"]: (b["back"], b["what"]) for b in p["songs"][0]["back"]}, {
+            "hot:A": ("A 0:04.1 Mine", "no colour"), "hot:C": ("C 0:40.1 Outro", "51 ms earlier, its colour")})
+        self.assertEqual(self.mend(h=cuemend.digest(p)), ("Cues put back on 1 song", True))
+        self.assertEqual(self.truth("two.mp3"), {**now, "hot:A": {"ms": at(8), "name": "Mine"}, "hot:C": c})
+        self.assertEqual(self.truth("pp.mp3"), {"hot:B": now["hot:B"]})
+
+    def test_without_a_grid_or_off_the_beat_either_way_every_cue_goes_back(self):
+        before, after = self.bones()
+        self.seed({"bones.mp3": before})
+        self.hurt({"bones.mp3": after})
+        self.assertEqual(cuemend.plan(self.dir, smart=False)["songs"][0]["fix"], before)
+        self.grid("bones.mp3", first=0.3)
+        self.assertEqual(cuemend.plan(self.dir, smart=False)["songs"][0]["fix"], before)
+        self.grid("bones.mp3", first=0.216)  # (B on the beat now: the plan is worked out again for the new grid)
+        self.assertEqual(cuemend.plan(self.dir, smart=False)["songs"][0]["fix"],
+                         {**before, "hot:B": {**before["hot:B"], "ms": after["hot:B"]["ms"]}})
+
+    def test_beside_a_cue_he_set_one_on_the_beat_stays_too(self):
+        before, now = self.his_song()
+        self.grid("bones.mp3", first=0.216)
+        song = cuemend.plan(self.dir, smart=False)["his"][0]
+        self.assertEqual(song["fix"], {**before, "hot:B": {**before["hot:B"], "ms": now["hot:B"]["ms"]}})
+
+    def test_a_song_a_deck_moved_together_onto_the_beat_is_not_offered(self):
+        now = self.deck_run({"dbi.mp3": self.dbi()})["dbi.mp3"]
+        self.grid("dbi.mp3", first=now["hot:B"]["ms"] % 500 / 1000)
+        song = cuemend.plan(self.dir, smart=False)["deck"][0]
+        on = {k for k, v in now.items() if abs((v["ms"] - now["hot:B"]["ms"] + 250) % 500 - 250) <= cues.ON_BEAT}
+        self.assertEqual((set(song["fix"]), {b["key"] for b in song["back"]}), (set(now) - on, set(now) - on))
+        self.assertIn("hot:B", on)
 
     # ---- 7: moved together by the deck ----
 

@@ -446,18 +446,29 @@ def _alike(p, q):
     return abs(p["save"][2] / p["rate"] - q["save"][2] / q["rate"]) * 1000 <= 1.5
 
 
-def _fix_of(rel, pr, now, later=()):
+def _on_beat(far, cur, to):
+    """The cue to go back to, but where cur is now when that is on a beat of the song's grid and to is on none: only
+    its colour or name goes back (cur itself when nothing else changed). far: cues.from_beat(), None for no grid."""
+    if far and cur and to and abs(cur["ms"] - to["ms"]) > cues.SAME_MS \
+            and far(cur["ms"]) <= cues.ON_BEAT < far(to["ms"]):
+        return cues.clean({**to, "ms": cur["ms"], "end": cur.get("end")})
+    return to
+
+
+def _fix_of(rel, pr, now, later=(), far=None):
     """What going back to before that save changes now: {key: the cue with its time as it was}, only the time, only a
-    cue still as the save left it (one set since stays)."""
+    cue still as the save left it (one set since stays, and so does one on the beat now: _on_beat())."""
     fix = {}
     for k, w in pr["was"].items():
         cur, at = now.get(k), pr["left"].get(k)
         if cur and at is not None and (rel, k) not in later and abs(at - cur["ms"]) <= 1 and cur["ms"] != w:
-            fix[k] = cues.clean({**cur, "ms": int(w)})
+            to = cues.clean({**cur, "ms": int(w)})
+            if _on_beat(far, cur, to) is to:
+                fix[k] = to
     return fix
 
 
-def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=(), kept=None):
+def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=(), kept=None, grids=None):
     """The songs of run i a deck's own save moved together (_by_copies, else _by_history): ([song], each cue with the
     time it goes back to; {song: its save, to keep}). plan: run i's own plan ({rel: song}): a cue it puts back stays its
     own, so a song of it is here only for the cues it keeps as they are. out: songs he left out of it. kept: the saves
@@ -499,7 +510,8 @@ def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=(), kept=None):
             continue
         keep[rel] = {**got, "sure": True}
         now = (state.get(rel) or {}).get("truth") or {}
-        fix = {k: v for k, v in _fix_of(rel, got, now, later).items() if k not in ((plan.get(rel) or {}).get("fix") or {})}
+        fix = {k: v for k, v in _fix_of(rel, got, now, later, cues.from_beat(rel, grids=grids or {})).items()
+               if k not in ((plan.get(rel) or {}).get("fix") or {})}
         if not fix:
             continue
         back = [{"key": k, "kind": "deck", "back": _show(k, v), "what": _what("shift", now.get(k), v),
@@ -517,7 +529,7 @@ def _when(stamp):
         return 0
 
 
-def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on):
+def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=None):
     """plan() of one run: [song]. set_on: {rel: time} each song's cues were last set on the Mac or the page before."""
     run = runs[i]
     later, later_songs = _later(runs, i)
@@ -534,6 +546,7 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on):
         fix, kinds, back, yours, beaten, kept = {}, set(), [], False, False, []
         keys = [k for k in by[rel] if (rel, k) not in later]
         shift = shift_of(rel, [(now.get(k), truth0[rel].get(k)) for k in keys], clock)
+        far = cues.from_beat(rel, grids=grids or {})
         for key, cs in sorted(by[rel].items(), key=lambda kv: (cues.letter(kv[0]) < 0, kv[0])):
             if (rel, key) in later:
                 continue
@@ -550,11 +563,14 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on):
             if kind is None or to == cur:
                 continue  # (an add: as it is)
             kinds.add(kind)
+            full, to = to, _on_beat(far, cur, to)
+            if to == cur:  # (on the beat now, and nothing else of it changed)
+                continue
             fix[key] = cues.clean(to)
             if kind in ("old", "mixed") and not yours:
                 yours = set_on.get(rel) or run.get("time")
             back.append({"key": key, "kind": kind, "back": _show(key, to),
-                         "what": _what("yours" if lost else kind, cur, to),
+                         "what": _what("shift" if to is not full else "yours" if lost else kind, cur, to),
                          **({"color": to["color"]} if to and to.get("color") else {})})
         if not kinds & {"shift", "old", "mixed"}:
             continue  # (nothing a deck's save changed: a move there is yours)
@@ -585,7 +601,8 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on):
 
 def _stamp(dir):
     out = []
-    for f in ("cues-history.json", "cues-state.json", "smart-cues.json", FILE, "mp3-clock.json", "cue-edits.json"):
+    for f in ("cues-history.json", "cues-state.json", "smart-cues.json", FILE, "mp3-clock.json", "cue-edits.json",
+              "dj-tempo.json"):
         try:
             s = os.stat(os.path.join(dir, f))
             out.append((f, s.st_mtime_ns, s.st_size))
@@ -599,7 +616,8 @@ def plan(dir, smart=True, fresh=False):
     "fix": {key: cue or None}, "back": [{"key", "kind", "back": the cue in words, "what": what changes, "color"?}],
     "fill": [ids], "order", "yours": date or ""}], "deck": [song]: the ones a deck's own save moved together, which
     the run took in (_deck_plan), "his": [song]: the ones with a cue he moved on a deck by hand (a "kept" one), with
-    any of their cues that save moved; both in the confirm unticked: they go only when he ticks them}.
+    any of their cues that save moved; both in the confirm unticked: they go only when he ticks them}. A cue on a beat
+    of its song's grid now is never moved off it (_on_beat()).
     The newest run with the most such songs, not undone, not hidden (or, its record pruned from the history, the saves
     cue-mend.json keeps for it). Read only, but for those saves, kept once worked out (memoised till a file it reads
     changes)."""
@@ -616,9 +634,10 @@ def plan(dir, smart=True, fresh=False):
     hidden, left = set(mine.get("hidden") or ()), mine.get("left") if isinstance(mine.get("left"), dict) else {}
     deck_left = mine.get("deck_left") if isinstance(mine.get("deck_left"), dict) else {}
     proofs = mine.get("deck_proof") if isinstance(mine.get("deck_proof"), dict) else {}
-    songs, pend, offs = _songs(dir), _pending(dir), _offs(dir)
+    songs, pend, offs, grids = _songs(dir), _pending(dir), _offs(dir), smartedit.grids(dir, own=True)
     clock = {rel: int(round(off * 1000)) for rel, off in offs.items()}  # (in ms: a deck saves a cue later by just that)
     best, older, set_on, keep = None, {}, {}, {}
+    had = lambda t: proofs.get(t) if isinstance(proofs.get(t), dict) else {}  # noqa: E731
 
     def pick(run, got, deck, hide):
         nonlocal best
@@ -649,17 +668,17 @@ def plan(dir, smart=True, fresh=False):
         run, at = {"time": t, "usb": "", "changes": [], "truth": {}}, sum(
             1 for r in runs if isinstance(r, dict) and str(r.get("time") or "") < t)
         deck, keep[t] = _deck_plan(dir, runs[:at] + [run] + runs[at:], at, state, songs, pend, offs, {},
-                                   set(left.get(t) or ()), proofs[t])
+                                   set(left.get(t) or ()), proofs[t], grids)
         pick(run, [], deck, set(deck_left.get(t) or ()))
     for i, run in enumerate(runs):
         if isinstance(run, dict) and not run.get("undone") and not run.get("alone") and not run.get("chain") \
                 and not run.get("mend") and run.get("time") not in hidden \
                 and any(c.get("place", "").startswith(DECKS) for c in run.get("changes") or ()):
             out = set(left.get(run["time"]) or ())  # (ones he left out)
-            got = [x for x in _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on) or ()
+            got = [x for x in _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids) or ()
                    if x["rel"] not in out]
             deck, keep[run["time"]] = _deck_plan(dir, runs, i, state, songs, pend, offs, {x["rel"]: x for x in got},
-                                                 out, proofs.get(run["time"]) if isinstance(proofs.get(run["time"]), dict) else {})
+                                                 out, had(run["time"]), grids)
             pick(run, got, deck, set(deck_left.get(run["time"]) or ()))
         for c in (run.get("changes") or ()) if isinstance(run, dict) else ():  # (each cue's earlier copies)
             for v in (c.get("old"), c.get("new")):
@@ -667,7 +686,6 @@ def plan(dir, smart=True, fresh=False):
                     older.setdefault((c["rel"], c["key"]), []).append(v)
             if c.get("place") in ("mac", "page") and not c.get("lost"):
                 set_on[c["rel"]] = run.get("time")
-    had = lambda t: proofs.get(t) if isinstance(proofs.get(t), dict) else {}
     if any(had(t).get(rel) != pr for t, v in keep.items() for rel, pr in v.items()):
         _keep_proofs(dir, {t: v for t, v in keep.items() if v})
         key = (dir, smart, _stamp(dir))
