@@ -150,12 +150,12 @@ def record(d, got):
     drop(d, {g[1] for g in got})
 
 
-def drop(d, done):
-    """Takes the songs named in done off to-buy.tsv."""
+def drop(d, done, links=()):
+    """Takes the songs named in done, and the ones with a link in links, off to-buy.tsv."""
     path = os.path.join(d, "to-buy.tsv")
     with locked(d):
         with open(path) as f:
-            rows = [l for l in f if l.split("\t")[0] not in done]
+            rows = [l for l in f if l.split("\t")[0] not in done and (l.rstrip("\n").split("\t") + [""])[1] not in links]
         with open(path + ".tmp", "w") as f:
             f.writelines(rows)
         os.replace(path + ".tmp", path)
@@ -377,6 +377,10 @@ def have(d, out):
             rows = [(l.rstrip("\n").split("\t") + ["", "", "", ""])[:4] for l in f if l.strip()]
     except OSError:
         return []
+    known = {r[0] for r in library(d)}  # (follow() may just have repaired a note tobuy.py read before: got already)
+    if any(r[1] in known for r in rows):
+        drop(d, (), known)
+        rows = [r for r in rows if r[1] not in known]
     rows = [r for r in rows if r[3] and not CUT.search(r[0]) and len(song_key(r[0])[0]) >= 3]
     if not rows:
         if asking(d):  # (nothing left to get: no question left either)
@@ -387,7 +391,6 @@ def have(d, out):
     for root, dirs, names in os.walk(out):
         dirs[:] = [x for x in dirs if not x.startswith(".")]  # never .sockseek-staging and the like
         files += [os.path.join(root, n) for n in names if n.lower().endswith(AUDIO_EXT) and not n.startswith(".")]
-    known = {r[0] for r in library(d)}
     # Only a file that passed every check counts: one sockseek fetched that record() hasn't judged yet (its
     # damage, fake-quality and version checks), or one the safety check hasn't passed, is left for them.
     recorded = {os.path.realpath(g[2]) for g in soulseek.load_got(d)}
@@ -407,8 +410,6 @@ def have(d, out):
     said = {k: {(l, os.path.realpath(f)) for l, f in told.get(k, []) if isinstance(f, str)} for k in ("yes", "no")}
     got, ask, seen = [], {}, {}
     for name, link, _, secs in rows:
-        if link in known:
-            continue
         ways = [(n, wanted(n)[0]) for n in readings(name)]
         who = artists(name)
         for p in sorted(files):
