@@ -936,19 +936,19 @@ def analyse(path, pssi=None, grid=None):
     each bar's sound ("F", from bars(): rekordbox's own downbeats where it has the song's grid, as your cues are on
     them; else the grid the song is shown and written with, grid: dj-tempo.json's, tempo.py; else The Crate's own
     count), where each bar starts on rekordbox's clock ("at"), rekordbox's phrases as [(bar, name or None)]. pssi:
-    (ext, dat), rekordbox's analysis files for the song."""
-    rb = None
+    (ext, dat), rekordbox's analysis files for the song ("unread": they're there, but couldn't be read)."""
+    rb, unread = None, False
     if pssi and pssi[1] and os.path.isfile(pssi[1]):
         try:
             rb = rb_grid(pssi[1]) or None
         except Exception:
-            rb = None
+            unread = True
     parts = []
     if rb and pssi[0] and os.path.isfile(pssi[0]):
         try:
             parts, _ = pssi_parts(pssi[0], rb)
         except Exception:
-            parts = []
+            unread = True
     g, W = beats.analyse(path)
     late = beats.LATE + g["lead"]
     starts, P = bars(g)
@@ -977,7 +977,7 @@ def analyse(path, pssi=None, grid=None):
         if at:
             marks.append((barpos(t, at), name))
     return carried({"F": F, "at": at, "parts": marks, "named": bool(parts) and all(n for _, n in parts),
-                    "bar": round(bar, 4), "lead": g["lead"], "rb": len(downs) > 8})
+                    "bar": round(bar, 4), "lead": g["lead"], "rb": len(downs) > 8, "unread": unread})
 
 
 def carried(song):
@@ -1049,6 +1049,8 @@ def points(path, pssi=None, step=None, grid=None, own=None):
     out = {"points": pts, "bar": song["bar"], "lead": song["lead"], "from": "rekordbox" if song["parts"] else "sound"}
     out["early"] = ("" if not anchor(heard.get("parts") or []) or heard.get("rb") is False else
                     "music" if song is heard else "yours")
+    if heard.get("unread"):  # (rekordbox's files of the song: find(); never saved)
+        out["unread"] = True
     if len(song["F"]) and len(song["at"]):  # (each bar's bass, for ruled()'s Drop lines: drop_line(); never saved)
         out["bass"], out["bass0"] = [round(float(v), 1) for v in song["F"][:, 1]], round(float(song["at"][0]), 3)
     if len(song["at"]):
@@ -1080,9 +1082,9 @@ def load(dir):
 
 
 def save(dir, data):
-    for s in (data.get("songs") or {}).values():  # (points()'s bass curve is for working out only)
+    for s in (data.get("songs") or {}).values():  # (points()'s bass curve and "unread" are for working out only)
         if isinstance(s, dict):
-            s.pop("bass", None), s.pop("bass0", None)
+            s.pop("bass", None), s.pop("bass0", None), s.pop("unread", None)
     tmp = os.path.join(dir, FILE + ".tmp")
     with open(tmp, "w") as f:
         json.dump(data, f, ensure_ascii=False, indent=0, sort_keys=True)
@@ -1555,10 +1557,11 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             have.update(v=VERSION, size=st.st_size, rb=rb, gs=gs, **({"st": tag} if tag else {}))
             changed = True
             continue
-        if late:  # (the rest next run; points your cues may say another bar 1 for go on no deck till they're
+        if late:  # (the rest next run; points your cues may say another bar 1 for, or from before rekordbox analysed
+            # the song or its file changed, go on no deck till they're checked, smartedit.waiting)
             wait = wait or (rel if rel not in first and not due(have) else None)
-            if not cued(have) and have.get("points") and not have.get("stale") and not one_bar(have):  # checked,
-                # smartedit.waiting)
+            other = have.get("rb", rb) != rb or have.get("size", st.st_size) != st.st_size
+            if not cued(have) and have.get("points") and not have.get("stale") and (other or not one_bar(have)):
                 have["stale"] = True
                 songs[rel] = have
                 changed = True
@@ -1655,8 +1658,10 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
         keep = {k: v for k, v in have.items() if k in KEEP}
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag,
                       "re": VERSION}  # (worked out now: no redo for this VERSION)
-        if mine.failed and got["points"] and n < TRIES:  # (a new song: kept, on no deck till yours can be read)
-            songs[rel].update(stale=True, tries=n)
+        if (mine.failed or got.get("unread")) and got["points"] and n < TRIES:  # (a new song: kept, on no deck till
+            songs[rel].update(stale=True, tries=n)  # yours, and rekordbox's phrases, can be read)
+            if got.get("unread"):  # (so it's worked out again, not taken as from them)
+                songs[rel]["rb"] = False
         if have.get("again") is True and have.get("points"):  # (Redo auto cues on a song on no deck: as it was,
             songs[rel]["redid"] = json.loads(json.dumps(  # for its Undo, cues.undo)
                 {k: v for k, v in have.items() if k not in ("redid", "again", "sure") and k not in LATE}))

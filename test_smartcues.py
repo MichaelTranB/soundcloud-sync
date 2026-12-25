@@ -816,6 +816,55 @@ class Aim(unittest.TestCase):
         new.update({"from": "sound", "early": ""})
         self.assertEqual(find(60)["from"], "sound")  # (never readable again: by ear, as a new song without them)
 
+    def test_points_from_another_analysis_or_file_wait_while_there_is_no_time(self):
+        """Heard by ear, one bar 1: rekordbox has analysed the song since (or its file is another one), so which bar 1
+        is right isn't known till it's worked out again."""
+        cues.smart_find = self.old[2]
+        path = os.path.join(self.src, "a.mp3")
+        ear = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "down": 1.0, "from": "sound", "early": ""}
+        def find(budget, **was):
+            if was:
+                self.seed(**{"size": os.path.getsize(path), "rb": True, "early": "", "from": "sound", **was})
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: dict(ear)):
+                smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": ("x", "y")}, budget, own=lambda *a, **k: [])
+            return smartcues.load(self.dir)["songs"]["a.mp3"]
+        for was in ({"rb": False}, {"size": 5}):
+            song = find(-1 - smartcues.CHECKS, **was)
+            self.assertTrue(song.get("stale"), was)
+            self.assertTrue(smartedit.waiting(song, None, path), was)
+            self.assertNotIn("stale", find(60), was)
+        self.assertNotIn("stale", find(-1 - smartcues.CHECKS, rb=True))  # (nothing changed: it goes on)
+
+    def test_a_new_song_whose_phrases_cant_be_read_waits(self):
+        """rekordbox has the song, but its analysis files can't be read just now: by ear it has one bar 1, so it goes on
+        no deck till they can be (TRIES runs at most)."""
+        cues.smart_find = self.old[2]
+        path, at = os.path.join(self.src, "a.mp3"), [os.path.join(self.src, n) for n in ("x.EXT", "x.DAT")]
+        for p in at:
+            open(p, "wb").close()
+        rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
+        g = {"lead": 0.0, "secs": 200.0}
+        def find(grid=None, parts=None):
+            with mock.patch.object(smartcues, "rb_grid", side_effect=grid, return_value=rb), \
+                    mock.patch.object(smartcues, "pssi_parts", side_effect=parts, return_value=([], 0)), \
+                    mock.patch.object(smartcues.beats, "analyse", return_value=(g, None)), \
+                    mock.patch.object(smartcues, "bars", return_value=([1.0 + 2 * i for i in range(99)], 0.5)), \
+                    mock.patch.object(smartcues, "profile", side_effect=lambda W, s, n: smartcues.np.zeros((len(s), 4))), \
+                    mock.patch.object(smartcues, "place", side_effect=lambda *a: [dict(p) for p in PTS]):
+                smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": tuple(at)}, own=lambda *a, **k: [])
+            return smartcues.load(self.dir)["songs"]["a.mp3"]
+        for bad in ({"grid": OSError}, {"parts": OSError}):
+            smartcues.save(self.dir, {"songs": {}, "since": 0})
+            for i in range(1, smartcues.TRIES):
+                song = find(**bad)
+                self.assertEqual((song.get("stale"), song.get("tries"), len(song["points"])), (True, i, 3), bad)
+                self.assertTrue(smartedit.waiting(song, None, path), bad)
+                self.assertNotIn("unread", song)
+            song = find(**bad)  # (never readable: by ear, for good)
+            self.assertEqual((song.get("stale"), song.get("tries"), song["rb"]), (None, None, True), bad)
+        smartcues.save(self.dir, {"songs": {}, "since": 0})
+        self.assertNotIn("stale", find())  # (read, and rekordbox has no phrases for it: nothing to wait for)
+
     def test_points_that_cant_be_checked_just_now_go_on_no_deck(self):
         """Your cues, or rekordbox's files, can't be read for a while: the points may be from another bar 1 than yours
         say, so they wait, and after TRIES runs the song is worked out afresh."""
@@ -1048,6 +1097,32 @@ class Aim(unittest.TestCase):
         self.assertEqual((vote(), yours()), ([put / 1000, mine / 1000], [put, mine]))
         self.assertNotIn("a.mp3", state().get("nameless") or {})
 
+    def test_a_nameless_smart_cue_is_no_vote_with_cues_not_kept_in_step(self):
+        """Every deck has it once it was shared: with sharing off since, it's The Crate's in each of them still."""
+        _, at, put = self.twin_nameless()
+        at.append(Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}}))
+        self.run_sync(at, smart="off", keep=True)
+        for p in at:
+            self.assertEqual(p.cues("a.mp3")["hot:A"]["ms"], put, p.name)
+        data = smartcues.load(self.dir)
+        data["songs"].pop("a.flac")  # (the .flac gone since: its note alone says whose it is)
+        smartcues.save(self.dir, data)
+        got = {}
+        def find(dir, src, rels, places, budget, data=None, own=None, **k):
+            got.update({r: sorted(set(own(r, data["songs"].get(r) or {}))) for r in rels})
+            return data
+        cues.smart_find = find
+        for keep in (True, False):
+            self.run_sync(at, keep=keep)
+            self.assertEqual(got["a.mp3"], [], keep)
+        at[2].have["a.mp3"]["cues"]["hot:A"] = {"ms": put + 9000, "name": "", "color": ""}
+        self.run_sync(at)
+        self.assertEqual(got["a.mp3"], [(put + 9000) / 1000])  # (moved in one: yours there)
+        engine = Fake("engine@X", "engine", {"a.mp3": {"hot:A": {"ms": cues.smart_clock("engine", "a.mp3", 0.5)(
+            put / 1000), "name": "", "color": ""}}})  # (on its own clock there)
+        for state, n in (({"nameless": {"a.mp3": {"hot:A": put}}}, 0), (None, 1)):
+            self.assertEqual(len(cues.smart_own("a.mp3", {"lead": 0.5}, [engine], {}, state=state)), n)
+
     def test_a_nameless_smart_cue_you_moved_is_yours(self):
         state = {"nameless": {"a.mp3": {"hot:A": 30000}}}
         for cue, want in (({"ms": 30000, "name": ""}, {"hot:A"}), ({"ms": 31000, "name": ""}, set()),
@@ -1091,6 +1166,37 @@ class Aim(unittest.TestCase):
             for kind in ("mac", "usb", "other"):
                 self.assertEqual(run(keep, [kind]), {"a.mp3": None, "b.mp3": None}, (keep, kind))
             self.assertEqual(run(keep, failed=["a.mp3"]), {"a.mp3": None, "b.mp3": []}, keep)
+
+    def test_one_songs_unreadable_usb_file_makes_only_that_song_wait(self):
+        """Its analysis file on the USB is cut off, so a cue of yours there can't be seen: not the same as none."""
+        got, usb = {}, os.path.join(self.dir, "USB")
+        os.makedirs(usb)
+        with open(os.path.join(usb, "a.DAT"), "wb") as f:
+            f.write(b"PMAI")
+        have = lambda *a: {"a.mp3": {"anlz": "/a.DAT", "cues": {}},  # noqa: E731
+                           "b.mp3": {"anlz": "/none.DAT", "cues": {}}}
+        def find(dir, src, rels, places, budget, data=None, own=None, **k):
+            for r in rels:
+                try:
+                    got[r] = own(r, data["songs"].get(r) or {})
+                except OSError:
+                    got[r] = None
+            return data
+        cues.smart_find, cues.gather = find, self.old[0]
+        with mock.patch.object(cues, "usb_db", return_value=os.path.join(usb, "a.DAT")), \
+                mock.patch("rekordbox_usb.opened", return_value=mock.Mock()), \
+                mock.patch.object(cues, "usbdb_read", side_effect=have), \
+                mock.patch.object(cues, "mac_open", side_effect=FileNotFoundError):
+            for keep in (True, False):
+                got.clear()
+                self.seed()
+                cues.sync(self.dir, self.src, usb, rels=["a.mp3", "b.mp3"], smart="all", keep=keep, is_open=lambda: False)
+                self.assertEqual(got, {"a.mp3": None, "b.mp3": []}, keep)
+        for bad in (OSError, ValueError):  # (whole, but it can't be read or made out)
+            failed = set()
+            with mock.patch.object(cues, "anlz_short", return_value=False), \
+                    mock.patch.object(cues, "anlz_merged", side_effect=bad):
+                self.assertEqual((cues.anlz_read(usb, have(), failed), failed), ({}, {"a.mp3"}))
 
     def test_a_new_song_waits_while_rekordbox_cant_be_read(self):
         """rekordbox's library on this Mac is there but can't be read: its phrases aren't known, so a new song worked
@@ -1262,6 +1368,30 @@ class Aim(unittest.TestCase):
             cues.pad_serato(self.dir, usb, ["a.mp3"], {"a.mp3": {"truth": truth, "serato@USB": {}}}, lambda rel: truth,
                             {}, songs, [])
             self.assertEqual([k for fix in got for k in fix], want)
+
+    def test_a_pad_that_got_another_formats_smart_cue_is_put_right(self):
+        """The copy was given the shared cue, and Serato now holds a twin's there: the shared one goes back on the pad."""
+        name = sorted(cues.smart_marks(self.TWIN, "serato", "a.mp3")[0][1])[0]
+        mine, twins = {"ms": 6000, "name": "mine", "color": "#cc0000"}, {"ms": 1000, "name": name, "color": ""}
+        have = {}
+        usb, got = self.serato_usb(have)
+        songs, truth = {"a.flac": self.TWIN, "a.mp3": {"lead": 0.038}}, {"hot:A": mine, "hot:B": mine}
+        state = {"tracks": {"a.mp3": {"truth": truth}}, "seratoAt": {"serato@USB": {"a.mp3": 1}}}
+        def pad():
+            del got[:]
+            cues.pad_serato(self.dir, usb, ["a.mp3"], state["tracks"], lambda rel: truth, {}, songs, [])
+            for fix in got:
+                have.update(fix)
+            return sorted(k for fix in got for k in fix)
+        self.assertEqual(pad(), [0, 1])
+        given = dict(have)
+        self.assertEqual(cues.serato_in(self.dir, usb, ["a.mp3"], state, songs, []), {})
+        self.assertEqual(pad(), [])
+        have[0] = twins
+        state["seratoAt"]["serato@USB"]["a.mp3"] = 1  # (its file changed since it was read)
+        self.assertEqual(cues.serato_in(self.dir, usb, ["a.mp3"], state, songs, []), {})
+        self.assertEqual((pad(), have), ([0], given))
+        self.assertEqual(pad(), [])
 
     def test_a_smart_cue_on_engines_old_clock_comes_in_nowhere(self):
         """Put on an Engine MP3 before its start was measured, so 22 ms off there: The Crate's, the song's own or a

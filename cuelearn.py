@@ -369,9 +369,7 @@ def yours(dir, rel, strict=False):
     songs = smartedit.view(dir)["songs"]
     song = songs.get(rel) or {}
     timed = {k: c for k, c in shown.items() if isinstance(c, dict) and isinstance(c.get("ms"), (int, float))}
-    crates = cues.nameless_kept(state, rel, timed)
-    for one in [song] + cues.smart_copies(songs)(rel):
-        crates |= set(cues.smart_ours(one, "mac", rel, timed))
+    crates = cues.smart_crates(rel, song, cues.smart_copies(songs)(rel), "mac", timed, state)
     ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))
             for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     out = []
@@ -400,22 +398,15 @@ def others(dir, skip=()):
         return {}
     songs = smartedit.load(dir).get("songs") or {}
     side = "truth" if dj.options(dir)["cues"] else "alone"
-    stem = lambda r: os.path.splitext(os.path.basename(r))[0].lower()  # noqa: E731
-    twins = {}
-    for r in songs:
-        twins.setdefault(stem(r), []).append(r)
-    out = {}
+    twins, out = cues.smart_copies(songs), {}
     for rel, t in tracks.items():
         have = (t or {}).get(side) or {}
         if rel in skip or not isinstance(have, dict) or not have:
             continue
-        crate = cues.nameless_kept(state, rel, {k: c for k, c in have.items() if isinstance(c, dict)
-                                                and isinstance(c.get("ms"), (int, float))})
-        for r in [rel] + [r for r in twins.get(stem(rel), []) if r != rel]:
-            if isinstance(songs.get(r), dict):
-                crate |= set(cues.smart_ours(songs[r], "mac", rel, have))
-        mine = [dict(c, pad=k) for k, c in have.items() if k not in crate and isinstance(c, dict)
-                and isinstance(c.get("ms"), (int, float))]
+        have = {k: c for k, c in have.items() if isinstance(c, dict) and isinstance(c.get("ms"), (int, float))}
+        song = songs.get(rel) if isinstance(songs.get(rel), dict) else {}
+        crate = cues.smart_crates(rel, song, twins(rel), "mac", have, state)
+        mine = [dict(c, pad=k) for k, c in have.items() if k not in crate]
         if any(kinds(c.get("name"), code(c.get("color"))) & PARTS for c in mine):
             out[rel] = mine
     return out
