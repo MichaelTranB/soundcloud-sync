@@ -378,11 +378,15 @@ def gridtag(e, path):
     return json.dumps(g, sort_keys=True) if g else ""
 
 
-def grids(dir):
-    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out)."""
+def grids(dir, own=False):
+    """Each song's settled grid (dj-tempo.json, tempo.py): {rel: its entry} (on() takes the grid out). own: The
+    Crate's own for a song with no other, as its libraries get it (dj.py)."""
     try:
         import tempo
-        return {k: v for k, v in tempo.load(dir).items() if isinstance(v, dict) and isinstance(v.get("grid"), dict)}
+        got = {k: v for k, v in tempo.load(dir).items() if isinstance(v, dict)}
+        if own:
+            got = {k: {**v, "grid": v.get("grid") or v.get("own")} for k, v in got.items()}
+        return {k: v for k, v in got.items() if isinstance(v.get("grid"), dict)}
     except Exception:
         return {}
 

@@ -1632,6 +1632,14 @@ function drawSmartAsk() {
     el('div', { className: 'ask' }, el('span', { textContent: 'Bar number in cue names' }), sw, eg),
     el('div', { className: 'ask' }, go, cust));
 }
+// Name unlabeled cues (cuename.py): its three choices, each one click (every pick starts a deck run: none goes by another)
+const namesOf = o => o.cueNames === false ? 'Off' : o.cueNamesAll ? 'All' : 'New ones';
+const namesItem = o => ({ label: 'Name unlabeled cues: ' + namesOf(o) + ' ▸',
+  hint: 'Cue 1 → ' + (o.smartBars === false ? 'Drop 1' : barEg(o, 'Drop 1')), sub: () => [
+    ['New ones', { cueNames: true, cueNamesAll: false }, 'New unlabeled cues get a name at the next update.'],
+    ['All', { cueNames: true, cueNamesAll: true }, 'Every unlabeled cue gets a name at the next update.'],
+    ['Off', { cueNames: false }, 'Unlabeled cues stay as they are.'],
+  ].map(([name, body, done]) => ({ label: (name === namesOf(o) ? '✓ ' : '') + name, run: () => name !== namesOf(o) && setOpt(body, done) })) });
 // Smart cues' own row under the decks line: which songs, how many are cued, its few options under ⋯
 function drawSmart() {
   const o = S.options || {}, sm = (S.fix || {}).smart || [0, 0], how = o.smartCues || 'new', bars = o.smartBars !== false;
@@ -1656,6 +1664,7 @@ function drawSmart() {
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: barEg(o, phrase('Drop').name),
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
+    namesItem(o),
     { label: 'Rename and recolour…', run: customize },
     { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
     R && !R.undone ? { label: 'Undo Redo auto cues', run: redoUndo } : null,

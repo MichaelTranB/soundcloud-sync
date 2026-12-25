@@ -65,7 +65,7 @@ def agreed(own, second):
 
 
 def load(dir):
-    """{song: {"bpm", "from", "size", "mtime"}}, as last settled."""
+    """{song: {"bpm", "from", "size", "mtime"}}, as last settled, with its "grid", or The Crate's "own" when it has none."""
     try:
         with open(os.path.join(dir, NOTE)) as f:
             got = json.load(f)
@@ -265,6 +265,8 @@ def settle(job, master=None):
                     starts[rel] = ext
             elif now == had and isinstance((old.get(rel) or {}).get("grid"), dict):
                 out[rel]["grid"] = old[rel]["grid"]  # (rekordbox's library is out of reach just now)
+            elif g:
+                out[rel]["own"] = g  # (none settled: the one its libraries get, dj.py; for smartedit.grids)
     for rel, off in engine_starts(dir, job.get("src") or "", starts, job.get("budget", 120.0)).items():
         out[rel]["grid"]["eng"] = round(off, 6)  # (rekordbox's beats on Engine's clock exactly: beats.times)
     line = ""

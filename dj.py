@@ -31,6 +31,8 @@ OPTS = "dj-settings.json"  # the page's Options: what runs by itself here, each 
 DEFAULTS = {"cues": True,        # cue points kept in step between the decks' libraries (cues.py)
             "smartCues": "new",  # Intro, Build-up, Drop... in the empty pads of: "off", "new" songs, "all" (smartedit.py)
             "smartBars": True,   # ...named with the bar they start on ("Drop (17.1)")
+            "cueNames": True,    # a hot cue you set on a deck without a name gets one ("Drop (17.1)", cuename.py)
+            "cueNamesAll": False,  # ...the ones that had none before that came along too
             "smartAsked": False,  # the smart cues choice was shown once (dj.html asks at the first visit)
             "likedApart": True,  # Spotify Liked Songs stay out of the genre playlists until you give one a genre
             "fast": False,       # Soulseek: Best (lossless first, then a real 320 MP3) or Fast (320 MP3s only)
@@ -1745,11 +1747,13 @@ def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars
     that run's, by its time) or Put them back (mend) as well. other: Traktor, VirtualDJ (installed, switched on),
     never on a kept stick's run."""
     other = [] if follow and stick else otherdj.active(dir)
-    return {"dir": dir, "src": src, "usb": stick, "ask": options(dir)["askCues"], **({"other": other} if other else {}),
+    o = options(dir)
+    return {"dir": dir, "src": src, "usb": stick, "ask": o["askCues"], **({"other": other} if other else {}),
             **({"undo": True, **({"only": only, "since": since} if only is not None else {}), **({"at": at} if at else {})}
                if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
                              **(mend if isinstance(mend, dict) else {})}
-               if mend else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {}}),
+               if mend else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
+                             "names": o["cueNames"] and ("all" if o["cueNamesAll"] else True)}),
             # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
             # "Lexar 1" one day is still it)
             **({"follow": True, "label": label(dir, stick, True)} if follow and stick else

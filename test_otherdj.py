@@ -149,6 +149,21 @@ class TraktorCues(Base):
         c = self.tentry_of("b.aiff").find("CUE_V2")  # (moved; what The Crate doesn't know on it, kept)
         self.assertEqual((c.get("START"), c.get("COLOR"), c.get("FUTURE")), ("2000.000000", "#FF0000", "7"))
 
+    def test_a_name_leaves_the_spot_to_the_last_digit(self):
+        self.write_nml([self.entry("b.aiff", '<CUE_V2 NAME="n.n." DISPL_ORDER="0" TYPE="0" START="1000.412300" '
+                                             'LEN="0.000000" REPEATS="-1" HOTCUE="1"></CUE_V2>'
+                                             '<CUE_V2 NAME="n.n." DISPL_ORDER="0" TYPE="5" START="2000.412300" '
+                                             'LEN="1000.300000" REPEATS="-1" HOTCUE="2"></CUE_V2>')])
+        spots = lambda: [(c.get("NAME"), c.get("START"), c.get("LEN"))  # noqa: E731
+                         for c in self.tentry_of("b.aiff").findall("CUE_V2")]
+        for w, want in (({"hot:B": {"ms": 1000, "name": "In"}, "hot:C": {"ms": 2000, "end": 3001, "name": "Loop"}},
+                         [("In", "1000.412300", "0.000000"), ("Loop", "2000.412300", "1000.300000")]),
+                        ({"hot:B": {"ms": 1001, "name": "In"}, "hot:C": {"ms": 2000, "end": 4000, "name": "Loop"}},
+                         [("In", "1001.000000", "0.000000"), ("Loop", "2000.412300", "1999.587700")])):
+            have = otherdj.read_cues("traktor", self.nml, self.src, ["b.aiff"], self.lead)
+            otherdj.write_cues("traktor", self.nml, {"b.aiff": w}, self.backups, self.lead, have)
+            self.assertEqual(spots(), want)
+
     def test_the_files_own_start_and_end_are_kept_exactly(self):
         head = '\ufeff<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n<!-- Traktor -->\n<?x y?>\n'
         put(self.nml, head + f'<NML VERSION="19"><COLLECTION ENTRIES="1">{self.entry("b.aiff")}</COLLECTION>'
@@ -270,6 +285,15 @@ class VirtualDJCues(Base):
         self.assertEqual(again["b.aiff"]["cues"], {"hot:B": {"ms": 12000, "color": "#00ff00"}})
         self.assertIn(b"\r\n", raw(self.vdj))  # (its own line ends kept)
         self.assertEqual(len(otherdj._copies(self.backups, "vdj")), 1)
+
+    def test_a_name_leaves_the_spot_to_the_last_digit(self):
+        self.write_vdj([self.vsong("b.aiff", '<Poi Pos="1.000412" Num="1" Type="cue" />')])
+        for ms, want in ((1000, "1.000412"), (1001, "1.001000")):
+            have = otherdj.read_cues("vdj", self.vdj, self.src, ["b.aiff"], self.lead)
+            otherdj.write_cues("vdj", self.vdj, {"b.aiff": {"hot:A": {"ms": ms, "name": "In"}}}, self.backups,
+                               self.lead, have)
+            p = self.vsong_of("b.aiff").find("Poi")
+            self.assertEqual((p.get("Name"), p.get("Pos")), ("In", want))
 
     def test_never_while_virtualdj_is_open(self):
         have = otherdj.read_cues("vdj", self.vdj, self.src, ["a.mp3"], self.lead)

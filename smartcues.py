@@ -1370,7 +1370,7 @@ def rerun(have, got, lock=(), step=None, his=()):
     return out
 
 
-KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt", "wf")  # what stays when a song is worked out again
+KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt", "wf", "labeled")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 

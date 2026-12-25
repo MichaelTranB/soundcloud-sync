@@ -251,10 +251,27 @@ class Clocks(unittest.TestCase):
     def test_m4a_and_unanalysed_songs_are_named(self):
         self.fake()
         got, why = mp3clock.clocks(self.dir, self.src, {"b.mp3": "", "c.m4a": self.ext})
+        self.assertIn("isn't checked yet", why["c.m4a"])
+        mp3clock.header = lambda path: None  # (no MP3 sound in it)
+        os.utime(os.path.join(self.src, "b.mp3"), (8, 8))
+        with open(os.path.join(self.src, "b.mp3"), "ab") as f:
+            f.write(b"z")
+        got, why = mp3clock.clocks(self.dir, self.src, {"b.mp3": ""})
         self.assertEqual(got, {})
         self.assertIn("not analysed", why["b.mp3"])
-        self.assertIn("isn't checked yet", why["c.m4a"])
         self.assertEqual(self.calls, [])
+
+    def test_a_song_rekordbox_hasnt_analysed_syncs_by_its_header_until_it_has(self):
+        self.lame()
+        self.fake()
+        got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": ""})
+        self.assertAlmostEqual(got["a.mp3"], 2257 / 44100)
+        self.assertEqual((why, self.calls), ({}, []))
+        self.assertEqual(mp3clock.load(self.dir)["a.mp3"]["was"], mp3clock.NOT_YET)
+        self.fake(d=2257)  # rekordbox analysed it since: measured
+        got, _ = mp3clock.clocks(self.dir, self.src, {"a.mp3": self.ext})
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn("said", mp3clock.load(self.dir)["a.mp3"])
 
     def test_missing_ffmpeg_keeps_nothing(self):
         def measure(path, ext, head=None, at=0):
@@ -292,8 +309,7 @@ class Clocks(unittest.TestCase):
             f.write(b"y" * 10)
         os.utime(a, (9, 9))
         got, why = mp3clock.clocks(self.dir, self.src, {"a.mp3": ""})
-        self.assertEqual(got, {})
-        self.assertIn("not analysed", why["a.mp3"])
+        self.assertEqual(mp3clock.load(self.dir)["a.mp3"]["was"], mp3clock.NOT_YET)  # (its header's, till measured)
 
     def test_over_budget_waits_for_the_next_run(self):
         self.fake()

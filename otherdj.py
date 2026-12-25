@@ -153,6 +153,15 @@ def to_rb(app_ms, sh):
     return int(round(app_ms + sh * 1000))
 
 
+def spot(had, ms, sh):
+    """Where ms goes in the app, in its own ms: what is there already (had, None for nothing) when it reads as that
+    very ms (a name put on a cue never moves it), else ms's own."""
+    try:
+        return float(had) if to_rb(float(had), sh) == ms else to_app(ms, sh)
+    except (TypeError, ValueError, OverflowError):
+        return to_app(ms, sh)
+
+
 def _put(path, data):
     """Writes a file whole: a temporary file beside it, synced to disk, then put in its place in one step."""
     tmp = path + ".crate-tmp"
@@ -393,11 +402,14 @@ def _tset(e, key, v, sh):
             e.remove(c)
         return
     c = here[0] if here else ET.SubElement(e, "CUE_V2")
-    start = to_app(v["ms"], sh)
-    end = v.get("end")
+    start, end = spot(c.get("START"), v["ms"], sh), v.get("end")
+    try:
+        was_end = float(c.get("START")) + float(c.get("LEN"))
+    except (TypeError, ValueError):
+        was_end = None
     attrs = {"NAME": v.get("name") or TRAKTOR_NO_NAME, "DISPL_ORDER": c.get("DISPL_ORDER", "0"),
              "TYPE": "5" if end else "0", "START": "%.6f" % start,
-             "LEN": "%.6f" % (to_app(end, sh) - start if end else 0), "REPEATS": c.get("REPEATS", "-1"),
+             "LEN": "%.6f" % (spot(was_end, end, sh) - start if end else 0), "REPEATS": c.get("REPEATS", "-1"),
              "HOTCUE": str(hot)}
     c.attrib.update(attrs)  # (what Traktor keeps on it that The Crate doesn't know, a COLOR, stays as it was)
 
@@ -461,11 +473,15 @@ def _vset(s, key, v, sh):
             s.remove(p)
         return
     p = here[0] if here else ET.SubElement(s, "Poi")
+    try:
+        had = float(p.get("Pos")) * 1000
+    except (TypeError, ValueError):
+        had = None
     keep = {k: x for k, x in p.attrib.items() if k not in ("Pos", "Num", "Type", "Name", "Color")}
     p.attrib.clear()
     if v.get("name"):
         p.set("Name", v["name"])
-    p.set("Pos", "%.6f" % (to_app(v["ms"], sh) / 1000))
+    p.set("Pos", "%.6f" % (spot(had, v["ms"], sh) / 1000))
     p.set("Num", str(n))
     if v.get("color"):
         p.set("Color", str(0xFF000000 | int(v["color"].lstrip("#")[:6], 16)))

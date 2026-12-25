@@ -195,16 +195,26 @@ def analyse(path, rate=0):
             "rate": rate, "samples": int(round(secs * rate))}, slices(y)
 
 
+def late(g, clock="rekordbox"):
+    """Seconds that app's clock reads at the grid's own 0: an MP3's start is another one in rekordbox and Engine."""
+    if clock != "rekordbox" and g.get("eng") is not None:
+        return LATE + g["lead"] - g["eng"]
+    return LATE + (g["lead"] if clock == "rekordbox" else ENGINE_MP3 if g["lead"] else 0)
+
+
+def one(g, clock="rekordbox"):
+    """When rekordbox's bar 1 starts, on that app's clock: the first downbeat at or after 0 in rekordbox (on Engine's
+    clock it can fall a hair before 0). None for a song without a downbeat."""
+    t = next((t for t, k in times(g) if k == 1), None)
+    return None if t is None else t - late(g) + late(g, clock)
+
+
 def times(g, clock="rekordbox"):
     """Every beat of a grid as (time in seconds on that app's clock, beat in bar 1-4), from the first at or after 0.
     An MP3 whose start in Engine is measured (g["eng"], mp3clock.py: seconds Engine's clock runs behind rekordbox's)
     goes by that on Engine's clock, so both play on the same beat (a grid you set, gridedit.py)."""
     P = 60 / g["bpm"]
-    if clock != "rekordbox" and g.get("eng") is not None:
-        late = LATE + g["lead"] - g["eng"]
-    else:
-        late = LATE + (g["lead"] if clock == "rekordbox" else ENGINE_MP3 if g["lead"] else 0)
-    t, k = g["first"] + late, 0
+    t, k = g["first"] + late(g, clock), 0
     while t - P >= 0:
         t, k = t - P, k - 1
     while t < 0:  # (a grid you set can sit just before 0 on Engine's clock)
