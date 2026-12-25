@@ -1437,7 +1437,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
 def fresh(dir, src, rel):
     """The song's parts as the setter works them out now, with the settings learnt and rekordbox's phrases (Replace
     all cues, in the Cue Editor): the ones worked out already when they still are, else worked out now; nothing is
-    saved. {"points", "bar", "lead"}."""
+    saved. {"points", "bar", "lead"}. An error when your cues can't be read just now (as redo()'s None)."""
     have = load(dir)["songs"].get(rel) or {}
     try:
         step = learnt(dir, rel)
@@ -1446,7 +1446,7 @@ def fresh(dir, src, rel):
     # ("pst", not "st": find() moves "st" on for a song already cued without working its points out again)
     path = os.path.join(src, rel)  # ("pgs": the grid they were worked out on, as "pst" the settings)
     import cuelearn
-    own, got = yours_at(dir, rel), []
+    mine, got = Once(yours_at(dir, rel)), []
 
     def pssi():  # (it reads rekordbox's whole library: once at most, and not at all for points that need no check)
         if not got:
@@ -1455,10 +1455,14 @@ def fresh(dir, src, rel):
     if have.get("points") and have.get("v") == VERSION and have.get("rb") and \
             have.get("pst") == (json.dumps(step, sort_keys=True) if step else "") and \
             have.get("pgs", "") == gridtag(grids(dir).get(rel), path) and \
-            ((ok := same_one(have, pssi, own)) or ok is None and not have.get("stale")):  # (known to be from another
+            ((ok := same_one(have, pssi, mine)) or ok is None and not have.get("stale")):  # (known to be from another
         # bar 1: only once they're told to be right again)
         return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
-    return points(path, pssi(), step, own=own, **on(grids(dir).get(rel), path))
+    mine.failed = False
+    new = points(path, pssi(), step, own=mine, **on(grids(dir).get(rel), path))
+    if mine.failed:
+        raise OSError("your cues can't be read just now")
+    return new
 
 
 def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None, own=None):
