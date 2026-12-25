@@ -10,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-import cuelearn, cuename, cues, dj, rekordbox_usb, safesync, smartcues, smartedit, tempo
+import beats, cuelearn, cuename, cues, dj, rekordbox_usb, safesync, smartcues, smartedit, tempo
 from test_engine_sync import sound
 from test_smartcues import Fake, fake_apply
 
@@ -180,6 +180,111 @@ class Sync(unittest.TestCase):
             self.assertEqual(self.mac.cues(TWIN)[k]["ms"], self.deck.cues(TWIN)[k]["ms"])
             self.assertEqual(self.usb.cues(TWIN)[k]["ms"], self.deck.cues(TWIN)[k]["ms"])
         self.assertFalse(self.twin()["line"])
+
+    def saved(self, start, ms, early=0.0):
+        """The deck's cues at `ms`, all saved again `early` ms earlier, read with this start (samples)."""
+        self.deck.have[TWIN] = {"cues": self.pads(start, [("mine", cues.eng_pos(v - early, 44100, start / 44100))
+                                                           for v in ms])}
+
+    def three(self, late=0.0, start=2257):
+        """An MP3 with three cues of yours set on the deck, the last `late` ms off the beat, all in step."""
+        self.addCleanup(cues.CLOCK.clear)
+        for p in self.places:
+            p.have = {TWIN: {"cues": {}}}
+        self.mac.have[TWIN]["cues"]["mem:500"] = {"ms": 500, "name": "mine"}
+        self.saved(start, [])
+        self.twin()
+        at = [t * 1000 for t, _ in beats.times(GRID)]
+        ms = [at[40], at[80], at[120] + late]
+        self.saved(start, ms)
+        self.twin()
+        return ms, {k: v["ms"] for k, v in self.mac.cues(TWIN).items()}
+
+    def test_a_deck_save_moves_none_of_your_cues_even_one_off_the_beat(self):
+        """The deck saved all three a start earlier. One was off the beat and lands on it by that: still the deck's
+        save, not a move of yours, and it goes back with the others."""
+        lead = 2257 / 44.1
+        for late in (0, lead):
+            with self.subTest(late=late):
+                self.setUp()
+                ms, was = self.three(late)
+                self.saved(2257, ms, lead)
+                self.twin()
+                for p in self.places:
+                    for k, v in p.cues(TWIN).items():
+                        self.assertLessEqual(abs(v["ms"] - was[k]), 1, (p.name, k))
+
+    def test_a_song_not_read_on_the_deck_keeps_its_start(self):
+        """Its start is measured anew in a run that couldn't read it on the deck (or knew no start for it): the start it
+        was last read with counts, so nothing is taken for a save of the deck's, and a real one is still put right."""
+        lead = 2257 / 44.1
+        ms, was = self.three()
+        spots = [("mine", cues.eng_pos(v, 44100, 2257 / 44100)) for v in ms]
+        cues.CLOCK[TWIN] = 1105 / 44100
+        self.deck.have.pop(TWIN)
+        self.twin()
+        self.assertEqual(self.state()["starts"]["engine@X"], {TWIN: 51})
+        self.deck.have[TWIN] = {"cues": self.pads(1105, spots)}
+        self.twin()
+        for k, (_, x) in zip(("hot:A", "hot:B", "hot:C"), spots):  # (the deck's own spots, not a start later)
+            self.assertLessEqual(abs(cues.eng_pos(self.deck.cues(TWIN)[k]["ms"], 44100, 1105 / 44100) - x), 23, k)
+        self.setUp()
+        ms, was = self.three()
+        cues.CLOCK.clear()
+        self.deck.mp3 = {TWIN: self.deck.have.pop(TWIN)}
+        self.twin()
+        self.deck.mp3 = {}
+        self.saved(2257, ms, lead)
+        self.twin()
+        for k, v in self.mac.cues(TWIN).items():
+            self.assertLessEqual(abs(v["ms"] - was[k]), 1, k)
+
+    def test_an_mp3_kept_apart_stays_so_over_a_run_without_it(self):
+        """A whole run in which the deck's library didn't show the song: its old cues are old all the same."""
+        with mock.patch.object(cues, "crate", lambda src: [REL, TWIN]):
+            go = lambda: cues.sync(self.dir, self.src, "", rels=None, smart=False, keep=True,  # noqa: E731
+                                   is_open=lambda: False, names=True)
+            self.apart()
+            for p in self.places:
+                p.have[REL] = {"cues": {"hot:A": {"ms": 60, "name": "mine"}}}
+            go()
+            go()
+            mp3, self.deck.mp3 = self.deck.mp3, {}
+            go()
+            self.assertEqual(self.state()["apart"]["engine@X"], [TWIN])
+            self.deck.mp3 = mp3
+            rel = self.deck.have[REL]
+            self.joins()
+            self.deck.have[REL] = rel
+            self.assertNotIn("named", go()["line"] or "")
+            self.assertEqual({v.get("name") for v in self.deck.cues(TWIN).values()}, {None})
+            self.assertEqual(self.state()["apart"]["engine@X"], [])
+
+    def test_two_usbs_each_know_their_own_songs(self):
+        """An older state, two USBs with Engine: the MP3 joins the first one's, then the second's. What only the second
+        had is no less old for that."""
+        other = Fake("engine@Y", "engine", {REL: {}})
+        self.addCleanup(cues.CLOCK.clear)
+        for p in (self.mac, self.usb):
+            p.have = {REL: {"cues": {}}, TWIN: {"cues": {}}}
+        for p in (self.deck, other):
+            p.have = {REL: {"cues": {"hot:A": {"ms": 60, "name": "mine"}}}}
+            p.mp3 = {TWIN: {"cues": {"hot:C": {"ms": 27652}}}}
+        other.mp3[TWIN]["cues"]["hot:E"] = {"ms": 66052}
+
+        def go(engine):
+            self.places = [self.mac, engine, self.usb]
+            return self.twin(REL, TWIN)["line"] or ""
+        go(self.deck)
+        go(other)
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": self.state()["tracks"]})
+        cues.CLOCK[TWIN] = 0.051
+        for p in (self.deck, other):
+            p.have[TWIN] = {"cues": {k: {"ms": v["ms"] + 51} for k, v in p.mp3[TWIN]["cues"].items()}}
+            p.mp3 = {}
+        for p in (self.deck, other):
+            self.assertNotIn("named", go(p), p.name)
+        self.assertEqual({k: v.get("name") for k, v in other.cues(TWIN).items()}, {"hot:C": None, "hot:E": None})
 
     def apart(self):
         """An MP3 of whose start nothing is known, with cues you once set on the deck and never named."""

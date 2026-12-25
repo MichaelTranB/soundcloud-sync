@@ -266,8 +266,8 @@ def resaved(dir, places, tracks, grids=None, starts=None):
     (first(): 47 or 51 ms), earlier or later: never your edits. The ones The Crate knows go back to where they were,
     and a new one of yours moves with them when that puts it on a beat and where it is now is on none (FEEL U LUV ME,
     Dec 25: his five new cues and The Crate's three all 47 ms early). What the deck holds is kept in the place's raw,
-    for merge() to write it right there. One you moved there by hand as far, from no beat onto one, stays where you put
-    it. tracks: cues-state.json's songs; starts: its "starts", each song's start as that place was last kept with: one
+    for merge() to write it right there. What you moved there by hand as far, all of it from no beat onto one, stays
+    where you put it. tracks: cues-state.json's songs; starts: its "starts", each song's start as that place was last kept with: one
     measured anew since moves every cue as much, and is no save of the deck's; grids: (tests)."""
     for p in places:
         if p.kind != "engine":
@@ -288,9 +288,8 @@ def resaved(dir, places, tracks, grids=None, starts=None):
             if not by or any(abs(d) <= SAME_MS for d in sure.values()):  # (one still where it was: no such save)
                 continue
             back = {k for k, d in sure.items() if abs(d - by) <= SAME_MS}
-            back -= set(off_beat(rel, {k: base[k] for k in back}, -by, dir if grids is None else None, grids))
-            if not back:  # (each of them on a beat now and on none before: moved by hand)
-                continue
+            if len(back) == len(off_beat(rel, {k: base[k] for k in back}, -by, dir if grids is None else None, grids)):
+                continue  # (every one of them on a beat now and on none before: moved by hand)
             back |= {k for k in edge if by < 0 and now[k]["ms"] <= lead + SAME_MS or abs(known[k] - by) <= SAME_MS}
             fixed = {k: dict(now[k], ms=base[k]["ms"]) for k in back}
             fresh = {k: v for k, v in now.items() if k not in back}
@@ -1701,14 +1700,15 @@ def read_before(state):
     places = {n for t in state["tracks"].values() for n in t if n != "truth"} | set(state.get("read") or ())
     met = set(state["met"]) if "met" in state else None  # (None: a state from before this was kept)
     apart = {n: set(rels) for n, rels in (state.get("apart") or {}).items()}
-    had = {rel for rel, t in state["tracks"].items() if any(n.startswith("engine@") for n in t)}
 
     def seen(p, rel):
         if p.name not in places or met is not None and rel not in met:
             return False
         if p.kind != "engine":
             return True
-        return rel not in apart[p.name] if p.name in apart else rel in had or not rel.lower().endswith(NOT_ENGINE)
+        if p.name in apart:
+            return rel not in apart[p.name]
+        return p.name in (state["tracks"].get(rel) or {}) or not rel.lower().endswith(NOT_ENGINE)
     return seen
 
 
@@ -1719,12 +1719,15 @@ def read_now(state, places, rels, full):
     for p in places:
         if p.kind != "engine":
             continue
-        apart = {rel for rel in getattr(p, "mp3", None) or {} if p.cues(rel) is None}
-        rest = () if full else set((state.get("apart") or {}).get(p.name) or ()) - set(rels)
-        state.setdefault("apart", {})[p.name] = sorted(apart | set(rest))
+        apart = set(getattr(p, "mp3", None) or {}) | set((state.get("apart") or {}).get(p.name) or ())
+        state.setdefault("apart", {})[p.name] = sorted(  # (till Engine has read it; a song that's gone: dropped)
+            rel for rel in apart if (rel not in rels and not full) or (rel in rels and p.cues(rel) is None))
         starts = state.setdefault("starts", {}).setdefault(p.name, {})
         for rel in rels:
-            if (state["tracks"].get(rel) or {}).get(p.name) and (first(rel) or rel.lower().endswith(NOT_ENGINE)):
+            kept = (state["tracks"].get(rel) or {}).get(p.name)
+            if kept and p.cues(rel) is None:  # (not read there this time: its cues are kept as they were, so is this)
+                continue
+            if kept and (first(rel) or rel.lower().endswith(NOT_ENGINE)):
                 starts[rel] = first(rel)
             elif p.cues(rel) is not None or full and rel not in state["tracks"]:
                 starts.pop(rel, None)
