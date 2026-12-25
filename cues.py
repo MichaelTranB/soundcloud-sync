@@ -1546,12 +1546,12 @@ def smart_seen(rel, song, places, truth):
     return out
 
 
-def smart_find(dir, src, rels, places, budget, data=None, before=None, ahead=None):
+def smart_find(dir, src, rels, places, budget, data=None, before=None, ahead=None, own=None):
     """Each song's parts (smart-cues.json), with rekordbox's own phrases where it analysed the song."""
     import smartcues
     mac = next((p for p in places if p.kind == "mac"), None)
     pssi = {rel: (dat[:-4] + ".EXT", dat) for rel, dat in analyses(mac).items()}
-    return smartcues.find(dir, src, rels, pssi, budget, data, before, ahead)
+    return smartcues.find(dir, src, rels, pssi, budget, data, before, ahead, own)
 
 
 def analyses(mac):
@@ -2802,7 +2802,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         # smartcues.rerun puts none of The Crate's of the same part near one)
     if want or fix:
         data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
-                                before=lambda d: smart_clear(d, own, held), ahead=ahead))  # (one save with the move)
+                                before=lambda d: smart_clear(d, own, held), ahead=ahead,  # (one save with the move)
+                                own=lambda rel, song: smart_own(rel, song, places, truth(rel), more(rel))))
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
     wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))

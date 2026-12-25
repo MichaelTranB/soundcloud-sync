@@ -918,6 +918,92 @@ class Phrased(unittest.TestCase):
         plain = self.song([(16, 32)], parts=[(0, "Intro"), (16, "Drop")])  # (no half bar: yours aren't even read)
         self.assertIs(smartcues.by_yours(plain, lambda: 1 / 0), plain)
 
+    def test_a_tempo_that_drifts_still_counts_your_cues_on_its_bars(self):
+        """Later bars longer than the first: each cue goes by the bars around it, not by the first bar's length."""
+        at = [1.0]
+        for i in range(96):
+            at.append(at[-1] + 2.0 + i * 0.02)
+        self.assertGreater(((at[41] - at[0]) / (at[1] - at[0])) % 1, 0.125)  # (by the first bar's length: off it)
+        self.assertTrue(smartcues.on_bars([at[41]], at))
+        self.assertTrue(smartcues.on_bars([at[41], at[60], at[60] + 0.03, at[70]], at))
+        self.assertFalse(smartcues.on_bars([(at[41] + at[42]) / 2], at))
+        self.assertFalse(smartcues.on_bars([at[41], (at[60] + at[61]) / 2], at))  # (one each way)
+        self.assertFalse(smartcues.on_bars([], at))
+
+    def test_a_cue_seen_in_two_libraries_counts_once(self):
+        at = [1.0 + i * 2.0 for i in range(97)]
+        self.assertFalse(smartcues.on_bars([1.0, 1.02, 1.04, 4.0], at))  # (one on a bar, one half a bar off)
+
+    def test_points_say_what_bar_1_went_by(self):
+        def early(parts, *own):
+            song = self.song([(16, 32)], parts=parts)
+            song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
+            with mock.patch.object(smartcues, "analyse", return_value=song):
+                return smartcues.points("x.mp3", step={"number": True}, own=lambda: own)["early"]
+        half = [(-0.5, "Intro"), (16, "Drop")]
+        self.assertEqual(early(half, 1.0), "yours")
+        self.assertEqual(early(half), "music")
+        self.assertEqual(early(half, 0.0), "music")
+        self.assertEqual(early([(0, "Intro"), (16, "Drop")], 1.0), "")
+
+    def same(self, own, early=None, first=0.0, **over):
+        """same_one() for a song on a grid of 2 s bars from 1 s, its first phrase at `first`."""
+        have = {"from": "rekordbox", **({} if early is None else {"early": early}), **over}
+        rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
+        with mock.patch.object(smartcues, "rb_grid", return_value=rb), \
+                mock.patch.object(smartcues, "pssi_parts", return_value=([(first, "Intro"), (33.0, "Drop")], 1)):
+            return smartcues.same_one(have, ("e", "d"), lambda: own), have.get("early")
+
+    def test_points_kept_only_while_your_cues_say_the_same_bar_1(self):
+        self.assertEqual(self.same([1.0]), (False, None))  # (from before it was kept: half a bar early, yours isn't)
+        self.assertEqual(self.same([1.0], "music"), (False, "music"))
+        self.assertEqual(self.same([1.0], "yours"), (True, "yours"))
+        self.assertEqual(self.same([], "yours"), (False, "yours"))  # (you took yours off)
+        self.assertEqual(self.same([0.0], "yours"), (False, "yours"))
+        self.assertEqual(self.same([0.0], "music"), (True, "music"))
+        self.assertEqual(self.same([]), (True, None))
+        self.assertEqual(self.same([1.0], first=1.0), (True, ""))  # (its first phrase on a bar: never asked again)
+        self.assertEqual(self.same([1.0], "music", **{"from": "sound"}), (True, "music"))
+        with mock.patch.object(smartcues, "rb_grid", side_effect=OSError):
+            self.assertTrue(smartcues.same_one({"from": "rekordbox"}, ("e", "d"), lambda: [1.0]))
+        self.assertTrue(smartcues.same_one({"from": "rekordbox"}, None, lambda: 1 / 0))
+
+    def test_stored_points_are_worked_out_again_when_your_cues_say_another_bar_1(self):
+        """"Postman": worked out before you set 1.1, so the points stored for it still counted half a bar early."""
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            tag = json.dumps(smartcues.learnt(d), sort_keys=True) if smartcues.learnt(d) else ""
+            stored = {"points": [{"s": 0.0, "label": "Start"}], "bar": 2.0, "lead": 0.0, "v": smartcues.VERSION,
+                      "rb": True, "st": tag, "pst": tag, "from": "rekordbox"}
+            smartcues.save(d, {"songs": {"a.mp3": stored}})
+            new = {"points": [{"s": 1.0, "label": "Start"}], "bar": 2.0, "lead": 0.0}
+            rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
+            def fresh(ms):
+                with mock.patch.object(smartcues, "points", return_value=new), \
+                        mock.patch.object(cuelearn, "pssi_of", return_value={"a.mp3": ("e", "d")}), \
+                        mock.patch.object(cuelearn, "yours", return_value=[{"ms": ms}] if ms is not None else []), \
+                        mock.patch.object(smartcues, "rb_grid", return_value=rb), \
+                        mock.patch.object(smartcues, "pssi_parts", return_value=([(0.0, "Intro")], 1)):
+                    return smartcues.fresh(d, d, "a.mp3")["points"][0]["s"]
+            self.assertEqual(fresh(1000), 1.0)
+            self.assertEqual((fresh(0), fresh(None)), (0.0, 0.0))  # (yours say the same, or none: the stored ones)
+
+    def test_auto_cues_shared_from_another_format_are_not_yours(self):
+        """The .flac's auto cues are on its .mp3 too (the decks share them): none of them says where bar 1 is."""
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            smartcues.save(d, {"songs": {
+                "a.flac": {"points": [{"id": "1", "s": 1.0, "label": "Start"}, {"id": "2", "s": 33.0, "label": "Drop"}],
+                           "bar": 2.0, "down": 1.0, "lead": 0, "v": smartcues.VERSION, "done": ["truth"], "put": ["1", "2"]},
+                "a.mp3": {"points": [{"id": "1", "s": 0.0, "label": "Start"}], "bar": 2.0, "down": 0.0, "lead": 0,
+                          "v": smartcues.VERSION}}})
+            song = smartcues.load(d)["songs"]["a.flac"]
+            put = {"hot:" + "AB"[i]: {"ms": int(p["s"] * 1000), "name": smartedit.shown(song, p), "color": "#00e0ff"}
+                   for i, p in enumerate(song["points"])}
+            with open(os.path.join(d, "cues-state.json"), "w") as f:
+                json.dump({"tracks": {"a.mp3": {"truth": {**put, "hot:C": {"ms": 9000, "name": "mine", "color": ""}}}}}, f)
+            self.assertEqual([c["pad"] for c in cuelearn.yours(d, "a.mp3")], ["hot:C"])
+
     def test_free_grid_still_there(self):
         song = self.song([(16, 32), (56, 80)])
         self.assertNotIn("Start", [l for _, l in self.labels(song, grid="free")])

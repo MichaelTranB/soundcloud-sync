@@ -6,6 +6,7 @@ private Python (it has numpy, mutagen and pyrekordbox):
 A made-up bass song (intro, build-up, drop, breakdown, build-up, drop, outro) stands in for music: nothing of yours
 is read or written."""
 import json, os, tempfile, unittest, wave
+from unittest import mock
 
 import numpy as np
 
@@ -639,6 +640,40 @@ class Aim(unittest.TestCase):
         self.run_sync([mac], bars=True, look=smartedit.look({"Drop": {"name": "Peak"}}))
         self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()),
                          ["Build-up (17.1)", "Intro (1.1)", "Peak (25.1)"])
+
+    def test_a_song_worked_out_in_a_sync_reads_your_cues_off_the_decks(self):
+        """A 1.1 you set since the last sync says where bar 1 is in this one, not only in the one after it."""
+        seen = {}
+        def find(dir, src, rels, places, budget, data=None, own=None, **k):
+            for r in rels:
+                seen[r] = own(r, data["songs"].get(r) or {})
+                data["songs"][r] = {"points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "v": smartcues.VERSION}
+            return data
+        cues.smart_find = find
+        mac = Fake("mac", "mac", {"a.mp3": {"hot:A": {"ms": 1020, "name": "1.1Bars", "color": "#00ff00"}}, "b.mp3": {}})
+        self.run_sync([mac], bars=True)
+        self.assertEqual(seen, {"a.mp3": [1.02], "b.mp3": []})
+
+    def test_a_song_on_no_deck_is_worked_out_again_when_your_cues_say_another_bar_1(self):
+        """Nothing of its file changed since, but the cue you set did: its points count from another bar 1 now. Once
+        its auto cues are on a deck, only you move them."""
+        cues.smart_find = self.old[2]
+        rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
+        def run(**extra):
+            path = os.path.join(self.src, "a.mp3")
+            self.seed(size=os.path.getsize(path), rb=True, early="music", **{"from": "rekordbox", **extra})
+            with mock.patch.object(smartcues, "points", side_effect=lambda *a, **k: worked.append(1) or {
+                        "points": [dict(p) for p in PTS], "bar": 1.875, "lead": 0, "down": 1.0, "from": "rekordbox",
+                        "early": "yours"}), \
+                    mock.patch.object(smartcues, "rb_grid", return_value=rb):
+                smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": ("x.EXT", "x.DAT")}, own=lambda r, s: mine)
+        with open(os.path.join(self.src, "x.DAT"), "wb"):
+            pass
+        for mine, extra, want in (([1.02], {}, 1), ([], {}, 0), ([1.02], {"done": ["truth"], "put": ["0"]}, 0)):
+            worked = []
+            run(**extra)
+            self.assertEqual((mine, extra, len(worked)), (mine, extra, want))
+        self.assertEqual(smartcues.load(self.dir)["songs"]["a.mp3"]["early"], "music")
 
     def test_look_keeps_only_rekordbox_colours_and_known_parts(self):
         self.assertEqual(smartedit.look({"Drop": {"name": "  Peak ", "color": "#FF127B"}}),

@@ -351,22 +351,27 @@ def pssi_of(src, rels):
 def yours(dir, rel):
     """Your cues in a song as the Cue Editor shows them: the ones every deck shares (cues-state.json, cues.py), or
     rekordbox's own when cues aren't kept in step, with an edit of yours not carried yet already in; hot and memory
-    cues, less the smart cues The Crate put there that are still as it put them."""
-    import cueedit, dj, smartedit
+    cues, less the smart cues The Crate put there that are still as it put them, in this file or in another copy of
+    the song (the same name, another format: the decks share their cues, others())."""
+    import cueedit, cues, dj, smartedit
     try:
         with open(os.path.join(dir, "cues-state.json")) as f:
             track = (json.load(f).get("tracks") or {}).get(rel) or {}
     except (OSError, ValueError, AttributeError):
         track = {}
     shown = cueedit.view(dir, rel, track.get("truth") if dj.options(dir)["cues"] else track.get("alone"))
-    song = smartedit.view(dir)["songs"].get(rel) or {}
+    songs = smartedit.view(dir)["songs"]
+    song = songs.get(rel) or {}
+    copy = set()
+    for twin in cues.smart_twins(songs).get(rel) or ():
+        copy |= set(cues.smart_ours(twin, "mac", rel, {k: c for k, c in shown.items() if isinstance(c, dict)}))
     ours = [(p["s"], smartedit.forms(song, p["s"], smartedit.shown(song, p)))
             for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)]
     out = []
     for k, c in shown.items():
         if not isinstance(c, dict) or not isinstance(c.get("ms"), (int, float)):
             continue
-        if any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
+        if k in copy or any(abs(c["ms"] / 1000 - s) < 0.01 and c.get("name") in names for s, names in ours):
             continue
         out.append(dict(c, pad=k))
     return out
