@@ -2417,9 +2417,11 @@ def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
             t[here], mine = serato_first(state, here, rel, have, ours, t.get("truth") or {}, lead_of(dir, rel, songs))
         else:
             mine, last = serato_new(state, here, rel, have, ours), (state["tracks"].get(rel) or {}).get(here) or {}
-            for i in [i for i in last if f"hot:{LETTERS[int(i)]}" in ours and serato_moved(have[int(i)], last[i])]:
-                last.pop(i)  # (one of The Crate's, a twin's too, but not what the copy was given: no longer noted as
-                # given, so pad_serato puts the shared cue there again)
+            own, given = smart_ours(song, "serato", rel, pads), [v for v in last.values() if v]
+            for i in [i for i in last if f"hot:{LETTERS[int(i)]}" in ours and f"hot:{LETTERS[int(i)]}" not in own
+                      and all(serato_moved(have[int(i)], v) for v in given)]:
+                last.pop(i)  # (a twin's cue the copy was never given, on any pad: no longer noted as given, so
+                # pad_serato puts the shared cue there again; its own, or one given, on another pad is your order)
         if mine:
             out[rel] = (here, mine, first, at)
         else:
