@@ -1656,6 +1656,10 @@ function drawSmart() {
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: barEg(o, phrase('Drop').name),
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
+    { label: 'Name unlabeled cues: ' + (o.cueNames === false ? 'Off' : o.cueNamesAll ? 'All' : 'New ones'),
+      hint: 'Cue 1 → ' + (o.smartBars === false ? 'Drop 1' : barEg(o, 'Drop 1')),
+      run: () => setOpt(o.cueNames === false ? { cueNames: true, cueNamesAll: false } : o.cueNamesAll ? { cueNames: false } : { cueNamesAll: true },
+        o.cueNames === false ? 'New unlabeled cues get a name at the next update.' : o.cueNamesAll ? 'Unlabeled cues stay as they are.' : 'Every unlabeled cue gets a name at the next update.') },
     { label: 'Rename and recolour…', run: customize },
     { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
     R && !R.undone ? { label: 'Undo Redo auto cues', run: redoUndo } : null,

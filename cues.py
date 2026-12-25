@@ -22,7 +22,7 @@ sample rate and would redo cues on an unanalysed song); the rest wait for the Pr
 
 Runs on the private Python (pyrekordbox, for rekordbox's locked libraries). From dj.py: a JSON job on stdin
 ({"dir", "src", "usb", "rels"?, "undo"?}), one line out."""
-import calendar, json, os, re, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
+import bisect, calendar, json, os, re, shutil, sqlite3, struct, sys, time, unicodedata, uuid, zlib
 
 import engineseen, layout, otherdj, place
 
@@ -261,9 +261,55 @@ def loops_build(loops):
     return d
 
 
+def resaved(dir, places, tracks, grids=None):
+    """A Prime 4 can save all of an MP3's hot cues again when you set one there, each moved by the MP3's start
+    (first(): 47 or 51 ms), earlier or later: never your edits. The ones The Crate knows go back to where they were,
+    and a new one of yours moves with them when that puts the song's cues on its beats and leaving them doesn't
+    (FEEL U LUV ME, Dec 25: his five new cues and The Crate's three all 47 ms early). What the deck holds is kept in
+    the place's raw, for merge() to write it right there. tracks: cues-state.json's songs; grids: (tests)."""
+    for p in places:
+        if p.kind != "engine":
+            continue
+        p.raw = {}
+        for rel, h in p.have.items():
+            lead, base = first(rel), (tracks.get(rel) or {}).get(p.name) or {}
+            if lead <= 2 * SAME_MS or not base:
+                continue
+            now = {k: v for k, v in h["cues"].items() if k.startswith("hot:")}
+            known = {k: v["ms"] - base[k]["ms"] for k, v in now.items() if base.get(k)}
+            edge = {k for k in known if base[k]["ms"] < 2 * lead - SAME_MS}  # (too near the start to move all of it)
+            sure = {k: d for k, d in known.items() if k not in edge}
+            by = next((s * lead for s in (-1, 1) if any(abs(d - s * lead) <= SAME_MS for d in sure.values())), 0)
+            if not by or any(abs(d) <= SAME_MS for d in sure.values()):  # (one still where it was: no such save)
+                continue
+            back = {k for k, d in sure.items() if abs(d - by) <= SAME_MS}
+            back |= {k for k in edge if by < 0 and now[k]["ms"] <= lead + SAME_MS or abs(known[k] - by) <= SAME_MS}
+            fixed = {k: dict(now[k], ms=base[k]["ms"]) for k in back}
+            fresh = [k for k in now if k not in back]
+            if fresh and off_beat(rel, now, by, dir if grids is None else None, grids):
+                fixed.update({k: dict(now[k], ms=max(lead, now[k]["ms"] - by)) for k in fresh})
+            p.raw[rel] = {k: now[k] for k in fixed}
+            h["cues"] = {**h["cues"], **fixed}
+
+
+def off_beat(rel, now, by, dir=None, grids=None):
+    """True when a song's hot cues, all moved by BY ms, sit on its settled grid's beats once moved back and not as
+    they are. Without a grid it can't tell: False."""
+    import beats, smartedit
+    try:
+        g = (smartedit.grids(dir) if grids is None else grids)[rel]["grid"]
+        at = [t * 1000 for t, _ in beats.times(g)]
+    except Exception:
+        return False
+    on = lambda ms: any(abs(at[i] - ms) <= abs(by) / 4  # noqa: E731
+                        for i in range(max(0, bisect.bisect(at, ms) - 1), min(len(at), bisect.bisect(at, ms) + 1)))
+    return sum(on(v["ms"] - by) for v in now.values()) > sum(on(v["ms"]) for v in now.values())
+
+
 def eng_ms(x, rate, off=0.0):
-    """Engine's position (samples) as ms on rekordbox's clock (off: mp3clock's shift for an MP3, else 0)."""
-    return int(round((x / rate + off) * 1000))
+    """Engine's position (samples) as ms on rekordbox's clock (off: mp3clock's shift for an MP3, else 0); never before
+    the song's start (a cue the deck snapped to a beat a hair before it, "KAI WACHI - Summer Love"'s first: 0)."""
+    return max(0, int(round((x / rate + off) * 1000)))
 
 
 def eng_pos(ms, rate, off=0.0):
@@ -1267,12 +1313,16 @@ def smart_ours(song, place, rel, cues, named=None, resave=True):
     leaves out a cue known only at a deck's re-saved time (smart_marks)."""
     import smartedit
     marks = smart_marks(song, place, rel, resave)
+    clock = smart_clock(place, rel, song.get("lead", 0))
+    yours = [(clock(ms / 1000), name) for ms, name in (song.get("labeled") or {}).get(rel) or ()]  # (yours: it only named them)
     out = {}
     for key, v in cues.items():
         if not v or not marks or v.get("end") is not None:  # (The Crate puts no loops: a loop on its cue is yours)
             continue
         bare = place == "usbanlz" and not v.get("name")
         twin = smart_twin(named, key, v) if bare and named else None
+        if any(abs(v["ms"] - ms) <= SAME_MS and (bare or v.get("name") == name) for ms, name in yours):
+            continue
         for ms, name, pid in marks:  # (a point before one taken off: they can't both be at one time)
             if abs(v["ms"] - ms) <= smartedit.NEAR_MS and (v.get("name") in name or (bare and (
                     not named or (twin is not None and (twin.get("name") or "") in name)))):
@@ -1551,6 +1601,61 @@ def nameless_note(state, rel, truth, bare):
         state.setdefault("nameless", {})[rel] = now
     elif kept:
         state["nameless"].pop(rel)
+
+
+def name_cues(namer, rel, records, places, truth, before, state, known, writes, bases, hist, n, held, skip, wait=False):
+    """Gives a song's new cues without a name their names (cuename.py), right after merge() worked out what each place
+    gets (writes, its history from n on): the name goes along with the cue, or alone where the cue is already. Undo
+    takes only the name off (an added cue stays, as ever). records: the song's smart cue record and its copies'; known:
+    the places read on an earlier run; wait: only note which are new, named on a later run."""
+    import cuename
+    notes = state.setdefault("labels", {})
+    note = notes.get(rel) or {}
+
+    def bare_at(key, ms, deck):
+        return any(p.name in known and (p.kind == "engine" or not deck) and (v := (p.cues(rel) or {}).get(key))
+                   and not v.get("name") and near(p.kind, rel, v["ms"], ms) for p in places)
+    cuename.settle(note, truth, before, bare_at)
+    got = {} if wait else namer.song(rel, truth, note, skip)
+    for key, name in got.items():
+        was, truth[key] = truth[key], clean({**truth[key], "name": name})
+        for p in places:
+            have = p.cues(rel)
+            want = None if have is None else project(p.kind, key, truth[key], rel)
+            if want is None or key in getattr(p, "skip", {}).get(rel, ()):
+                continue
+            v = have.get(key)
+            row = next((h for h in hist[n:] if (h["rel"], h["key"], h["place"]) == (rel, key, p.name)
+                        and not h.get("lost")), None)
+            if v == want:  # (named so there already: nothing to write)
+                if row:
+                    hist.remove(row)
+                    writes[p.name].pop(key, None)
+                bases[p.name][key] = v
+            elif not p.writable:  # (rekordbox is open: its side gets the name next run)
+                held.add((rel, key))
+                if v is not None:
+                    bases[p.name][key] = v
+            else:
+                writes.setdefault(p.name, {})[key] = want
+                if row:
+                    row["old"], row["new"] = row["new"] if row["old"] is None else row["old"], want
+                else:
+                    hist.append({"rel": rel, "key": key, "place": p.name, "new": want,
+                                 "old": v if v is not None else project(p.kind, key, was, rel)})
+    note = {k: v for k, v in note.items() if v}
+    if note:
+        notes[rel] = note
+    else:
+        notes.pop(rel, None)
+    mine = [list(g) for _, g in sorted((note.get("gave") or {}).items())]
+    for one in records:  # (so they are never taken for The Crate's own cues: smart_ours)
+        had = {r: g for r, g in (one.get("labeled") or {}).items() if r != rel}
+        had.update({rel: mine} if mine else {})
+        one.pop("labeled", None)
+        if had:
+            one["labeled"] = had
+    return {k: truth[k]["ms"] for k in got}
 
 
 def smart_own(rel, song, places, truth, more=(), names=False, twins=None, lead=None):
@@ -2735,12 +2840,13 @@ def merge(rel, places, truth, bases, hist, held=None, hold=None):
         for p in there:
             want = project(p.kind, key, now, rel) if now else None
             v = p.cues(rel).get(key)
+            raw = (getattr(p, "raw", None) or {}).get(rel, {}).get(key)  # (moved by the deck's save: resaved())
             if want is None or (v is None and now is not None and hold.get(key) == now) \
                     or key in getattr(p, "skip", {}).get(rel, ()):
                 continue
-            if v != want and p.writable:
+            if (v != want or raw is not None and raw != want) and p.writable:
                 writes.setdefault(p.name, {})[key] = want
-                hist.append({"rel": rel, "key": key, "place": p.name, "old": v, "new": want})
+                hist.append({"rel": rel, "key": key, "place": p.name, "old": raw or v, "new": want})
             elif v != want and held is not None:  # rekordbox is open: its side gets this one next run
                 held.add((rel, key))
                 if v is not None:
@@ -3019,8 +3125,9 @@ def serato_reader(dir, usb, rels):
 
 
 def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, smart=False, keep=True, budget=240.0,
-         bars=True, look=None, mend=None):
+         bars=True, look=None, mend=None, names=False):
     """Brings cue points in step across Engine on the USB, rekordbox on this Mac and the USB's rekordbox library.
+    names: new hot cues without a name get one (cuename.py); "all": the ones that never had one too.
     smart: smart cues go in the empty pads of the songs your choice names (True: every song; else "off", "new" or
     "all", smartedit.py), and your edits of them on the page reach every place; keep False: only those, nothing
     else is synced. Returns {"line": one short line ("" when nothing moved), "in": {place: n}, "out": {place: n},
@@ -3041,12 +3148,19 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     WROTE.clear()
     places, closers, waiting = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, unread=unread,
                                       **({"budget": 0} if DRY else {}))  # (a dry run times no MP3)
+    if keep:
+        resaved(dir, places, state["tracks"])
     if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind not in ("mac",) + OTHER for p in places)):
         refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
         # the same wait as smart_start's)
     try:
         writes, brought, hist, unmapped, saved_bases, memory, held = {}, {}, [], [], {}, [], set()
         old_truth, marks, edits, holds = {}, [], set(), {}
+        known = {n for t in state["tracks"].values() for n in t if n != "truth"} | set(state.get("read") or ())
+        labels, namer = {}, None
+        if names and keep and not (DRY or FOLLOW or mend):
+            import cuename
+            namer = cuename.Namer(dir, src, rels, look, bars, every=names == "all")
         pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
         serato_of = serato_reader(dir, usb, rels)
         data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of,
@@ -3272,6 +3386,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                            and project(kinds.get(h["place"]), h["key"], h["old"], rel) != h["new"]}
                 old_truth[rel] = {**before, **{k: v for k, v in truth.items()
                                                if before.get(k) is None and v is not None and k not in swapped}}
+            if namer:
+                given = name_cues(namer, rel, [s for s in [songs.get(rel), *twins_of(rel)] if s], places, truth, before, state, known, w, bases, hist, n,
+                                  held, {*holds[rel], *nameless_kept(state, rel, truth)}, rel in redone)
+                if given:
+                    labels[rel] = given
+                    old_truth.setdefault(rel, before)  # (Undo: the cue as it was, without its name)
             for name, n in b.items():
                 brought[name] = brought.get(name, 0) + n
             for name, keys in w.items():
@@ -3421,11 +3541,19 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             runs = load(os.path.join(dir, "cues-history.json"), [])
             runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb), "changes": hist,
                          "truth": old_truth, **({"redone": redone} if redone else {}),
+                         **({"labels": labels} if labels else {}),
                          **({"mend": {"run": mend.get("run"), "cues": mcues, "notes": mnotes}} if mfix else {})})
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
+        if namer:  # (a library with no cues yet is known from now on too: the next ones there are new)
+            state["read"] = sorted(known | {p.name for p in places})
         save(os.path.join(dir, "cues-state.json"), state)
         if pads:
             pad_take(dir, taken, writes, done, sfail, {r: pads[r].get("t") for r in force}, hist)
+        for rel, why, last in namer.failed if namer else ():
+            print(f"cue names: {rel}: {why}", file=sys.stderr)
+            if last:
+                unmapped.append(f"{os.path.splitext(os.path.basename(rel))[0]}: its new cues have no names (its sound "
+                                "couldn't be read)")
         unmapped = list(dict.fromkeys(unmapped))
         if not DRY:
             with open(os.path.join(dir, "cues-unmapped.txt"), "w") as f:  # for the page: what couldn't be carried
@@ -3440,6 +3568,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     said = line(brought, sent, len(waiting), problems, len(held))
     if n:
         said = ", ".join([f"smart cues on {n} song{'s' * (n != 1)}"] + ([said] if said else []))
+    if namer and namer.count:
+        said = ", ".join([f"{namer.count} cue{'s' * (namer.count != 1)} named"] + ([said] if said else []))
     return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
             "held": len(held), "heldSongs": len({h[0] if isinstance(h, tuple) else h for h in held}),
             "problems": problems, "smart": smartcues.counts(data)}
@@ -3804,6 +3934,10 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                     state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}).update(keys)
         if last.get("alone"):  # (cues not kept in step: what the Cue Editor shows is put back too, Codex)
             alone_seen(state, rels, places, writes, done)
+        if mend is None:  # (names cuename.py gave that run: taken off now, they stay off)
+            for rel, keys in (last.get("labels") or {}).items():
+                note = state.setdefault("labels", {}).setdefault(rel, {})
+                note["leave"] = sorted({*(note.get("leave") or []), *keys.values()})
         save(os.path.join(dir, "cues-state.json"), state)
         if not left and len(done) == len(writes):
             if redone:  # (the songs as they were before the redo, which isn't done again: yours now)
@@ -3904,7 +4038,7 @@ if __name__ == "__main__":
     else:
         got = sync(job["dir"], job["src"], job.get("usb") or "", rels=job.get("rels"), smart=job.get("smart") or False,
                    keep=job.get("keep", True), bars=job.get("bars", True),
-                   look=job.get("look"))
+                   look=job.get("look"), names=job.get("names") or False)
         if GUARD is not None:  # (for the page's chip: the cues of yours waiting on this USB, or on this Mac)
             safesync.held_put(job["dir"], LABEL or os.path.basename(job.get("usb") or "") or "mac", GUARD)
         if job.get("usb"):  # (songs whose cues wait for rekordbox to close: waiting.py)

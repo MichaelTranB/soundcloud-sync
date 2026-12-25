@@ -13,7 +13,7 @@ Libraries are in memory or in temp folders: nothing of yours is read or written.
 import os, sqlite3, struct, tempfile, unittest, zlib
 from unittest import mock
 
-import cues, engineseen, smartcues, smartedit
+import beats, cues, engineseen, smartcues, smartedit
 import test_cue_redo
 from test_cue_redo import at, BAR, DOWN
 
@@ -94,6 +94,74 @@ class DeckResave(unittest.TestCase):
                  "engine": {"hot:F": cues.project("engine", "hot:F", dict(base["hot:F"], ms=97732), REL)}}
         got, _ = merged(base, edits, mac_time=2.0, deck_time=1.0)
         self.assertEqual((got["hot:F"]["ms"], got["hot:F"]["name"]), (97732, "Drop 2 (58.1)"))
+
+
+class DeckSavesEarly(unittest.TestCase):
+    """FEEL U LUV ME (Dec 25): the Prime 4 saved every hot cue of an MP3 one start (47 ms) early when he set new
+    ones there: The Crate's three and his five, all off the beat by as much."""
+    LEAD = 47
+
+    def setUp(self):
+        self.addCleanup(cues.CLOCK.clear)
+        cues.CLOCK.clear()
+        cues.CLOCK[REL] = self.LEAD / 1000
+        beat = 60 / 140
+        # (the grid's beats at 49 ms + n beats on rekordbox's clock; his cues sit on them once moved back)
+        self.grid = {"bpm": 140.0, "first": 0.049 - beats.LATE - 0.0, "bar": 0, "lead": 0.0, "secs": 200.0}
+        self.at = lambda n: round((0.049 + n * beat) * 1000)
+        self.base = {"hot:A": {"ms": self.at(32), "name": "Intro (9.1)"},
+                     "hot:D": {"ms": self.at(96), "name": "Build-up 1 (25.1)"},
+                     "hot:G": {"ms": self.at(256), "name": "Build-up 2 (65.1)"}}
+
+    def read(self, deck, grids=None):
+        p = cues.Place("engine@LEXAR", "engine", {REL: {"cues": dict(deck), "time": 2.0}}, True)
+        mac = cues.Place("mac", "mac", {REL: {"cues": dict(self.base), "time": 1.0}}, True)
+        tracks = {REL: {"truth": dict(self.base), "mac": dict(self.base), "engine@LEXAR": dict(self.base)}}
+        cues.resaved(None, [mac, p], tracks, grids={REL: {"grid": self.grid}} if grids is None else grids)
+        truth = dict(self.base)
+        w, got = cues.merge(REL, [mac, p], truth, {n: dict(self.base) for n in ("mac", "engine@LEXAR")}, [], set(), {})
+        return truth, w, got
+
+    def early(self, n, name):
+        return {"ms": self.at(n) - self.LEAD, "name": name}
+
+    def test_the_crates_cues_stay_and_yours_come_in_on_the_beat(self):
+        deck = {"hot:A": self.early(32, "Intro (9.1)"), "hot:B": self.early(64, "Cue 2"),
+                "hot:D": self.early(128, "Cue 4"), "hot:G": self.early(256, "Build-up 2 (65.1)")}
+        truth, w, got = self.read(deck)
+        self.assertEqual({k: v["ms"] for k, v in truth.items()},
+                         {"hot:A": self.at(32), "hot:B": self.at(64), "hot:D": self.at(128), "hot:G": self.at(256)})
+        self.assertEqual(got, {"engine@LEXAR": 2})  # (his two; not the ones the deck only saved again)
+        self.assertEqual({k: v["ms"] for k, v in w["engine@LEXAR"].items()},  # (the deck gets all four put right)
+                         {k: v["ms"] for k, v in truth.items()})
+        self.assertEqual(sorted(w["mac"]), ["hot:B", "hot:D"])
+
+    def test_new_cues_already_on_the_beat_stay_where_you_set_them(self):
+        """BASS CANNON: The Crate's old cue was a start late; the deck's save put it on the beat, his new one too."""
+        self.base = {"hot:A": {"ms": self.at(4) + self.LEAD, "name": "1.1Bars"}}
+        truth, w, _ = self.read({"hot:A": {"ms": self.at(4), "name": "1.1Bars"},
+                                 "hot:B": {"ms": self.at(12), "name": "Cue 2"}})
+        self.assertEqual((truth["hot:A"]["ms"], truth["hot:B"]["ms"]), (self.at(4) + self.LEAD, self.at(12)))
+
+    def test_one_cue_still_in_place_means_you_moved_the_others(self):
+        deck = {"hot:A": self.early(32, "Intro (9.1)"), "hot:D": dict(self.base["hot:D"]),
+                "hot:G": dict(self.base["hot:G"])}
+        truth, _, got = self.read(deck)
+        self.assertEqual(truth["hot:A"]["ms"], self.at(32) - self.LEAD)
+        self.assertEqual(got, {"engine@LEXAR": 1})
+
+    def test_without_a_grid_your_new_cue_is_left_as_you_set_it(self):
+        deck = {k: self.early(n, self.base[k]["name"]) for k, n in (("hot:A", 32), ("hot:D", 96), ("hot:G", 256))}
+        truth, _, _ = self.read({**deck, "hot:B": self.early(64, "Cue 2")}, grids={})
+        self.assertEqual(truth["hot:B"]["ms"], self.at(64) - self.LEAD)
+        self.assertEqual({k: v for k, v in truth.items() if k != "hot:B"}, self.base)
+
+    def test_a_cue_at_the_songs_start_goes_back_too(self):
+        self.base["hot:A"] = {"ms": self.at(0), "name": "1.1Bars"}  # (49 ms: the deck can't put it before its 0)
+        deck = {"hot:A": {"ms": self.LEAD, "name": "1.1Bars"}, "hot:D": self.early(96, "Build-up 1 (25.1)"),
+                "hot:G": self.early(256, "Build-up 2 (65.1)")}
+        truth, _, got = self.read(deck)
+        self.assertEqual((truth, got), (self.base, {}))
 
 
 class Seen(unittest.TestCase):

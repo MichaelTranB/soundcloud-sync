@@ -645,7 +645,7 @@ def engine_place(job, songs, problems, clock, apart=()):
                 for rel, e in deck.items():
                     tid, rate, samples = rows[rel]
                     off = engine_off(rel, lead_of(songs[rel])[0], clock)
-                    g = {"bpm": e["bpm"], "first": e["ms"] / 1000.0 - off - LATE, "bar": 0, "lead": 0.0,
+                    g = {"bpm": e["bpm"], "first": e["ms"] / 1000.0 - LATE, "bar": 0, "lead": 0.0, "eng": off,
                          "secs": samples / rate}
                     blob = engine.pack(engine.beat_blob(g, rate, samples)[0])
                     c.execute("UPDATE PerformanceData SET beatData = ? WHERE trackId = ?", (blob, tid))

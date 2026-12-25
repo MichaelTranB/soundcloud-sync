@@ -248,11 +248,14 @@ def analysed(g, key, overview):
 
 def beat_blob(g, rate, samples):
     """(Engine's beat grid of a song, unzipped, and the time of its first beat in samples) for a grid (beats.py, on
-    Engine's clock): two markers, 4 beats before the first and the first past the end, beat 0 on a downbeat."""
-    ticks = beats.times(g, "engine")
+    Engine's clock): two markers, 4 beats before the first bar and the first past the end. Beat 0 is the downbeat
+    rekordbox counts as 1.1 (beats.one), so a bar number reads the same on both, also where the song starts partway
+    through a bar (that short bar comes before bar 1) or its first beat falls a hair before 0 on Engine's clock."""
+    ticks, one = beats.times(g, "engine"), beats.one(g, "engine")
     P = 60 / g["bpm"] * rate
     if ticks:
-        t0, n0 = ticks[0][0] * rate, ticks[0][1] - 1  # the first beat on or after the start, and its place in a bar
+        t0 = ticks[0][0] * rate  # (the first beat on or after the start: -3 to 1 on that count)
+        n0 = -((1 - ticks[0][1]) % 4) if one is None else round((ticks[0][0] - one) * rate / P)
         last = n0 + max(1, math.ceil((samples - t0) / P))  # the first beat past the end
         marks = [(t0 + (-4 - n0) * P, -4, last + 4, 0), (t0 + (last - n0) * P, last, 0, 0)]
         grid = struct.pack(">q", 2) + b"".join(struct.pack("<dqii", *m) for m in marks)
