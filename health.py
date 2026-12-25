@@ -1016,8 +1016,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 got = usb_twins.find(dir, usb, crate, here, on_deck, sets, tool, gone, min(workers, 4),
                                      lambda p: cache.get(p, "tags", usb_twins.named, any), own=his, spare=spare)
                 cache.save()
-                said_ = {usb + p["extra"] for k in ("pairs", "left") for p in got.get(k) or []}
-                new = {p["extra"] for p in got.get("pairs") or []} - {*(got.get("kept") or []), *(got.get("no") or [])}
+                cut, stop = usb_twins.partway(dir, got, usb)  # (a merge cut short: only its Undo is for those)
+                said_ = {usb + p["extra"] for p in [*(got.get("pairs") or []), *(got.get("left") or []), *cut]}
+                new = usb_twins.new(got, usb_twins.offered(got, usb, stop))
             except Exception as e:  # (the rest of the check goes on; the log says why)
                 log(dir, f"HEALTH PROBLEM: looking for songs twice on the USB stopped ({type(e).__name__}: {e})")
         for t in his + equal:

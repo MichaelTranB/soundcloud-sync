@@ -512,10 +512,6 @@ class Customize(unittest.TestCase):
         self.assertNotIn("\n  drawOpts();", body)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SmartSetup(unittest.TestCase):
     """Smart cues: asked once at the start (unless you already chose), the bar switch and Customize in Options."""
     def setUp(self):
@@ -664,15 +660,16 @@ class DoublesOnTheUsb(unittest.TestCase):
         page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
         lines = [l for n in ("const num =", "const size =", "const many =") for l in page.splitlines() if l.startswith(n)]
         code = """
-let S = {}, view = '', asked = null; const DUPES = 'd', say = () => {}, draw = () => {}, post = async () => false;
+let S = {}, view = '', asked = null, told = []; const DUPES = 'd', say = t => { told.push(t); }, draw = () => {}, post = async () => false;
+const dupOpen = new Set(), dupKey = g => g.where, link = () => '', $ = () => null;
 const askFirst = async o => { asked = o; return false; };
 const text = e => typeof e === 'string' ? e : (e.textContent || '') + (e.kids || []).map(text).join('');
-function el(tag, props = {}, ...kids) { return { tag, ...props, kids }; }
+function el(tag, props = {}, ...kids) { return { tag, ...props, kids, setAttribute() {}, append(...k) { this.kids.push(...k); } }; }
 %s
 %s
 (async () => { %s })();
-""" % ("\n".join(lines), page[page.index("async function twinsAsk()"):page.index("async function dupAll(")]
-            + page[page.index("function dupJob()"):page.index("function dupName(")], body)
+""" % ("\n".join(lines), page[page.index("const dupN = all"):page.index("async function dupAll(")]
+            + page[page.index("function dupJob()"):page.index("function dupRow(")], body)
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         return json.loads(r.stdout)
@@ -682,6 +679,31 @@ function el(tag, props = {}, ...kids) { return { tag, ...props, kids }; }
   extras: ['/Contents/Ann/1405 - One.mp3', '/Two.mp3'] }] }; await twinsAsk();
 console.log(JSON.stringify(asked.list.kids.map(l => [text(l), l.title])));""")
         self.assertEqual(got, [["✓Ann - One · Ann/1405 - One.mp3", "/Contents/Ann/1405 - One.mp3"], ["✓Bo - Two · /Two.mp3", "/Two.mp3"]])
+
+    def row(self, busy=False, **g):
+        """[its words, its buttons, how many songs it counts for, what it opens to]"""
+        g = {"where": "twins", "n": 0, "names": [], "extras": [], "left": [], "cut": [], "undo": 0, "bytes": 1} | g
+        return self.run_js("""const g = %s; S = { dupes: [g], dupesJob: { running: %s } };
+const flat = e => typeof e === 'string' ? [] : [e, ...(e.kids || []).flatMap(flat)], li = dupTwins(g);
+const name = flat(li).find(e => e.className === 'n'); dupOpen.add('twins');
+console.log(JSON.stringify([name.kids.map(text), flat(li).filter(e => e.tag === 'button').map(text), dupN([g]),
+  dupTwins(g).kids.slice(1).map(text)]));""" % (json.dumps(g), json.dumps(busy)))
+
+    def test_a_merge_that_stopped_partway_shows_only_its_undo(self):
+        cut = [["Ann - One", "/Contents/One.mp3"]]
+        self.assertEqual(self.row(cut=cut, undo=1),
+                         [["1 song", "Merge stopped partway"], ["Undo"], 1, ["UndoAnn - One"]])
+        self.assertEqual(self.row(cut=cut, undo=1, n=2, names=["Bo - Two", "Cy - Three"], extras=["/2.mp3", "/3.mp3"]),
+                         [["2 songs", "Twice on your USB · 1 stopped partway"], ["Merge", "Undo", "×"], 3,
+                          ["MergeBo - Two · Cy - Three", "UndoAnn - One"]])
+        self.assertEqual(self.row(busy=True, cut=cut, undo=1)[:2], [["1 song", "Twice on your USB"], []])
+        self.assertEqual(self.row(undo=1)[:2], [["1 song merged", "The other copies are in the USB's Trash"], ["Undo"]])
+
+    def test_merge_them_with_only_that_left_opens_duplicates(self):
+        got = self.run_js("""S = { dupes: [{ where: 'twins', n: 0, left: [], names: [], extras: [], cut: [['Ann - One', '/1.mp3']], undo: 1 }] };
+await twinsAsk(); const one = [view, told, asked]; S = { dupes: [] }; view = ''; told = []; await twinsAsk();
+console.log(JSON.stringify([one, [view, told, asked]]));""")
+        self.assertEqual(got, [["d", [], None], ["", ["Plug in your USB first."], None]])
 
     def test_undo_says_how_many_its_trash_no_longer_had(self):
         got = self.run_js("""const said = [0, 1, 2].map(gone => { S = { dupesJob: { back: true, n: 3, gone } }; return text(dupJob()); });
@@ -902,3 +924,7 @@ class UsbButtons(unittest.TestCase):
         import app
         self.assertEqual(app.DOES["repair"], "Put back the last good backup")
         self.assertIn('"Put back the last good backup" if acts == {"repair"}', open(os.path.join(HERE, "app.py"), encoding="utf-8").read())
+
+
+if __name__ == "__main__":
+    unittest.main()

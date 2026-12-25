@@ -684,6 +684,18 @@ class Dedupe(unittest.TestCase):
             self.assertEqual(usb_dedupe.undo(self.dir, self.usb, got["undo"])["back"], [self.usb + TWO])
         self.assertEqual(self.all_now(), before)
 
+    def test_a_write_that_fails_leaves_no_file_of_its_own_on_the_usb(self):
+        p = os.path.join(self.usb, "database.crate")
+        for what in ("fsync", "replace"):
+            with self.subTest(what):
+                with open(p, "wb") as f:
+                    f.write(b"old")
+                with mock.patch.object(usb_dedupe.os, what, side_effect=OSError(28, "No space left on device")):
+                    self.assertRaises(OSError, usb_dedupe.put, p, b"new")
+                self.assertEqual([f for f in os.listdir(self.usb) if f.startswith("database.crate")], ["database.crate"])
+                with open(p, "rb") as f:
+                    self.assertEqual(f.read(), b"old")
+
     def test_undo_keeps_a_song_added_to_a_playlist_since(self):
         self.made()
         name = self.asked()["undo"]

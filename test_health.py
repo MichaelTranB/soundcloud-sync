@@ -278,6 +278,30 @@ class Health(unittest.TestCase):
                          [(os.path.join(x, f"{n} - a.wav"), "") for n in ("1405", "1665")])
         self.assertEqual(self.twice(), [])  # (put back with Undo: offered still, never brought up again)
 
+    def test_a_merge_cut_short_is_no_item_and_every_check_keeps_its_undo(self):
+        import usb_twins
+        self.exported_twice()
+        self.twice()
+        before = self.on_it()
+        shown = usb_twins.view(self.dir, self.usb)
+        with mock.patch.object(usb_twins, "may", lambda *a: True), \
+                mock.patch("usb_tidy.trash", side_effect=OSError(5, "Input/output error")):
+            self.assertIn("stopped partway", usb_twins.merge(self.dir, self.usb, shown)["why"])
+        with open(os.path.join(self.dir, "health.json")) as f:
+            self.assertEqual([i for i in json.load(f)["items"] if i.get("act") == "twins"], [])
+        x = os.path.join(self.usb, "Contents", "X")
+        usb_twins.change(self.dir, self.usb, lambda rec: rec.update(kept=[]))
+        for moved in (False, True):
+            if moved:
+                os.rename(os.path.join(x, "1665 - a.wav"), os.path.join(self.dir, "aside.wav"))
+            self.assertEqual([i for i in self.twice() if i["act"] == "twins"], [])
+            self.assertEqual(len(usb_twins.record(self.dir, self.usb)["undos"]), 1)
+        os.rename(os.path.join(self.dir, "aside.wav"), os.path.join(x, "1665 - a.wav"))
+        self.assertEqual(self.pressed(back=True), 1)
+        self.assertEqual({p: b for p, b in self.on_it().items() if p.endswith(".wav")},
+                         {p: b for p, b in before.items() if p.endswith(".wav")})
+        self.assertEqual(usb_twins.view(self.dir, self.usb)["n"], 1)
+
     def tagged(self, path, comment):
         """A comment put into a wav's own tags: the sound stays as it is."""
         with open(path, "rb") as f:
@@ -1107,9 +1131,28 @@ class Banner(unittest.TestCase):
                 mock.patch.object(dupes, "groups", lambda *a, engine: got.append(engine) or []):
             self.assertEqual(app.dupes_now({}, {}), [{"id": "twins", "where": "twins", "n": 2, "names": ["A - a", "A - b"],
                                                       "extras": ["/Contents/a.mp3", "/Contents/b.mp3"],
-                                                      "left": [["A - c", "cues of yours on it"]], "undo": 0,
+                                                      "left": [["A - c", "cues of yours on it"]], "cut": [], "undo": 0,
                                                       "bytes": 2000000, "usb": usbsongs.ident(self.usb), "sure": mock.ANY}])
         self.assertEqual(got, [(self.dir, engine_too[1:])])  # (one that row covers isn't there twice)
+
+    def test_a_merge_cut_short_is_in_that_row_with_only_its_undo_and_no_banner(self):
+        import app, dupes, usb_dedupe, usbsongs
+        self.usb = self.older()
+        os.makedirs(os.path.join(self.dir, usb_dedupe.SAVED), exist_ok=True)
+        with open(os.path.join(self.dir, usb_dedupe.SAVED, "undo-1.json"), "w") as f:
+            json.dump({"usb": usbsongs.ident(self.usb), "when": 1, "parts": {}, "pairs": [
+                {"extra": f"/Contents/{n}.mp3", "keeper": f"/SoundCloud Sync/{n}.mp3", "trash": ""} for n in "ab"]}, f)
+        import usb_twins
+        usb_twins.change(self.dir, self.usb, lambda rec: rec.update(undos=[{"name": "undo-1.json", "at": 1, "pairs": rec["pairs"]}]))
+        engine_too, got = [{"deck_file": "Contents/a.mp3"}, {"deck_file": "Contents/z.mp3"}], []
+        with mock.patch.object(app, "engine_copies", lambda: (self.dir, engine_too)), \
+                mock.patch.object(dupes, "groups", lambda *a, engine: got.append(engine) or []):
+            row = app.dupes_now({}, {})[0]
+        self.assertEqual({k: row[k] for k in ("n", "names", "sure", "undo", "cut")}, {
+            "n": 0, "names": [], "sure": [], "undo": 2, "cut": [["A - a", "/Contents/a.mp3"], ["A - b", "/Contents/b.mp3"]]})
+        self.assertEqual(got, [(self.dir, engine_too[1:])])  # (its Undo comes first there too)
+        self.health(self.item)
+        self.assertIsNone(app.plain(self.HL))
 
     def test_merging_older_copies_runs_on_its_own_and_says_how_it_went(self):
         import app, io, usb_twins

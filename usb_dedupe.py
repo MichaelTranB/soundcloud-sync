@@ -840,12 +840,19 @@ class Serato(Library):
 
 
 def put(path, data):
-    """A library's file written whole beside the old one, then in its place."""
-    with open(path + ".crate-tmp", "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(path + ".crate-tmp", path)
+    """A library's file written whole beside the old one, then in its place. One that can't be (the USB is full) leaves
+    nothing beside it."""
+    tmp = path + ".crate-tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 class Decks:
@@ -1104,8 +1111,9 @@ def same_sound(a, b):
 
 class Undo:
     """What a merge took away, kept until it is put back or the USB's Trash is emptied:
-    {"usb", "label", "when", "pairs": [{"extra", "keeper", "trash"}] (places on the USB), "parts": {library: ...}}.
-    Beside it while the files move, a line for each place in the Trash (going()): a merge cut short left those."""
+    {"usb", "label", "when", "pairs": [{"extra", "keeper", "trash"}] (places on the USB; "back": its Undo was begun),
+    "parts": {library: ...}}. Beside it while the files move, a line for each place in the Trash (going()): a merge cut
+    short left those."""
 
     def __init__(self, dir, name):
         self.path, self.name, self.d = os.path.join(dir, SAVED, name), name, {}
@@ -1166,6 +1174,13 @@ class Undo:
             part["rows"] = [r for r in part["rows"] if r["key"] not in keys]
         self.save() if self.d["pairs"] else self.drop()
 
+    def begun(self, pairs, on=True):
+        """These are about to be put back (on False: they weren't after all)."""
+        for p in pairs:
+            p.pop("back", None)
+            p.update({"back": True} if on else {})
+        self.save()
+
     def going(self, extra, to):
         """This file is about to move there."""
         with open(self.path + ".going", "a") as f:
@@ -1185,6 +1200,22 @@ def there(usb, pairs):
     return any(os.path.isfile(usb + x) for p in pairs for x in (p["trash"], p["extra"]) if x)
 
 
+def half(p):
+    """This one may be listed by some libraries and not by others, or by none: its file never went to the Trash, or
+    was on its way back. Only its Undo knows its row and its places."""
+    return not p["trash"] or bool(p.get("back"))
+
+
+def cut(usb, p):
+    """Its merge (or that one's Undo) stopped partway: its file is still, or again, in its own place."""
+    return half(p) and os.path.isfile(usb + p["extra"]) and not (p["trash"] and os.path.isfile(usb + p["trash"]))
+
+
+def needed(usb, pairs):
+    """This Undo is kept: a file of it is there, or one that was moved elsewhere has its places here alone."""
+    return there(usb, pairs) or any(half(p) for p in pairs)
+
+
 def pulled(usb, who):
     """Is the stick known as who (usbsongs.ident()) out by now, or another one in its place? (One without The Crate's
     folder is known by its name alone, in or out.)"""
@@ -1193,8 +1224,8 @@ def pulled(usb, who):
 
 
 def standing(dir, usb, clear=False):
-    """The Undos of this USB that can still bring a song back, newest first. clear: the others (the USB's Trash was
-    emptied) are no longer kept."""
+    """The Undos of this USB that are still needed(), newest first. clear: the others (the USB's Trash was emptied) are
+    no longer kept."""
     import usbsongs
     try:
         names = [f for f in os.listdir(os.path.join(dir, SAVED)) if f.startswith("undo-") and f.endswith(".json")]
@@ -1203,7 +1234,7 @@ def standing(dir, usb, clear=False):
     out = []
     for u in (Undo.load(dir, n) for n in names):
         if u and u.d.get("usb") == usbsongs.ident(usb):
-            if there(usb, u.d["pairs"]):
+            if needed(usb, u.d["pairs"]):
                 out.append(u)
             elif clear and not pulled(usb, u.d["usb"]):  # (still in: they are gone, not out of reach)
                 u.drop()
@@ -1236,7 +1267,8 @@ def put_back(decks, parts, keys):
 
 def undo(dir, usb, name):
     """Puts back what a merge made one: each file from the USB's Trash, its row, its playlist places. Returns {"back":
-    [file], "gone": [file] (no longer in the Trash), "why"}. Its Undo is kept unless every one is back or gone."""
+    [file], "gone": [file] (no longer in the Trash), "why"}, and "away": [file] when one that never went there isn't in
+    its place either. Its Undo is kept for those, and unless every other one is back or gone."""
     import place
     import usb_tidy
     import usbcopy
@@ -1249,7 +1281,7 @@ def undo(dir, usb, name):
         if not u or u.d.get("usb") != usbsongs.ident(usb):
             out["why"] = "that merge was on another USB" if u else "its Undo is no longer kept"
             return out
-        moved, back, decks = [], [], None
+        moved, back, away, new, decks = [], [], [], [], None
         out_ = lambda: pulled(usb, u.d["usb"])
 
         def still():
@@ -1266,15 +1298,17 @@ def undo(dir, usb, name):
             if decks.why:
                 raise RuntimeError(decks.why)
             for p in u.d["pairs"]:
-                at, bin_ = usb + p["extra"], usb + p["trash"] if p["trash"] else ""
+                if os.path.lexists(usb + p["extra"]) or p["trash"] and os.path.isfile(usb + p["trash"]):
+                    back.append(p)
+                    continue
+                still()  # (nothing is there with the USB out: that isn't gone)
+                away.append(p) if half(p) else out["gone"].append(usb + p["extra"])
+            new = [p for p in back if not p.get("back")]
+            u.begun(new)  # (before anything moves: cut short from here on, only this Undo knows their places)
+            for at, bin_ in ((usb + p["extra"], usb + p["trash"]) for p in back):
                 if not os.path.lexists(at):
-                    if not bin_ or not os.path.isfile(bin_):
-                        still()  # (nothing is there with the USB out: that isn't gone)
-                        out["gone"].append(at)
-                        continue
                     moved.append((bin_, at))
                     move(bin_, at)
-                back.append(p)
             still()
             put_back(decks, u.d["parts"], {low(p["extra"]) for p in back})
         except Halfway as e:  # (some libraries list them again: the files stay, and its Undo with them)
@@ -1289,6 +1323,9 @@ def undo(dir, usb, name):
                         move(b, a)
             except OSError:
                 out["why"] = PARTWAY + " again"
+            else:
+                with contextlib.suppress(OSError):
+                    new and u.begun(new, False)
             if not isinstance(e, Exception):
                 raise
             return out
@@ -1304,5 +1341,5 @@ def undo(dir, usb, name):
             print(e, file=sys.stderr)
             out.update(back=[], gone=[], why=PARTWAY + " again")
             return out
-        u.drop()  # (each one is back, or its file is gone for good)
-        return out
+        u.without({low(p["extra"]) for p in u.d["pairs"] if p not in away})  # (back, or its file is gone for good)
+        return out | ({"away": [usb + p["extra"] for p in away]} if away else {})

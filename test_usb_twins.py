@@ -156,7 +156,7 @@ class Twins(unittest.TestCase):
         self.assertEqual(now["crate"], serato.crate([OURS.lstrip("/"), "Contents/Other.mp3"]))
         self.assertEqual(now["older"][1], {1: [1], 2: [1, 9]})
         self.assertEqual(usb_twins.view(self.dir, self.usb), {"n": 0, "new": 0, "names": [], "extras": [], "left": [],
-                                                              "undo": 1, "bytes": 0, "sure": [],
+                                                              "cut": [], "undo": 1, "bytes": 0, "sure": [],
                                                               "usb": usbsongs.ident(self.usb)})
         self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
         self.assertEqual(self.all_now(), before)
@@ -494,7 +494,7 @@ class Twins(unittest.TestCase):
         self.assertEqual((got["n"], [w for _, w in got["left"]]), (1, ["the copies hold different cues"] * 2))
         self.assertTrue({self.A, self.B, C} <= set(self.on_it()))
 
-    def killed(self, moved):
+    def killed(self, moved, shown=None):
         """Merge pressed, and The Crate killed (no clean-up runs) just before its first file moved, or just after."""
         import usb_tidy
         real = usb_tidy.trash
@@ -507,7 +507,7 @@ class Twins(unittest.TestCase):
         if not pid:
             try:
                 with mock.patch.object(usb_tidy, "trash", trash):
-                    self.merge()
+                    self.merge(shown)
             finally:
                 os._exit(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
@@ -540,6 +540,198 @@ class Twins(unittest.TestCase):
         self.assertEqual(usb_twins.view(self.dir, self.usb)["undo"], 1)
         self.assertEqual(usb_twins.undo(self.dir, self.usb)["n"], 1)
         self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    # ---- a merge cut short: put back with Undo, never merged a second time over it ----
+
+    FIRST = "the last merge stopped partway: press Undo first"
+    AWAY = "it was moved: put it back, then press Undo"
+
+    def pulled_at(self, lib, do):
+        """do() with the USB pulled out while this library is written, then in again."""
+        def gone(l):
+            os.rename(self.usb, self.usb + ".out")
+            raise OSError(6, "Device not configured")
+        with mock.patch.object(lib, "keep", gone):
+            got = do()
+        os.rename(self.usb + ".out", self.usb)
+        return got
+
+    def checked(self, **kw):
+        """The next USB check: the Undos nobody needs are cleared, and the songs looked for again."""
+        usb_dedupe.standing(self.dir, self.usb, clear=True)
+        self.find(**kw)
+
+    def v(self, *keys):
+        got = usb_twins.view(self.dir, self.usb) or {}
+        return [got.get(k) for k in keys]
+
+    def test_a_merge_cut_short_is_only_put_back_never_merged_again_over_its_undo(self):
+        def undo_killed():
+            self.merge()
+            pid = os.fork()
+            if not pid:
+                try:
+                    with mock.patch.object(usb_dedupe, "put_back", lambda *a: os._exit(9)):
+                        usb_twins.undo(self.dir, self.usb)
+                finally:
+                    os._exit(1)
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+        cuts = {"killed": lambda: self.killed(False), "its Undo killed": undo_killed} | {
+            lib.__name__: lambda lib=lib: self.pulled_at(lib, self.merge)
+            for lib in (usb_dedupe.Rekordbox, usb_dedupe.Older, usb_dedupe.EngineDJ, usb_dedupe.Serato)}
+        for how, cut in cuts.items():
+            with self.subTest(how):
+                self.setUp()
+                self.find()
+                before, files, shown = self.all_now(), self.on_it(), usb_twins.view(self.dir, self.usb)
+                cut()
+                half = self.all_now()
+                for _ in range(2):  # (at once, and after the next check)
+                    self.assertEqual(self.v("n", "new", "undo", "cut", "left"), [0, 0, 1, [["Artist - Song", HIS]], []])
+                    self.assertEqual(self.merge(shown), {"n": 0, "left": [], "why": self.FIRST})
+                    self.assertEqual((self.all_now(), self.on_it()), (half, files))
+                    self.checked()
+                self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
+                self.assertEqual((self.all_now(), self.on_it()), (before, files))
+                self.assertEqual(self.v("n", "undo", "cut"), [1, 0, []])
+                self.assertEqual(self.merge()["n"], 1)
+
+    def test_an_undo_cut_short_is_kept_when_its_file_was_then_moved(self):
+        self.find()
+        before, files, aside = self.all_now(), self.on_it(), self.usb + "/Contents/Aside.mp3"
+        self.merge()
+
+        def gone(decks, *a):
+            os.rename(self.usb, self.usb + ".out")
+            os.chmod(os.path.dirname(self.usb), 0o555)  # (nobody can make a folder in /Volumes)
+            raise OSError(6, "Device not configured")
+        with mock.patch.object(usb_dedupe, "put_back", gone):
+            self.assertIn("partway", usb_twins.undo(self.dir, self.usb)["why"])
+        os.chmod(os.path.dirname(self.usb), 0o755)
+        os.rename(self.usb + ".out", self.usb)
+        os.rename(self.usb + HIS, aside)
+        self.checked()
+        self.assertEqual(len(usb_dedupe.standing(self.dir, self.usb)), 1)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["why"], self.AWAY)
+        os.rename(aside, self.usb + HIS)
+        self.assertEqual(self.v("undo", "cut"), [1, [["Artist - Song", HIS]]])
+        self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    def test_an_undo_that_changed_nothing_goes_with_the_trash_like_any_other(self):
+        self.find()
+        self.merge()
+        with mock.patch.object(usb_dedupe, "put_back", side_effect=usb_dedupe.Refused("rekordbox is open")):
+            self.assertEqual(usb_twins.undo(self.dir, self.usb)["why"], "rekordbox is open")
+        self.assertEqual(self.v("undo", "cut"), [1, []])
+        u, = usb_dedupe.standing(self.dir, self.usb)
+        os.remove(self.usb + u.d["pairs"][0]["trash"])
+        self.checked()
+        self.assertEqual((usb_dedupe.standing(self.dir, self.usb), usb_twins.view(self.dir, self.usb)), ([], None))
+
+    def test_a_copy_exported_again_after_the_trash_was_emptied_is_no_merge_cut_short(self):
+        self.find()
+        with open(self.usb + HIS, "rb") as f:
+            again = f.read()
+        self.merge()
+        u, = usb_dedupe.standing(self.dir, self.usb)
+        os.remove(self.usb + u.d["pairs"][0]["trash"])
+        with open(self.usb + HIS, "wb") as f:
+            f.write(again)
+        self.assertEqual(self.v("cut"), [[]])
+        self.find()
+        self.assertEqual(self.v("n", "cut"), [1, []])
+        self.assertEqual(self.merge()["n"], 1)
+
+    def test_one_that_couldnt_be_moved_nor_put_back_is_only_undos_and_then_offered_again(self):
+        self.find()
+        before = self.all_now()
+        with mock.patch("usb_tidy.trash", return_value=None), \
+                mock.patch.object(usb_dedupe, "put_back", side_effect=RuntimeError("no")):
+            self.assertIn("press Undo", self.merge()["left"][0][1])
+        self.assertEqual(self.v("n", "left", "cut"), [0, [], [["Artist - Song", HIS]]])
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["n"], 1)
+        self.assertEqual((self.all_now(), self.v("n", "left", "cut")), (before, [1, [], []]))
+
+    def test_merging_all_leaves_out_the_one_cut_short_and_does_the_rest(self):
+        own = self.his_own()
+        self.find(same=own, own=own)
+        before, files, shown = self.all_now(), self.on_it(), usb_twins.view(self.dir, self.usb)
+        rec = usb_twins.record(self.dir, self.usb)
+        self.killed(False, {"usb": shown["usb"], "sure": [usb_twins.sure(p) for p in rec["pairs"] if p["extra"] == HIS]})
+        self.assertEqual(self.v("n", "names", "undo", "cut"), [1, ["B - Mine"], 1, [["Artist - Song", HIS]]])
+        self.assertEqual(self.merge(shown), {"n": 1, "left": [["Artist - Song", self.FIRST]], "why": ""})
+        self.assertEqual(set(self.on_it()), {OURS, HIS, self.A})
+        for _ in range(2):
+            self.assertEqual(self.v("n", "undo", "cut", "left"), [0, 1, [["Artist - Song", HIS]], []])
+            self.checked(same=own, own=own)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["n"], 1)  # (the one cut short first)
+        self.assertEqual((set(self.on_it()), self.v("n", "undo", "cut")), ({OURS, HIS, self.A}, [1, 1, []]))
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["n"], 1)
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    def test_another_copy_of_a_song_in_a_merge_cut_short_waits_for_its_undo_too(self):
+        self.find()
+        self.killed(False)
+        third = "/Contents/Third.mp3"
+        saved(self.usb + third, self.x, "128k", title="Song", artist="Artist")
+        pair = {"extra": third, "keeper": OURS, "how": "sound", "name": "Artist - Song", "of": [1, 1, 1, 1]}
+        usb_twins.change(self.dir, self.usb, lambda rec: rec["pairs"].append(pair))
+        self.assertEqual(self.v("n", "new"), [0, 0])
+        self.assertEqual(self.merge({"usb": usbsongs.ident(self.usb), "sure": [usb_twins.sure(pair)]})["why"], self.FIRST)
+        usb_twins.undo(self.dir, self.usb)
+        self.assertEqual(self.v("n"), [2])
+
+    def test_an_undo_that_alone_knows_a_songs_places_is_kept_when_its_file_was_moved(self):
+        own = self.his_own()
+        self.find(same=own, own=own)
+        before, files, aside = self.all_now(), self.on_it(), self.usb + "/Contents/Aside.mp3"
+        self.killed(False)
+        half = self.all_now()
+        for n, rel in enumerate((HIS, self.B)):  # (one of them, then the last one)
+            os.rename(self.usb + rel, aside)
+            self.checked(same=own, own=own)
+            self.assertEqual(len(usb_dedupe.standing(self.dir, self.usb)), 1)
+            self.assertEqual(len(usb_twins.record(self.dir, self.usb)["undos"]), 1)
+            if not n:
+                self.assertEqual(usb_twins.undo(self.dir, self.usb),
+                                 {"n": 1, "gone": 0, "left": [["Artist - Song", self.AWAY]], "why": ""})
+                self.assertNotEqual(self.all_now(), half)
+                self.checked(same=own, own=own)
+                self.assertEqual(self.v("undo", "cut"), [0, []])  # (nothing to put back until its file is there)
+                self.assertEqual(usb_twins.undo(self.dir, self.usb)["why"], self.AWAY)
+                os.rename(aside, self.usb + rel)
+                self.assertEqual(self.v("undo", "cut"), [1, [["Artist - Song", HIS]]])
+                self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
+                self.assertEqual((self.all_now(), self.on_it()), (before, files))
+                self.killed(False)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb)["left"], [["B - Mine", self.AWAY]])
+        os.rename(aside, self.usb + self.B)
+        self.assertEqual(usb_twins.undo(self.dir, self.usb), {"n": 1, "gone": 0, "why": ""})
+        self.assertEqual((self.all_now(), self.on_it()), (before, files))
+
+    def test_undo_of_keep_both_takes_back_only_its_own_press(self):
+        self.find()
+        usb_twins.keep_both(self.dir, self.usb)
+        own = self.his_own()
+        self.find(same=own, own=own)
+        self.assertEqual(self.v("names"), [["B - Mine"]])
+        for _ in range(2):  # (pressed twice in a row is one press)
+            usb_twins.keep_both(self.dir, self.usb)
+        self.assertIsNone(usb_twins.view(self.dir, self.usb))
+        for _ in range(2):
+            usb_twins.keep_both(self.dir, self.usb, False)
+            self.assertEqual(self.v("names"), [["B - Mine"]])
+
+    def test_keep_both_says_nothing_about_a_song_whose_merge_stopped_partway(self):
+        own = self.his_own()
+        self.find(same=own, own=own)
+        rec = usb_twins.record(self.dir, self.usb)
+        self.killed(False, {"usb": usbsongs.ident(self.usb), "sure": [usb_twins.sure(p) for p in rec["pairs"] if p["extra"] == HIS]})
+        usb_twins.keep_both(self.dir, self.usb)
+        self.assertEqual(self.v("n", "undo", "cut"), [0, 1, [["Artist - Song", HIS]]])
+        usb_twins.undo(self.dir, self.usb)
+        self.assertEqual(self.v("names"), [["Artist - Song"]])
 
     def test_a_library_that_cant_be_written_says_all_is_as_it_was_and_leaves_no_undo(self):
         self.find()

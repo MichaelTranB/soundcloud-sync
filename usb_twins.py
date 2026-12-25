@@ -16,11 +16,13 @@ Duplicates list (and the health check's banner), one Merge that asks first, one 
           neither file changed, the sound of the two read again and still the same. usb_dedupe.merge(): every
           playlist place passes to the copy that stays in every deck library, the other file goes to the USB's Trash;
   undo    usb_dedupe.undo: every file, row, playlist place, cue and beat grid as it was, while that Trash isn't
-          emptied.
+          emptied. While a merge that was cut short (the USB pulled, The Crate killed) waits for it, none of that
+          merge's songs is offered or merged again: only its Undo still knows their places (partway()).
 
 usb-twins.json, per stick: {"pairs": [{"extra", "keeper", "how", "name", "of"}], "left": [{"extra", "name", "why"}],
 "undos": [{"name", "at", "pairs"}], "kept": [copies he put back with Undo: no longer brought up, only still
-offered], "no": [those he wants to keep both of: not offered], "proofs": {...}, "todo": how many are still to listen to}. Runs in the analyser's Python:
+offered], "no": [those he wants to keep both of: not offered], "last": [those of the last "Keep both"],
+"proofs": {...}, "todo": how many are still to listen to}. Runs in the analyser's Python:
 
   usb_twins.py merge|undo DIR USB      merge reads what was confirmed from its input ({"usb", "sure"}: view()); each
                                        line it prints is JSON: {"done", "of"} on the way, {"n", "left", "why"} last"""
@@ -31,6 +33,8 @@ from concurrent.futures import ThreadPoolExecutor
 FILE = "usb-twins.json"
 GAP = 0.15  # seconds two encodes of one recording may differ in length (an encoder pads the end)
 SAME = 0.9  # how alike every quarter second has to be (1: the same wave; a mashup's or a VIP's worst is near 0)
+FIRST = "the last merge stopped partway: press Undo first"
+AWAY = "it was moved: put it back, then press Undo"
 QUIET = 0.1  # (a quarter second under this much of the song's level is too soft to tell)
 VOICE = (200, 2500)  # Hz: where a word is heard
 LOUD, SOFT, ALONE = -11, -20, 12  # dB under the song: a word for sure, none for sure; and between, how far it stands out
@@ -70,17 +74,18 @@ def change(dir, usb, do, who=None):
 
 def view(dir, usb):
     """What the page shows of it: {"n": how many can be merged, "new": of those, never put back by Undo, "names",
-    "extras", "left": [[name, why]], "undo": how many the last merge can still put back, "bytes": the room the ones
-    that go take, "usb" and "sure": this stick and those pairs, as merge() wants them back}; None with nothing to show."""
+    "extras", "left": [[name, why]], "cut": [[name, extra]] whose merge stopped partway (only Undo is for those),
+    "undo": how many the last merge can still put back, "bytes": the room the ones that go take, "usb" and "sure": this
+    stick and those pairs, as merge() wants them back}; None with nothing to show."""
     import usbsongs
     rec = record(dir, usb)
-    pairs = offered(rec, usb)
-    last, kept, no = undoable(dir, rec, usb), set(rec.get("kept") or []), set(rec.get("no") or [])
-    left = [[p["name"], p["why"]] for p in rec.get("left") or [] if p["extra"] not in no and os.path.isfile(usb + p["extra"])]
+    cut, stop = partway(dir, rec, usb)
+    pairs, left, last = offered(rec, usb, stop), offered(rec, usb, stop, "left"), undoable(dir, rec, usb)
     if not (pairs or left or last):
         return None
-    return {"n": len(pairs), "new": sum(p["extra"] not in kept for p in pairs), "names": [p["name"] for p in pairs],
-            "extras": [p["extra"] for p in pairs], "left": left, "undo": len(last["pairs"]) if last else 0,
+    return {"n": len(pairs), "new": len(new(rec, pairs)), "names": [p["name"] for p in pairs],
+            "extras": [p["extra"] for p in pairs], "left": [[p["name"], p["why"]] for p in left],
+            "cut": [[p["name"], p["extra"]] for p in cut], "undo": len(last["pairs"]) if last else 0,
             "bytes": sum(max(0, p["of"][2]) for p in pairs), "usb": usbsongs.ident(usb), "sure": [sure(p) for p in pairs]}
 
 
@@ -89,35 +94,61 @@ def sure(p):
     return hashlib.sha1(json.dumps([p["extra"], p["keeper"], p["of"]]).encode()).hexdigest()[:12]
 
 
-def offered(rec, usb):
+def offered(rec, usb, stop=(), kind="pairs"):
+    """The pairs the row has (kind "left": those it only lists), without the ones a merge cut short holds (stop)."""
     no = set(rec.get("no") or [])
-    return [p for p in rec.get("pairs") or [] if p["extra"] not in no and os.path.isfile(usb + p["extra"])]
+    return [p for p in rec.get(kind) or [] if p["extra"] not in no and os.path.isfile(usb + p["extra"]) and not waits(p, stop)]
+
+
+def waits(p, stop):
+    import usb_dedupe as ud
+    return bool(stop) and any(ud.low(p[k]) in stop for k in ("extra", "keeper") if k in p)
+
+
+def new(rec, pairs):
+    """Of these, the ones never put back by Undo."""
+    return {p["extra"] for p in pairs} - set(rec.get("kept") or [])
 
 
 def keep_both(dir, usb, on=True):
-    """× on the row: none of these is offered again (on False: its Undo)."""
+    """× on the row: none of these is offered again (on False: the last press of it undone)."""
     import health
 
     def do(rec):
-        rec["no"] = sorted({*(rec.get("no") or []), *(p["extra"] for k in ("pairs", "left") for p in rec.get(k) or [])}) if on else []
+        no, stop = set(rec.get("no") or []), partway(dir, rec, usb)[1]
+        row = {p["extra"] for k in ("pairs", "left") for p in offered(rec, usb, stop, k)} if on else ()
+        if row:  # (a second click finds nothing: the first is still the one to undo)
+            rec["last"] = sorted(row)
+        rec["no"] = sorted(no | row if on else no - set(rec.get("last") or []))
     change(dir, usb, do)
     if on:
         health.settled(dir, "twins")
 
 
-def undoable(dir, rec, usb):
-    """The last merge that can still be put back. One cut short never noted here where its files went: its Undo knows."""
+def merges(dir, rec):
+    """The merges that have an Undo, newest first, each pair with what that knows of it: where its file went."""
     import usb_dedupe as ud
     for u in reversed(rec.get("undos") or []):
-        if not os.path.isfile(os.path.join(dir, ud.SAVED, u["name"])):
-            continue
-        if any("trash" not in p for p in u["pairs"]):
-            own = ud.Undo.load(dir, u["name"])
-            at = {p["extra"]: p["trash"] for p in own.d["pairs"]} if own else {}
-            u = u | {"pairs": [p | {"trash": at[p["extra"]]} for p in u["pairs"] if p["extra"] in at]}
-        if ud.there(usb, u["pairs"]):
-            return u
-    return None
+        own = ud.Undo.load(dir, u["name"])
+        at = {p["extra"]: p for p in own.d["pairs"]} if own else {}
+        pairs = [p | at[p["extra"]] for p in u["pairs"] if p["extra"] in at]
+        if pairs:
+            yield u | {"pairs": pairs}
+
+
+def partway(dir, rec, usb):
+    """The merges cut short that Undo hasn't put back yet: ([the pairs left halfway], {every song of those merges})."""
+    import usb_dedupe as ud
+    cut = [(u, [p for p in u["pairs"] if ud.cut(usb, p)]) for u in merges(dir, rec)]
+    held = [p for u, ps in cut if ps for p in u["pairs"]]
+    return [p for _, ps in cut for p in ps], {ud.low(p[k]) for p in held for k in ("extra", "keeper")}
+
+
+def undoable(dir, rec, usb):
+    """The merge that Undo puts back now: one cut short before any other, else the last."""
+    import usb_dedupe as ud
+    can = [u for u in merges(dir, rec) if ud.there(usb, u["pairs"])]
+    return next((u for u in can if any(ud.cut(usb, p) for p in u["pairs"])), can[0] if can else None)
 
 
 # ---- the same recording? ----
@@ -351,7 +382,7 @@ def find(dir, usb, crate, songs, listed, same, tool, stop=lambda: False, workers
 
     def keep(rec):
         there = lambda extra: os.path.isfile(usb + extra)  # (one merged while this was listening is gone)
-        undos = [u for u in rec.get("undos") or [] if undoable(dir, {"undos": [u]}, usb)]
+        undos = [u for u in rec.get("undos") or [] if any(ud.needed(usb, m["pairs"]) for m in merges(dir, {"undos": [u]}))]
         new = dict(label=os.path.basename(usb.rstrip("/")), at=int(time.time()), proofs=proofs, todo=len(todo), left=left,
                    pairs=[p for p in pairs if there(p["extra"])],
                    **{k: [e for e in rec.get(k) or [] if there(e)] for k in ("kept", "no")})
@@ -371,8 +402,8 @@ def may(dir, usb, what):
 
 def merge(dir, usb, shown, step=lambda done, of: None):
     """The pairs that were confirmed made one (shown: {"usb", "sure"} of the view() that was on the page; a pair found
-    since, or that isn't what it was then, waits for the next time it is asked): {"n": how many, "left": [[name,
-    why]], "why": why nothing was done}."""
+    since, or that isn't what it was then, waits for the next time it is asked; so does one that a merge cut short
+    still holds): {"n": how many, "left": [[name, why]], "why": why nothing was done}."""
     import health
     import samesound
     import usb_dedupe as ud
@@ -385,9 +416,12 @@ def merge(dir, usb, shown, step=lambda done, of: None):
     if not may(dir, usb, "Merging songs"):
         return nothing("this isn't your main USB")
     yes = set(shown.get("sure") or ())
-    pairs = {usb + p["extra"]: p for p in offered(record(dir, usb), usb) if sure(p) in yes}
+    rec = record(dir, usb)
+    cut, stop = partway(dir, rec, usb)
+    pairs = {usb + p["extra"]: p for p in offered(rec, usb, stop) if sure(p) in yes}
+    held = {p["extra"]: p["name"] for p in [*cut, *offered(rec, usb)] if sure(p) in yes and waits(p, stop)}
     if not pairs:
-        return nothing("the list changed: look at it again")
+        return nothing(FIRST if held else "the list changed: look at it again")
     heard, n = {}, iter(range(1, len(pairs) + 1))
 
     def sound(p):
@@ -436,30 +470,38 @@ def merge(dir, usb, shown, step=lambda done, of: None):
                 rec.setdefault("undos", []).append({"name": got["undo"], "at": int(time.time()), "pairs": [
                     pairs[e] | {"trash": bins[e]} for e in sorted(bins)]})
         change(dir, usb, settle, who)
-        if done or left:
+        if done or left or got["undo"]:
             health.settled(dir, "twins")
-    return {"n": len(done), "left": [[pairs[e]["name"], w] for e, w in left.items()], "why": got["why"]}
+    return {"n": len(done), "left": [[pairs[e]["name"], w] for e, w in left.items()] + [[name, FIRST] for name in held.values()],
+            "why": got["why"]}
 
 
 def undo(dir, usb):
-    """The last merge put back: {"n": how many songs, "gone": how many the Trash no longer has, "why"}."""
+    """The last merge put back: {"n": how many songs, "gone": how many the Trash no longer has, "why"}, and "left":
+    [[name, why]] when one has to be put in its place first."""
     import usb_dedupe as ud
     if not may(dir, usb, "Undo"):
         return {"n": 0, "gone": 0, "why": "this isn't your main USB"}
-    u = undoable(dir, record(dir, usb), usb)
+    rec = record(dir, usb)
+    u = undoable(dir, rec, usb)
     if not u:
-        return {"n": 0, "gone": 0, "why": "the USB's Trash was emptied"}
+        moved = any(ud.needed(usb, m["pairs"]) for m in merges(dir, rec))
+        return {"n": 0, "gone": 0, "why": AWAY if moved else "the USB's Trash was emptied"}
     got = ud.undo(dir, usb, u["name"])
+    away = {p[len(usb):] for p in got.get("away") or ()}
     if not got["why"]:
         back = {p[len(usb):] for p in got["back"]}
 
         def settle(rec):
-            rec["undos"] = [x for x in rec.get("undos") or [] if x["name"] != u["name"]]
+            rec["undos"] = [x if x["name"] != u["name"] else x | {"pairs": [p for p in x["pairs"] if p["extra"] in away]}
+                            for x in rec.get("undos") or [] if x["name"] != u["name"] or away]
             rec["pairs"] = [p for p in rec.get("pairs") or [] if p["extra"] not in back] + [
-                {a: b for a, b in p.items() if a != "trash"} for p in u["pairs"] if p["extra"] in back]
+                {a: b for a, b in p.items() if a not in ("trash", "back")} for p in u["pairs"] if p["extra"] in back]
+            rec["left"] = [p for p in rec.get("left") or [] if p["extra"] not in back]
             rec["kept"] = sorted({*(rec.get("kept") or []), *back})
         change(dir, usb, settle)
-    return {"n": len(got["back"]), "gone": len(got["gone"]), "why": got["why"]}
+    return {"n": len(got["back"]), "gone": len(got["gone"]), "why": got["why"]} | (
+        {"left": [[p["name"], AWAY] for p in u["pairs"] if p["extra"] in away]} if away else {})
 
 
 if __name__ == "__main__":

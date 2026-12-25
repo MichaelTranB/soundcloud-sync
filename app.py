@@ -3035,10 +3035,11 @@ def dupes_now(lib, sm):
     try:
         two, eng = twins_now(), engine_copies()
         if two and eng:  # (Engine DJ's copy that row makes one in every library: not listed a second time)
-            eng = (eng[0], [c for c in eng[1] if "/" + c["deck_file"] not in two["extras"]])
+            its = {*two["extras"], *(x for _, x in two["cut"])}
+            eng = (eng[0], [c for c in eng[1] if "/" + c["deck_file"] not in its])
         return dupes.groups(DIR, OUT, lib, sm, usb if isinstance(usb, list) else [], engine=eng) + (
             [{"id": "twins", "where": "twins"} |
-             {k: two[k] for k in ("n", "names", "extras", "left", "undo", "bytes", "usb", "sure")}] if two else [])
+             {k: two[k] for k in ("n", "names", "extras", "left", "cut", "undo", "bytes", "usb", "sure")}] if two else [])
     except Exception as e:  # (one list never takes the page down: the log says why)
         log_line(f"DUPES PROBLEM: {type(e).__name__}: {e}")
         return []
