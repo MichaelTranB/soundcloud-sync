@@ -6,9 +6,9 @@ Free sources come first. Everything runs on your own Mac; no account with us, no
 
 ## Install (Mac, 5 to 15 minutes, longer if Apple's tools need to download)
 
-Sending it to a friend? Send them the cloud site (for example `https://crate-cloud.thecrate-dj.workers.dev`): they
-ask to join, and once you let them in, its **/get** page has one **Download for Mac** button (the app as a disk image,
-no Terminal) and four short steps with pictures. This Terminal line is under **Other ways** there.
+Sending it to a friend? Press **Invite a friend** (Admin, or Options on the Mac; your account on the phone) and send the
+link. They ask to join, and once you let them in they sign in there and get the setup steps: on a phone, putting The
+Crate on the Home Screen; on a Mac, this Terminal line, or one **Download for Mac** button once a release is out.
 
 1. Open **Terminal**: press **Cmd + Space**, type `Terminal`, press **Return**.
 2. Copy this whole line, paste it into Terminal (**Cmd + V**), press **Return**:

@@ -12,6 +12,7 @@ import * as signup from './signup.js';
 import * as password from './password.js';
 import * as sender from './sender.js';
 import * as safe from './safe.js';
+import * as mylists from './mylists.js';
 import {getPage, getMac, released} from './get.js';
 import {json, fail, cookie, esc} from './util.js';
 
@@ -44,7 +45,7 @@ async function route(req, env, ctx) {
   // the front page (ask to join) and sign-in
   if (path === '/' && m === 'GET') return signup.home(req, env);
   if (path === '/signin' && m === 'GET') return auth.signinPage(req, env);
-  if (path === '/get' && m === 'GET') return getPage(await auth.who(req, env), await released(env));  // (the page to send a friend: The Crate on their Mac)
+  if (path === '/get' && m === 'GET') return getPage(await auth.who(req, env), await released(env));  // (setting it up, once let in: the phone's steps, the Mac's)
   if (path === '/get/mac' && m === 'GET') return getMac(await auth.who(req, env), env, await released(env));  // (Download for Mac: signed in only)
   if (path === '/auth/apple/callback' && m === 'POST') return auth.oidcBack(req, env, 'apple');
   if (path === '/auth/device' && m === 'POST') return auth.deviceStart(req, env);
@@ -64,6 +65,7 @@ async function route(req, env, ctx) {
   if (path === '/join' && m === 'GET') return auth.joinPage(req, env);
   if (path === '/join' && m === 'POST') return auth.joinUse(req, env);
   if (path === '/join/ask' && m === 'POST') return signup.ask(req, env);
+  if (path === '/join/ask' && m === 'GET') return new Response(null, {status: 302, headers: {Location: '/'}});  // (the Asked page opened again)
   if (path === '/join/wait' && m === 'POST') return password.joinWait(req, env);  // (the Mac that asked, waiting)
   if (path === '/auth/code' && m === 'POST') return auth.codeUse(req, env);
   if (path === '/auth/code/new' && m === 'POST') return auth.codeNew(req, env, await auth.who(req, env));
@@ -93,12 +95,14 @@ async function route(req, env, ctx) {
     if (path === '/api/admin/asks') return isAdmin(env, user) ? json({asks: await openAsks(env)}) : fail(403, 'Only the administrator can do that.');
     if (path === '/api/devices') return auth.devices(env, user);
     if (path === '/m/api/sc') return scimport.get(env, user);
+    if (path === '/m/api/lists') return mylists.get(env, user, url.searchParams.get('v'));  // (your own playlists: read and changed with the Mac off)
     if (path === '/m/api/safe') return safe.get(env, user);  // (Sync history away from home: the Mac's, as it last told it)
   } else if (m === 'POST') {
     if (path === '/m/api/sync') return lib.sync(req, env, user);
     if (path === '/m/api/undo') return lib.undoOrSwap(req, env, user, false);
     if (path === '/m/api/swap') return lib.undoOrSwap(req, env, user, true);
     if (path === '/m/api/review') return lib.review(req, env, user);
+    if (path === '/m/api/lists') return mylists.change(req, env, user);
     if (path === '/m/api/sc') return scimport.add(req, env, user);
     if (path === '/m/api/sc/clear') return scimport.clear(req, env, user);
     if (path === '/m/api/safe') return safe.ask(req, env, user);  // (its Undo, Redo, Undo the rest: kept for the Mac; Cancel)
@@ -130,6 +134,8 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/remove') return lib.removeSongs(req, env, user);
   if (m === 'POST' && path === '/api/mac/gc') return lib.gc(env, user);
   if (m === 'POST' && path === '/api/mac/lists') return lib.putLists(req, env, user);
+  if (m === 'GET' && path === '/api/mac/mylists') return mylists.macGet(env, user);  // (your own playlists, both ways)
+  if (m === 'POST' && path === '/api/mac/mylists') return mylists.macPut(req, env, user);
   if (m === 'POST' && path === '/api/mac/progress') return lib.macProgress(req, env, user);
   if (m === 'POST' && path === '/api/mac/sender') return sender.turn(req, env, user);  // (one Mac sends at a time)
   if (m === 'GET' && path === '/api/mac/sc') return scimport.macAsks(env, user);
@@ -143,6 +149,8 @@ async function mac(req, env, path, m) {
   if (m === 'POST' && path === '/api/mac/admin/act') return admin.act(req, env, user);
   if (m === 'GET' && path === '/api/mac/admin/users') return admin.users(env, user);
   if (m === 'GET' && path === '/api/mac/admin/user') return admin.preview(env, user, new URL(req.url).searchParams.get('id'));
+  if (m === 'GET' && path === '/api/mac/admin/requests') return signup.requests(env, user);  // (asking to join: Approve, Decline)
+  if (m === 'POST' && path === '/api/mac/admin/request') return signup.answer(req, env, user);
   if (m === 'GET' && path === '/api/mac/inbox') return inbox.messages(env, user);
   if (m === 'GET' && path === '/api/mac/style') return style.get(env, user);
   if (m === 'POST' && path === '/api/mac/style') return style.put(req, env, user);

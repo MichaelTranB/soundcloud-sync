@@ -12,7 +12,7 @@ import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, m
 import slskshare
 import scimport
 import streamcues
-import myplaylists
+import listsync, myplaylists
 import tags
 import oneflight
 import searchname
@@ -1811,6 +1811,10 @@ def _my_lists_do(body):
         ids = body.get("ids") if isinstance(body.get("ids"), list) else []
         myplaylists.order(DIR, [i for i in ids if isinstance(i, str)])
         out = {}
+    elif op == "usb":  # on the USB and the decks, or in The Crate only
+        if myplaylists.usb(DIR, id, body.get("on") is not False) is None:
+            return None, "That playlist is gone."
+        out = {}
     elif op in ("add", "remove", "move"):
         if myplaylists.is_smart(DIR, id):
             return None, "A smartlist fills itself from its rules."
@@ -1839,8 +1843,47 @@ def _my_lists_do(body):
     else:
         return None, "bad request"
     oneflight.bump(DIR, "lists")  # (a tab that still shows the lists from before can't reorder or rename over it)
-    dj_change("list", 2)
+    if op == "usb" or (myplaylists.find(myplaylists.load(DIR), id) or {}).get("usb") is not False:  # (off the USB: nothing for it)
+        dj_change("list", 2)
     return {**out, "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None  # (the version first)
+
+
+def phone_lists_do(body):
+    """The phone's changes to your playlists, at home (listsync.apply): as the cloud answers it (cloud/src/mylists.js).
+    Damaged or an OSError when the playlists can't be read or saved."""
+    ops = body.get("ops")
+    if not isinstance(ops, list) or not ops or not all(isinstance(o, dict) for o in ops):
+        return None, "bad request"
+    before = myplaylists.on_usb(DIR)
+    try:
+        with oneflight.edits(DIR):
+            done, no, changed = listsync.apply(DIR, ops[:200], library_kept, str(body.get("phone") or "")[:40])
+    except (myplaylists.Damaged, OSError) as e:
+        lists_changed(getattr(e, "changed", False), before)  # (those made before it)
+        raise
+    lists_changed(changed, before)
+    return {**listsync.look(DIR, library_kept), "done": done, "no": no}, None
+
+
+def lists_unread(e):
+    """The phone's answer when your playlists can't be read or saved here: a 503, so it keeps the playlists and the
+    changes it has and asks again."""
+    ours = isinstance(e, (myplaylists.Damaged, myplaylists.Refused))
+    return 503, {"error": str(e) if ours else "Your playlists can't be read or saved on your Mac right now. Try again."}
+
+
+def lists_changed(changed, before):
+    """After your playlists changed from the phone: the open pages know, and the decks when one on the USB did."""
+    if changed:
+        oneflight.bump(DIR, "lists")
+        if myplaylists.on_usb(DIR) != before:
+            dj_change("list", 2)
+
+
+def lists_sync(state, call, log):
+    """Your own playlists both ways with the cloud (listsync.run)."""
+    before = myplaylists.on_usb(DIR)
+    lists_changed(listsync.run(DIR, OUT, state, call, library_kept, log), before)
 
 
 _kept_lib = {"mark": None, "at": 0.0, "lib": None, "lock": threading.Lock()}
@@ -5636,7 +5679,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
             names = tags.name_map(tags.load(DIR))  # (your tags' names by id, as the cloud keeps them: only when some)
-            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {})})
+            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {}), "imports": cloud._imports(DIR, sc_came)})
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -5759,6 +5802,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
             return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+        if path == "/m/api/lists":  # the same as the cloud gives them (mylists.js): what the Playlists screen reads
+            try:
+                got = listsync.look(DIR, library_kept)
+            except (myplaylists.Damaged, OSError) as e:
+                return self.send(*lists_unread(e))
+            return self.send(200, {"v": got["v"], "who": "", "same": True} if q.get("v") == [got["v"]] else got)
         if path == "/m/api/tags":  # your tags, at home
             return self.send(200, {"tags": tags.view(DIR)})
         if path == "/m/api/sc":  # the SoundCloud playlists brought in (the cloud's answer has the same shape)
@@ -5811,6 +5860,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/my-playlists":  # make, rename, delete, add to or take from your playlists, at home
             got, err = my_lists_do(body)
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
+        if self.path == "/m/api/lists":  # the Playlists screen's changes, at home
+            try:
+                got, err = phone_lists_do(body)
+            except (myplaylists.Damaged, OSError) as e:
+                return self.send(*lists_unread(e))
+            return self.send(400, {"error": err}) if err else self.send(200, got)
         if self.path == "/m/api/tags":  # tag songs, or make, rename or delete a tag, at home
             got, err = tags_do(body)
             return self.send(400, {**(got or {}), "error": err}) if err else self.send(200, got)
@@ -5879,7 +5934,7 @@ class Handler(BaseHTTPRequestHandler):
                 200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues",
                                          "/api/my-playlists", "/m/api/my-playlists", "/api/tags", "/m/api/tags",
                                          "/api/dj/genres") else \
-                2_000_000 if self.path == "/m/api/sync" else 4096
+                2_000_000 if self.path in ("/m/api/sync", "/m/api/lists") else 4096
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
             return self.send(400, {"error": "bad request"})
@@ -6845,10 +6900,15 @@ def deck_lists():
     out = [{"name": n, "files": [s["rel"] for s in items]} for n, items in lists]
     try:  # then your own (myplaylists.py), as the decks have them: in their own folder, so a name never clashes
         out += [{"name": f"{myplaylists.MINE_PREFIX}{n}", "label": n, "mine": i, "files": rels}
-                for i, n, rels in myplaylists.deck(DIR, lib, remember=False)]
+                for i, n, rels in myplaylists.deck(DIR, lib, remember=False, all=True)]  # (one off the USB too)
     except Exception:
         pass
     return out
+
+
+def sc_came():
+    """The SoundCloud playlists as they are there, for the phone: each song in its place, the ones on their way too."""
+    return scimport.phone(DIR, dj.library(DIR, OUT))
 
 
 def cloud_extra(rel):
@@ -6869,7 +6929,7 @@ _cloud_now = threading.Event()
 
 def cloud_once():
     if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import,
-                 safe=(safe_op, lambda: safe_state(dj.options(DIR)))):  # (Sync history for the phone away from home)
+                 safe=(safe_op, lambda: safe_state(dj.options(DIR))), came=sc_came, mine=lists_sync):  # (Sync history for the phone away from home)
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 
@@ -7108,6 +7168,8 @@ CLOUD_CALLS = {  # the bell and the administrator's panel on the Mac's page, thr
     "user": lambda b: cloud.admin_user(DIR, str(b.get("id") or "")),
     "act": lambda b: cloud.admin_act(DIR, b),
     "styles": lambda b: cloud.admin_styles(DIR),
+    "joins": lambda b: cloud.admin_requests(DIR),  # the panel: friends asking to join, and Approve / Decline
+    "join": lambda b: cloud.admin_request(DIR, str(b.get("id") or ""), str(b.get("op") or "")),
     "phone": lambda b: cloud.phone_code(DIR),  # Sign in your phone: a code shown on the page, never logged
     "password": lambda b: cloud.set_password(DIR, str(b.get("password") or "")[:200], str(b.get("current") or "")[:200]),  # Options > Cloud: never logged
     "reset": lambda b: cloud.admin_reset(DIR, str(b.get("id") or ""), ask=b.get("ask") is True),  # the panel: a one-time link to set a new one

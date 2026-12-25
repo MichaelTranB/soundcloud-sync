@@ -29,7 +29,7 @@ let renders = 0;
 const document = {hidden: false, body: {classList: {contains: () => false}}}, render = () => { renders++; };
 const $ = id => (els[id] = els[id] || {});
 const full = e => e && e.name === 'QuotaExceededError', online = () => {}, persist = () => {};
-let songs = [], lists = null, taken = {}, cur = null, isOn = true, keeping = false;
+let songs = [], lists = null, imports = [], taken = {}, cur = null, isOn = true, keeping = false;
 let HOME = 'the Mac', coming = 0, lined = 0;  // (the Mac line's own test is below: here only that it's asked again)
 const many = n => Number(n || 0).toLocaleString('en-US'), macLine = () => { lined++; };
 const used = () => Object.values(taken).reduce((a, b) => a + b, 0);
@@ -376,7 +376,7 @@ class PhoneFill(unittest.TestCase):
         fn = html[i:html.index("\n}\n", html.index("async function ranks(", i)) + 3]
         js = ("const store = {played: {g: 2}};\nconst kv = async (k, d) => k in store ? store[k] : d;\n"
               "let songs = 'abcdefg'.split('').map(f => ({f, pl: 'ce'.includes(f) ? 'JL' : ''}));\n"
-              "let lists = [{name: 'All songs', files: ['a', 'b']}, {name: 'Newest', files: ['f', 'b']}, {name: 'JL', files: ['e', 'c']}];\n" + fn +
+              "let imports = null, lists = [{name: 'All songs', files: ['a', 'b']}, {name: 'Newest', files: ['f', 'b']}, {name: 'JL', files: ['e', 'c']}];\n" + fn +
               "(async () => { const out = [[...(await ranks()).keys()]];\n"
               "  choice = {all: true}; out.push([...(await ranks()).keys()]);\n"
               "  choice = {lists: ['JL']}; out.push([...(await ranks()).keys()]);\n"  # (only the chosen songs: the played one not chosen too)
@@ -385,10 +385,24 @@ class PhoneFill(unittest.TestCase):
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [list("gecfbad"), list("gecfbad"), list("ec"), [["e", 0], ["c", 1], ["f", 2], ["b", 3]]], r.stderr)
 
+    def test_the_clouds_answer_stands_against_a_slow_read_of_the_kept_one(self):
+        fn = self.page_part("let choice;", "// the songs chosen, by their playlists")
+        out = self.node(r"""
+let give; const kv = () => new Promise(r => { give = r; });
+""" + fn + r"""
+(async () => {
+  const out = [];
+  for (const [said, kept] of [[null, undefined], [{all: true}, null], [undefined, {lists: ['JL']}]]) {   // (the last: no word from the cloud, offline)
+    choice = undefined; const asked = askedChoice(); choice = said; give(kept); out.push(await asked, choice); }
+  console.log(JSON.stringify(out.map(c => c === undefined ? 'never asked' : c)));
+})();""")
+        self.assertEqual(out, [None, None, {"all": True}, {"all": True}, {"lists": ["JL"]}, {"lists": ["JL"]}])
+
     def test_which_songs_is_asked_once_and_saved_in_the_cloud(self):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertIn('<b>Which songs on this phone?</b>', html)
+        self.assertIn('<b>Which songs on this phone?</b><button data-close aria-label="Close">', html)
+        self.assertNotIn("$('#pick').oncancel", html)  # (Esc closes it, as every sheet)
         i = html.index("function pickNames(")
         fn = html[i:html.index("$('#joins').onclick", i)]
         js = (r"""
@@ -399,10 +413,11 @@ let shows = 0, boxes = [];
 const $ = sel => mk(sel);
 const document = {querySelectorAll: sel => sel === '#pick [name=pick]' ? [Object.assign($('#pick [value=all]'), {value: 'all'}), Object.assign($('#pick [value=lists]'), {value: 'lists'})]
   : sel.startsWith('#pickLists input') ? boxes.filter(b => !sel.endsWith(':checked') || b.checked) : [],
-  querySelector: sel => boxes.find(b => b.checked) || null};
+  querySelector: sel => sel === 'body.song' ? (inSong ? {} : null) : boxes.find(b => b.checked) || null};
+let inSong = false;
 const esc = s => String(s), put = async (st, v, k) => { kvs[k] = v; }, toast = () => {};
-let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], choice, me = null, filled = 0, isOn = true, broke = false;
-const loadLists = async () => {}, fill = () => { filled++; };
+let songs = [{f: 'a', pl: 'JL 🐉'}, {f: 'b'}], lists = [{name: 'All songs'}, {name: 'House'}], imports = null, choice, me = null, filled = 0, counted = [], isOn = true, broke = false;
+const loadLists = async () => {}, fill = () => { filled++; }, storeLine = () => { counted.push(choice); };
 const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push([p, b]); return {choice: b}; };
 """ + fn + r"""
 (async () => {
@@ -410,16 +425,23 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
   await pickAsk({name: 'Pat'}); out.old = [shows, choice === undefined];   // (a cloud that never asks)
   await pickAsk({name: 'Pat', choice: {all: true}}); out.chosen = [shows, kvs.choice];
   choice = undefined;
-  await pickAsk({name: 'Pat', choice: null}); out.first = [shows, $('#pick').open, $('#pickX').hidden, $('#pickSave').disabled, pickNames()];
+  const had = songs; songs = []; await pickAsk({name: 'Pat', choice: null}); out.empty = [shows, choice];   // (nothing sent yet: nothing to choose)
+  songs = had; choice = undefined;
+  await pickAsk({name: 'Pat', choice: null}); out.first = [shows, $('#pick').open, $('#pickSave').disabled, pickNames()];
   await pickAsk({name: 'Pat', choice: null}); out.again = shows;   // (already open: once)
-  let stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }}); out.noEscape = stopped;
+  const names = () => $('#pickLists').innerHTML.match(/value="[^"]*"/g).length;
+  lists.push({name: 'Techno'}); await pickDue(); out.more = names();   // (more playlists in, nothing ticked: drawn too)
   $('#pick [value=lists]').checked = true; boxes = [{value: 'JL 🐉', checked: true}, {value: 'House', checked: false}]; pickState();
   out.ready = $('#pickSave').disabled;
-  broke = true; await $('#pickSave').onclick(); stopped = false; $('#pick').oncancel({preventDefault() { stopped = true; }});
-  out.failed = [$('#pickX').hidden, stopped, $('#pick').open];   // (Save failed: it can be closed, asked again next time)
-  broke = false;
+  lists.push({name: 'Garage'}); await pickDue(); out.ticked = names();   // (one ticked: left as it is)
+  broke = true; await $('#pickSave').onclick(); out.failed = [$('#pick').open, $('#pickSave').disabled]; broke = false;
+  $('#pick').close(); await pickDue(); out.closed = [shows, $('#pick').open];   // (closed: not again until the app opens next)
+  await $('#macPick').onclick(); out.button = [shows, $('#pick').open]; $('#pick').close(); shows--;   // ("Choose your songs": the same question)
+  $('#pick [value=lists]').checked = true;
+  pickLoose = false; inSong = true; await pickDue(); out.inSong = shows; inSong = false;   // (never over a song being edited)
+  await pickDue(); out.back = shows;
   await $('#pickSave').onclick();
-  out.saved = [posted, choice, kvs.choice, $('#pick').open, filled];
+  out.saved = [posted, choice, kvs.choice, $('#pick').open, filled, counted];
   choice = {lists: ['JL 🐉', 'Old name']}; await openPick(); out.missing = $('#pickLists').innerHTML;   // (renamed on the Mac)
   console.log(JSON.stringify(out));
 })();""")
@@ -428,21 +450,97 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
         self.assertIsNotNone(out, r.stderr)
         self.assertEqual(out["old"], [0, True])
         self.assertEqual(out["chosen"], [0, {"all": True}])
-        self.assertEqual(out["first"], [1, True, True, True, ["JL 🐉", "House"]])
+        self.assertEqual(out["empty"], [0, None])
+        self.assertEqual(out["first"], [1, True, True, ["JL 🐉", "House"]])
         self.assertEqual(out["again"], 1)
-        self.assertTrue(out["noEscape"])
+        self.assertEqual((out["more"], out["ticked"]), (3, 3))
         self.assertFalse(out["ready"])
-        self.assertEqual(out["failed"], [False, False, True])
+        self.assertEqual(out["failed"], [True, False])
+        self.assertEqual((out["closed"], out["inSong"], out["back"]), ([1, False], 1, 2))
+        self.assertEqual(out["button"], [2, True])
         self.assertIn('value="JL 🐉" checked>', out["missing"])
         self.assertIn('<label class="dim"><input type="checkbox" value="Old name"> Old name (missing)</label>', out["missing"])
-        self.assertEqual(out["saved"], [[["/api/account/songs", {"lists": ["JL 🐉"]}]], {"lists": ["JL 🐉"]}, {"lists": ["JL 🐉"]}, False, 1])
+        self.assertEqual(out["saved"], [[["/api/account/songs", {"lists": ["JL 🐉"]}]], {"lists": ["JL 🐉"]}, {"lists": ["JL 🐉"]}, False, 1, [{"lists": ["JL 🐉"]}]])
+
+    def page_part(self, start, end):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            html = f.read()
+        i = html.index(start)
+        return html[i:html.index(end, i)]
+
+    def node(self, js):
+        r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertTrue(r.stdout, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_lifting_the_finger_that_held_a_pad_never_presses_the_menu(self):
+        fn = self.page_part("let menuTap = false;", "\n};\n") + "\n};\n"
+        out = self.node(r"""
+const els = {}, $ = s => els[s] = els[s] || {showModal() { this.open = true; }, close() { this.open = false; }};
+const cur = {pads: [{s: 1, ms: 1000}, null], mem: []};
+let menuAt = null, stopped = 0;
+const picked = () => cur.pads[menuAt.pad], menuTitle = () => {}, menuTool = () => false, change = f => f();
+""" + fn + r"""
+const click = detail => $('#menu').onclick({detail, target: {dataset: {a: 'del'}}, preventDefault() { stopped++; }}), left = () => !!cur.pads[0];
+menu({pad: 0}); click(1); const out = [[left(), $('#menu').open, stopped]];   // (held open, then lifted over Delete)
+$('#menu').onpointerdown(); click(1); out.push([left(), $('#menu').open, stopped]);   // (a real tap on it)
+cur.pads[0] = {s: 1, ms: 1000}; menu({pad: 0}); click(1); out.push([left(), stopped]);   // (opened again: again only a new tap)
+click(0); out.push([left(), stopped]);   // (the keyboard, or VoiceOver)
+console.log(JSON.stringify(out));""")
+        self.assertEqual(out, [[True, True, 1], [False, False, 1], [True, 2], [False, 2]])
+
+    def test_an_iphone_neither_selects_the_menus_words_nor_draws_emoji_arrows(self):
+        css = self.page_part("<style>", "</style>")
+        rule = css[css.index("  button, #menu {"):]
+        self.assertIn("-webkit-user-select: none", rule[:rule.index("}")])
+        self.assertIn("#menu input { user-select: text; -webkit-user-select: text; }", css)  # (Move to bar still takes typing)
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            self.assertNotRegex(f.read(), "[\u23ed\u23ee\u23ea\u23e9]")
+
+    def test_the_first_view_is_needs_review_only_when_something_waits(self):
+        fn = self.page_part("let firstView = '';", "\n}\n") + "\n}\n"
+        i = fn.index("  const sel = $('#filter')")
+        fn = fn[:fn.index("\n", i)] + "\n  return was;\n}\n"
+        out = self.node(r"""
+let songs = [], saved = null; const $ = () => ({value: ''}), needs = s => s.n, localStorage = {getItem: () => saved};
+""" + fn + r"""
+const out = [fillFilter()]; songs = [{n: 0}]; out.push(fillFilter()); songs = [{n: 1}]; out.push(fillFilter());   // (once shown it stays, whatever is saved later)
+firstView = ''; out.push(fillFilter()); saved = 'l:House'; out.push(fillFilter());
+console.log(JSON.stringify(out));""")
+        self.assertEqual(out, ["review", "all", "all", "review", "l:House"])
+
+    def test_the_usb_line_waits_for_a_saved_song(self):
+        fn = self.page_part("const USBLINE", "\n") + "\n" + self.page_part("async function notes() {", "\n}\n") + "\n}\n"
+        out = self.node(r"""
+const box = {}, $ = () => box, kv = async (k, d) => d, esc = s => s, HOME = 'The Crate'; let taken = {};
+""" + fn + r"""
+(async () => { await notes(); const out = [box.innerHTML]; taken = {a: 5}; await notes(); out.push(box.innerHTML.includes(USBLINE)); console.log(JSON.stringify(out)); })();""")
+        self.assertEqual(out, ["", True])
+
+    def test_invite_a_friend_shares_the_front_page(self):
+        with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("<button data-invite type=\"button\">Invite a friend</button>"), 2)  # (your account, and Admin)
+        out = self.node(r"""
+const API = '', location = {href: 'https://crate.test/m/#a.aiff'}, setTimeout = () => 0, clearTimeout = () => {};
+let shared = [], copied = [], asked = [];
+const prompt = (m, l) => { asked.push(l); }, err = name => async () => { throw Object.assign(new Error('no'), {name}); };
+""" + self.page_part("async function invite(b)", "for (const b of document").replace("navigator", "nav").replace("async function invite(b)", "async function invite(b, nav)") + r"""
+(async () => {
+  const clipboard = {writeText: async t => { copied.push(t); }}, share = async o => { shared.push(o.url); }, out = [];
+  for (const nav of [{share, clipboard, maxTouchPoints: 5}, {share: err('AbortError'), clipboard, maxTouchPoints: 5}, {share: err('NotAllowedError'), clipboard, maxTouchPoints: 5},
+    {share, clipboard, maxTouchPoints: 0}, {clipboard: {writeText: err('NotAllowedError')}, maxTouchPoints: 0}]) {
+    const b = {textContent: 'Invite a friend'}; await invite(b, nav); out.push([b.textContent, shared.length, copied.length, asked.length]); }
+  console.log(JSON.stringify([out, [...shared, ...copied, ...asked]]));
+})();""")
+        self.assertEqual(out[0], [["Invite a friend", 1, 0, 0], ["Invite a friend", 1, 0, 0], ["Copied", 1, 1, 0], ["Copied", 1, 2, 0], ["Invite a friend", 1, 2, 1]])
+        self.assertEqual(set(out[1]), {"https://crate.test/"})
 
     def test_the_phone_says_the_mac_is_sending_or_to_open_it(self):
         with open(os.path.join(HERE, "m.html"), encoding="utf-8") as f:
             html = f.read()
         i = html.index("let macBusy = ")
         fn = html[i:html.index("\n}\n", html.index("function macLine(", i)) + 3]
-        js = ("const els = {};\nconst $ = id => (els[id] = els[id] || {});\nlet HOME = 'the cloud', songs = [], listAt = 0, fresh = 0, isOn = true;\n"
+        js = ("const els = {};\nconst $ = id => (els[id] = els[id] || {});\nlet HOME = 'the cloud', songs = [], listAt = 0, fresh = 0, isOn = true, choice = {all: true};\n"
               "const freshList = async () => { fresh++; };\n" + fn +
               "const say = me => { macLine(me); return $('#macLine').hidden ? '' : $('#macLine').textContent; };\n"
               "const out = [say({mac: {n: 120, N: 2400, sending: true, ago: 5}}), say({mac: {n: 130, N: 2400, sending: true, ago: 5}}), fresh,\n"
@@ -452,14 +550,61 @@ const api = async (p, b) => { if (broke) throw new Error('offline'); posted.push
               "HOME = 'the cloud'; coming = 57;\n"
               "out.push(say({mac: {n: 224, N: 224, sending: false, ago: 30}}), macBusy, $('#macWhy').hidden, say({mac: {n: 55, N: 224, sending: true, ago: 4000}}),\n"
               "  (macLine(), $('#macLine').textContent), say({mac: null}), (coming = 1, say({mac: {n: 1, N: 2, sending: true, ago: 4000}})), (coming = 0, say({mac: {n: 224, N: 224, sending: false, ago: 30}})), $('#macWhy').hidden);\n"
+              # ("Which songs?" closed unanswered: the Mac sends no sound, so nothing is said to be coming, and one button asks)
+              "const ask = () => [$('#macLine').hidden ? '' : $('#macLine').textContent, $('#macPick').hidden, $('#macWhy').hidden];\n"
+              "coming = 300; choice = null;\n"
+              "for (const mac of [{n: 0, N: 0, sending: true, ago: 5}, {n: 0, N: 0, sending: false, ago: 5}, {n: 0, N: 0, sending: true, ago: 4000}, {n: 0, N: 0, sending: false, ago: 4000}]) { macLine({mac}); out.push(ask()); }\n"
+              "choice = {all: true}; macLine(); out.push(ask()); choice = null; songs = []; macLine(); out.push($('#macPick').hidden);\n"
               "console.log(JSON.stringify(out));")
         r = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(r.stdout), [
-            "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 1,
+            "Your Mac is sending your songs: 120 of 2,400", "Your Mac is sending your songs: 130 of 2,400", 2,  # (none on the page yet: the list at the first word)
             "Open The Crate on your Mac to send your songs", "", "",  # (all up: the phone works with the Mac off)
             "", False, "", True, "", "",  # (no Mac and no songs yet: the Download for Mac card, not the line)
             "57 still coming from your Mac — keep the Mac on", True, False, "57 songs wait on your Mac: open The Crate there",
-            "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "1 song waits on your Mac: open The Crate there", "", True], r.stderr)
+            "57 songs wait on your Mac: open The Crate there", "57 songs wait on your Mac: open The Crate there", "1 song waits on your Mac: open The Crate there", "", True,
+            ["Your Mac is sending your songs", False, True], ["", False, True], ["", False, True], ["", False, True],
+            ["300 songs wait on your Mac: open The Crate there", True, False], True], r.stderr)
+
+    def test_the_first_songs_and_the_last_ones_reach_a_page_left_open(self):
+        """Signed in on the phone first, the Mac set up after: the list comes as the Mac sends it, all of it, whether
+        the page stays open or is come back to. Before "Which songs?" is answered the Mac counts none (0 of 0)."""
+        fn = (self.page_part("let macBusy = false", '// "Which songs on this phone?"') + self.page_part("let listTry = 0;", "// the cloud: this month's cost")
+              + self.page_part("const rebell =", "\n"))
+        out = self.node(r"""
+const wait = () => new Promise(r => setTimeout(r, 5)), real = Date.now; let t = real(); Date.now = () => t;
+const page = new Function('E', `const els = {}, $ = s => els[s] = els[s] || {}; let songs = [], choice = null, listAt = 0, HOME = 'the cloud', isOn = true;
+  const put = async () => {}, bell = () => {}, pickDue = () => { E.asked = true; }, loadLists = async () => {}, takeSongs = async d => { songs = d.songs; macLine(); };  // (drawn again, as the page does)
+  const api = async p => { E.calls.push(p); if (E.broke || (E.noList && p !== '/api/me')) throw new Error('offline'); return p === '/api/me' ? E.me : {songs: E.songs}; };
+  """ + fn.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${") + r"""
+  return {first: () => macLine(E.me), rebell, macCheck, line: () => els['#macLine'].hidden ? '' : els['#macLine'].textContent, n: () => songs.length};`);
+const cloud = (n, N, up, sending, ago = 5) => ({songs: Array(up).fill({f: 'a'}), me: {mac: {n, N, sending, ago}, choice: null}});
+const start = async () => { const E = {calls: [], songs: [], me: {mac: null, choice: null}}, p = page(E); p.first(); await wait(); return [E, p]; };
+(async () => {
+  const out = {};
+  for (const [k, counts] of [['counted', n => [n, 300]], ['uncounted', () => [0, 0]]]) {
+    let [E, p] = await start(); out[k] = [];
+    for (const [up, sending] of [[0, true], [20, true], [200, true], [300, false], [300, false]]) {
+      t += 61e3; E.calls.length = 0; Object.assign(E, cloud(...counts(up), up, sending)); await p.macCheck(); await wait(); out[k].push([p.n(), p.line(), E.calls.length]); }
+    [E, p] = await start(); Object.assign(E, cloud(...counts(300), 300, false, 60)); await p.rebell(); await wait(); out[k + 'Back'] = [p.n(), E.asked];
+  }
+  let [E, p] = await start(); Object.assign(E, cloud(0, 0, 300, false), {broke: true}); t += 61e3; await p.macCheck(); await wait();
+  E.broke = false; t += 61e3; await p.macCheck(); await wait(); out.offline = p.n();   // (no signal for a minute: asked again)
+  // (the last list fails once: the next minute has all of it, as does a page left and come back to; then no more is asked)
+  for (const [k, again] of [['failed', p => { t += 61e3; return p.macCheck(); }], ['failedBack', p => p.rebell()]]) {
+    [E, p] = await start(); for (const up of [20, 200]) { Object.assign(E, cloud(0, 0, up, true)); t += 61e3; await p.macCheck(); await wait(); }
+    Object.assign(E, cloud(0, 0, 300, false), {noList: true}); t += 61e3; await p.macCheck(); await wait(); out[k] = [p.n()];
+    E.noList = false; await again(p); await wait(); out[k].push(p.n()); E.calls.length = 0; t += 61e3; await p.macCheck(); await wait(); out[k].push(E.calls.length); }
+  [E, p] = await start(); Object.assign(E, cloud(0, 0, 20, true, 4000)); t += 61e3; await p.macCheck(); await wait(); out.shut = [p.line(), p.n()];
+  E.calls.length = 0; t += 61e3; await p.macCheck(); await wait(); out.shut.push(E.calls.join());   // (the Mac shut halfway: only asked about, the list not fetched again)
+  console.log(JSON.stringify(out));
+})();""")
+        said = "Your Mac is sending your songs"
+        self.assertEqual(out["counted"], [[0, said + ": 0 of 300", 2], [20, said + ": 20 of 300", 2], [200, said + ": 200 of 300", 2], [300, "", 2], [300, "", 0]])
+        self.assertEqual(out["uncounted"], [[0, said, 2], [20, said, 2], [200, said, 2], [300, "", 2], [300, "", 0]])
+        self.assertEqual((out["countedBack"], out["uncountedBack"]), ([300, True], [300, True]))
+        self.assertEqual((out["failed"], out["failedBack"]), ([200, 300, 0], [200, 300, 0]))
+        self.assertEqual((out["offline"], out["shut"]), (300, ["", 20, "/api/me"]))  # (its songs not chosen yet: the button, not this line)
 
     def test_songs_still_on_the_mac_are_waited_for_not_tried(self):
         w = self.out["cloudWait"]

@@ -187,7 +187,7 @@ class Routes(unittest.TestCase):
             got = self.get("/api/dj/playlists")
         self.assertEqual(got["code"], 200)
         self.assertEqual(got["reply"], {"lists": [{"name": "All songs", "files": ["a.mp3", "b.mp3"]},
-                                                  {"name": "Dubstep", "files": ["b.mp3"]}]})
+                                                  {"name": "Dubstep", "files": ["b.mp3"]}], "imports": []})
         self.assertIs(pl.call_args[0][0], lib)
         with mock.patch.object(app.dj, "library", return_value=lib), mock.patch.object(app.dj, "playlists", return_value=[]):
             self.assertEqual(self.get("/api/dj/playlists", **{"Sec-Fetch-Site": "cross-site"})["code"], 403)

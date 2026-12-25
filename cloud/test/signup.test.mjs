@@ -2,7 +2,8 @@
 // password, the first sign-in creates one) and Decline, the limits on the form, and the same answer whoever asks.
 import {test, before, after, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {start, signIn} from './harness.mjs';
+import vm from 'node:vm';
+import {start, signIn, connectMac} from './harness.mjs';
 import {PER_IP, PER_HOUR, MAX_OPEN} from '../src/signup.js';
 import {hashPw, CLAIM_BEFORE} from '../src/password.js';
 
@@ -30,7 +31,7 @@ test('the front page: the form, and Sign in; signed in already, straight to the 
   assert.match(r.data, /type="email" name="email"[^>]*required/);
   assert.match(r.data, /<button>Create account<\/button>/);
   assert.match(r.data, /type="password" name="password"[^>]*required/);
-  assert.match(r.data, /href="\/signin"/);
+  assert.match(r.data, /href="\/signin\?next=\/get"/);  // (let in, the same link takes them on: sign in, then the setup steps)
   assert.match(r.data, /width=device-width/);
   const signed = await jo('/');
   assert.equal(signed.status, 302);
@@ -38,6 +39,9 @@ test('the front page: the form, and Sign in; signed in already, straight to the 
   assert.equal((await c('/signin')).status, 200);
   assert.match((await c("/signin")).data, /href="\/">Create an account/);
   assert.equal((await c('/link')).status, 302);
+  const back = await c('/join/ask', {redirect: 'manual'});  // (the asked page opened again, or reloaded from the address bar)
+  assert.equal(back.status, 302);
+  assert.equal(back.headers.get('Location'), '/');
   assert.equal((await c('/m/api/songs')).status, 401);
   assert.equal((await jo('/m/api/songs')).status, 200);
 });
@@ -117,6 +121,52 @@ test('only the administrator sees and answers requests; everyone else 403 and no
   assert.equal((await env.db.prepare('SELECT count(*) n FROM invites WHERE label = ?').bind('Kim').first()).n, 0);
   assert.equal((await answer(boss, 'other', kim.id)).status, 400);
   assert.equal((await answer(boss, 'approve', 'nope')).status, 400);
+});
+
+test('the Mac\'s Admin panel answers them too: the administrator\'s Mac only', async () => {
+  await askAs({name: 'Lou', email: 'lou@example.com'});
+  await askAs({name: 'Max', email: 'max@example.com'});
+  const lou = await open('lou@example.com'), max = await open('max@example.com');
+  const mine = await connectMac(env, boss), theirs = await connectMac(env, jo);
+  const say = (mac, op, id) => mac('/api/mac/admin/request', {method: 'POST', json: {op, id}});
+  assert.equal((await theirs('/api/mac/admin/requests')).status, 403);
+  for (const op of ['approve', 'decline']) assert.equal((await say(theirs, op, lou.id)).status, 403);
+  assert.equal((await env.client()('/api/mac/admin/requests')).status, 401);
+  assert.equal((await open('lou@example.com')).status, 'open');
+  const list = (await mine('/api/mac/admin/requests')).data.requests;
+  assert.ok(list.some(j => j.id === lou.id && j.name === 'Lou' && j.email === 'lou@example.com' && !('pw' in j)));
+  const yes = await say(mine, 'approve', lou.id);
+  assert.equal(yes.status, 200);
+  assert.equal(yes.data.name, 'Lou');
+  assert.ok(!yes.data.requests.some(j => j.id === lou.id));
+  const lous = env.client();  // (let in: the email and password they asked with)
+  assert.equal((await lous('/auth/password', {method: 'POST', form: {email: 'lou@example.com', password: 'their-pass-1', next: '/get'}, redirect: 'manual'})).headers.get('Location'), '/get');
+  assert.match((await lous('/get')).data, /Set up The Crate/);
+  assert.equal((await say(mine, 'decline', max.id)).status, 200);
+  assert.equal(await open('max@example.com'), null);
+});
+
+test('Invite a friend on every account\'s page: the front page\'s link, shared or copied; it lets no one in', async () => {
+  const html = (await jo('/link')).data;
+  assert.match(html, /<button class="btn" id="invite" type="button">Invite a friend<\/button>/);
+  assert.match((await boss('/link')).data, /id="invite"/);
+  const js = html.match(/\$\('invite'\)\.onclick = [\s\S]*?\n    \};/)[0];
+  const press = async nav => {
+    const b = {textContent: 'Invite a friend'};
+    vm.runInNewContext(js, {$: () => b, location: {origin: 'https://crate.test'}, navigator: nav, setTimeout: () => 0, clearTimeout: () => {}});
+    await b.onclick();
+    return b.textContent;
+  };
+  let shared = [], copied = [];
+  const clipboard = {writeText: async t => { copied.push(t); }}, err = name => async () => { throw Object.assign(new Error('no'), {name}); };
+  assert.equal(await press({share: async o => { shared.push(o.url); }, maxTouchPoints: 5, clipboard}), 'Invite a friend');
+  assert.deepEqual([shared, copied], [['https://crate.test/'], []]);
+  assert.equal(await press({share: err('AbortError'), maxTouchPoints: 5, clipboard}), 'Invite a friend');  // (closed: nothing)
+  assert.deepEqual(copied, []);
+  assert.equal(await press({share: err('NotAllowedError'), maxTouchPoints: 5, clipboard}), 'Copied');
+  assert.equal(await press({share: async o => { shared.push(o.url); }, maxTouchPoints: 0, clipboard}), 'Copied');  // (a Mac: copied)
+  assert.deepEqual([shared.length, copied], [1, ['https://crate.test/', 'https://crate.test/']]);
+  assert.equal(await press({maxTouchPoints: 0, clipboard: {writeText: err('NotAllowedError')}}), 'https://crate.test/');
 });
 
 test('a name or address with markup shows as text, on the thanks page and the administrator\'s; another site can\'t answer', async () => {

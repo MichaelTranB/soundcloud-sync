@@ -464,10 +464,13 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   bottles from ghcr (sha256 pinned; paths re-pointed in pure Python, ad hoc signed: no Xcode tools needed). LAME only
   on Apple chips with macOS 15+ (Homebrew builds no other); elsewhere ffmpeg's built-in libmp3lame writes the same
   320 CBR. Page shows "Getting the tools"; a failure is an MP3 PROBLEM. Tests never download (`test_mp3tools.py`).
- (re)creates the three launchd jobs. Run it after moving the folder. Friends install with the one
-  line in `get.sh` (README), under Other ways on the cloud's `/get` page; signed in there (let in), `/get` is one
-  Download for Mac button (`/get/mac`: the release's TheCrate.dmg, `MAC_DMG` overrides) + 4 steps worded as macOS
-  words its buttons (the approve email links `/signin?next=/get`). get.sh is piped from main, so it stays
+ (re)creates the three launchd jobs. Run it after moving the folder. Friends install from the
+  cloud's `/get`, shown only signed in (let in; signed out it has just Sign in and Create account): on a phone the Add to
+  Home Screen steps, on a Mac the one line in `get.sh` (README) + 3 steps, or with a release out Download for Mac
+  (`/get/mac`: its TheCrate.dmg, `MAC_DMG` overrides) + 4 steps worded as macOS words its buttons (the approve email
+  links `/signin?next=/get`). **Invite a friend** (the Mac's Admin and Options, the phone's Admin and account, `/link`)
+  shares the cloud's own front page, its address never written in the code; only the administrator approves, on the
+  phone or in the Mac's Admin (`/api/mac/admin/requests`, `/request`). get.sh is piped from main, so it stays
   tiny and safe to paste as text too (no `#`, `!`, `'` or `exit`; one `{ }` block); it waits for Apple's tools by itself. The
   first install opens the page in front of Terminal and adds the Dock icon once (`.in-dock`); Full Disk Access is the
   page's "One switch left" card, only while a SoundCloud sign-in needs it. Tests: `test_install.py`. `uninstall.sh`

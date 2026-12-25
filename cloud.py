@@ -512,6 +512,17 @@ def admin_act(dir, body):
     return r
 
 
+def admin_requests(dir):
+    """Friends asking to join (the cloud's front page), waiting for the administrator: {requests: [{id, name, email,
+    existing?}]} (403 for anyone else)."""
+    return api(dir, "GET", "/api/mac/admin/requests")
+
+
+def admin_request(dir, id, op):
+    """approve or decline one of them: {ok, requests} and, let in, {name, existing?, mailed}."""
+    return api(dir, "POST", "/api/mac/admin/request", {"id": str(id), "op": str(op)})
+
+
 def admin_styles(dir):
     """The administrator's export of the shared cue styles, every record on its own. Read only for him to look at:
     nothing here ever sets a cue from it."""
@@ -721,12 +732,14 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
     when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
     grid in); sc_add(url): a SoundCloud playlist the phone asked for, kept to bring in (an error or None); safe: Sync
-    history for the phone away from home (_safe). True when a song's cues changed here."""
+    history for the phone away from home (_safe); came(): the SoundCloud playlists as they are there (scimport.phone);
+    mine(state, call, log): your own playlists both ways (listsync.run).
+    True when a song's cues changed here."""
     if not _lock.acquire(blocking=False):
         return False
     try:
@@ -734,7 +747,7 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, s
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came, mine=mine)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -1063,20 +1076,43 @@ def _tag_names(dir):
 LISTS_EVERY = 7 * 86400  # (sent again at least this often, unchanged: the cloud lets a Mac's part go after 60 days quiet)
 
 
-def _send_lists(dir, st, decks):
-    """The decks' playlists up, when they changed here or in the cloud (another Mac's, or one that left), or a week
+def _imports(dir, came=None):
+    """The SoundCloud playlists' own track lists for the phone (scimport.phone): [] when there are none, None when they
+    couldn't be read (the ones sent before stay)."""
+    import scimport
+    try:
+        return came() if came else scimport.phone(dir)
+    except Exception as e:
+        _log(dir, f"CLOUD PROBLEM: the SoundCloud playlists could not be read for the phone ({e!r})"[:300])
+        return None
+
+
+def _all_lists(dir, st, decks, came=None):
+    """The decks' playlists and the SoundCloud ones, for the phone's choice (either can be chosen on it, by name; two
+    of one name: the songs of both): None while either couldn't be read."""
+    if decks is None or not st.get("imports"):
+        return decks
+    sc = _imports(dir, came)
+    return None if sc is None else decks + [{"name": p["name"], "files": [i for i in p["items"] if isinstance(i, str)]} for p in sc]
+
+
+def _send_lists(dir, st, decks, came=None):
+    """The decks' playlists up (and the SoundCloud ones as they are there, with the songs still on their way, once the
+    cloud takes them), when they changed here or in the cloud (another Mac's, or one that left), or a week
     went by: one write then, never one a run. The cloud keeps each Mac's own (cloud/src/library.js putLists): this
     one's replace only its own, never another Mac's, whichever Mac's turn it is to send songs."""
     try:
         names = _tag_names(dir)  # (with them, once: a song row carries only its tags' ids; the cloud keeps them per Mac too)
-        h, was = _sha(json.dumps([decks, names] if names else decks, sort_keys=True).encode()), load(dir)
+        sc = _imports(dir, came) if st.get("imports") else []
+        h, was = _sha(json.dumps([decks, names, sc] if sc or sc is None else [decks, names] if names else decks, sort_keys=True).encode()), load(dir)
         if h != was.get("lists_sent") or st.get("lists") != was.get("lists_got") \
                 or not time.time() - LISTS_EVERY < (was.get("lists_at") or 0) <= time.time():
             got = api(dir, "POST", "/api/mac/lists", {"lists": decks, "hash": h, "mac": _mac_tag(dir),
-                                                      **({"tags": names} if names else {})})
+                                                      **({"tags": names} if names else {}), **({"imports": sc} if sc or sc is None else {})})
             with change(dir) as c2:
                 if token(dir):
                     c2["lists_sent"], c2["lists_got"], c2["lists_at"] = h, str(got.get("hash") or h), time.time()
+                    st["lists"] = c2["lists_got"]  # (as the cloud has them now: not sent twice in one run)
     except CloudError as e:
         if e.status not in (409, 413, 429, 503):
             raise
@@ -1085,7 +1121,7 @@ def _send_lists(dir, st, decks):
         _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -1114,6 +1150,15 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
         _log(dir, f"CLOUD PROBLEM: Sync history was not sent for the phone ({e})")
     except Exception as e:  # never silent: in cloud.log
         _log(dir, f"CLOUD PROBLEM: Sync history for the phone stopped ({e!r})"[:300])
+    if mine and isinstance(st.get("mine"), dict) and st["mine"].get("who"):  # (an older cloud keeps no playlists)
+        try:  # your own playlists, both ways (never holds up the songs)
+            mine(st["mine"], lambda *a: api(dir, *a), lambda m: _log(dir, m))
+        except CloudError as e:
+            if e.status == 401:
+                raise
+            _log(dir, f"CLOUD PROBLEM: your playlists were not synced ({e})")
+        except Exception as e:  # never silent: in cloud.log
+            _log(dir, f"CLOUD PROBLEM: your playlists stopped ({e!r})"[:300])
     listing = None
     try:  # the cue style both ways (never holds up the songs)
         sync_style(dir, st.get("styleAt", 0))
@@ -1193,7 +1238,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
             except Exception as e:
                 _log(dir, f"CLOUD PROBLEM: the playlists could not be read ({e!r})")
         if decks is not None and not st.get("hold"):  # (held: nothing sent, as below)
-            _send_lists(dir, st, decks)
+            _send_lists(dir, st, decks, came)
         return changed
     turned = 0.0
 
@@ -1229,7 +1274,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                 except Exception:
                     pass
             rows, had = listing.get("songs") or [], load(dir)
-            _, aud, _ = _audible(st, rows, decks, had.get("media") or {})
+            _, aud, _ = _audible(st, rows, _all_lists(dir, st, decks, came), had.get("media") or {})
             progress(dir, had.get("sent") or {}, [r["f"] for r in rows if aud(r["f"])], False, had.get("media") or {})
         except CloudError as e:
             if e.status == 401:
@@ -1271,7 +1316,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
     # the sound only for the songs the phone chose (an older cloud says nothing: all); before a choice, details only. A
     # song no longer chosen has its sound taken out of the cloud (never the Mac's file), unless that can't be sure (a
     # playlist not found) or too many would go at once with the choice unchanged (a list half read): logged, kept
-    choice, aud, (want, sure, up) = _audible(st, rows, decks, media)
+    choice, aud, (want, sure, up) = _audible(st, rows, _all_lists(dir, st, decks, came), media)
     missing_said = c.get("missing_said")
     drop = {rel for rel in up if rel in server and rel in here and not (want is None or rel in want)} if audio else set()
     had = sum(1 for rel in up if rel in server)
@@ -1463,6 +1508,12 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
             if not items and not ok:
                 if not turn():
                     return changed
+                if decks is not None:  # (first: the phone asks "Which songs?" once the first songs are up, from these)
+                    try:
+                        _send_lists(dir, st, decks, came)
+                    except CloudError as e:
+                        if e.status == 401:
+                            raise  # (else the songs still go, and step 3 tries them again)
                 progress(dir, sent, goes(), True, media)  # (sending: only once there's a song to send)
             ok = True
             items.append(item)
@@ -1480,9 +1531,9 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
         except Exception as e:
             _log(dir, f"cloud: how far this Mac is wasn't kept ({e!r})")
 
-    # 3. the decks' playlists (the phone's filter)
+    # 3. the decks' playlists (the phone's filter), unless they went before the songs
     if decks is not None and not rest:
-        _send_lists(dir, st, decks)
+        _send_lists(dir, st, decks, came)
 
     try:
         _tidy(dir, freed, held=bool(rest))

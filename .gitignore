@@ -252,6 +252,10 @@ cloud-token
 cloud-token.tmp
 cloud-url.txt
 cloud-url.txt.tmp
+cloud-lists.json
+cloud-lists.json.tmp
+phone-changes.json
+phone-changes.json.tmp
 dj-sc-rows.json
 dj-sc-rows.json.tmp
 .usb-held
