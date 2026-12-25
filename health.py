@@ -17,7 +17,7 @@ per file by size, time and inode (health-cache.json; a USB file is played again 
 reads what changed; a failure is always looked at again.
 
     python3 health.py <app folder> <music folder> [--read-only]"""
-import contextlib, fcntl, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
+import contextlib, fcntl, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 import decklock, selfcheck, usbcopy  # (decklock: the deck runs' lock, re-entrant and never waited on forever;
@@ -43,8 +43,8 @@ ACTS = {"run": "Put it right", "quit": "Quit rekordbox to put it right", "goahea
         "get": "Get a good copy", "swap": "Use the new copy", "bad": "Get a new copy",
         "mac": "Put the Mac's good copy there", "repair": "Put back the last good backup", "again": "Check again",
         "rbrestore": "Open rekordbox to restore its library", "shop": "Find it to buy",
-        "rebuild": "Rebuild this USB", "newusb": "Use a new USB"}
-STANDALONE = ("rebuild", "newusb")  # (acts only ever by their own button, never in Put it right all)
+        "rebuild": "Rebuild this USB", "newusb": "Use a new USB", "twins": "Merge them"}
+STANDALONE = ("rebuild", "newusb", "twins")  # (acts only ever by their own button, never in Put it right all)
 # ("shop": no copy that plays anywhere and nowhere known to get one: the song's search on Bandcamp, lossless.)
 
 
@@ -124,14 +124,6 @@ def plays(dir, path):
         return None
     why = decode(path)
     return None if slow(why) else not why
-
-
-def sha(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
 
 
 class Cache:
@@ -927,6 +919,9 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # only while rekordbox is closed (it may be writing one whose row isn't in yet), never while a library is unread
     named = {nfc(a[:-4]).casefold() for n, rows in rows_of.items() if n.startswith("rekordbox on the USB")
              for _, a in rows if a}
+    if named and usb:  # (nor one an Undo of songs made one still needs: usb_dedupe.py)
+        import usb_dedupe
+        named |= usb_dedupe.analysis_kept(dir, usb, clear=not read_only)
     usb_libs = [f for _, f, _ in libs if usb and f.startswith(usb + "/PIONEER/")]
     if named and usb_libs and not any(bad for _, f, bad in libs if f in usb_libs):
         for p in [p for p in anlz if p.startswith(usb + "/") and nfc(p[:-4]).casefold() not in named]:
@@ -983,86 +978,63 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                 rep.bad("Analysis files", why_not, p, "yours",
                         "Can't be mended in place: rekordbox analyses the song again when it loads it.", "")
 
-    # 5. no song twice on the USB: same size, then the same bytes. Copies of his own (outside The Crate's folder,
-    # as a rekordbox export leaves them) become one: every deck library points at the copy with his cues and
-    # playlists, the other goes to the USB's Trash (usb_dedupe.py), only while rekordbox and Engine DJ are closed
-    # and every library on the USB reads; two copies with different cues are listed, never touched
-    merged, unsure = {}, {}
+    # 5. no song twice on the USB: the same sound, whatever the tags around it say (samesound.py), or an older copy of
+    # one of The Crate's under another name or bitrate. Only found and counted here: one item for them all, made one
+    # by his press and nothing else (usb_twins.py; what can't be is listed beside it with why, what he put back with
+    # Undo isn't brought up again). The rest (a folder he keeps, a copy he put there by hand) is listed as his
     if usb:
-        his = []
-        by = {}
-        for p in usb_songs:
+        import samesound
+        here, by, sounds, whole = [p for p in usb_songs if os.path.isfile(p)], {}, {}, {}
+        with ThreadPoolExecutor(workers) as pool:  # (read right through only when another has as much sound)
+            for p, k in zip(here, pool.map(lambda p: cache.get(p, "soundlen", samesound.like, bool), here)):
+                if k:
+                    by.setdefault(k, []).append(p)
+            near = [p for g in by.values() if len(g) > 1 for p in g]
+            for p, got in zip(near, pool.map(lambda p: cache.get(p, "sound", samesound.prints, bool), near)):
+                if got:
+                    sounds.setdefault(got[0], []).append(p)
+                    whole[p] = got[1]
+        cache.save()
+        inside = lambda p: bool(crate) and p.startswith(crate + "/")
+        on_deck = lambda p: nfc(p).casefold() in pointed
+        first = lambda p: (not on_deck(p), not inside(p), p)
+        sets = sorted(sorted(g) for g in sounds.values() if len(g) > 1)
+        his = [sorted((p for p in g if not inside(p)), key=first) for g in sets]
+        his = [g for g in his if len(g) > 1 and on_deck(g[0])]  # (a deck's song: not a folder he keeps)
+        equal = []  # (the very same file)
+        for g in sets:
+            same = {}
+            for p in g:
+                same.setdefault(whole[p], []).append(p)
+            equal += [sorted(t, key=first) for t in same.values() if len(t) > 1]
+        spare = [(p, t[0]) for t in equal for p in t[1:]  # (a second copy he made by hand stays: usbcopy.py)
+                 if inside(p) and not on_deck(p) and not blind and usbcopy.mine(dir, crate, p)]
+        said_, new = set(), ()
+        if (pointed or spare) and not blind and not read_only:
+            import usb_twins
             try:
-                by.setdefault(os.path.getsize(p), []).append(p)
-            except OSError:
-                pass
-        for size, group in sorted(by.items()):
-            if len(group) < 2:
-                continue
-            same = {}
-            for p in group:
-                h = cache.get(p, "sha", sha, bool)
-                if h:
-                    same.setdefault(h, []).append(p)
-            for twins_ in same.values():
-                if len(twins_) > 1 and not any(crate and p.startswith(crate + "/") for p in twins_) and \
-                        any(nfc(p).casefold() in pointed for p in twins_):  # (a deck's song: not a folder he keeps)
-                    his.append(sorted(twins_))
-        if his and not blind and may():
-            import usb_dedupe
-            with hold(exclusive=True) as ok:  # (it writes the deck libraries: no backup reads them meanwhile)
-                try:
-                    got = usb_dedupe.merge(dir, usb, his) if ok and may() else {"done": [], "unsure": []}
-                except Exception as e:  # (every library was put back as it was: both copies stay, said below)
-                    log(dir, f"the same song twice on the USB couldn't be made one ({type(e).__name__}: {e}); "
-                             "every library was put back as it was")
-                    got = {"done": [], "unsure": []}
-            merged = {p: k for p, k in got["done"]}
-            unsure = {p: why_ for p, why_ in got["unsure"]}
-        for size, group in sorted(by.items()):
-            if len(group) < 2:
-                continue
-            same = {}
-            for p in group:
-                if p in merged:
-                    rep.tick("Songs twice on the USB")
-                    rep.bad("Songs twice on the USB", f"the same song as {rel(merged[p], usb)}: your playlists and "
-                                                      f"cues are on that copy now, this one went to the USB's Trash",
-                            p, "fixed")
-                    continue
-                h = cache.get(p, "sha", sha, bool) if os.path.isfile(p) else ""
-                if h:
-                    same.setdefault(h, []).append(p)
-            for twins_ in same.values():
-                if len(twins_) < 2:
-                    continue
-                keep = sorted(twins_, key=lambda p: (nfc(p).casefold() not in pointed, not p.startswith(crate + "/"),
-                                                     p))[0]
-                for p in twins_:
-                    if p == keep:
-                        continue
-                    rep.tick("Songs twice on the USB")
-                    spare = crate and p.startswith(crate + "/") and nfc(p).casefold() not in pointed and not blind \
-                        and usbcopy.mine(dir, crate, p)  # (a second copy he made by hand stays: usbcopy.py)
-                    if spare:
-                        with hold() as ok:
-                            to = ok and may() and usb_tidy.trash(crate, p, dir)
-                        if to:
-                            rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}: moved to the USB's"
-                                                              f" Trash", p, "fixed")
-                            continue
-                    his_too = not any(crate and q.startswith(crate + "/") for q in twins_) and \
-                        any(nfc(q).casefold() in pointed for q in twins_)
-                    rep.bad("Songs twice on the USB", f"the same song as {rel(keep, usb)}", p,
-                            "fixable" if spare or his_too and not unsure.get(p) else "yours",
-                            "" if spare else
-                            f"Left as it is: {unsure[p]}. Keep the copy you want in rekordbox and delete the other "
-                            f"there." if unsure.get(p) else
-                            "Made one once rekordbox and Engine DJ are closed: your playlists and cues stay on the copy "
-                            "that keeps them." if his_too else
-                            "Both are yours (listed by a deck library, outside The Crate's folder or "
-                            "copied there by you): The Crate never takes one off by itself.",
-                            None if spare or his_too and not unsure.get(p) else "")
+                got = usb_twins.find(dir, usb, crate, here, on_deck, sets, tool, gone, min(workers, 4),
+                                     lambda p: cache.get(p, "tags", usb_twins.named, any), own=his, spare=spare)
+                cache.save()
+                cut, stop = usb_twins.partway(dir, got, usb)  # (a merge cut short: only its Undo is for those)
+                said_ = {usb + p["extra"] for p in [*(got.get("pairs") or []), *(got.get("left") or []), *cut]}
+                new = usb_twins.new(got, usb_twins.offered(got, usb, stop))
+            except Exception as e:  # (the rest of the check goes on; the log says why)
+                log(dir, f"HEALTH PROBLEM: looking for songs twice on the USB stopped ({type(e).__name__}: {e})")
+        for t in his + equal:
+            for p in t[1:]:
+                if p in said_ or inside(t[0]) and on_deck(p) and not inside(p):
+                    continue  # (in that one item, or his own older copy of one of The Crate's songs)
+                said_.add(p)
+                rep.tick("Songs twice on the USB")
+                rep.bad("Songs twice on the USB", f"the same song as {rel(t[0], usb)}", p, "yours",
+                        "Both are yours (listed by a deck library, outside The Crate's folder or copied there by you): "
+                        "The Crate never takes one off by itself.", "")
+        if new:
+            rep.tick("Songs twice on the USB", len(new))
+            rep.bad("Songs twice on the USB", f"{len(new):,} song{'' if len(new) == 1 else 's'} on it twice", usb,
+                    "yours", "", "twins")
+
     # 6. The Crate's playlists hold the same songs in every deck library on the USB, and no second copy of one that
     # rekordbox made is left ("Pop (1)"): the next deck run writes them again and merges that copy (ledger.py)
     if usb and not blind:
@@ -1166,11 +1138,13 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
 def gig(items, usb, name, whole=True):
     """Gig ready: the USB alone, as the decks will read it (the Mac doesn't count). Every song on it plays through,
     has a readable waveform and grid, every deck library reads and each of its rows points at a song that's there,
-    every playlist is the same in every library, and nothing is on it twice. None without a USB. whole: every file
+    every playlist is the same in every library, and nothing is on it twice (an older copy of his own beside one of
+    The Crate's is his to merge or keep: "twins" doesn't count). None without a USB. whole: every file
     of it was read this run (not when one couldn't be: it was pulled out mid-check, say), else never gig ready."""
     if not usb:
         return None
-    on = [i for i in items if i["fix"] != "fixed" and (i["where"] == usb or i["where"].startswith(usb + "/"))]
+    on = [i for i in items if i["fix"] != "fixed" and i.get("act") != "twins"
+          and (i["where"] == usb or i["where"].startswith(usb + "/"))]
     fixed = sum(1 for i in items if i["fix"] == "fixed" and i["where"].startswith(usb + "/"))
     n = len(on)
     # (what Put it right can do: never Rebuild this USB or Use a new USB, each only ever by its own button)
@@ -1183,6 +1157,22 @@ def gig(items, usb, name, whole=True):
             "say": f"{name} is gig ready: every song plays, has its waveform and is in the right playlists in every "
                    f"deck library" if not n else
                    f"{name} isn't gig ready yet: {n:,} {'thing' if n == 1 else 'things'} to put right"}
+
+
+def settled(dir, act):
+    """The one item with this button was put right by it: off the card and the banner at once, not only after the
+    next check."""
+    try:
+        with open(os.path.join(dir, "health.json")) as f:
+            h = json.load(f)
+        items = [i for i in h["items"] if i.get("act") != act or i.get("fix") == "fixed"]
+        n = len(h["items"]) - len(items)
+        if not n:
+            return
+        h.update(items=items, left=max(0, h["left"] - n), acts={a: k for a, k in h["acts"].items() if a != act})
+        write(os.path.join(dir, "health.json"), h)
+    except (OSError, ValueError, KeyError, TypeError):  # (no check yet, or an older one's: the next writes it anew)
+        pass
 
 
 def agreed(dir):

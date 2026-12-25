@@ -3,8 +3,8 @@
   which    on the Mac: the pairs twins.py asks about (the same song by its names and tags, lengths within
            twins.NEAR seconds: a radio edit and an extended mix are never one), and two files the fingerprint
            (recognise.py: one recording) says are one at the same length under other names. Sure pairs twins.py
-           makes one by itself at each run. On the USB: the copies health.py found byte for byte the same ("Songs
-           twice on the USB"), made one there by health.py itself while rekordbox and Engine DJ are closed.
+           makes one by itself at each run. On the USB: the songs there twice are one row of their own (usb_twins.py,
+           added by app.py), made one only by its Merge; the ones that stay his ("Songs twice on the USB") are listed.
   keep     the better file (lossless, then bitrate: twins.grade; on a tie the one with your cues), never one that
            doesn't play through over one that does (twins.by_play). Worked out once, here (groups): what the page
            showed ("seen") is what Merge does, or it does nothing and the page looks again.
@@ -249,12 +249,12 @@ def groups(d, src, songs, sm=None, usb_items=(), wait=False, only=None, engine=N
         out += rows
         folded = {tags.nfc(os.path.join(engine[0], g["gone"])) for g in rows}
     for i in usb_items:
-        if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed" or \
+        if i.get("part") != "Songs twice on the USB" or i.get("fix") == "fixed" or i.get("act") == "twins" or \
                 tags.nfc(i.get("where") or "") in folded or \
                 tags.nfc(os.path.basename(i.get("where") or "")) in back:  # (the same two, listed once: as Engine DJ's)
             continue
         out.append({"id": i.get("where") or "", "where": "usb", "what": i.get("what") or "", "do": i.get("do") or "",
-                    "fix": i.get("fix") or "", "chip": "Made one next run" if i.get("fix") == "fixable" else "Yours"})
+                    "fix": i.get("fix") or "", "chip": "Yours"})
     return out
 
 

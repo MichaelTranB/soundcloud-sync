@@ -161,7 +161,7 @@ class PlugIn(Twins):
 
     def test_set_it_up_holds_the_plug_in_until_go(self):  # (starter.held: its songs aren't checked yet)
         self.unplug("Lexar 1")
-        for f in ("starter.py", "friend.py", "otherdj.py", "place.py"):
+        for f in ("starter.py", "friend.py", "otherdj.py", "place.py", "macroom.py"):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.dir, f))
         at = lambda stage: open(os.path.join(self.dir, "starter.json"), "w").write(json.dumps({"stage": stage}))
         for stage, said in (("copying", "sync waits while Set it up brings in your songs"),

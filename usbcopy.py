@@ -605,6 +605,20 @@ def trashed(d, dest, p, rel=None):
         save(d, data)
 
 
+def back(d, dest, p):
+    """The file at p is in its place again (an Undo): no longer one The Crate took off."""
+    if not d:
+        return
+    with held(d):
+        data, at = load(d), inside(dest, p)
+        if at not in entry(data, dest).get("trashed", {}):
+            return
+        s = stick(data, dest)
+        s["trashed"].pop(at)
+        s.get("for", {}).pop(at, None)
+        save(d, data)
+
+
 def took(d, dest, at):
     """Did The Crate itself take the file at this place (inside dest) off the USB?"""
     return nfc(at) in entry(load(d), dest).get("trashed", {}) if d else False

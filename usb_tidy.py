@@ -90,11 +90,11 @@ def bins(dest):
     return os.path.join(root, ".Trashes", str(os.getuid())), os.path.join(root, "Thrown back by The Crate")
 
 
-def trash(dest, p, d=None, rel=None):
+def trash(dest, p, d=None, rel=None, at=None):
     """Into the USB's own Trash (what Finder shows as the Trash while the USB is in), or a folder of its own on the
     USB when that can't be made. Returns where it went, or "" when it couldn't be moved. d: the app folder, where
     usbcopy.py notes that The Crate took it off (so a deck's row for it may go too); rel: the song it was a spare copy
-    of, which stays (a deck's row for it goes to that song)."""
+    of, which stays (a deck's row for it goes to that song); at(where it goes): called just before it moves."""
     name, ext = os.path.splitext(os.path.basename(p))
     for folder in bins(dest):
         try:
@@ -104,13 +104,24 @@ def trash(dest, p, d=None, rel=None):
             while os.path.exists(to):  # (never over one already there)
                 to = os.path.join(folder, f"{name} {time.strftime('%Y-%m-%d %H%M%S')}{f' {n}' if n > 1 else ''}{ext}")
                 n += 1
+            if at:
+                at(to)
             shutil.move(p, to)
+        except OSError:
+            continue
+        try:
             if os.path.isfile(shadow(p)):
                 shutil.move(shadow(p), shadow(to))
             usbcopy.trashed(d, dest, p, rel)
-            return to
-        except OSError:
-            continue
+        except OSError:  # (never "it couldn't be moved" of a file that is in the Trash: back it goes)
+            try:
+                rename(to, p)
+                if os.path.isfile(shadow(to)):
+                    rename(shadow(to), shadow(p))
+            except OSError:
+                pass
+            return "" if os.path.exists(p) else to
+        return to
     return ""
 
 
