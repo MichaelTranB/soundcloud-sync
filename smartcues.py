@@ -1411,6 +1411,22 @@ def cued(song):
     return smartedit.on_deck(song)
 
 
+def by_ear(got):
+    """True when points came from the sound for want of rekordbox's phrases, which may be readable next run. Not so
+    where the phrases were read and the sound had the last word ("gridoff": rekordbox's grid is off it)."""
+    return got.get("from") != "rekordbox" and (not got.get("gridoff") or bool(got.get("unread")))
+
+
+def phrases_later(got, have, pssi):
+    """True when a redo you ask for waits: rekordbox's phrases of the song are there but can't be read just now
+    ("unread", taken off got), and its points weren't worked out from the sound before. Files that aren't there
+    (rekordbox cleaned them up, or never made them) don't come back by waiting: the sound says it then."""
+    unread = got.pop("unread", None)
+    if not unread or not all(p and os.path.exists(p) for p in pssi or ("",)):
+        return False
+    return not have.get("points") or have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
+
+
 def redo(dir, src, rel, pssi=None, data=None, hold=False):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
@@ -1430,7 +1446,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
         got = points(path, pssi, step, own=mine, **on(grids(dir).get(rel), path))
     except Exception:
         return None
-    if mine.failed or got.pop("unread", None):  # (your cues, or rekordbox's phrases, can't be read just now)
+    if mine.failed or phrases_later(got, have, pssi):  # (your cues, or rekordbox's phrases, can't be read just now)
         return None
     if hold:  # (its drops stay: Michael's rule on the cues as they are, ruled())
         got = ruled(have, got, step) if cued(have) else None
@@ -1497,7 +1513,7 @@ def fresh(dir, src, rel):
             return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
     mine.failed = False
     new = points(path, pssi(), step, own=mine, **on(grids(dir).get(rel), path))
-    if mine.failed or new.pop("unread", None):
+    if mine.failed or phrases_later(new, have, pssi()):
         raise OSError("your cues can't be read just now" if mine.failed else "rekordbox's phrases can't be read just now")
     return new
 
@@ -1621,7 +1637,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                     got = points(path, pssi.get(rel), step, own=mine, **on(grid.get(rel), path))
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
-            if got is not None and (mine.failed or phrases and got.get("from") != "rekordbox"):
+            if got is not None and (mine.failed or phrases and by_ear(got)):
                 got = None  # (your cues, or its phrases, unreadable now)
             if got is None and have.get("tries", 0) + 1 < TRIES:  # tried again next run
                 have["tries"] = have.get("tries", 0) + 1
@@ -1676,8 +1692,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
         phrased = have.get("points") and have.get("size") == st.st_size and \
             have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
         n = have.get("tries", 0) + 1
-        if n < TRIES and ((agree is False or phrased) and got.get("from") != "rekordbox" or
-                          mine.failed and have.get("points")):
+        if n < TRIES and ((agree is False or phrased) and by_ear(got) or mine.failed and have.get("points")):
             have.update(stale=True, tries=n)  # (rekordbox's phrases, its library, the file or your cues can't be read
             songs[rel] = have  # just now: not by ear, or without yours, instead; again next run)
             changed = True

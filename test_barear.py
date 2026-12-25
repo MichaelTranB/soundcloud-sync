@@ -100,6 +100,51 @@ class Bars(Song):
         self.near(got["at"])
         self.assertEqual(got["parts"], [])  # (rekordbox counted its phrases on the wrong tempo)
 
+    def test_another_tempo_needs_the_bass_too(self):
+        wrong, hits = [i * BAR * 128 / 119 for i in range(int(BARS * 119 / 128) - 1)], barear.hits
+        with mock.patch.object(barear, "hits", lambda W, q, c=1: hits(W, q, c) if c == 1 else 1.0):
+            self.assertIsNone(self.bars(wrong, heard()))
+
+    def test_one_even_line_must_fit_every_part_of_the_song(self):
+        """A song that slows down keeps a grid that's right for a part of it: no one tempo is its. Where the grid is no
+        better on any part, a part heard all over (the last quarter here) doesn't stop the rest."""
+        wrong, says = [i * BAR * 128 / 119 for i in range(int(BARS * 119 / 128) - 1)], heard()
+        n = np.arange(len(says["t"]))
+        late = {**says, "t": np.sort(says["t"] + np.where(n > .76 * len(n), BEAT * (n % 7) / 7, 0))}
+        self.assertGreater(barear.line(late["t"])[2], .7)  # (its last quarter alone is elsewhere)
+        self.assertIsNotNone(self.bars(wrong, late))
+        first, lag = [i * BAR for i in range(BARS)], beats.LATE + barear.BIAS
+        q = barear.quarters(first)
+        for right, stays in ((.3, True), (.08, False)):  # the grid is right up to there, the song a tenth slower after it
+            cut = round(BARS * right) * BAR  # (a few bars of an intro don't hold the rest of the song back)
+            slow = np.concatenate([np.arange(0, cut, BEAT), np.arange(cut, BARS * BAR, BEAT * 1.1)]) + lag
+            self.assertGreater(barear.line(slow)[2], .55)
+            with mock.patch.object(barear, "hits", lambda W, Q, c=1: 1. if np.array_equal(Q, q) else 9.):
+                self.assertEqual(barear.steadied(None, first, {**says, "t": slow}) is None, stays, right)
+        for own, fits in ((.5, False), (.6, True)):
+            with mock.patch.object(barear, "line", lambda t: (BEAT, says["t"][0] - beats.LATE - barear.BIAS, own)):
+                self.assertEqual(self.bars(wrong, says) is not None, fits, own)
+
+    def test_what_turns_a_bar(self):
+        """turned()'s signs, one by one: where the song changes (c), where its bass lands (l, on n places), and the
+        downbeats heard (m, how sure)."""
+        def at(k, v):
+            return np.array([v if i == k else (1 - v) / 3 for i in range(4)])
+        def turned(c, l, n, m=None, sure=0.0, says=None):
+            with mock.patch.object(barear, "changes", lambda E: c), \
+                    mock.patch.object(barear, "landings", lambda E: (l, n)), \
+                    mock.patch.object(barear, "downs", lambda d, q: (m, sure)):
+                return barear.turned(self.W, self.true, (says or heard()) if m is not None else None)
+        self.assertEqual(turned(at(1, .7), at(1, .7), 3), 1)
+        self.assertEqual(turned(at(1, .7), at(2, .7), 3), 0, "the two disagree")
+        self.assertEqual(turned(at(1, .7), at(1, .5), 3), 0, "one is unsure")
+        self.assertEqual(turned(at(1, .7), at(1, .7), 2), 0, "two landings only")
+        self.assertEqual(turned(at(1, .7), at(1, .7), 3, at(1, .4), .2), 1)
+        self.assertEqual(turned(at(1, .7), at(1, .7), 3, np.array([.5, .1, .2, .2]), .2), 0, "no downbeat heard there")
+        self.assertEqual(turned(at(3, .7), at(0, .4), 3, at(3, .8), .8), -1)
+        self.assertEqual(turned(at(0, .7), at(0, .7), 3, at(3, .8), .8), 0, "the downbeats heard alone")
+        self.assertEqual(turned(at(1, .7), at(1, .7), 3, at(1, .4), .2, heard(first=.15)), 0, "other beats are heard")
+
     def test_half_the_tempo_is_the_same_grid(self):
         self.assertIsNone(self.bars(self.true, heard(beat=2 * BEAT)))
 
@@ -205,6 +250,16 @@ class Cues(Song):
         self.assertTrue(any(abs(s - 24 * BAR) < .05 for s in drops), drops)
         self.assertNotIn("rbat", r)
 
+    def test_the_bar_is_as_long_as_the_sounds(self):
+        """The grid's tempo a little off, or all wrong: the cues' bars are counted at the one that is heard."""
+        for bpm in (test_smartcues.BPM * 1.004, 119):
+            self.grid = {"bpm": bpm, "first": 0.0, "lead": self.g["lead"]}
+            r = self.points()
+            self.assertIn("gridoff", r, bpm)
+            self.assertAlmostEqual(r["bar"], BAR, delta=.002, msg=bpm)
+            n, all_ = self.on(r, self.late - BEAT)
+            self.assertEqual((n, all_ > 5), (all_, True), r["points"])
+
     def test_as_before_without_the_model(self):
         r = self.points(says=None)
         self.assertNotIn("gridoff", r)
@@ -222,6 +277,8 @@ class Cues(Song):
         self.assertNotIn("gridoff", self.points(own=lambda lead: mine))
         self.assertIn("gridoff", self.points(own=lambda lead: mine[:1]))  # (one could be anywhere)
         self.assertIn("gridoff", self.points(own=lambda lead: [s - BEAT for s in mine]))
+        self.assertIn("gridoff", self.points(own=lambda lead: mine + [s - BEAT + 8 * BAR for s in mine]))  # (as many on
+        # the sound's)
         self.assertNotIn("gridoff", self.points(own=mock.Mock(side_effect=OSError("busy"))))
 
     def test_only_a_grid_from_you_is_yours(self):

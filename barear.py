@@ -195,6 +195,10 @@ def steadied(W, starts, heard):
     for k in (2, .5):                       # a song heard at half or twice the grid's tempo: the same beats
         if abs(p * k / P - 1) < NEAR:
             p *= k
+    for x in np.array_split(t, 4):          # a song that changes tempo: a grid that's right for a part of it stays
+        was, now = off(x, q), x - ph - np.round((x - ph) / p) * p
+        if (np.abs(was) < .045).sum() / len(x) > (np.abs(now) < .045).mean() + .25:  # (a wrong grid hits 1 in 5 by chance)
+            return None
     n = round((starts[0] - ph) / p)
     b = [float(ph + p * (n + 4 * i)) for i in range(int((starts[-1] - starts[0]) / (4 * p) + 1.5))]
     if b and b[0] < -LEAST:
@@ -298,7 +302,7 @@ def bars(path, W, starts, at, parts=(), stay=None):
         if first and not (early and not k):  # (never before the first bar)
             out = [(0.0, first[-1][1])] + [x for x in out if x[0] > 0]
     n = np.round((new[0] - starts[0]) / (size / 4))
-    return {"starts": new, "at": [s + late for s in new], "parts": out, "tempo": size if other else None, "beats": k,
+    return {"starts": new, "at": [s + late for s in new], "parts": out, "tempo": size if got else None, "beats": k,
             "ms": int(round(1000 * (new[0] - starts[0] - n * size / 4)))}
 
 

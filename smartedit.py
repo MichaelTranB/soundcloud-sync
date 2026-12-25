@@ -392,12 +392,12 @@ def grids(dir, own=False):
 
 
 def waiting(song, e, path):
-    """Points not on a deck yet that aren't the ones to put there: worked out before the downbeat fix, or on a grid
-    settled since (e: its dj-tempo.json entry), or from another bar 1 than your cues say now ("stale"). They wait
-    till smartcues.find() works them out again."""
+    """Points not on a deck yet that aren't the ones to put there: worked out by an older version (once on a deck they
+    stay, on_deck(), so the ones to go on are the newest's), or on a grid settled since (e: its dj-tempo.json entry),
+    or from another bar 1 than your cues say now ("stale"). They wait till smartcues.find() works them out again."""
     if not song.get("points") or song.get("placed") or song.get("put") or song.get("done"):
         return False
-    return bool(song.get("stale")) or int(song.get("v") or 0) < FIX or song.get("gs", "") != gridtag(e, path)
+    return bool(song.get("stale")) or int(song.get("v") or 0) < VERSION or song.get("gs", "") != gridtag(e, path)
 
 
 FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counted their bar numbers from it
