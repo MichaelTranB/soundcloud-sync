@@ -433,6 +433,26 @@ class Sharing(unittest.TestCase):
             self.ends_once()
         self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
 
+    def test_a_try_stopped_for_a_search_starts_the_count_again(self):
+        """A search came while it was still signing in: it was stopped on purpose, so the endings before it aren't in a
+        row with the next. One that came between two tries (nothing running) leaves the count as it was."""
+        self.stub(exits=True)
+        for _ in range(slskshare.KEEPS_FAILING - 1):
+            self.ends_once()
+        with mock.patch.object(slskshare, "busy", return_value=True):
+            self.sh.step()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("paused", slskshare.KEEPS_FAILING - 1))
+        self.stub()
+        self.go()
+        self.sh.step()
+        self.assertTrue(self.sh.running())
+        with mock.patch.object(slskshare, "busy", return_value=True):
+            self.sh.step()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("paused", 0))
+        self.stub(exits=True)
+        self.ends_once()
+        self.assertEqual((self.sh.state["state"], self.sh.ends), ("waiting", 1))
+
     def test_never_a_tight_loop(self):
         self.stub(exits=True)  # a slskd that ends at once, every time
         starts = []

@@ -1404,6 +1404,7 @@ class Sharer:
                     self.charge()
             p, self.proc = self.proc, None
             if p and p.poll() is None:
+                self.ends = 0  # (stopped on purpose, not ending by itself: _failed())
                 p.terminate()
                 try:
                     p.wait(STOP_WAIT - 5)
