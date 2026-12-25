@@ -43,6 +43,9 @@ DECK_DEFAULT = ["#f4d338", "#ef8130", "#aa55c4", "#ce3239", "#86c64b", "#20c670"
 DECK = {"#ea4b4b": "#e62828", "#cab923": "#c3af04", "#c45fff": "#b432ff", "#08e1ff": "#00e0ff", "#2dff15": "#28e214",
         "#3ae428": "#28e214", "#ff3b92": "#ff127b", "#e47b3c": "#e0641b", "#ff7524": "#e0641b"}
 SAME_MS = 6  # (a library's own rounding of a cue it saved again; no move by hand is that small)
+DECK_START = 2292  # (samples: how far a Prime 4 was seen to move an MP3's cues it saved again; LAME's start is 2,257)
+ON_BEAT = 8  # (ms: a cue this near a beat of its song's grid is on it, by any library's rounding)
+TAKEN = set()  # (songs whose cues a deck moved later onto the beat, this run: right there, so kept (resaved()))
 # rekordbox's hot cue colours by code (Deep Symmetry / beat-link), and the 16 its colour menu offers.
 HOT = {1: "305aff", 2: "5073ff", 3: "508cff", 4: "50a0ff", 5: "50b4ff", 6: "50b0f2", 7: "50aee8", 8: "45acdb",
        9: "00e0ff", 10: "19daf0", 11: "32d2e6", 12: "21b4b9", 13: "20aaa0", 14: "1fa392", 15: "19a08c", 16: "14a584",
@@ -175,7 +178,8 @@ def near(place, rel, a, b):
     saves again from the USB's rekordbox library (it never shifts them for Engine's own start: Bones, Dec 21)."""
     if a is None or b is None:
         return a is None and b is None
-    return abs(a - b) <= SAME_MS or (place == "engine" and rel in CLOCK and abs(a - b - first(rel)) <= SAME_MS)
+    return abs(a - b) <= SAME_MS or (place == "engine" and rel in CLOCK and rel not in TAKEN
+                                     and abs(a - b - first(rel)) <= SAME_MS)
 
 
 def same(place, key, rel, v, ref):
@@ -266,34 +270,51 @@ def resaved(dir, places, tracks, grids=None, starts=None):
     (first(): 47 or 51 ms), earlier or later: never your edits. The ones The Crate knows go back to where they were,
     and a new one of yours moves with them when that puts it on a beat and where it is now is on none (FEEL U LUV ME,
     Dec 25: his five new cues and The Crate's three all 47 ms early). What the deck holds is kept in the place's raw,
-    for merge() to write it right there. What you moved there by hand as far, all of it from no beat onto one, stays
-    where you put it. tracks: cues-state.json's songs; starts: its "starts", each song's start as that place was last kept with: one
-    measured anew since moves every cue as much, and is no save of the deck's; grids: (tests)."""
+    for merge() to write it right there. Two or more moved alike by that start, or by the deck's own figure for it
+    (DECK_START), are its save whatever the song's other cues did; one alone moved earlier only when that took it off
+    the beat. Where the move puts all of them on a beat from none, they're right there, so they stay. tracks:
+    cues-state.json's songs; starts: its "starts", each song's start as that place was last kept with: one measured
+    anew since moves every cue as much, and is no save of the deck's; grids: (tests)."""
+    TAKEN.clear()
     for p in places:
         if p.kind != "engine":
             continue
         p.raw = {}
         for rel, h in p.have.items():
             lead, base = first(rel), (tracks.get(rel) or {}).get(p.name) or {}
-            if lead <= 2 * SAME_MS or not base:
+            own = round(DECK_START * 1000 / h["rate"]) if rel in CLOCK and h.get("rate") else 0
+            leads = [n for n in (lead, own) if n > 2 * SAME_MS]
+            if not leads or not base:
                 continue
             was = ((starts or {}).get(p.name) or {}).get(rel)
             if was is not None and abs(was - lead) > SAME_MS:
                 continue
             now = {k: v for k, v in h["cues"].items() if k.startswith("hot:")}
             known = {k: v["ms"] - base[k]["ms"] for k, v in now.items() if base.get(k)}
-            edge = {k for k in known if base[k]["ms"] < 2 * lead - SAME_MS}  # (too near the start to move all of it)
+            edge = {k for k in known if base[k]["ms"] < lead + max(leads) - SAME_MS}  # (too near the start for it)
             sure = {k: d for k, d in known.items() if k not in edge}
-            by = next((s * lead for s in (-1, 1) if any(abs(d - s * lead) <= SAME_MS for d in sure.values())), 0)
-            if not by or any(abs(d) <= SAME_MS for d in sure.values()):  # (one still where it was: no such save)
+            alike = lambda by: {k for k, d in sure.items() if abs(d - by) <= SAME_MS}  # noqa: E731
+            by = max((s * n for s in (-1, 1) for n in leads), key=lambda by: len(alike(by)))
+            back, still = alike(by), {k for k, d in known.items() if abs(d) <= SAME_MS}
+            ends = {k for k in edge if by < 0 and now[k]["ms"] <= lead + SAME_MS or abs(known[k] - by) <= SAME_MS}
+            whole, grid = not still - edge, (dir if grids is None else None, grids)  # (whole: none stayed put)
+            if len(back) > 1:
+                save = whole or max(sure[k] for k in back) - min(sure[k] for k in back) <= 2
+            elif by > 0:
+                save = whole and by == lead
+            else:  # (one alone)
+                save = whole and ends - still or (whole or set(sure) <= still | back) and off_beat(
+                    rel, {k: now[k] for k in back}, by, *grid)
+            if not back or not save:
                 continue
-            back = {k for k, d in sure.items() if abs(d - by) <= SAME_MS}
-            if len(back) == len(off_beat(rel, {k: base[k] for k in back}, -by, dir if grids is None else None, grids)):
-                continue  # (every one of them on a beat now and on none before: moved by hand)
-            back |= {k for k in edge if by < 0 and now[k]["ms"] <= lead + SAME_MS or abs(known[k] - by) <= SAME_MS}
+            if len(back) == len(off_beat(rel, {k: base[k] for k in back}, -by, *grid)):
+                if by > 0 and len(back) > 1:
+                    TAKEN.add(rel)
+                continue  # (every one of them on a beat now and on none before: right there)
+            back |= ends
             fixed = {k: dict(now[k], ms=base[k]["ms"]) for k in back}
-            fresh = {k: v for k, v in now.items() if k not in back}
-            for k in off_beat(rel, fresh, by, dir if grids is None else None, grids) if fresh else ():
+            fresh = {k: v for k, v in now.items() if k not in back | still}
+            for k in off_beat(rel, fresh, by, *grid) if fresh else ():
                 fixed[k] = dict(now[k], ms=max(lead, now[k]["ms"] - by))
             p.raw[rel] = {k: now[k] for k in fixed}
             h["cues"] = {**h["cues"], **fixed}
@@ -302,15 +323,21 @@ def resaved(dir, places, tracks, grids=None, starts=None):
 def off_beat(rel, now, by, dir=None, grids=None):
     """The pads of these new cues that sit on a beat of the song's grid once moved back by BY ms and on none as they
     are: each judged alone, never by the song's other cues. Without a grid it can't tell: none."""
+    far = from_beat(rel, dir, grids)
+    return [k for k, v in now.items() if far(v["ms"] - by) <= abs(by) / 4 < far(v["ms"])] if far else []
+
+
+def from_beat(rel, dir=None, grids=None):
+    """What tells how far (ms) a time is from the nearest beat of a song's grid, the one its libraries get; None for a
+    song without one."""
     import beats, smartedit
     try:
         g = (smartedit.grids(dir, own=True) if grids is None else grids)[rel]["grid"]
         at = [t * 1000 for t, _ in beats.times(g)]
     except Exception:
-        return []
-    on = lambda ms: any(abs(at[i] - ms) <= abs(by) / 4  # noqa: E731
-                        for i in range(max(0, bisect.bisect(at, ms) - 1), min(len(at), bisect.bisect(at, ms) + 1)))
-    return [k for k, v in now.items() if on(v["ms"] - by) and not on(v["ms"])]
+        return None
+    return lambda ms: min((abs(t - ms) for t in at[max(0, bisect.bisect(at, ms) - 1):bisect.bisect(at, ms) + 1]),
+                          default=MAX_MS)
 
 
 def eng_ms(x, rate, off=0.0):
@@ -2813,6 +2840,7 @@ def gather(src, usb, rels, mac_db, is_open, problems, dir=None, budget=120.0, un
             unread.add("mac") if unread is not None else None
     CLOCK.clear()
     WHY.clear()
+    TAKEN.clear()
     if usb and os.path.isdir(usb):
         if os.path.isfile(engine_db(usb)):
             clock(dir, src, rels, next((p for p in places if p.kind == "mac"), None), problems, budget)
