@@ -1389,9 +1389,7 @@ def ruled(have, got, step=None):
     # one of yours leads to that drop)
     if size <= 0 or not pts:
         return None
-    first = smartedit.down(have)
-    while first - size >= -0.02:
-        first -= size
+    first, size = have.get("heard") or (smartedit.first(have), size)  # (cuebars.fit: its bars, off the grid's)
     x = lambda p: (p["s"] - first) / size  # noqa: E731 (0 = 1.1)
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = sorted((p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")), key=x)
@@ -1479,7 +1477,7 @@ def ruled(have, got, step=None):
     for q in out:  # (never before the song's start, as points() puts them: no deck can hold a cue there)
         q["s"] = max(q["s"], 0.0)
     out = {"points": sorted(out, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
-    out.update({k: have[k] for k in ("down", "from", "early") if k in have})
+    out.update({k: have[k] for k in ("down", "from", "early", "heard") if k in have})
     return out
 
 
@@ -1596,6 +1594,12 @@ def phrases_later(got, have, pssi):
     return not have.get("points") or have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
 
 
+def seen(dir, rel, got):
+    """A song just worked out, on the bars of the grid the Cue Editor shows (cuebars.onto)."""
+    import cuebars, gridedit
+    return cuebars.onto(rel, got, grids(dir), gridedit.load(dir))
+
+
 def redo(dir, src, rel, pssi=None, data=None, hold=False):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
@@ -1612,7 +1616,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
         except Exception:
             step = {}
         mine = Once(yours_at(dir, rel))
-        got = points(path, pssi, step, own=mine, **by(grids(dir).get(rel), path))
+        got = seen(dir, rel, points(path, pssi, step, own=mine, **by(grids(dir).get(rel), path)))
     except Exception:
         return None
     if mine.failed or phrases_later(got, have, pssi):  # (your cues, or rekordbox's phrases, can't be read just now)
@@ -1681,9 +1685,10 @@ def fresh(dir, src, rel):
             raise OSError("your cues can't be read just now")
         if ok or ok is None and not have.get("stale"):  # (known to be from another bar 1: only once they're told to
             # be right again)
-            return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
+            return seen(dir, rel, {k: v for k, v in have.items() if k in (
+                "points", "bar", "lead", "down", "heard", "gridoff")})
     mine.failed = False
-    new = points(path, pssi(), step, own=mine, **by(grids(dir).get(rel), path))
+    new = seen(dir, rel, points(path, pssi(), step, own=mine, **by(grids(dir).get(rel), path)))
     if mine.failed or phrases_later(new, have, pssi()):
         raise OSError("your cues can't be read just now" if mine.failed else "rekordbox's phrases can't be read just now")
     return new
@@ -1706,7 +1711,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
     at = rels.index(data["next"]) if data.get("next") in rels else 0
     rels = sorted(rels[at:] + rels[:at], key=lambda r: (r not in first, not due(songs.get(r) or {})))
     grid = grids(dir)
-    import cuelearn, smartedit
+    import cuebars, cuelearn, gridedit, smartedit
+    edits = gridedit.load(dir)
     try:
         of = cuelearn.group_more(dir, src, rels)  # (a song added since the last Learn: its group's style too)
     except Exception:
@@ -1811,7 +1817,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             mine.failed = False
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
-                    got = points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path))
+                    got = cuebars.onto(rel, points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path)),
+                                       grid, edits)  # (on the bars the Cue Editor shows)
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
             if got is not None and (mine.failed or phrases and by_ear(got)):
@@ -1863,7 +1870,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             continue
         mine.failed = False
         try:
-            got = points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path))
+            got = cuebars.onto(rel, points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path)), grid, edits)
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         phrased = have.get("points") and have.get("size") == st.st_size and \
