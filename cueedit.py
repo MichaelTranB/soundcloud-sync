@@ -12,7 +12,7 @@ else gets bumped ... If I delete one, everything gets auto ... set to the correc
 The edits wait in DIR/cue-edits.json, one per song: {rel: {"base": what the page started from, "cues": what you
 want, "t": when}}. A newer edit of the same song keeps the first base, so cues.py sees every slot you changed, and
 goes onto the waiting one: only the slots it changes are its own, the rest keep what the waiting edit does to them."""
-import fcntl, json, os, time
+import fcntl, json, os, threading, time
 
 import cues
 import oneflight
@@ -201,6 +201,10 @@ def queue(dir, rel, base, want, when=None):
         # (Undo), so a library that took it gets yours back
         touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
         now, times = time.time(), dict(old.get("times") or {})
+        # each slot keeps the time of its own last edit: changing one pad never makes an older edit of another look
+        # newer than a cue changed on a deck in between (cues.pad_apply goes by it)
+        for k in set(changed(old)) - mine if old.get("t") else ():
+            times.setdefault(k, old["t"])
         for k in mine:
             if when:
                 times[k] = min(float(when), now)
@@ -233,6 +237,50 @@ def pending(dir):
 def waiting(dir):
     """The songs with an edit of yours still on its way to a deck: yours, whatever cues the decks have now."""
     return {r for r, e in _read(dir).items() if isinstance(e, dict) and changed(e)}
+
+
+OPEN = "open-songs.json"  # {song: {"t": when the Cue Editor last used it, "ids": its last saves that landed}}
+OPEN_SECS = 10 * 60
+_open_lock = threading.Lock()
+
+
+def _open(dir):
+    try:
+        with open(os.path.join(dir, OPEN)) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def opened(dir, rel, id=""):
+    """The Cue Editor loaded, saved or is being used on this song. id: a save that just landed, so a page that never
+    got its answer can tell (landed()). Never raises: a note that can't be written only means nothing waits."""
+    try:
+        with _open_lock:
+            now = time.time()
+            data = {r: e for r, e in _open(dir).items()
+                    if isinstance(e, dict) and now - e.get("t", 0) < KEEP_DAYS * 86400}
+            ids = (data.get(rel) or {}).get("ids") or []
+            data[rel] = {"t": now, **({"ids": k} if (k := (ids + [id] if id else ids)[-20:]) else {})}
+            with open(os.path.join(dir, OPEN + ".tmp"), "w") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(os.path.join(dir, OPEN + ".tmp"), os.path.join(dir, OPEN))
+    except (OSError, TypeError):
+        pass
+
+
+def is_open(dir, rel):
+    """Whether a song was used in the Cue Editor in the last minutes. Anything that writes cues or a beat grid by itself
+    (a redo, a repair, a deck import) asks here first, and leaves an open song for its next run."""
+    e = _open(dir).get(rel)
+    return isinstance(e, dict) and 0 <= time.time() - e.get("t", 0) < OPEN_SECS
+
+
+def landed(dir, rel):
+    """The ids of the song's last saves that went in."""
+    e = _open(dir).get(rel)
+    return list(e.get("ids") or []) if isinstance(e, dict) else []
 
 
 def take(dir, done, tried=None, settled=None):

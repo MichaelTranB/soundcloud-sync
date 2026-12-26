@@ -1489,17 +1489,20 @@ async function openIt(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
   const turn = ++asked; to = i;
-  let pack = null;
-  try {
-    pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
-    if (pack.cloud && !pack.wave) {  // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
-      const kept = await get('packs', s.f).catch(() => null);
-      if (kept && kept.wave) pack = {...pack, wave: kept.wave};
-    }
-    await savePack(pack).catch(() => {});
+  const kept = await get('packs', s.f).catch(() => null), was = kept && JSON.stringify(kept.cues);
+  const fresh = (async () => { const p = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
+    // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
+    return p.cloud && !p.wave && kept && kept.wave ? {...p, wave: kept.wave} : p; })();
+  let pack = null, wait = 0, said = 0;
+  const tell = () => { if (turn === asked) toast('Loading…'); said = setTimeout(tell, 2500); }; said = setTimeout(tell, 600);
+  try {  // (one kept here opens as kept when the answer takes longer; what's newer then comes onto it)
+    pack = await (kept && kept.wave ? Promise.race([fresh, new Promise(go => { wait = setTimeout(go, 2500, null); })]) : fresh);
+    if (pack) await savePack(pack).catch(() => {}); else fresh.then(p => who === acct && newer(p, was)).catch(() => {});
   }
-  catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
+  catch (e) { if (!e.status && !e.slow) online(false); }
+  clearTimeout(wait); clearTimeout(said); pack = pack || kept;
   if (turn !== asked) return;
+  if ($('#toastText').textContent === 'Loading…') $('#toast').classList.remove('on');
   if (!pack) { to = idx; return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i)); }
   const q = await editsFor(s.f), last = q[q.length - 1], lastGrid = [...q].reverse().find(e => e.grid),
     undo = await kv(undoKey(who, s.f), null).catch(() => null);
@@ -1517,6 +1520,7 @@ async function openIt(i) {
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
+  A.currentTime = 0;  // (a jump still waiting for the last song's sound isn't this one's)
   $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still on your Mac') : isOn ? '' : 'Not on this phone';  // (short: it shares the clock's row)
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
   drawMixes(s);
@@ -1524,6 +1528,10 @@ async function openIt(i) {
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
   drawGridRow(); loopShow(); notes();  // (the pads and waveforms drawn with it)
+}
+async function newer(p, was) {  // (not over cues that changed here meanwhile)
+  const now = await get('packs', p.f); if (now && JSON.stringify(now.cues) !== was) return;
+  await savePack(p); await takePacks({[p.f]: p.cues});
 }
 function closeSong(draw = true) {
   gridFlush(); A.pause(); asked++; cur = null; if ($('#menu').open) $('#menu').close();
@@ -1587,7 +1595,8 @@ const BPM2 = n => Math.round(n * 100) / 100;
 const retempo = (g, bpm) => gnorm({ bpm: BPM2(bpm), t0: firstDown(g), b0: 1 });
 // ---- end of grid math
 
-function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
+function seek(t) {  // (its length not known yet: the sound takes the place as it loads, never 0:00)
+  const S = secs(); A.currentTime = Math.max(0, S ? Math.min(t, S - 0.05) : t); draw(); }
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused && quant ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
 $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
@@ -1597,8 +1606,9 @@ $('#undo').onclick = () => undo();
 $('#loops').onclick = e => { const b = e.target.closest('button'); if (!b || !cur) return;
   if (b.dataset.b) beatLoop(+b.dataset.b); else loopSize(+b.dataset.x); };
 A.ontimeupdate = () => loopKeep();
-$('#play').onclick = () => { if (!A.src) return toast(cur && !soundUp(cur.s) && !cur.s.big ? (macAway ? 'Still on your Mac: open The Crate there to send it.'
-  : 'Still coming from your Mac. Keep the Mac on.') : "This song's sound isn't on the phone."); A.paused ? A.play().catch(() => {}) : A.pause(); };
+const noSound = () => toast(cur && !soundUp(cur.s) && !cur.s.big ? (macAway ? 'Still on your Mac: open The Crate there to send it.'
+  : 'Still coming from your Mac. Keep the Mac on.') : "This song isn't saved on your phone.");
+$('#play').onclick = () => { if (!A.src) return noSound(); A.paused ? A.play().catch(() => {}) : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
 A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
@@ -1703,16 +1713,19 @@ function drawPads() {
 // tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete
 function holdable(box, sel, tap, hold) {
   let press = null;
-  box.addEventListener('pointerdown', e => { const b = e.target.closest(sel); if (!b) return;
+  box.addEventListener('pointerdown', e => { owed = false; const b = e.target.closest(sel); if (!b) return;
     const p = press = {b, long: false}; p.timer = setTimeout(() => { p.long = true; hold(b); }, 480); });
   box.addEventListener('pointerup', () => { if (!press) return; clearTimeout(press.timer); const p = press; press = null; if (!p.long) tap(p.b); });
   box.addEventListener('pointercancel', () => { if (press) clearTimeout(press.timer); press = null; });
   box.addEventListener('contextmenu', e => e.preventDefault());
+  box.addEventListener('click', () => { if (owed && A.src && A.paused) A.play().catch(() => {}); owed = false; });
 }
 holdable($('#pads'), '.pad', b => tapPad(+b.dataset.i), b => { const i = +b.dataset.i; if (cur.pads[i]) menu({pad: i}); });
 holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playCue(cur.mem[+b.dataset.m]),
   b => { const c = cur.mem[+b.dataset.m]; if (c) menu({mem: c}); });
-function playFrom(t) { seek(t); if (A.src) A.play().catch(() => {}); }
+let owed = false;  // (still paused: the phone refused sound as the finger lifted, so the click right after asks again)
+function playFrom(t) { seek(t); if (!A.src) return noSound();
+  A.play().catch(e => { if (!isOn && e.name === 'NotSupportedError') noSound(); }); owed = A.paused; }
 function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
   const s = quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000;  // (Quantize off: where you tapped)
   return {s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000))};

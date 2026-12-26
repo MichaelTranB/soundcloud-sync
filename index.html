@@ -2053,7 +2053,8 @@ stLoad().then(() => {
 
 $('q').oninput = draw;
 $('q').onkeydown = e => { if (e.key === 'Escape') { e.target.value = ''; draw(); } };
-const tick = () => call('/api/state').catch(() => {});  // (the app restarting: the next round gets it)
+let asking = null;  // (one look at a time: a slow answer never has more piling up behind it)
+const tick = () => asking || (asking = call('/api/state').catch(() => {}).finally(() => { asking = null; }));  // (the app restarting: the next round gets it)
 // The loading screen (alive.js) covers the page until your library is in, so it never shows half drawn.
 const firstLoad = tick(); if (window.crateLoading) crateLoading.until(firstLoad, 'Reading your library…');
 setInterval(tick, 3000);

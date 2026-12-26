@@ -7,7 +7,8 @@ answer, never a second run. (app.py's do_POST, through post().)
 Edits: a song's cues, its beat grid and your playlists each carry a number that goes up with every change, from any
 screen (the Cue Editor, the phone, the cloud). A save says the number it was made on; one made on an older number is
 turned away (409, "Changed on another screen."), so an older tab never writes over newer edits. The page keeps what
-was typed and puts it back on the fresh copy (cueeditor.js reload).
+was typed and puts it back on the fresh copy (cueeditor.js reload). A cue save isn't turned away: it goes onto the
+newer copy (app.pad_onto_newer), the pads you changed yours, the rest the newer ones.
 """
 import contextlib, fcntl, hashlib, io, json, os, threading
 

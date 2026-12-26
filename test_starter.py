@@ -1058,6 +1058,8 @@ class Hold(unittest.TestCase):
         self.assertEqual(len(got), 2)
         for (args, env), stage in zip(got, ("copying", "check")):  # (a press waits too: only Go sends)
             self.at(stage)
+            self.assertEqual(args[:4], app.low([sys.executable]))
+            args = args[3:]
             self.assertEqual(args[1:], [os.path.join(self.d, "autodecks.py"), "run", self.d, self.m])
             e = dict(env or os.environ)
             rc = subprocess.run([sys.executable, os.path.join(here, "autodecks.py"), *args[2:]], env=e, timeout=60,
@@ -1102,7 +1104,7 @@ class Hold(unittest.TestCase):
             app.follow()
             os.remove(os.path.join(self.d, "usb.txt"))
             app.follow()
-        self.assertEqual((got, runs), ([[os.path.join(self.d, "usb.sh")]], [(5,)]))
+        self.assertEqual((got, runs), ([app.low([os.path.join(self.d, "usb.sh")])], [(5,)]))
 
     def test_its_command_line_says_the_same(self):
         here = os.path.dirname(os.path.abspath(__file__))

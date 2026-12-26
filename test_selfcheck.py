@@ -1320,7 +1320,7 @@ class PageSide(unittest.TestCase):
     def test_the_weekly_check_while_it_stays_plugged_in(self):
         self.health(T0)
         self.assertTrue(self.app.usb_weekly(T0 + self.app.WEEK + 1))
-        self.assertEqual(self.started, [[os.path.join(self.dir, "usb.sh")]])
+        self.assertEqual(self.started, [self.app.low([os.path.join(self.dir, "usb.sh")])])
         self.assertFalse(self.app.usb_weekly(T0 + self.app.WEEK + 60))  # (at most once a day)
         self.health(T0 + self.app.WEEK)
         self.assertFalse(self.app.usb_weekly(T0 + self.app.WEEK + 2 * 86400))
@@ -1334,7 +1334,7 @@ class PageSide(unittest.TestCase):
 
     def test_sync_and_fix_runs_the_plug_in_run(self):
         self.app.sync_fix_usb()
-        self.assertEqual(self.started, [[os.path.join(self.dir, "usb.sh")]])
+        self.assertEqual(self.started, [self.app.low([os.path.join(self.dir, "usb.sh")])])
 
     def test_the_erase_only_on_the_confirm_for_that_very_usb(self):
         import rebuild
@@ -1404,7 +1404,7 @@ class PageSide(unittest.TestCase):
         with open(os.path.join(self.dir, "health.json"), "w") as f:  # (a quick check just now; LEXAR's full one long ago)
             json.dump({"at": T0 + self.app.WEEK, "full": {"LEXAR": T0, "OTHER": T0 + self.app.WEEK}}, f)
         self.assertTrue(self.app.usb_weekly(T0 + self.app.WEEK + 1))
-        self.assertEqual(self.started, [[os.path.join(self.dir, "usb.sh")]])
+        self.assertEqual(self.started, [self.app.low([os.path.join(self.dir, "usb.sh")])])
 
     def test_each_rebuild_alert_has_one_button(self):
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:

@@ -1735,6 +1735,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                 changed = True
             continue
         have = songs.get(rel) or {}
+        if have.get("again") is True and cueedit.is_open(dir, rel):
+            continue  # (Redo auto cues: the song is open in the Cue Editor: left for the next run)
         if have.get("again") is True and rel in cueedit.waiting(dir):  # (Redo auto cues: an edit of yours still on its
             have["again"] = "mine"  # way to the decks, made before the redo was asked for or since: the song is yours)
             songs[rel] = have

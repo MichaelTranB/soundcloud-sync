@@ -245,7 +245,7 @@ class UndoCopiesBack(Base):
         self.runs.clear()
         with mock.patch.object(app.subprocess, "Popen") as run:
             self.assertIsNone(app.unremove("rel:A.mp3"))
-        self.assertEqual(run.call_args[0][0], [os.path.join(self.dir, "usb.sh")])
+        self.assertEqual(run.call_args[0][0], app.low([os.path.join(self.dir, "usb.sh")]))
         self.assertEqual(self.runs, [])  # usb.sh updates the decks itself
 
     def test_undo_without_the_usb_updates_the_decks(self):

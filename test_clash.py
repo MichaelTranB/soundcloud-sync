@@ -160,6 +160,67 @@ class Clash(unittest.TestCase):
         self.assertEqual(cues.clean(self.everywhere("hot:C")), cues.clean(C))
         self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(A))
 
+    # ---- an edit waiting for rekordbox to close, and rekordbox changed meanwhile ---------------------------------
+    def page_edit(self, base, want, t):
+        with mock.patch.object(cueedit.time, "time", lambda: t):
+            full = dict.fromkeys(["hot:" + c for c in "ABCDEFGH"])  # (the page sends all eight pads)
+            cueedit.queue(self.dir, REL, {**full, **base}, {**full, **want})
+
+    def rekordbox_closed(self):
+        """The run after rekordbox closes: the edits that lost to a newer cue."""
+        hist = self.mac_run()
+        return {h["key"]: cues.clean(h["old"]) for h in hist if h.get("lost")}
+
+    def test_a_cue_changed_in_rekordbox_after_the_edit_wins_and_the_edits_other_pads_go_in(self):
+        self.start()
+        t = time.time() - 600
+        self.page_edit({"hot:A": A}, {"hot:A": C, "hot:B": B}, t)
+        self.deck("mac", "hot:A", D, t + 60)
+        self.assertEqual(self.rekordbox_closed(), {"hot:A": cues.clean(C)})  # (kept in the run's history for Undo)
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(D))
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+
+    def test_a_cue_changed_in_rekordbox_before_the_edit_gives_way_to_it(self):
+        self.start()
+        t = time.time() - 600
+        self.deck("mac", "hot:A", D, t - 60)
+        self.page_edit({"hot:A": A}, {"hot:A": C, "hot:B": B}, t)
+        self.assertEqual(self.rekordbox_closed(), {})
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(C))
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+
+    def test_a_later_edit_of_another_pad_never_makes_the_first_pads_edit_look_newer(self):
+        """Pad A changed on the page, then in rekordbox, then pad B on the page: rekordbox's A is still the newest A."""
+        self.start()
+        t = time.time() - 600
+        self.page_edit({"hot:A": A}, {"hot:A": C}, t)
+        self.deck("mac", "hot:A", D, t + 60)
+        self.page_edit({"hot:A": C}, {"hot:A": C, "hot:B": B}, t + 120)
+        self.page_edit({"hot:A": C, "hot:B": B}, {"hot:A": C, "hot:B": B, "hot:C": C}, t + 180)
+        self.assertEqual(self.rekordbox_closed(), {"hot:A": cues.clean(C)})
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(D))
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+        self.assertEqual(cues.clean(self.everywhere("hot:C")), cues.clean(C))
+
+    def test_the_same_pad_changed_again_on_the_page_after_rekordbox_wins(self):
+        self.start()
+        t = time.time() - 600
+        self.page_edit({"hot:A": A}, {"hot:A": C}, t)
+        self.deck("mac", "hot:A", D, t + 60)
+        self.page_edit({"hot:A": C}, {"hot:A": B}, t + 120)
+        self.assertEqual(self.rekordbox_closed(), {})
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(B))
+
+    def test_a_cue_taken_out_on_the_page_keeps_its_own_time_too(self):
+        self.start()
+        t = time.time() - 600
+        self.page_edit({"hot:A": A}, {"hot:A": None}, t)
+        self.deck("mac", "hot:A", D, t + 60)
+        self.page_edit({"hot:A": None}, {"hot:A": None, "hot:B": B}, t + 120)
+        self.rekordbox_closed()
+        self.assertEqual(cues.clean(self.everywhere("hot:A")), cues.clean(D))
+        self.assertEqual(cues.clean(self.everywhere("hot:B")), cues.clean(B))
+
     def test_a_song_gone_on_the_mac_keeps_the_phones_edit_until_it_is_back(self):
         self.start()
         song = self.mac.pop(REL)
