@@ -680,15 +680,15 @@ class Aim(unittest.TestCase):
         self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
         self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
 
-    def held(self, places):
+    def held(self, places, at=45000):
         """The Drop's colour in each library and in the shared cues, by its time (each keeps its own names)."""
         rows = [p.cues("a.mp3") for p in places] + [cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["a.mp3"]["truth"]]
-        return [cueedit.code(c) if (c := next(v for v in r.values() if abs(v["ms"] - 45000) < 100).get("color")) else None for r in rows]
+        return [cueedit.code(c) if (c := next(v for v in r.values() if abs(v["ms"] - at) < 100).get("color")) else None for r in rows]
 
-    def four(self):
+    def four(self, points=PTS):
         """The Drop on all four libraries, kept in step."""
         self.dir = tempfile.mkdtemp(dir=self.tmp.name)  # (nothing kept from the last one)
-        self.seed()
+        self.seed(points=[dict(p) for p in points])
         clock = mock.patch.dict(cues.CLOCK, {"a.mp3": 0.051})  # (an mp3's time on Engine: known, so its cues go there)
         clock.start()
         self.addCleanup(clock.stop)
@@ -699,6 +699,71 @@ class Aim(unittest.TestCase):
 
     def drop_on(self, place):
         return next(v for v in place.have["a.mp3"]["cues"].values() if abs(v["ms"] - 45000) < 100)
+
+    def paint(self, places, i, color, at=45000):
+        """That cue's colour changed (None: taken off) on library i, as it keeps colours, and the next sync."""
+        key, v = next((k, v) for k, v in places[i].have["a.mp3"]["cues"].items() if abs(v["ms"] - at) < 100)
+        v.pop("color", None)
+        if color:
+            v.update(color=cues.project(places[i].kind, key, {"ms": at, "color": color}, "")["color"])
+        self.run_sync(places, keep=True, bars=True)
+
+    def resave(self, places, late=0):
+        """A player saves the whole stick again: its database in the player's own colours, the pad's default where a
+        cue had none, its times later by the file's start."""
+        for k, v in places[1].have["a.mp3"]["cues"].items():
+            old = next((d for d, m in cues.DECK.items() if m == v.get("color")), v.get("color"))
+            v.update(ms=v["ms"] + late, color=cues.project("usbdb", k, {"ms": v["ms"], "color": old or cues.DECK_DEFAULT[cues.letter(k)]}, "")["color"])
+        for _ in range(3):
+            self.run_sync(places, keep=True, bars=True)
+
+    def test_a_colour_put_back_to_the_parts_own_stays(self):
+        """Blue on a library, then red again, or taken off and then red: red is the Drop's own colour, and yours."""
+        for i, kind in enumerate(("mac", "usbdb", "usbanlz", "engine")):
+            for first in ("#305aff", None):
+                with self.subTest(kind=kind, first=first):
+                    places = self.four()
+                    self.paint(places, i, first)
+                    self.assertEqual(set(self.held(places)), {cueedit.code(first) if first else None})
+                    self.paint(places, i, "#e62828")
+                    for _ in range(2):
+                        self.run_sync(places, keep=True, bars=True)
+                    self.assertEqual(set(self.held(places)), {cueedit.code("#e62828")}, self.held(places))
+
+    def test_a_colour_taken_off_a_late_cue_stays_off(self):
+        """The player saved the cues later by the file's start: the note to leave it goes by the shared cues' time."""
+        places = self.four()
+        for v in places[1].have["a.mp3"]["cues"].values():
+            v["ms"] += 51
+        for _ in range(4):
+            self.paint(places, 1, None)
+            self.assertEqual(set(self.held(places)), {None}, self.held(places))
+
+    def test_the_parts_colour_where_there_was_none_is_not_your_pick(self):
+        """You made the Drop blue; one library had no colour for it at the last run and has the part's own red now (an
+        older copy put back): no pick of yours, and your blue stays."""
+        places = self.four()
+        self.paint(places, 0, "#305aff")
+        path = os.path.join(self.dir, "cues-state.json")
+        st = cues.load(path, {})
+        next(v for v in st["tracks"]["a.mp3"]["usbdb@X"].values() if v and abs(v["ms"] - 45000) < 100).pop("color")
+        cues.save(path, st)
+        self.paint(places, 1, "#e62828")
+        self.run_sync(places, keep=True, bars=True)
+        self.assertEqual(set(self.held(places)), {cueedit.code("#305aff")}, self.held(places))
+
+    def test_a_players_save_changes_no_colour(self):
+        """Nobody edited anything: the Outro keeps its purple (a player's own purple is another colour code), and a cue
+        whose colour you took off doesn't come back in the pad's default."""
+        points = [*PTS, {"s": 60.0, "label": "Outro"}]
+        for late in (0, 51):
+            with self.subTest(late=late):
+                places = self.four(points)
+                self.paint(places, 0, None)
+                before = [self.held(places, at) for at in (0, 30000, 45000, 60000)]
+                self.assertEqual(before[2:], [[None] * 5, [cueedit.code("#b432ff")] * 5])
+                self.resave(places, late)
+                self.assertEqual([self.held(places, at) for at in (0, 30000, 45000, 60000)], before)
 
     def test_a_colour_changed_or_taken_off_in_any_library_stays(self):
         """Kept in step: a smart cue's colour picked on one library reaches the others; one taken off stays off, three
