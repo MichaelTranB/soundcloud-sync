@@ -173,6 +173,12 @@ def claude_ready():
     return _auth["ok"]
 
 
+def low(args):
+    """A job of The Crate's own (a sync, a copy, the decks' update): at a lower CPU priority, so the page and its
+    player stay quick while it runs. (Plain nice: taskpolicy -b would slow the disk too, and a copy with it.)"""
+    return ["/usr/bin/nice", "-n", "10", *args]
+
+
 def in_background(args, wait=0):
     """Starts the run in its own session (an app update never stops it), from Downloads, its output to
     agent-run.log. Returns its pid."""
@@ -755,7 +761,7 @@ def choose_usb(name, start=True):
         dj.log(DIR, f"USB PROBLEM: couldn't note your main USB ({e!r})"[:300])
     usb_roles(fresh=True)
     if name and start:
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True)
+        subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True)
 
 
 def starter_app_back():
@@ -1307,7 +1313,7 @@ def search_again(new=True):
                                     "couldn't start; the next sync looks for it\n")
                         break
                     tries += 1
-                    subprocess.Popen([os.path.join(DIR, "soulseek-now.sh")], start_new_session=True,
+                    subprocess.Popen(low([os.path.join(DIR, "soulseek-now.sh")]), start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 else:
                     tries = 0  # it started (or a sync is on): the note left now is a newer one
@@ -1698,7 +1704,7 @@ def resync(svc=""):
         return
     _login["resynced"] = time.time()
     try:
-        subprocess.Popen([os.path.join(DIR, "sync.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(low([os.path.join(DIR, "sync.sh")]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
         print(f"couldn't start the sync after signing in: {e!r}", file=sys.stderr)
@@ -1709,7 +1715,7 @@ def start_sync():
     if sync_running() or not read("playlist.txt"):
         return False
     try:  # its own session: restarting the page (an update) never stops a sync halfway
-        subprocess.Popen([os.path.join(DIR, "sync.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(low([os.path.join(DIR, "sync.sh")]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except OSError as e:
@@ -2421,6 +2427,21 @@ def quit_then(press):
     _dj["after_quit"] = together(_dj.get("after_quit"), press)
 
 
+def redo_later():
+    """After a run: a Redo auto cues that left a song alone because it's open in the Cue Editor goes on later."""
+    songs = jload(smartedit.FILE).get("songs") or {}
+    if _dj.get("redo") or not any(x.get("again") is True and cueedit.is_open(DIR, r)
+                                  for r, x in songs.items() if isinstance(x, dict)):
+        return
+
+    def go():
+        _dj["redo"] = None
+        _dj["timer"] or dj_run(0)
+    _dj["redo"] = threading.Timer(cueedit.OPEN_SECS + 5, go)
+    _dj["redo"].daemon = True
+    _dj["redo"].start()
+
+
 def dj_run(wait=0, press=False):
     """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
     quiet moment. On its own, so a page restart never stops it halfway. press: True for Send to decks (every USB of
@@ -2432,13 +2453,14 @@ def dj_run(wait=0, press=False):
     def go():
         _dj["timer"], _dj["press"] = None, False
         try:
-            p = subprocess.Popen([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT], start_new_session=True,
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            p = subprocess.Popen(low([sys.executable, os.path.join(DIR, "autodecks.py"), "run", DIR, OUT]),
+                                 start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  env=pressed(press if isinstance(press, str) else "") if press else None)
         except OSError:
             return decks_due(None)
         decks_due(p.pid)
-        threading.Thread(target=lambda: (p.wait(), decks_due(None, p.pid)), daemon=True).start()
+        threading.Thread(target=lambda: (p.wait(), decks_due(None, p.pid), redo_later()), daemon=True).start()
     if _dj["timer"]:
         _dj["timer"].cancel()
     decks_due(os.getpid())
@@ -2695,7 +2717,7 @@ def usb_answer(yes, uid=None):
     if yes:  # (your yes: a press for that USB alone, so it goes on even with Syncs when plugged in off)
         if on:  # (Set it up's send waited for its own USB's OK: it goes on. Another stick's leaves it waiting)
             starter.update(DIR, stage="sending", sentAt=time.time(), error="", fix="", shutAt=0)
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+        subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True,
                          env=pressed(usbroles.which(DIR, at)[0] or "-"))
     return None
 
@@ -2709,7 +2731,7 @@ def fix_start(kind, how, feed):
     if (_fix.get(kind) and _fix[kind].poll() is None) or progress("." + kind + "-progress"):
         return False
     with open(os.path.join(DIR, "dj.log"), "a") as log:
-        _fix[kind] = p = subprocess.Popen([dj.PY, os.path.join(DIR, kind + ".py"), how, DIR, OUT],
+        _fix[kind] = p = subprocess.Popen(low([dj.PY, os.path.join(DIR, kind + ".py"), how, DIR, OUT]),
                                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
                                           start_new_session=True)
     threading.Thread(target=lambda: p.communicate(feed.encode()), daemon=True).start()
@@ -3428,6 +3450,55 @@ def dj_state():
     return out
 
 
+# The page's last answer, kept: "of": the press it was worked out after ("press" counts them), "at" and "took": when,
+# and how long it took, "soon": a cue or grid was saved since (its count may be old, the rest isn't), "built": how many.
+_dj_kept = {"out": None, "dir": None, "of": 0, "press": 0, "at": 0.0, "took": 0.0, "soon": False, "built": 0,
+            "busy": False, "err": None}
+_dj_turn = threading.Condition()
+DJ_WAIT, DJ_OLD = 1.0, 60.0  # seconds a page waits for a new answer while a good one is kept; how old that one may be
+
+
+def dj_pressed():
+    """Something was pressed: no answer worked out before now is shown again."""
+    with _dj_turn:
+        _dj_kept["press"] += 1
+
+
+def dj_answer():
+    """dj_state() for the page, one at a time however many ask. The one kept is given when it's from a moment ago, or
+    when a new one isn't ready within DJ_WAIT (this Mac is busy: the next look gets it). After a press, always one
+    worked out since."""
+    k = _dj_kept
+
+    def work(press, dir):
+        t0, out, err = time.monotonic(), None, None
+        try:
+            out = dj_state()
+        except Exception as e:
+            err = e
+        with _dj_turn:
+            if err is None:
+                k.update(out=out, dir=dir, of=press, at=time.monotonic(), took=time.monotonic() - t0)
+            k.update(busy=False, built=k["built"] + 1, err=err)
+            _dj_turn.notify_all()
+    with _dj_turn:
+        need, asked, first = k["press"], time.monotonic(), k["built"]
+        fits = lambda: k["out"] is not None and k["dir"] == DIR and k["of"] >= need
+        good = fits() and asked - k["at"] < DJ_OLD
+        if good and not k["soon"] and k["took"] > .2 and asked - k["at"] < 3 * k["took"]:
+            return k["out"]
+        while True:
+            if k["built"] > first and k["err"]:
+                raise k["err"]
+            if k["built"] > first and fits():
+                return k["out"]
+            if not k["busy"]:
+                k.update(busy=True, soon=False, err=None)
+                threading.Thread(target=work, args=(k["press"], DIR), daemon=True).start()
+            if not _dj_turn.wait(max(0, asked + DJ_WAIT - time.monotonic()) if good else None) and good:
+                return k["out"]
+
+
 def last_line(log, *words):
     """The newest of the last 40 log lines holding any of these words: a deck's or job's own last line, never the
     health check's, which names decks too ("Serato on the USB lists a song that isn't there")."""
@@ -3589,7 +3660,7 @@ def problem_fix(body):
         press = main_press()
         dj_tools(lambda: dj_run(0, press=press))
     elif do == "usb":  # (a press for Main alone)
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL, start_new_session=True, env=pressed(main_press()))
     elif do == "copy":
         try:
@@ -3915,7 +3986,8 @@ def cue_mend_post(body):
         return cuemend.CHANGED  # (the list he looked over is no longer what would go: the page opens the new one)
     skip = [str(r) for r in body.get("skip") or () if isinstance(r, str)]
     take = [str(r) for r in body.get("take") or () if isinstance(r, str)]  # (the ones a deck moved together he ticked)
-    p = subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend"], stdin=subprocess.PIPE,
+    p = subprocess.Popen(low([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--cue-mend"]),
+                         stdin=subprocess.PIPE,
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:  # (the same list again in the run itself, and the songs he left out)
         p.stdin.write(json.dumps({"h": body.get("h"), "skip": skip, "take": take}))
@@ -4034,8 +4106,9 @@ def pad_current(rel):
 
 def pad_onto_newer(body):
     """A cue save made on an older version (another screen saved since): the slots you changed go onto the newer
-    copy, the rest stay the other screen's (a 3-way merge). None, so it's turned away, only where both changed the
-    same slot differently."""
+    copy, the rest stay the newer one's (a 3-way merge). Where both changed the same slot, yours wins: it's what you
+    did in the page in front of you. Only a save kept in the browser a while ("at": when you made it) gives way to a
+    change made after it. None, so it's turned away, only when the cues can't be read."""
     rel = str(body.get("file", ""))
     cur = pad_cues(rel) if song_path(rel) else None
     now = cur and pad_keyed(rel, cur["pads"], cur["mem"])
@@ -4044,8 +4117,10 @@ def pad_onto_newer(body):
         return None
     clean = cueedit.cues.clean
     mine = {k for k in set(base) | set(want) if clean(want.get(k)) != clean(base.get(k))}
-    if any(clean(now.get(k)) not in (clean(base.get(k)), clean(want.get(k))) for k in mine):
-        return None
+    made = made_at(body)
+    if made:
+        later = phone.mac_times(DIR, rel)
+        mine = {k for k in mine if clean(now.get(k)) == clean(base.get(k)) or later(k) <= made}
     shift = pad_shift(rel)
     key = lambda c: "mem:%d" % max(0, c["ms"] if isinstance(c.get("ms"), int) else
                                      int(round((float(c.get("s", 0)) + shift) * 1000)))
@@ -4053,6 +4128,14 @@ def pad_onto_newer(body):
     return {**body, "base": cur["pads"], "baseMem": cur["mem"],
             "pads": [p if "hot:" + x in mine else c for x, p, c in zip(cueedit.LETTERS, body["pads"], cur["pads"])],
             "mem": [c for c in cur["mem"] if key(c) not in mine] + [c for c in sent if key(c) in mine]}
+
+
+def made_at(body):
+    """When a cue save was really made ("at"), for one the page kept and sent later (it says "again", or it's over a
+    minute old); None for one made now."""
+    at = body.get("at")
+    ok = isinstance(at, (int, float)) and not isinstance(at, bool)
+    return float(at) if ok and 0 < at < time.time() - (0 if body.get("again") else 60) else None
 
 
 def pad_keyed_rel(rel, pads, mem):
@@ -4117,7 +4200,7 @@ def pad_save(body):
                     if isinstance(c, dict)]
             kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
             want = cueedit.quantize(base, want, g, shift, kept)
-    cueedit.queue(DIR, rel, base, want)
+    cueedit.queue(DIR, rel, base, want, made_at(body))
     dj_change("cue", 8)  # (each save waits again: a few edits in a row go out in one run)
     return None
 
@@ -4670,7 +4753,7 @@ def unremove(ident):
         if not (any(r["where"] != "mac" for r in rows) and usb
                 and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb))):
             raise OSError
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, env=pressed(main_press()))  # back on Main now (your press);
         # usb.sh updates the decks after its copy
     except OSError:
@@ -4692,7 +4775,7 @@ def follow():
     is plugged in."""
     usb = read("usb.txt")
     if usb and os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)):
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     else:
         dj_run(5)
@@ -4719,7 +4802,7 @@ def fix_post(path, body):
         usb = read("usb.txt")
         if not usb or not os.path.isdir(os.path.join(os.environ.get("VOLUMES") or "/Volumes", usb)):
             return f"Plug in {usb or 'your USB'} first."
-        subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, env=pressed(main_press()))  # (Put back: Main alone)
         return None
     if not os.path.exists(dj.PY):
@@ -5611,6 +5694,9 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def send(self, code, body, kind="application/json"):
+        if getattr(self, "command", "") == "POST" and oneflight.pressed(self.path) and \
+                not self.path.startswith("/api/dj/"):
+            dj_pressed()  # (before its answer is out: the page's next look is worked out after it)
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", kind)
@@ -5685,7 +5771,11 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(DIR, "dj.html"), "rb") as f:
                 return self.send(200, booted(f.read()), "text/html; charset=utf-8")
         if self.path == "/api/dj":
-            return self.send(200, dj_state())
+            return self.send(200, dj_answer())
+        if self.path.split("?")[0] == "/api/dj/open":  # the Cue Editor's songs still in use (cueedit.is_open)
+            for f in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("f") or []:
+                song_path(f) and cueedit.opened(DIR, f)
+            return self.send(200, {})
         if self.path == "/api/review":  # Check new downloads: maybe the wrong file, and names to tidy
             return self.send(200, review_list())
         if self.path == "/api/dj/usbs":  # what each other plugged-in USB offers to copy (its songs as counts)
@@ -5748,8 +5838,11 @@ class Handler(BaseHTTPRequestHandler):
             if usbedit.mine(rel):  # a song on the USB The Crate didn't download (usbedit.py)
                 got = usbedit.cues(DIR, rel)
                 return self.send(200, got) if got else self.send(404, {"error": "not found"})
-            return self.send(200, dict(pad_cues(rel), v=oneflight.version(DIR, "cue:" + rel), gv=oneflight.version(DIR, "grid:" + rel))) \
-                if song_path(rel) else self.send(404, {"error": "not found"})
+            if not song_path(rel):
+                return self.send(404, {"error": "not found"})
+            cueedit.opened(DIR, rel)
+            v = oneflight.version(DIR, "cue:" + rel)  # (before the cues: never older cues with a newer version)
+            return self.send(200, dict(pad_cues(rel), v=v, gv=oneflight.version(DIR, "grid:" + rel)))
         if self.path.split("?")[0] == "/api/dj/grid":  # the Cue Editor's GRID: a song's beat grid as it stands now
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             rel = (q.get("f") or [""])[0]
@@ -6057,16 +6150,30 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})
             key, merged = edit_key(self.path, body), None
+            sent = str(body.get("id") or "")[:60] if key and key.startswith("cue:") else ""
+            # (slim: the page asks for the save's own answer alone, no whole page worked out)
+            slim = bool(body.get("slim")) and self.path in ("/api/dj/padcues", "/api/dj/grid")
             with oneflight.edits(DIR, on=bool(key)):  # (an older tab's save never writes over a newer one)
-                if key and not oneflight.fresh(DIR, key, body.get("v")):  # (cues: yours onto the newer, unless both
-                    if not (key.startswith("cue:") and (body := pad_onto_newer(body))):  # changed one slot)
+                if sent and sent in cueedit.landed(DIR, body["file"]):  # (sent again: it went in, its answer got lost)
+                    cur = pad_cues(body["file"])
+                    return self.send(200, {"v": oneflight.version(DIR, key),
+                                           "merged": {"pads": cur["pads"], "mem": cur["mem"]}})
+                if key and not oneflight.fresh(DIR, key, body.get("v")):  # (cues: yours onto the newer copy)
+                    if not (key.startswith("cue:") and (body := pad_onto_newer(body))):
                         return self.send(409, oneflight.stale(DIR, key))
                     merged = {"pads": body["pads"], "mem": body["mem"]}  # (the page takes the other screen's slots in)
                 bad = dj_post(self.path, body)
                 v = oneflight.version(DIR, key) if key and not bad else None
+                if key and not bad:  # (noted before the next one in line, which may be this very save sent again)
+                    cueedit.opened(DIR, body["file"], sent)
             if bad:
                 return self.send(404 if bad == "not found" else 400, {"error": bad})
-            return self.send(200, dict(dj_state(), v=v, **({"merged": merged} if merged else {})) if key else dj_state())
+            more = dict(v=v, **({"merged": merged} if merged else {})) if key else {}
+            if slim:
+                _dj_kept["soon"] = True
+                return self.send(200, more)
+            dj_pressed()
+            return self.send(200, dict(dj_answer(), **more))
         if self.path == "/api/playlist":
             url = str(body.get("url", "")).strip()
             if not is_playlist(url):
@@ -6096,7 +6203,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "No Spotify song links in that. In Spotify, click one song, press "
                                                 "⌘A then ⌘C, and paste here."})
             if not sync_running():  # read them now, not at the next timed sync
-                subprocess.Popen([os.path.join(DIR, "sync.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                subprocess.Popen(low([os.path.join(DIR, "sync.sh")]), stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL,
                                  start_new_session=True)
                 time.sleep(0.4)
         elif self.path == "/api/liked":
@@ -6281,7 +6389,7 @@ class Handler(BaseHTTPRequestHandler):
             if not read("playlist.txt") and EDITION["downloads"]:
                 return self.send(400, {"error": "Add your playlist link first."})
             # its own session: restarting the page (an update) never stops a sync or a copy halfway
-            subprocess.Popen([os.path.join(DIR, "sync.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            subprocess.Popen(low([os.path.join(DIR, "sync.sh")]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
             time.sleep(0.4)
         elif self.path == "/api/update":  # Update: the newest version (update.sh), on its own as it restarts the page
@@ -6377,7 +6485,8 @@ class Handler(BaseHTTPRequestHandler):
             if not usb or not os.path.isdir(f"/Volumes/{usb}"):
                 return self.send(400, {"error": f"Plug in {usb or 'your USB'} first."})
             if not usb_copy():  # one already running: the page just shows it
-                subprocess.Popen([os.path.join(DIR, "usb.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL,
                                  start_new_session=True, env=pressed())
                 for _ in range(10):  # until it says it has started, so the page shows it straight away
                     time.sleep(0.1)
@@ -6436,7 +6545,7 @@ def usb_renamed():
         f.write(new + "\n")
     with open(os.path.join(DIR, "usb.log"), "a") as f:
         f.write(f'{time.strftime("%F %R")}  USB "{usb}" is called "{new}" now: The Crate follows it\n')
-    subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+    subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -6484,7 +6593,7 @@ def usb_follow():
         env = {**os.environ, "CRATE_FINAL": "1", **({"CRATE_AGAIN": "1"} if waited else {})}
     else:
         return
-    subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=env,
+    subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True, env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -6533,7 +6642,7 @@ def usb_role(body):
         except (OSError, ValueError) as e:
             return f"Couldn't use that USB ({e})."
         if role != "off":
-            subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+            subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif not usbroles.set_by_id(DIR, x["id"], role):
         return "Choose another USB as your main one first." if x["role"] == "main" else "That USB isn't known any more."
@@ -6595,7 +6704,7 @@ def usb_weekly(now=None):
         return False
     with open(os.path.join(DIR, ".usb-weekly"), "w") as f:
         f.write(str(int(now)))
-    subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,
+    subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True
 
@@ -6609,7 +6718,7 @@ def sync_fix_usb():
         if usb_copy():  # (a copy running now, one nobody pressed may have left an off USB alone: yours runs after it)
             usb_after_copy()
         else:
-            subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed(),
+            subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True, env=pressed(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if main and not sync_running():
             return
@@ -6805,7 +6914,7 @@ def usb_after_copy(most=6 * 3600):
         while usb_copy() and time.time() < end:
             time.sleep(2)
         if not usb_copy() and not rebuilding():
-            subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True, env=pressed(),
+            subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True, env=pressed(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _after["t"] = threading.Thread(target=wait, daemon=True)
     _after["t"].start()
@@ -7250,7 +7359,7 @@ def picked_up(got):
     it's plugged in."""
     with open(os.path.join(DIR, "free.log"), "a") as f:
         f.writelines(f"{time.strftime('%F %R')}  from Downloads: {os.path.basename(g[2])}\n" for g in got)
-    subprocess.Popen([os.path.join(DIR, "usb.sh")], start_new_session=True,  # a page restart never stops it
+    subprocess.Popen(low([os.path.join(DIR, "usb.sh")]), start_new_session=True,  # a page restart never stops it
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

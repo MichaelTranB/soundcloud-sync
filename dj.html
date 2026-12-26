@@ -574,6 +574,9 @@
   .ceMeta b { color: var(--text); font-family: var(--mono); font-size: 15px; }
   .ceNote { color: var(--warn); font-size: 12px; }
   .ceNote:empty { display: none; }
+  .ceWait { position: absolute; left: .75rem; top: 50%; transform: translateY(-50%); color: var(--dim); font-size: .8125rem; pointer-events: none; white-space: nowrap; }
+  .ceWait[hidden] { display: none; }
+  .ceWait .spin { margin-right: .4rem; }
   .ceMeta .ceMine b { box-shadow: inset 0 -2px 0 var(--hot); }  /* energy you set yourself */
   .ceMix { grid-column: 1 / -1; margin-top: 0.6rem; padding-left: 0.6rem; border-left: 2px solid var(--hot); display: grid; gap: 0.25rem; font-size: 0.8125rem; }
   .ceMix[hidden] { display: none; }
@@ -1486,12 +1489,14 @@ async function removeSongs(files, where) {
 }
 const unremove = id => post('/api/dj/unremove', { id }).then(ok => ok && say('Undone.'));
 
+let asking = false;  // (one look at a time: a slow answer never has more piling up behind it, holding the browser's few connections)
 async function load(first) {
-  if ((document.hidden && first !== true) || saving) return;  // (the first load runs in a background tab too: no gray bars on switching to it)
+  if ((document.hidden && first !== true) || saving || asking) return;  // (the first load runs in a background tab too: no gray bars on switching to it)
+  asking = true;
   try {
-    const r = await fetch('/api/dj'); const t = await r.text();
+    const r = await fetch('/api/dj', { signal: AbortSignal.timeout(60000) }); const t = await r.text();
     if (r.ok && t !== raw && !saving) { raw = t; S = JSON.parse(t); draw(); }
-  } catch (e) { /* the app is restarting: the next round gets it */ }
+  } catch (e) { /* the app is restarting: the next round gets it */ } finally { asking = false; }
   if (!S) unskel();
 }
 async function post(path, body) {

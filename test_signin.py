@@ -280,7 +280,7 @@ class SyncAgain(Base):
         self.phase = ""
         app.resync()
         app.resync()
-        self.assertEqual(self.started, [[os.path.join(self.dir, "sync.sh")]])
+        self.assertEqual(self.started, [app.low([os.path.join(self.dir, "sync.sh")])])
 
     def test_a_sync_that_logs_invalid_again_does_not_start_another(self):
         # A signed-in sync can still log "authorization token is invalid" (a 403 on its retry pass): one resync, not

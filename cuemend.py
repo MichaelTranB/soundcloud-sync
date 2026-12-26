@@ -28,7 +28,7 @@ Apart from that list, unticked, they go only when he ticks them:
 
 mend(): with rekordbox and Engine DJ closed and the USB in, through cues.sync (each library backed up first, one run
 in the history: the page's Undo puts all of it back, the songs' smart cue notes too). Standard library only."""
-import contextlib, fcntl, hashlib, json, os, shutil, subprocess, threading, time
+import contextlib, fcntl, functools, hashlib, json, os, shutil, subprocess, threading, time
 
 import cues
 
@@ -82,8 +82,14 @@ def shift_of(rel, pairs, clock):
     return ds[len(ds) // 2] if ds else None
 
 
+@functools.lru_cache(4096)  # (the same few colours, asked tens of thousands of times for one look at the page)
 def _code(c):
     return cues.nearest(c, {k: cues.HOT[k] for k in cues.MENU})
+
+
+@functools.lru_cache(4096)
+def _memory(c):
+    return cues.nearest(c, dict(enumerate(cues.MEMORY)))
 
 
 def _forms(key, v):
@@ -116,8 +122,7 @@ def resaved(rel, key, v, ref, clock, shift=None):
     if a in _forms(key, ref) or b in _forms(key, v):
         return True
     if a and b:
-        return _code(a) == _code(b) if key.startswith("hot:") else \
-            cues.nearest(a, dict(enumerate(cues.MEMORY))) == cues.nearest(b, dict(enumerate(cues.MEMORY)))
+        return _code(a) == _code(b) if key.startswith("hot:") else _memory(a) == _memory(b)
     return False
 
 

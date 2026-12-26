@@ -1489,17 +1489,20 @@ async function openIt(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
   const turn = ++asked; to = i;
-  let pack = null;
-  try {
-    pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
-    if (pack.cloud && !pack.wave) {  // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
-      const kept = await get('packs', s.f).catch(() => null);
-      if (kept && kept.wave) pack = {...pack, wave: kept.wave};
-    }
-    await savePack(pack).catch(() => {});
+  const kept = await get('packs', s.f).catch(() => null), was = kept && JSON.stringify(kept.cues);
+  const fresh = (async () => { const p = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
+    // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
+    return p.cloud && !p.wave && kept && kept.wave ? {...p, wave: kept.wave} : p; })();
+  let pack = null, wait = 0, said = 0;
+  const tell = () => { if (turn === asked) toast('Loading…'); said = setTimeout(tell, 2500); }; said = setTimeout(tell, 600);
+  try {  // (one kept here opens as kept when the answer takes longer; what's newer then comes onto it)
+    pack = await (kept && kept.wave ? Promise.race([fresh, new Promise(go => { wait = setTimeout(go, 2500, null); })]) : fresh);
+    if (pack) await savePack(pack).catch(() => {}); else fresh.then(p => who === acct && newer(p, was)).catch(() => {});
   }
-  catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
+  catch (e) { if (!e.status && !e.slow) online(false); }
+  clearTimeout(wait); clearTimeout(said); pack = pack || kept;
   if (turn !== asked) return;
+  if ($('#toastText').textContent === 'Loading…') $('#toast').classList.remove('on');
   if (!pack) { to = idx; return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i)); }
   const q = await editsFor(s.f), last = q[q.length - 1], lastGrid = [...q].reverse().find(e => e.grid),
     undo = await kv(undoKey(who, s.f), null).catch(() => null);
@@ -1524,6 +1527,10 @@ async function openIt(i) {
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
   drawGridRow(); loopShow(); notes();  // (the pads and waveforms drawn with it)
+}
+async function newer(p, was) {  // (not over cues that changed here meanwhile)
+  const now = await get('packs', p.f); if (now && JSON.stringify(now.cues) !== was) return;
+  await savePack(p); await takePacks({[p.f]: p.cues});
 }
 function closeSong(draw = true) {
   gridFlush(); A.pause(); asked++; cur = null; if ($('#menu').open) $('#menu').close();
