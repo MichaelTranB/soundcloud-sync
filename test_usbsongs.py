@@ -350,6 +350,25 @@ class MacRekordbox(Stick):
         made = os.listdir(self.job["backups"])
         self.assertTrue([f for f in made if "master" in f], made)
 
+    def test_a_cue_taken_out_in_rekordbox_after_your_save_stays_out(self):
+        two = {"hot:A": PAD, "hot:B": dict(PAD, ms=4000, name="B")}
+        self.save(base={}, want=two)
+        self.open.add("rekordbox")
+        loaded = time.time()
+        self.save(base=two, want=dict(two, **{"hot:C": dict(PAD, ms=6000, name="C")}), loaded=loaded)  # (it waits)
+        con = sqlite3.connect(self.master)  # (then he takes pad B out in rekordbox: its row goes, no time is left)
+        con.execute("DELETE FROM djmdCue WHERE ContentID = '1' AND Comment = 'B'")
+        con.commit()
+        con.close()
+        os.utime(self.master, (time.time() + 5,) * 2)
+        self.open.clear()
+        usbsongs._libs.clear()  # (each flush is its own process)
+        usbsongs.flush(dict(self.job))
+        con = sqlite3.connect(self.master)
+        self.assertEqual(sorted(r[0] for r in con.execute(
+            "SELECT Comment FROM djmdCue WHERE ContentID = '1' AND rb_local_deleted = 0")), ["C", "Drop"])
+        con.close()
+
     def test_rekordbox_open_keeps_it_for_later(self):
         was = open(self.master, "rb").read()
         self.open.add("rekordbox")
