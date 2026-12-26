@@ -3475,6 +3475,14 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         data = stamp(smart_find(dir, src, want + fix, places, budget, data,  # (a song worked out just now too)
                                 before=lambda d: smart_clear(d, own, held), ahead=ahead,  # (one save with the move)
                                 own=votes))
+    if (usb or any(p.kind not in ("mac",) + OTHER for p in places)) and not FOLLOW and not unread:  # (every library
+        # read: a song with auto cues that none of them has now isn't offered a redo till one does, smartedit.untouched)
+        for rel, song in ((r, data["songs"].get(r) or {}) for r in rels if not blind(r)):
+            if smartcues.cued(song) and not truth(rel) and \
+                    all(rel not in getattr(p, "mp3", {}) and p.cues(rel) is None for p in places) and not more(rel):
+                song["away"] = 1
+            else:
+                song.pop("away", None)
     if "mac" in unread:  # (worked out by ear at best: once on a deck bar 1 stays, so none goes on one till
         for song in (data["songs"].get(r) or {} for r in want):  # smartcues.find() has rekordbox's phrases again)
             if song.get("points") and not smartcues.cued(song):
@@ -4425,11 +4433,12 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                           back=(last.get("nameless") or {}).get(rel))
         save(os.path.join(dir, "cues-state.json"), state)
         if not left and len(done) == len(writes):
-            if redone:  # (the songs as they were before the redo, which isn't done again: yours now)
-                import smartedit
-                data = smartedit.load(dir)
+            if redone:  # (the songs as they were before the redo, which isn't done again, nor offered till something
+                # newer is learnt, smartedit.older: yours now)
+                import cuelearn, smartedit
+                data, learnt = smartedit.load(dir), cuelearn.tags(dir, redone)
                 for rel, was in redone.items():
-                    data["songs"][rel] = {**was, "re": smartedit.VERSION}
+                    data["songs"][rel] = {**was, "re": smartedit.VERSION, "rst": learnt[rel]}
                 save(os.path.join(dir, "smart-cues.json"), data)
             if mend is not None and mend.get("notes"):  # (the parts of the songs' smart cue notes it changed, where
                 import smartedit  # still as it left them: a redo, a rename or a mark since stays)
