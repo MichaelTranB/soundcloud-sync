@@ -130,6 +130,80 @@ class RedoAuto(Songs):
                     self.assertEqual(smartcues.load(self.dir)["songs"][rel].get("again"), "mine")
                     self.assertIn("Build-up (9.1)", self.by_name(places[0], "mix.mp3"))
 
+    def crate_with_engine(self):
+        """rekordbox, the USB and Engine DJ holding the same cues, two runs in."""
+        self.tearDown(), self.setUp()
+        places = list(self.placed())
+        places.append(test_cue_redo.Fake("engine@X", "engine", {
+            r: {k: dict(v) for k, v in places[0].cues(r).items() if v} for r in self.rels}))
+        self.sync(places), self.sync(places)
+        return places
+
+    def change(self, place, rel, how):
+        had = {k: dict(v) for k, v in place.cues(rel).items() if v}
+        place.have[rel]["cues"] = had
+        how(had)
+
+    @staticmethod
+    def held(p, rel):
+        return {k: (v["ms"], v.get("name") or None, v.get("color")) for k, v in p.cues(rel).items() if v}
+
+    # One of The Crate's own cues changed so that it still looks like The Crate's (these were missed, Dec 25)
+    STILL_LOOKS_ITS_OWN = {
+        "colour off": lambda h: h["hot:B"].update(color=None),
+        "name cut to the part": lambda h: h["hot:B"].update(name="Build-up"),
+        "moved by the MP3's start": lambda h: h["hot:B"].update(ms=h["hot:B"]["ms"] + 50),
+        "two pads swapped": lambda h: h.update({"hot:B": h["hot:C"], "hot:C": h["hot:B"]}),
+        "on another pad": lambda h: h.update({"hot:H": h.pop("hot:C")}),
+        "one taken off": lambda h: h.pop("hot:B"),
+        "all taken off": lambda h: h.clear()}
+
+    def test_a_cue_of_the_crate_changed_in_any_way_makes_the_song_yours(self):
+        """Changed while a redo waits, or changed and shared long before the redo is asked: the song is never redone."""
+        rel = "pure.mp3"
+        for late in (False, True):
+            for where in range(3):
+                for how, change in self.STILL_LOOKS_ITS_OWN.items():
+                    with self.subTest(late=late, where=("rekordbox", "USB", "Engine DJ")[where], how=how), \
+                            mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                        places = self.crate_with_engine()
+                        redo = {"op": "redo", "files": ["mix.mp3", rel], "yours": ["mix.mp3", rel]}
+                        late or smartedit.queue(self.dir, redo)
+                        self.change(places[where], rel, change)
+                        left = self.held(places[where], rel)
+                        self.sync(places), self.sync(places)
+                        if late:
+                            self.assertFalse(smartedit.redo_ok(smartcues.load(self.dir)["songs"][rel], True))
+                            smartedit.queue(self.dir, redo)
+                            self.sync(places), self.sync(places)
+                        self.assertTrue(smartcues.load(self.dir)["songs"][rel].get("touched"))
+                        self.assertFalse(smartcues.load(self.dir)["songs"]["mix.mp3"].get("touched"))
+                        for p in places:
+                            self.assertNotIn(int(at(41) * 1000), [v[0] for v in self.held(p, rel).values()], p.name)
+                            if how in ("colour off", "two pads swapped"):  # (and it is the same everywhere)
+                                self.assertEqual(self.held(p, rel), left, p.name)
+                        self.assertIn("Build-up (9.1)", self.by_name(places[0], "mix.mp3"))
+
+    def test_a_wiped_stick_and_an_untouched_song_are_no_change_of_yours(self):
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine()
+            for _ in range(2):
+                self.sync(places)
+            songs = smartcues.load(self.dir)["songs"]
+            self.assertFalse([r for r in songs if songs[r].get("touched")])
+        state = {"tracks": {f"{i}.mp3": {"usbdb@X": {"hot:A": {"ms": 5}}} for i in range(9)}}
+        rels = list(state["tracks"])
+        usb = test_cue_redo.Fake("usbdb@X", "usbdb", {r: {} for r in rels})
+        self.assertEqual(cues.smart_wiped(rels, [usb], state), {"usbdb@X"})
+        some = test_cue_redo.Fake("usbdb@X", "usbdb", {r: {} if i < 4 else {"hot:A": {"ms": 5}}
+                                                       for i, r in enumerate(rels)})
+        self.assertEqual(cues.smart_wiped(rels, [some], state), set())  # (you took them off four songs)
+
+    def test_asked_for_auto_cues_again_the_song_is_the_crates_again(self):
+        smartcues.save(self.dir, {**smartcues.load(self.dir), "songs": {"a.mp3": {"touched": 1, "points": []}}})
+        smartedit.queue(self.dir, {"op": "add", "files": ["a.mp3"]})
+        self.assertNotIn("touched", smartedit.view(self.dir)["songs"]["a.mp3"])
+
     def test_his_own_cue_seen_on_a_deck_counts_it_skipped(self):
         mac, usb = self.mixed()
         self.assertIn("pad.mp3", self.seen())  # (his pad, as the page knows it)

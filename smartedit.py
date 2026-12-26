@@ -276,6 +276,7 @@ def apply(data, ops):
                 song.update(asked=True, done=[])
                 song.pop("off", None)
                 song.pop("own", None)
+                song.pop("touched", None)  # (asked for this song: auto cues again)
                 if not song.get("points") or song.pop("old", None):  # worked out again at the next run
                     song.pop("v", None)
                 n += 1
@@ -623,7 +624,7 @@ def unused(song, now=None):
     none changed on the page (edited) or on a deck (his). A Redo of many songs takes these unless he unticks them;
     every other song with auto cues is his (Yours: only when he ticks it)."""
     if not song.get("points") or song.get("off") or song.get("old") or song.get("own") or song.get("cut") or \
-            song.get("again") == "mine" or edited(song) or any(his(song, p) for p in ids(song)):
+            song.get("again") == "mine" or song.get("touched") or edited(song) or any(his(song, p) for p in ids(song)):
         return False
     if not on_deck(song):
         return True
@@ -637,7 +638,7 @@ def redo_ok(song, yours=False):
     taken off ("off") nor given up on ("old"). One on a deck (on_deck, Dec 20) only when its cues aren't used yet
     (unused) or he ticked Yours for it (yours)."""
     if not song.get("points") or song.get("off") or song.get("old") or song.get("own") or song.get("cut") or \
-            song.get("again") == "mine" or any(his(song, p) for p in ids(song)):
+            song.get("again") == "mine" or song.get("touched") or any(his(song, p) for p in ids(song)):
         return False
     return not on_deck(song) or yours or REDO_ON_DECK or unused(song)
 

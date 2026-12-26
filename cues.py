@@ -1627,7 +1627,10 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
             held.add(rel)
             continue
         if keep and not apart:
+            were = smart_ours(song, p.kind, rel, {k: v for k, v in (bases.get(p.name) or {}).items() if v}, named)
             for key, pid in smart_ours(song, p.kind, rel, cues, named).items():  # merge() mustn't take the old one
+                if were.get(key, pid) != pid:  # (another of its cues on the pad since the last run: you swapped
+                    continue  # them there, and merge() takes that everywhere)
                 v, base = cues[key], bases.setdefault(p.name, {})  # for your edit
                 last = base.get(key)  # (None: a stick not seen before, which can't tell an edit from an old copy)
                 had = (last or {}).get("color")
@@ -3382,6 +3385,63 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
     return done
 
 
+def smart_wiped(rels, places, state):
+    """The libraries (names) that lost most songs' cues at once since the last run: a stick wiped or set up again, a
+    library started over. A cue missing there says nothing of what you did."""
+    out = set()
+    for p in places:
+        had = [r for r in rels if ((state.get("tracks") or {}).get(r) or {}).get(p.name) and p.cues(r) is not None]
+        if len([r for r in had if not any(p.cues(r).values())]) > max(4, len(had) / 2):
+            out.add(p.name)
+    return out
+
+
+def smart_touched(rel, song, places, state, twins, wiped=()):
+    """True when you changed one of The Crate's own cues in a library since the last run, in any way: moved it,
+    renamed it, took its colour or its name off, put it on another pad, took it out. Read against what that library
+    held after that run (state), as merge() reads an edit, so it needs no guess from the cue itself (smart_lock's:
+    a cue with no colour, or on another pad, still looks like The Crate's). A cue of yours changed is not this."""
+    t = ((state or {}).get("tracks") or {}).get(rel) or {}
+    shared = t.get("truth") or {}
+    for p in places:
+        base = t.get(p.name) or (t.get("alone") if p.kind == "mac" else None)  # (cues not kept in step: alone_seen)
+        cues = p.cues(rel)
+        if not base or cues is None or (FOLLOW and p.kind != "mac") or all(cues.get(k) == v for k, v in base.items()):
+            continue
+        named = smart_named(rel, places, shared) if p.kind == "usbanlz" else None
+        for k in smart_known(rel, song, twins, p.kind, {k: v for k, v in base.items() if v}, named):
+            if k in getattr(p, "skip", {}).get(rel, ()):
+                continue
+            v, should = cues.get(k), project(p.kind, k, shared[k], rel) if shared.get(k) else None
+            if v is None:
+                if p.name not in wiped:
+                    return True
+            elif v != base[k] and v != should and not same(p.kind, k, rel, v, base[k]) and \
+                    not same(p.kind, k, rel, v, should):
+                return True
+    return False
+
+
+def smart_yours(dir, data, rels, places, state, copies):
+    """Notes on each song with auto cues that you changed one of them ("touched": smart_touched, or on the Cue Editor,
+    an edit still on its way): from then on no Redo auto cues takes the song (smartedit.redo_ok), the change long
+    since the same everywhere too. Returns True when any was new."""
+    import cueedit, smartcues
+    edits, wiped, new = {r: e for r, e in cueedit.pending(dir).items() if isinstance(e, dict)}, None, False
+    for rel in rels:
+        song = data["songs"].get(rel) or {}
+        if song.get("touched") or not song.get("points") or not smartcues.cued(song):
+            continue
+        base, keys = {k: v for k, v in ((edits.get(rel) or {}).get("base") or {}).items() if v}, set()
+        if rel in edits:
+            keys = set(cueedit.changed(edits[rel])) & set(smart_known(rel, song, copies(rel), "mac", base))
+        if not keys:
+            wiped = smart_wiped(rels, places, state or {}) if wiped is None else wiped
+        if keys or smart_touched(rel, song, places, state, copies(rel), wiped):
+            song["touched"], new = 1, True
+    return new
+
+
 def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, more=lambda rel: [],
                 truth=lambda rel: {}, usb=False, unread=(), vote=None, blind=lambda rel: False, state=None):
     """The smart cues data, with your edits from the page in, and the songs that get smart cues by your choice
@@ -3464,6 +3524,8 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         return held[rel], smart_own(rel, song, places, truth(rel), more(rel), names=True)  # (and yours, by name:
         # smartcues.rerun puts none of The Crate's of the same part near one)
     copies = smart_copies(data["songs"])
+    if smart_yours(dir, data, rels, places, state, copies) and not DRY:  # (before any song's cues move)
+        smartcues.save(dir, data)
 
     def votes(rel, song, lead=None):  # (your cues, for bar 1)
         got = vote(rel, song, copies(rel), lead) if vote is not None else \
@@ -3785,6 +3847,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             if rel not in pads:  # (Traktor's, VirtualDJ's cues read for the first time: each on your Go)
                 for name, got in other_take(rel, truth, places, bases, state).items():
                     brought[name] = brought.get(name, 0) + got
+            if rel in sin and not sin[rel][2] and smartcues.cued(song):
+                ours = smart_known(rel, song, twins_of(rel), "mac", before)
+                if any(f"hot:{LETTERS[int(i)]}" in ours for i in sin[rel][1]):
+                    song["touched"] = 1  # (one of The Crate's cues, changed in Serato: smart_yours)
             if rel in sin and rel not in pads:
                 got, s_over[rel], s_wait[rel] = serato_take(rel, t, truth, places, bases, sin[rel],
                                                             lead_of(dir, rel, songs))

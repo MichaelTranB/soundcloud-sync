@@ -1567,7 +1567,8 @@ def rerun(have, got, lock=(), step=None, his=()):
     return out
 
 
-KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt", "wf", "labeled")  # what stays when a song is worked out again
+KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt", "wf", "labeled",
+        "touched")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 
@@ -1798,7 +1799,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                     continue
             if again and lock is None:  # (its cues on the decks couldn't be read: not now)
                 continue
-            if have.get("again") is True and (lock or any(smartedit.his(have, p) for p in smartedit.ids(have)) or
+            if have.get("again") is True and (lock or have.get("touched") or
+                                              any(smartedit.his(have, p) for p in smartedit.ids(have)) or
                                               not smartedit.none_own([float(c[0]) for c in his], have.get("points"),
                                                                      have.get("down"), have.get("bar"))):
                 have["again"] = "mine"  # (Redo auto cues, smartedit.redo_ok: a cue of yours on a deck, or one of
