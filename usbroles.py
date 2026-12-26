@@ -248,7 +248,7 @@ def which(dir, path, vol=None):
     return uid, (s or {}).get("role", "")
 
 
-PRESS = "CRATE_PRESS"  # (this run is your press: Send to decks, Copy Now and the like)
+PRESS = "CRATE_PRESS"  # (this run is your press: Update DJ apps & USB, Copy Now and the like)
 
 
 def auto_of(s):
@@ -258,7 +258,7 @@ def auto_of(s):
 
 def may_sync(dir, path, vol=None, press=None):
     """Auto sync: True when this run may write the USB at PATH by itself (its Syncs when plugged in is on), or it is
-    your press (PRESS: "1" for Send to decks and Copy Now, every USB of yours; a stick's id, that one USB alone).
+    your press (PRESS: "1" for Update DJ apps & USB and Copy Now, every USB of yours; a stick's id, that one USB alone).
     Only ever narrower than allowed(): a USB that isn't Main or kept is never written either way. Off the volumes
     with no roles yet (a test, a local folder): allowed() alone decides, as before. press: "" asks about its own
     Syncs when plugged in alone (None: this run's press)."""

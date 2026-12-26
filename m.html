@@ -697,7 +697,7 @@ $('#safe').onclick = e => {
   $('#safeM').showModal();
 };
 async function safeSend(sigs, b) {
-  if (await safePost(b, {op: 'go', sigs})) toast('Sending to your decks.');
+  if (await safePost(b, {op: 'go', sigs})) toast('Updating your DJ apps & USB.');
 }
 async function safeRest(b) {  // (syncs made since go back with it: named first, with Cancel)
   const later = (safeAt && safeAt.later) || [];

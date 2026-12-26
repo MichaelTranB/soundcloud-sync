@@ -41,7 +41,7 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "commentAsked": False,  # the comment choice was shown once (index.html asks at the first run)
             "share": True,       # Soulseek: your music folder shared while The Crate is open (slskshare.py)
             "shareSeen": False,  # ...and its "Keep The Crate open" notice was shown once (index.html)
-            "askAdds": True,     # Send to decks shows "What will change" first, for songs added (safesync.py)...
+            "askAdds": True,     # Update DJ apps & USB shows "What will change" first, for songs added (safesync.py)...
             "askCues": True,     # ...for cues changed (and a cue of yours another app would replace waits for Go)
             "askLists": True,    # ...and for playlists changed; each one off: "Don't ask again"
             "traktor": True,     # Traktor's collection kept in step, once it's installed on this Mac (otherdj.py)
@@ -689,7 +689,7 @@ def grids(dir, src, songs, stick, usb, follow=False):
 
 def grid_check(dir, src, songs, stick, usb, follow=False):
     """After the USB was written: which songs' beat grids aren't the same in every app on it (gridedit.check, read
-    only), for the page's one-line chip; its button sends to the decks again, which matches them."""
+    only), for the page's one-line chip; its button updates them again, which matches them."""
     if not os.path.exists(PY) or not stick:
         return
     at = label(dir, stick, follow, base="grids")
@@ -775,7 +775,7 @@ def run(dir, src, volumes="/Volumes", wait=False):
             return None
         if safesync.paused(dir):  # (after an Undo: the automatic syncs wait for your press, a day at most)
             if not os.environ.get(usbroles.PRESS):
-                log(dir, "sync waits after your Undo: Send to decks syncs again")
+                log(dir, "sync waits after your Undo: Update DJ apps & USB syncs again")
                 if os.path.exists(again):
                     os.remove(again)
                 return None
@@ -1927,7 +1927,7 @@ def adopt(dir, songs, there):
 
 
 def plan(dir, src, volumes):
-    """What Send to decks would change now, writing to no library (safesync's "What will change"): songs added to
+    """What Update DJ apps & USB would change now, writing to no library (safesync's "What will change"): songs added to
     the decks, cues changed, playlists changed, and each cue of yours another app's newer edit would replace."""
     nfc = lambda r: unicodedata.normalize("NFC", r)  # noqa: E731
     name = usbroles.main_name(dir, volumes)
@@ -2017,7 +2017,7 @@ if __name__ == "__main__":
         json.dump(library(d, s), sys.stdout, ensure_ascii=False)
     elif "--cues-back" in sys.argv:
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes"))
-    elif "--plan" in sys.argv:  # (Send to decks' "What will change": saved for the page, sync-safe.json)
+    elif "--plan" in sys.argv:  # ("What will change": saved for the page, sync-safe.json)
         safesync.plan_put(d, plan(d, s, os.environ.get("VOLUMES") or "/Volumes"))
     elif "--undo-sync" in sys.argv:  # (on stdin, {"id", "redo"}: Sync history's Undo, or its Redo)
         undo_sync(d, json.load(sys.stdin), os.environ.get("VOLUMES") or "/Volumes")

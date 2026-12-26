@@ -1,4 +1,4 @@
-"""Safe sync (safesync.py): Send to decks' "What will change" sheet and every sync's restore point.
+"""Safe sync (safesync.py): Update DJ apps & USB' "What will change" sheet and every sync's restore point.
   1. a cue two apps changed, where the newer edit would replace yours, waits for your Go (in every place), and
      asks again on every run until you say Go (never a loop that writes it); "Don't ask again for cues": it goes
   2. the playlists a sync would change are counted from the ones it last sent; the sheet's counts are the real
@@ -1506,7 +1506,7 @@ class Page(unittest.TestCase):
         self.assertEqual(out["mine2"][1][0], "aHot cue A · Engine DJ's replaces rekordbox's")
         self.assertEqual(out["go2"], ["/api/dj/sync-answer", {"go": True, "never": [], "sigs": ["s1", "s2"]}])
         self.assertEqual(out["paused"], [False, "Auto sync paused after your UndoSync now", ["Sync now"]])
-        self.assertEqual(out["clicked"], ["run"])  # (Sync now is Send to decks, your press)
+        self.assertEqual(out["clicked"], ["run"])  # (Sync now is Update DJ apps & USB, your press)
         self.assertTrue(out["gone"])
         self.assertEqual(out["hist"], [["rekordbox, USB · LEXAR · 3 KB", ["Undo"]],
                                        ["Undone · Engine DJ · LEXAR · 2 MB", ["Redo"]]])
@@ -1521,8 +1521,10 @@ class Page(unittest.TestCase):
         self.assertEqual(out["ask"], ["Also undo 2 later syncs?", "Undo the rest", [" · 4 changes", " · 1 change"], 0])
         self.assertEqual(out["askGo"], ["/api/dj/sync-undo", {"id": "a", "redo": False}])
         self.assertEqual(out["toasts"], [
-            "Undone, except: 1 song stays off LEXAR (its file is gone). Auto sync waits until you press Send to decks.",
-            "Sync undone. Auto sync waits until you press Send to decks. Kept 2 changes you made after this sync."])
+            "Undone, except: 1 song stays off LEXAR (its file is gone). Auto sync waits until you press "
+            "Update DJ apps & USB.",
+            "Sync undone. Auto sync waits until you press Update DJ apps & USB. Kept 2 changes you made "
+            "after this sync."])
 
 
 class Phone(unittest.TestCase):

@@ -1987,7 +1987,7 @@ function stHeld(e) {
   if (!g) return false;
   toast(e.message, true, g === 'check' ? () => { location.href = '/dj#starter'; } : () => {
     stLoad().then(() => { $('starter').scrollIntoView({ block: 'center', behavior: 'smooth' }); });
-  }, g === 'check' ? 'Send to decks' : 'Open Set it up');
+  }, g === 'check' ? 'Update DJ apps & USB' : 'Open Set it up');
   return true;
 }
 function stPaint() {
@@ -2018,13 +2018,13 @@ function stPaint() {
     el('button', { textContent: st.okLabel || 'Go ahead', onclick: e => { busyBtn(e.currentTarget, true, st.okLabel || 'Go ahead');
       call('/api/usb/ok', { yes: true, id: st.okId || undefined }).then(() => stLoad().then(stWatch)).catch(err => stSay(err.message, 'bad')); } }));
   else if (g === 'check') stSay(st.error || (got || 'Your songs are in') + icloud, st.error ? 'bad' : '',
-    el('button', { textContent: st.goLabel || (st.error ? 'Try again' : 'Send to decks'), onclick: () => { location.href = '/dj#starter'; } }));
+    el('button', { textContent: st.goLabel || (st.error ? 'Try again' : 'Update DJ apps & USB'), onclick: () => { location.href = '/dj#starter'; } }));
   else if (g === 'sending' && wait.length) stSay('Close ' + wait.join(' and ') + ' to finish', 'run',  // (it waits for them)
     ...(wait.includes('rekordbox') ? [el('button', { textContent: 'Quit rekordbox', onclick: async e => {
       const b = e.currentTarget;
       if (await stAsk({ title: 'Quit rekordbox?', text: 'rekordbox will close. Unsaved changes in rekordbox may be lost.', yes: 'Quit rekordbox' }) !== 'yes') return;
       busyBtn(b, true, 'Quit rekordbox'); call('/api/dj/rekordbox-quit', {}).catch(() => {}); } })] : []));
-  else if (g === 'sending') stSay('Sending to your decks', 'run');
+  else if (g === 'sending') stSay('Updating your DJ apps & USB', 'run');
   else if (g === 'undoing' && st.stuck) stSay(st.error, 'bad',  // (the app restarted mid-way: it goes on from there)
     el('button', { textContent: 'Finish undo', onclick: e => stCall({ undo: true }, e.currentTarget, 'Finish undo').then(stWatch).catch(() => {}) }));
   else if (g === 'undoing') stSay('Undoing', 'run');

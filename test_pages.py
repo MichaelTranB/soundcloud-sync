@@ -838,7 +838,7 @@ class DecksFold(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "needs node")
 class DeckChip(unittest.TestCase):
-    """The one chip beside Send to decks (dj.html) says how the decks stand: a run in flight is Sending…, whoever
+    """The one chip beside the update button (dj.html) says how the decks stand: a run in flight is Updating…, whoever
     started it (the run itself, or the copy to your main USB before it), never "Up to date" with a spinner."""
     page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
 
@@ -862,12 +862,13 @@ const c = $('decksSay'); console.log(JSON.stringify([c.hidden, c.className, c.ki
         wait = {"say": "1 change waits for Lexar", "busy": False, "fail": "", "tip": "They go on the next time you plug it in"}
         self.assertEqual(self.chip({}, wait), [False, "deckChip", [{"tag": "span", "className": "dot warn"}, "1 change waits for Lexar"],
                                                "They go on the next time you plug it in\nLexar"])
-        fail = {"say": "", "busy": False, "fail": "Couldn't update your decks: Engine DJ on your USB wasn't brought up to date.", "tip": ""}
-        self.assertEqual(self.chip({}, fail), [False, "deckChip bad", ["Couldn't send"], fail["fail"] + "\nLexar"])
+        fail = {"say": "", "busy": False, "tip": "",
+                "fail": "Couldn't update your DJ apps & USB: Engine DJ on your USB wasn't brought up to date."}
+        self.assertEqual(self.chip({}, fail), [False, "deckChip bad", ["Couldn't update"], fail["fail"] + "\nLexar"])
         self.assertEqual(self.chip({}, {}), [True, "deckChip", [{"tag": "span", "className": "dot warn"}, ""], "Lexar"])
-        spin = [False, "deckChip", [{"tag": "span", "className": "spin"}, "Sending\u2026"], "Lexar"]
-        self.assertEqual(self.chip({}, {"say": "Sending\u2026", "busy": True, "fail": "", "tip": ""}), spin)
-        # a run started elsewhere (a sync, a plug-in, Send to decks' own usb.sh): the page's busy, not autodecks'
+        spin = [False, "deckChip", [{"tag": "span", "className": "spin"}, "Updating\u2026"], "Lexar"]
+        self.assertEqual(self.chip({}, {"say": "Updating\u2026", "busy": True, "fail": "", "tip": ""}), spin)
+        # a run started elsewhere (a sync, a plug-in, Update DJ apps & USB' own usb.sh): the page's busy, not autodecks'
         self.assertEqual(self.chip({"busy": True}, up), spin)
         self.assertEqual(self.chip({"busy": True}, fail), spin)  # (a new run is trying again)
         self.assertEqual(self.chip({"usbCopy": {"total": 3, "kept": False}}, up), spin)  # (Main's copy, before the decks' run)
@@ -906,9 +907,33 @@ keepOpen(%s); console.log(JSON.stringify([k.hidden, k.lastElementChild.textConte
         self.assertNotRegex(css, "orange|green|--ok|--warn")
 
 
+class UpdateButton(unittest.TestCase):
+    """Update DJ apps & USB: one name everywhere, with its "?"."""
+
+    def test_its_old_names_are_gone_everywhere(self):
+        gone = ("send " + "to decks", "sending " + "to your decks", "sending " + "in a moment")
+        old = re.compile("|".join(gone), re.I)
+        left = []
+        for name in sorted(os.listdir(HERE)):
+            if name.endswith((".html", ".js", ".py", ".sh")):
+                with open(os.path.join(HERE, name), encoding="utf-8") as f:
+                    text = re.sub(r"\bk: '[^']*'", "", f.read())  # (the FAQ's search still knows the old name)
+                left += [f"{name}: {m.group()}" for m in old.finditer(text)]
+        self.assertEqual(left, [])
+
+    def test_a_question_mark_beside_it_says_what_it_does(self):
+        with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertRegex(page, r'id="run"[^>]*>Update DJ apps & USB</button>\s*<button class="q" data-help="hRun"')
+        said = re.search(r'id="hRun" hidden>\s*<p>(.*?)</p>', page, re.S).group(1)
+        for word in ("rekordbox", "Engine DJ", "Serato", "USB", "by itself"):
+            self.assertIn(word, said)
+        self.assertLessEqual(len(said), 260)
+
+
 class UsbButtons(unittest.TestCase):
     """New USB puts a backup on a fresh stick; a damaged stick's own row and alert say Put back the last good backup,
-    the button that puts it back on that stick; Send to decks checks and fixes songs. No note names a button that does
+    the button that puts it back on that stick; the update button checks songs. No note names a button that does
     something else, and no button only presses another."""
     def test_each_note_names_the_button_that_does_it(self):
         page = open(os.path.join(HERE, "dj.html"), encoding="utf-8").read()
@@ -916,7 +941,7 @@ class UsbButtons(unittest.TestCase):
         self.assertNotIn("New USB puts back", page)  # (it doesn't: the damaged stick's own button does)
         self.assertIn("textContent: 'Put back the last good backup', disabled: !S.usbIn", page)
         self.assertNotRegex(page, r"press Repair[:'\s]|'Repair puts|'Repair USB'|Repair USB checks")
-        self.assertNotIn("$('run').click();  // the same as", page)  # (no second button that only runs Send to decks)
+        self.assertNotIn("$('run').click();  // the same as", page)  # (no second button that only runs that one)
         tour = open(os.path.join(HERE, "tour.js"), encoding="utf-8").read()
         self.assertNotIn("{Repair USB}", tour)
         src = open(os.path.join(HERE, "backup.py"), encoding="utf-8").read()
