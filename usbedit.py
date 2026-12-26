@@ -6,7 +6,7 @@ Only the chosen USB (usb.txt), only real audio files outside its libraries (usbs
 moved, renamed or deleted, only its cues and grid change, and only on a Save from the Cue Editor."""
 import json, os, subprocess, threading, time
 
-import cueedit, dj, gridedit, usbsongs
+import cueedit, dj, gridedit, usbsongs, yourwork
 
 PRE = "usb:"
 _lock = threading.Lock()
@@ -218,6 +218,15 @@ def flush(dir, now=False):
     minutes while some wait (app.rekordbox_closes)."""
     if not stick(dir) or not waiting(dir) or (not now and time.time() - _last["flush"] < 120):
         return None
+    if dj.busy(dir):  # (a deck update is going: it reads what you did in rekordbox first; these go in after it)
+        return None
+    if not dj.rb_open():  # (first a copy of the whole library, as every deck update makes)
+        why = yourwork.safe_copies(dir, stick(dir), dj.rb_open)
+        if why and why != "open":
+            dj.log(dir, f"USB CUES PROBLEM: kept edits not written yet: {why}"[:300])
+            _last["flush"] = time.time()
+        if why:
+            return None
     _last["flush"] = time.time()
     got = run(dir, "flush", job(dir), timeout=600)
     if got.get("error"):

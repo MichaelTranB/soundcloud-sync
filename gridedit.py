@@ -21,7 +21,7 @@ PQTZ is the one grid there.
 Standard library only at import (app.py uses put/undo/reset/page); run() uses the analyser's Python."""
 import fcntl, functools, json, os, sys, time
 
-import oneflight
+import oneflight, yourwork
 
 EDITS = "grid-edits.json"
 HISTORY = "grid-history.json"
@@ -440,6 +440,16 @@ def lead_of(song):
     return float(own.get("lead") or 0), own
 
 
+def newer(grids, held, dats):
+    """Leaves out the songs whose analysis file was changed since it was read (your grid or cue there is newer)."""
+    for rel in list(grids):
+        try:
+            if rel in held and os.path.getmtime(dats[rel]) != held[rel][2]:
+                grids.pop(rel)
+        except OSError:
+            grids.pop(rel)
+
+
 def mac_place(job, songs, problems, is_open):
     """rekordbox on this Mac: its analysis file's grid, and master.db's BPM."""
     import cues
@@ -450,6 +460,7 @@ def mac_place(job, songs, problems, is_open):
             problems.append(f"rekordbox on this Mac couldn't be read: {e}")
         return None, None
     file = cues.mac_file(db, job.get("master"))
+    is_open = yourwork.Since(is_open, file)
     have = cues.mac_read(db, job["src"], list(songs))
     mac = type("M", (), {"file": file, "have": have})
     dats = cues.analyses(mac)
@@ -466,8 +477,11 @@ def mac_place(job, songs, problems, is_open):
     def write(grids, backups):
         import rekordbox
         from sqlalchemy import text
-        if is_open():  # (rekordbox opened since the run began: next run)
+        if is_open():  # (rekordbox open since the run began, or its library changed since it was read: next run)
             grids.clear()
+            return
+        newer(grids, held, dats)
+        if not grids:
             return
         run = lambda sql, **p: db.session.execute(text(sql), p)
         run("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -538,6 +552,7 @@ def usb_place(job, songs, problems, is_open):
         return None
     try:
         lib = rekordbox_usb.opened(db_file)
+        is_open = yourwork.Since(is_open, db_file)
         have = cues.usbdb_read(lib, list(songs), layout.places(place.folder(usb), list(songs)), place.web(usb))
     except Exception as e:
         problems.append(f"the USB's rekordbox library couldn't be read: {e}")
@@ -556,7 +571,13 @@ def usb_place(job, songs, problems, is_open):
     def write(grids, backups):
         from sqlalchemy import text
         named = os.path.basename(usb.rstrip("/"))  # (its backup file, by the name it has now)
+        if is_open():  # (as rekordbox on this Mac: mac_place)
+            grids.clear()
+            return
         dats = {rel: usb + have[rel]["anlz"] for rel in grids}
+        newer(grids, held, dats)
+        if not grids:
+            return
         cues.anlz_backup(usb, [f for d in dats.values() for f in _parts(d)], backups, "grid")
         saved = rekordbox_usb.backup(db_file, backups, named)
         made, seen = rekordbox_usb.copies(job)
@@ -830,6 +851,14 @@ def may_write(p, rel, main, places):
     return True
 
 
+def yours(dir, rel, moved):
+    """A grid you moved in rekordbox (this Mac's or the USB's; the newest last): the whole song is yours (yourwork.py),
+    its cues stay exactly where you put them."""
+    for when, p in sorted(moved, key=lambda m: m[0]):
+        if p.name == "mac" or p.name.startswith("usb@"):
+            yourwork.grid_moved(dir, [rel], "mac" if p.name == "mac" else "usb", when)
+
+
 def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was):
     """Every song you set no grid for: the main app's grid into the other apps (writes, {place: {rel: grid}}).
     A grid moved by hand in another app since (on a deck, a CDJ, in Serato or rekordbox) is the newest edit: it
@@ -866,6 +895,7 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 hit = bool(b) and not same(p.own(rel, g), b) and (p.name == t[2] or not same(g[:2], mine))
             if hit:
                 moved.append((g[2], p))
+        yours(dir, rel, moved)
         if [m for m in moved if m[1].name != t[2]]:
             when, p = max(moved, key=lambda m: m[0])
             if len({norm(*m[1].have[rel][:2]) for m in moved}) > 1 and len(moved) > 1:
@@ -1096,6 +1126,7 @@ def run(job):
                     continue
                 if same(done[p.name], p.own(rel, mine)) or g[2] > e.get("t", 0):
                     moved.append((g[2], p))
+            yours(dir, rel, moved)
             if moved:
                 when, p = max(moved, key=lambda m: m[0])
                 rows.append({"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "adopted"})
