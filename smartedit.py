@@ -219,11 +219,13 @@ def apply(data, ops):
                 song["cut"] = song.get("cut", []) + [[p["s"], p["label"]]]  # (you took it off: no redo puts it back)
                 song["points"] = [x for x in song["points"] if x is not p]
             song["rev"] = song.get("rev", 0) + 1
+            song["hand"] = 1  # (your own edit: it goes on, also in a song that's yours, yourwork.py)
             n += 1
         elif kind in ("remove", "takeoff", "removeall"):
             for rel in (songs if kind == "removeall" else files):
                 if songs.get(rel, {}).get("points"):
                     _off(songs[rel])
+                    songs[rel]["hand"] = 1
                     n += 1
             if kind == "takeoff":
                 data["bothAsked"], data["both"] = True, []
@@ -257,6 +259,7 @@ def apply(data, ops):
                 song = songs.get(rel)
                 if song and redo_ok(song, rel in yours) and song.get("again") is not True:
                     song["again"] = True
+                    data.get("yours", {}).pop(rel, None)  # (asked for this song: The Crate's to work out again)
                     if on_deck(song):
                         song["sure"] = True
                     else:
@@ -277,6 +280,7 @@ def apply(data, ops):
                 song.pop("off", None)
                 song.pop("own", None)
                 song.pop("touched", None)  # (asked for this song: auto cues again)
+                data.get("yours", {}).pop(rel, None)
                 if not song.get("points") or song.pop("old", None):  # worked out again at the next run
                     song.pop("v", None)
                 n += 1
