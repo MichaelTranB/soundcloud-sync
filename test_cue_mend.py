@@ -548,7 +548,7 @@ class Mend(unittest.TestCase):
                 held = have.pop("hot:F")
                 self.put(p, "lamp.mp3", have if change is None else {**have, "hot:F": {**held, **change}})
                 self.assertEqual(self.mend(h=h), ("Nothing to put back.", False), (at, change))
-                self.assertFalse(cuemend.status(self.dir, False).get("done"), (at, change))
+                self.assertFalse((cuemend.status(self.dir, False) or {}).get("done"), (at, change))
                 got = self.truth("lamp.mp3")
                 self.assertEqual(got.get("hot:G"), g["hot:G"])
                 change = change or {}
