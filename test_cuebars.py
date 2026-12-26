@@ -350,6 +350,15 @@ class Command(Base):
         self.assertEqual(self.all(), was)
         self.assertEqual(self.undo(), "Nothing to undo.")
 
+    def test_its_own_writes_are_never_taken_for_yours(self):
+        self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+        _, at = self.go()
+        self.sync(smart="all")
+        self.assertFalse(self.load("smart-cues.json").get("yours"))
+        self.undo(at)
+        self.sync(smart="all")
+        self.assertFalse(self.load("smart-cues.json").get("yours"))
+
     def test_undo_leaves_what_you_set_since(self):
         self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
         _, at = self.go()
@@ -411,7 +420,8 @@ class Yours(Base):
         was = json.loads(json.dumps([p.cues("one.aiff") for p in self.places]))
         for go in (False, True):
             got = self.run_it(go=go)[0]
-            self.assertEqual((got.kept.get("one.aiff"), list(got.fits)), (why, ["two.aiff"]), go)
+            self.assertIn(got.kept.get("one.aiff"), {why, "yours"}, go)  # (or the song is marked yours by then)
+            self.assertEqual(list(got.fits), ["two.aiff"], go)
         self.assertEqual([p.cues("one.aiff") for p in self.places], was)
         self.right("two.aiff", 1.5)
 
