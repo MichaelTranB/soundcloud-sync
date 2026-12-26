@@ -591,13 +591,21 @@
       } else { const n = mk('span', { className: 'ceN' }), nm = c ? c.name || '' : '', [t, at] = splitBar(nm);
         n.dataset.t = at ? t : nm; n.dataset.b = at ? nm.slice(t.length).trim() : ''; b.append(n); }
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
-      b.onclick = () => { if (D.naming !== i) pad(D, i); };  // never while its name is being typed (see onkeyup)
+      b.onclick = e => {
+        if (D.naming === i) return;  // never while its name is being typed (see onkeyup)
+        if (e.detail < 2) D.woke = !!D.audio && D.audio.paused;  // (a double-click's first press started it)
+        pad(D, i);
+      };
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
       b.ondragend = () => { D.dragging = -1; D.padBox.querySelectorAll('.over').forEach(x => x.classList.remove('over')); };
       b.ondragover = e => { if (D.dragging >= 0 && D.dragging !== i) { e.preventDefault(); b.classList.add('over'); } };
       b.ondragleave = () => b.classList.remove('over');
       b.ondrop = e => { e.preventDefault(); b.classList.remove('over'); const from = D.dragging; D.dragging = -1; if (from >= 0) moveTo(D, from, i); };
-      b.ondblclick = () => { if (D.pads[i]) { D.sel = i; D.naming = i; drawPads(D); drawTools(D); } };
+      b.ondblclick = () => {  // a rename: a paused deck stays paused
+        if (!D.pads[i]) return;
+        if (D.woke && D.audio) { D.audio.pause(); seek(D, D.pads[i].s); }
+        D.sel = i; D.naming = i; drawPads(D); drawTools(D);
+      };
       D.padBox.append(b);
     });
     D.padBox.querySelectorAll('.ceN').forEach(fitName);
@@ -613,10 +621,16 @@
     while (lo < hi) { const m = (lo + hi + 1) >> 1; put(cut(m)); if (fits()) lo = m; else hi = m - 1; }
     put(lo ? cut(lo) : '');
   }
+  // a press on a pad (mouse, touch or its key): its cue plays from there, paused or not, as in rekordbox; an empty
+  // one is set at the playhead
   function pad(D, i) {
     if (!D.song) return;
     const c = D.pads[i];
-    if (c) { D.sel = i; seek(D, c.s); drawPads(D); drawTools(D); return; }
+    if (c) {
+      D.sel = i; seek(D, c.s);
+      if (D.audio && D.audio.paused) { D.audio.play().catch(() => {}); drawTrans(D); }
+      drawPads(D); drawTools(D); return;
+    }
     const s = quant ? snap(now(D), D.grid) : Math.round(now(D) * 1000) / 1000;
     const at = D.pads.indexOf(null);  // no gaps: an empty pad's cue goes on the first empty letter
     D.sel = at;
@@ -1583,8 +1597,7 @@
     bend: (D, dir, e) => { D.bend = dir; D.bendKey = e.code; rate(D); },
     tempo: (D, dir) => { const T = D.sync && leader(D) || D;
       T.tempo = Math.max(-0.16, Math.min(0.16, Math.round(((T.tempo || 0) + dir * 0.005) * 1000) / 1000)); rate(T); follow(); decks.forEach(drawSync); },
-    hot: (D, i) => { if (!D.song) return; const c = D.pads[i]; pad(D, i);
-      if (c && D.audio && D.audio.paused) { D.audio.play().catch(() => {}); drawTrans(D); } },
+    hot: (D, i) => pad(D, i),
     clear: (D, i) => { if (!D.pads[i]) return; D.sel = i; drawPads(D); drawTools(D); del(D); },
     here: D => moveHere(D),
     mset: D => { if (!D.song || !D.ready) return; const s = here(D);

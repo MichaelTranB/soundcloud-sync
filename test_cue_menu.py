@@ -246,7 +246,7 @@ for (const key of ['B', ' ', 'x', ' ', 'Enter']) {
   inp.onkeyup(e);
   b.onclick();  // what Chromium does after a space or Enter let go inside a button
 }
-D.naming = -1; b.onclick();  // a plain click on the pad still plays its cue
+D.naming = -1; b.onclick({ detail: 1 });  // a plain click on the pad still plays its cue
 console.log(JSON.stringify([calls, stopped, prevented]));
 """ % body)
         self.assertEqual(out, [["pad4"], 5, 3])

@@ -1587,7 +1587,8 @@ const BPM2 = n => Math.round(n * 100) / 100;
 const retempo = (g, bpm) => gnorm({ bpm: BPM2(bpm), t0: firstDown(g), b0: 1 });
 // ---- end of grid math
 
-function seek(t) { A.currentTime = Math.min(Math.max(0, t), Math.max(0, secs() - 0.05)); draw(); }
+function seek(t) {  // (its length not known yet: the sound takes the place as it loads, never 0:00)
+  const S = secs(); A.currentTime = Math.max(0, S ? Math.min(t, S - 0.05) : t); draw(); }
 function jump(n) { const g = cur && cur.grid, t = A.currentTime;
   seek(g ? (A.paused && quant ? snap(t + n * per(g), g) : t + n * per(g)) : t + n * 0.5); }
 $('#jb').onclick = () => jump(-4); $('#jf').onclick = () => jump(4);
@@ -1703,16 +1704,18 @@ function drawPads() {
 // tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete
 function holdable(box, sel, tap, hold) {
   let press = null;
-  box.addEventListener('pointerdown', e => { const b = e.target.closest(sel); if (!b) return;
+  box.addEventListener('pointerdown', e => { owed = false; const b = e.target.closest(sel); if (!b) return;
     const p = press = {b, long: false}; p.timer = setTimeout(() => { p.long = true; hold(b); }, 480); });
   box.addEventListener('pointerup', () => { if (!press) return; clearTimeout(press.timer); const p = press; press = null; if (!p.long) tap(p.b); });
   box.addEventListener('pointercancel', () => { if (press) clearTimeout(press.timer); press = null; });
   box.addEventListener('contextmenu', e => e.preventDefault());
+  box.addEventListener('click', () => { if (owed && A.src && A.paused) A.play().catch(() => {}); owed = false; });
 }
 holdable($('#pads'), '.pad', b => tapPad(+b.dataset.i), b => { const i = +b.dataset.i; if (cur.pads[i]) menu({pad: i}); });
 holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playCue(cur.mem[+b.dataset.m]),
   b => { const c = cur.mem[+b.dataset.m]; if (c) menu({mem: c}); });
-function playFrom(t) { seek(t); if (A.src) A.play().catch(() => {}); }
+let owed = false;  // (still paused: the phone refused sound as the finger lifted, so the click right after asks again)
+function playFrom(t) { seek(t); if (A.src) { A.play().catch(() => {}); owed = A.paused; } }
 function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
   const s = quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000;  // (Quantize off: where you tapped)
   return {s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000))};
