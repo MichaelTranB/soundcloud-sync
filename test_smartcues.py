@@ -730,6 +730,21 @@ class Aim(unittest.TestCase):
                         self.run_sync(places, keep=True, bars=True)
                     self.assertEqual(set(self.held(places)), {cueedit.code("#e62828")}, self.held(places))
 
+    def test_every_colour_you_can_pick_stays(self):
+        """Any of rekordbox's 16 colours on the Outro, in any library, reaches the others and stays (its purple changed
+        to lavender went back: a player's own save of that purple, but only on the stick)."""
+        from smartedit import MENU
+        self.assertIn("#aa72ff", MENU)
+        for i, kind in enumerate(("mac", "usbdb", "usbanlz", "engine")):
+            for color in MENU:
+                if (kind, color) == ("usbdb", "#aa72ff"):  # (a player's own save of the purple looks the same there)
+                    continue
+                with self.subTest(kind=kind, color=color):
+                    places = self.four([*PTS, {"s": 60.0, "label": "Outro"}])
+                    self.paint(places, i, color, 60000)
+                    self.run_sync(places, keep=True, bars=True)
+                    self.assertEqual(set(self.held(places, 60000)), {cueedit.code(color)})
+
     def test_a_colour_taken_off_a_late_cue_stays_off(self):
         """The player saved the cues later by the file's start: the note to leave it goes by the shared cues' time."""
         places = self.four()
