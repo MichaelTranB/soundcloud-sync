@@ -33,7 +33,7 @@ PAUSE = 86400  # after an Undo, automatic syncs wait this long for your press (n
 APPS = ("rekordbox", "Engine DJ", "Serato DJ Pro", "Serato DJ Lite")  # (their process names)
 # The Crate's own records of what each library holds: they go back with the libraries, so the next sync sees
 # no change of yours in what an Undo put back
-RECORDS = ("dj-written.json", "dj-lists-written.json", "cues-state.json", "dj-rekordbox-usb.json",
+RECORDS = ("dj-written.json", "dj-lists-written.json", "cues-state.json", "cues-sending.json", "dj-rekordbox-usb.json",
            "dj-engine-grids.json", "dj-rekordbox-anlz.json", "dj-rekordbox-copied.json", "names-shown.json",
            "grid-carry.json", "grid-edits.json", "smart-cues.json", "dj-engine-art.json", "dj-energy-wrote.json")
 STAMP = r"(\d{8}-\d{6})(?:-\d+)?"
