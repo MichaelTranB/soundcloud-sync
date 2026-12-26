@@ -261,6 +261,108 @@ class RedoAuto(Songs):
                             self.run_on(places, keep=keep), self.run_on(places, keep=keep)
                             self.assertEqual(self.marked(), [rel])
 
+    def undo(self, usb=""):
+        return cues.undo(self.dir, self.src, usb, is_open=lambda: False)
+
+    def noted(self, name="cues-sending.json"):
+        return cues.load(os.path.join(self.dir, name), {})
+
+    def test_an_undo_after_a_stopped_run_is_no_change_of_yours(self):
+        """It takes back the run before that one; what the stopped one left stays noted till a run in step."""
+        for keep in (True, False):
+            for written in (1, 2, 3):
+                for what in ("redo", "bar numbers on"):
+                    with self.subTest(keep=keep, written=written, what=what), \
+                            mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                        places = self.crate_with_engine(keep)
+                        self.run_on(places, keep=keep, bars=False)
+                        what == "redo" and self.ask()
+                        self.stopped(places, written, keep=keep)
+                        self.undo()
+                        for _ in range(2):
+                            self.run_on(places, keep=keep)
+                            self.assertEqual(self.marked(), [])
+                        self.assertEqual(self.noted(), {})
+                        self.run_on(places)
+                        self.assertEqual(self.marked(), [])
+                        self.assertFalse(any(self.noted("cues-state.json")["held"].values()))
+                        self.assertEqual(len({str(self.held(p, "pure.mp3")) for p in places}), 1)
+
+    def test_a_change_before_or_after_an_undo_is_still_yours(self):
+        """The Undo looks for none itself: one made since the last run is there for the next to see."""
+        rel, stops = "pure.mp3", (None, 0, 1, 3)
+        for keep in (True, False):
+            for where in range(3):
+                for written in stops:
+                    for first in (True, False):
+                        with self.subTest(keep=keep, where=self.WHERE[where], written=written, first=first), \
+                                mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                            places = self.crate_with_engine(keep)
+                            self.run_on(places, keep=keep, bars=False)
+                            if written is not None:
+                                self.ask()
+                                self.stopped(places, written, keep=keep)
+                            first or self.undo()
+                            self.change(places[where], rel, self.STILL_LOOKS_ITS_OWN["two pads swapped"])
+                            first and self.undo()
+                            self.run_on(places, keep=keep), self.run_on(places, keep=keep)
+                            self.assertEqual(self.marked(), [rel])
+
+    def test_a_redos_undo_keeps_the_song_yours(self):
+        """Changed after the redo, seen, and then the redo is undone: the change is still there."""
+        rel = "pure.mp3"
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine(False)
+            self.ask()
+            self.run_on(places, keep=False)
+            self.change(places[0], rel, self.STILL_LOOKS_ITS_OWN["colour off"])
+            self.run_on(places, keep=False)
+            self.assertEqual(self.marked(), [rel])
+            self.undo()
+            self.assertEqual(self.marked(), [rel])
+
+    def test_what_a_stopped_run_left_stays_noted_where_the_next_couldnt_say(self):
+        """A library that isn't here, or whose write fails (some of it may be in); one that's only locked was read,
+        so what it holds is in the state."""
+        real = cues.apply
+        for keep in (True, False):
+            for how in ("the stick out", "the write fails", "rekordbox open"):
+                with self.subTest(keep=keep, how=how), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                    places = self.crate_with_engine(keep)
+                    self.run_on(places, keep=keep, bars=False)
+                    self.stopped(places, 3, keep=keep)
+                    left = {"the stick out": places[1:], "the write fails": places[:1]}.get(how, [])
+                    places[0].writable = how != "rekordbox open"
+
+                    def some(places, usb, writes, *a, **k):
+                        return real(places, usb, {n: w for n, w in writes.items() if n != "mac"}, *a, **k)
+                    with mock.patch.object(cues, "apply", some if how == "the write fails" else real):
+                        self.run_on(places[:1] if how == "the stick out" else places, keep=keep, bars=False)
+                    places[0].writable = True
+                    self.assertEqual(sorted(self.noted()), sorted(p.name for p in left))
+                    for _ in range(2):
+                        self.run_on(places, keep=keep, bars=False)
+                        self.assertEqual((self.marked(), self.noted()), ([], {}))
+
+    def test_a_note_of_the_wrong_shape_counts_as_none(self):
+        for bad in ("", "{", "null", "[]", "3", '{"mac": null}', '{"mac": []}', '{"mac": {"pure.mp3": null}}',
+                    '{"mac": {"pure.mp3": {"hot:A": null}}}', '{"mac": {"pure.mp3": {"hot:A": [3]}}}',
+                    '{"mac": {"pure.mp3": {"hot:A": [{}]}}}'):
+            with self.subTest(bad=bad), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places = self.crate_with_engine()
+                with open(os.path.join(self.dir, "cues-sending.json"), "w") as f:
+                    f.write(bad)
+                self.ask()
+                self.run_on(places)
+                self.assertEqual(self.marked(), [])
+                self.assertIn("Build-up (9.1)", self.by_name(places[2], "pure.mp3"))
+                self.assertFalse(os.path.exists(os.path.join(self.dir, "cues-sending.json")))
+
+    def test_the_syncs_own_undo_puts_the_note_back_too(self):
+        """The libraries go back to what a stopped run had left in them, so what it left is noted again."""
+        import safesync
+        self.assertIn(cues.SENDING, safesync.RECORDS)
+
     def test_a_dry_run_notes_nothing(self):
         places = self.crate_with_engine()
         self.ask()
@@ -358,6 +460,22 @@ class RedoAuto(Songs):
                             self.run_on(places, keep=keep), self.run_on(places, keep=keep)
                         self.assertEqual(self.marked(), [rel] if change else [])
 
+    def test_a_start_measured_anew_after_a_stopped_run_is_no_change_of_yours(self):
+        """Engine has that run's cues, read 20 ms later than it noted them."""
+        rel = "pure.mp3"
+        for keep in (True, False):
+            for change in (False, True):
+                with self.subTest(keep=keep, change=change), \
+                        mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                    places = self.crate_with_engine(keep)
+                    self.ask()
+                    self.stopped(places, 3, keep=keep)
+                    cues.CLOCK[rel] = 0.07
+                    self.change(places[2], rel, lambda h: [v.update(ms=v["ms"] + 20) for v in h.values()])
+                    change and self.change(places[2], rel, self.STILL_LOOKS_ITS_OWN["two pads swapped"])
+                    self.run_on(places, keep=keep), self.run_on(places, keep=keep)
+                    self.assertEqual(self.marked(), [rel] * change)
+
     def test_a_decks_own_save_is_no_change_of_yours(self):
         """Every cue in Engine by the MP3's start (50), later, or earlier as far as that start; in step or not."""
         for keep in (True, False):
@@ -396,6 +514,51 @@ class RedoAuto(Songs):
                         self.change(p, "mix.mp3", self.STILL_LOOKS_ITS_OWN["all taken off"])  # (the same entry)
                         self.run_on(places, keep=keep)
                         self.assertEqual(self.marked(), ["mix.mp3"])
+
+    def test_a_song_back_without_cues_in_a_library_not_written_is_no_change_of_yours(self):
+        """rekordbox open, a stick locked or the write failing: its cues go back there on a later run. And taken off
+        in the same entry they're yours, there too."""
+        rel, real = "pure.mp3", cues.apply
+        for keep in (True, False):
+            for where in range(3):
+                for how in ("locked", "the write fails", "an Undo first"):
+                    with self.subTest(keep=keep, where=self.WHERE[where], how=how), \
+                            mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                        places = self.crate_with_engine()
+                        p = places[where]
+                        for i, r in enumerate(self.rels):
+                            p.have[r]["id"] = i + 1
+                        self.run_on(places, keep=keep, bars=False), self.run_on(places, keep=keep, bars=False)
+                        p.have[rel] = {"cues": {}, "id": 99}
+
+                        def some(places, usb, writes, *a, **k):  # (nothing gets in that library)
+                            return real(places, usb, {n: w for n, w in writes.items() if n != p.name}, *a, **k)
+                        p.writable = how != "locked"
+                        with mock.patch.object(cues, "apply", some if how == "the write fails" else real):
+                            for _ in range(2):
+                                self.undo() if how == "an Undo first" else self.run_on(places, keep=keep, bars=False)
+                        p.writable = True
+                        self.run_on(places, keep=keep, bars=False), self.run_on(places, keep=keep, bars=False)
+                        self.assertEqual(self.marked(), [])
+                        keep and self.assertEqual(self.held(p, rel), self.held(places[where - 1], rel))
+                        p.writable = how != "locked"
+                        self.change(p, "mix.mp3", self.STILL_LOOKS_ITS_OWN["all taken off"])  # (the same entry)
+                        self.run_on(places, keep=keep, bars=False)
+                        self.assertEqual(self.marked(), ["mix.mp3"])
+
+    def test_all_cues_taken_off_a_song_whose_entry_was_never_noted_are_yours(self):
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine()
+            for i, r in enumerate(self.rels):
+                places[0].have[r]["id"] = i + 1
+            path = os.path.join(self.dir, "cues-state.json")
+            state = cues.load(path, {})
+            del state["rows"]
+            cues.save(path, state)
+            places[0].writable = False
+            self.change(places[0], "pure.mp3", self.STILL_LOOKS_ITS_OWN["all taken off"])
+            self.run_on(places)
+            self.assertEqual(self.marked(), ["pure.mp3"])
 
     def test_a_song_back_with_its_cues_changed_is_still_yours(self):
         rel = "pure.mp3"
@@ -499,6 +662,115 @@ class RedoAuto(Songs):
                     self.ask()  # (its pads are read when it's to be redone)
                     self.run_on(places, usb, keep=keep)
                     self.assertEqual(self.marked(), [rel])
+
+    def test_a_stopped_runs_pads_in_serato_are_no_change_of_yours(self):
+        """Stopped before Serato's files, or with some or all of them written; then an Undo, another look, or both:
+        the next run takes none of its pads for yours, and its cues don't come back in the other libraries."""
+        rel, look = "pure.mp3", {"Build-up": {"name": "Rise", "color": "#305aff"}}
+        for keep in (True, False):
+            for at in ("alone_seen" if not keep else "read_now", "smart_mark", "apply"):
+                for what in ("redo", "look"):
+                    for then in ("undo", "none", "stopped again"):
+                        with self.subTest(keep=keep, at=at, what=what, then=then), \
+                                mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                            places, usb, folder = self.with_serato(keep)
+                            self.run_on(places, usb, keep=keep, bars=False)
+                            kw = {"keep": keep, "bars": False}
+                            what == "redo" and self.ask()
+                            for k in [{"look": look} if what == "look" else {}] + [{}] * (then == "stopped again"):
+                                if at == "apply":
+                                    self.stopped(places, 3, usb, **kw, **k)
+                                    continue
+                                with mock.patch.object(cues, at, side_effect=KeyboardInterrupt), \
+                                        self.assertRaises(KeyboardInterrupt):
+                                    self.run_on(places, usb, **kw, **k)
+                            then == "undo" and self.undo(usb)
+                            for _ in range(2):
+                                self.run_on(places, usb, **kw)
+                                self.assertEqual(self.marked(), [])
+                            if keep:
+                                self.assertEqual({v[1] for v in self.in_serato(folder, rel).values()},
+                                                 {v[1] for v in self.held(places[0], rel).values()})
+                            self.assertEqual(self.noted(), {})
+                            if keep:
+                                self.in_serato(folder, rel, lambda pads: pads[2].update(name="my part"))
+                            else:
+                                self.in_serato(folder, rel, self.SWAP)
+                                self.ask()
+                            self.run_on(places, usb, **kw)
+                            self.assertEqual(self.marked(), [rel])
+
+    def test_a_stopped_runs_pads_in_serato_stay_known_till_theyre_read(self):
+        """The next run doesn't keep cues in step (it reads no pads), or can't read the song's file."""
+        import serato
+        rel, real = "pure.mp3", serato.cues
+
+        def locked(path):
+            if path.endswith(rel):
+                raise OSError("locked")
+            return real(path)
+        for then in ("out of step", "not read", "undone, not read"):
+            for late in (0, -20, 20):  # (ms its start is measured anew by: every pad moves)
+                with self.subTest(then=then, late=late), \
+                        mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                    places, usb, folder = self.with_serato()
+                    self.run_on(places, usb, bars=False)
+                    look = {"Build-up": {"name": "Rise", "color": "#305aff"}} if not late else None
+                    cues.CLOCK[rel] += late / 1000
+                    for v in places[2].have[rel]["cues"].values():  # (Engine's are read by its start)
+                        v["ms"] += late
+                    then[:6] == "undone" and self.ask()
+                    with mock.patch.object(cues, "read_now", side_effect=KeyboardInterrupt), \
+                            self.assertRaises(KeyboardInterrupt):
+                        self.run_on(places, usb, bars=False, look=look)
+                    if then[-8:] == "not read":
+                        with mock.patch.object(serato, "cues", locked):
+                            then[:6] == "undone" and self.undo(usb)
+                            self.run_on(places, usb, bars=False)
+                    else:
+                        self.run_on(places, usb, bars=False, keep=False)
+                        self.run_on(places, usb, bars=False, keep=False)
+                    for _ in range(2):
+                        self.run_on(places, usb, bars=False)
+                        self.assertEqual(self.marked(), [])
+                    self.assertEqual(self.noted(), {})
+                    if not late:
+                        self.in_serato(folder, rel, lambda pads: pads[2].update(name="my part"))
+                        self.run_on(places, usb, bars=False)
+                        self.assertEqual(self.marked(), [rel])
+
+    def test_a_change_in_serato_after_a_stopped_run_is_still_yours(self):
+        """Made before or after an Undo too."""
+        rel = "pure.mp3"
+        for undo in (None, "before", "after"):
+            with self.subTest(undo=undo), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places, usb, folder = self.with_serato()
+                self.run_on(places, usb, bars=False)
+                self.ask()
+                with mock.patch.object(cues, "read_now", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    self.run_on(places, usb)
+                undo == "before" and self.undo(usb)
+                self.in_serato(folder, rel, lambda pads: pads[1].update(name="my part"))
+                undo == "after" and self.undo(usb)
+                self.run_on(places, usb)
+                self.assertEqual(self.marked(), [rel])
+
+    def test_a_stopped_redos_pads_on_other_places_are_its_own(self):
+        """It may have put its cues in song order in Serato: that is no swap of yours (smart_swapped)."""
+        rel = "pure.mp3"
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places, usb, folder = self.with_serato(False)
+            self.ask()
+            self.stopped(places, 3, usb, keep=False)
+            self.in_serato(folder, rel, self.SWAP)  # (as that run would have)
+            self.ask()  # (its pads are looked at only when the song's to be redone)
+            self.run_on(places, usb, keep=False)
+            self.assertEqual(self.marked(), [])
+            self.in_serato(folder, rel, self.SWAP)
+            self.ask()
+            self.run_on(places, usb, keep=False)
+            self.assertEqual(self.marked(), [rel])
 
     def test_a_crate_pad_renamed_or_moved_in_serato_makes_the_song_yours(self):
         rel = "pure.mp3"

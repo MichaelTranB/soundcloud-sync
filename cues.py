@@ -2590,33 +2590,50 @@ def alone_seen(state, rels, places, writes, done):
 SENDING = "cues-sending.json"  # (what a run is putting in the libraries, till cues-state.json says it: sending_note)
 
 
-def sending_note(dir, writes, here="", rels=()):
+def sending(dir):
+    """What sending_note() has kept: nothing when it can't be read as that (a damaged file)."""
+    note = load(os.path.join(dir, SENDING), {})
+    try:
+        if all(vs and isinstance(vs, list) and all(v is None or isinstance(v["ms"], (int, float)) for v in vs)
+               for songs in note.values() for keys in songs.values() for vs in keys.values()):
+            return note
+    except (AttributeError, KeyError, TypeError):
+        pass
+    return {}
+
+
+def sending_note(dir, writes, here="", rels=(), pads=None):
     """Notes what this run is about to put in each library, {place: {rel: {key: [cue or None]}}}, before the first is
     written: a run stopped before cues-state.json is saved (quit, a crash) leaves cues there the state knows nothing
-    of, and they're no change of yours (smart_touched). What an earlier stopped run left stays in it. here: a USB's
-    "serato@<USB>", the songs (rels, and each one written) whose pads may move there too (smart_swapped)."""
-    note = load(os.path.join(dir, SENDING), {})
-    for name, songs in writes.items():
+    of, and they're no change of yours (smart_touched). What an earlier stopped run left stays in it. An MP3's cues
+    in Engine are noted by its own clock (its start may be measured anew). here: a USB's "serato@<USB>", the songs
+    (rels, and each one written) whose pads may move there too (smart_swapped), with what they get where it's known
+    (pads: {rel: {key: cue}}, serato_left). Returns what was noted before."""
+    note, was = sending(dir), sending(dir)
+    for name, songs in [*writes.items(), *([(here, pads)] if here and pads else [])]:
         for rel, keys in songs.items():
-            at = note.setdefault(name, {}).setdefault(rel, {})
+            at, late = note.setdefault(name, {}).setdefault(rel, {}), -first(rel) if name.startswith("engine@") else 0
             for k, v in keys.items():
-                at[k] = [o for o in at.get(k, ()) if o != v] + [v]
+                at[k] = [o for o in at.get(k, ()) if o != _later(v, late)] + [_later(v, late)]
     for rel in {*rels, *(r for songs in writes.values() for r in songs)} if here else ():
         note.setdefault(here, {}).setdefault(rel, {})
     if note:
         save(os.path.join(dir, SENDING), note)
+    return was
 
 
-def sending_done(dir, places, rels, writes, done, here="", failed=()):
+def sending_done(dir, places, rels, writes, done, here="", failed=(), was=None):
     """cues-state.json is saved: what sending_note() kept of these songs is let go, but for a library not here, or
-    one (or a song's Serato tag: failed) that couldn't be written."""
+    one (or a song's Serato tag: failed) that couldn't be written or read. was: what it had before an Undo, which
+    looks for no change of yours, so what a stopped run left before it stays noted for the next run."""
     path = os.path.join(dir, SENDING)
     if DRY or not os.path.exists(path):
         return
-    note, kept = load(path, {}), {here: set(failed)} if here else {}
-    kept.update({p.name: set() for p in places if p.name in done or p.name not in writes})
+    note, kept, was = sending(dir), {here: set(failed)} if here else {}, was or {}
+    kept.update({p.name: set(p.failed) for p in places if p.name in done or p.name not in writes})
     for name in kept.keys() & note.keys():
-        note[name] = {r: v for r, v in note[name].items() if r not in rels or r in kept[name]}
+        old = {r: v for r, v in (was.get(name) or {}).items() if r in rels and r not in kept[name]}
+        note[name] = {**{r: v for r, v in note[name].items() if r not in rels or r in kept[name]}, **old}
     note = {name: songs for name, songs in note.items() if songs}
     if note:
         save(path, note)
@@ -2635,30 +2652,37 @@ def _hold(state, name, rel, cues=None):
     at = state.setdefault("held", {}).setdefault(name, {})
     at.pop(rel, None)
     cues = None if cues is None else {k: v for k, v in cues.items() if v}
-    if cues is not None and cues != smart_base(state, rel, name):
+    if cues is not None and cues != {k: v for k, v in smart_base(state, rel, name).items() if v}:
         at[rel] = cues
 
 
-def held_note(state, rels, places, songs, writes, done, keep):
-    """After a run, for each song with The Crate's cues on a deck: its row in each library ("rows", a song back in one
-    has another: smart_touched), and with cues not kept in step (keep False) what each library holds now (_hold; an
-    Engine MP3's cues by the start in "starts")."""
+def held_note(state, rels, places, songs, writes, done, had=None):
+    """After a run, for each song with The Crate's cues on a deck, what each library holds of it now, where the state
+    doesn't say so (_hold: cues not kept in step, a library that couldn't be written; an Engine MP3's cues by the
+    start in "starts"), and its row there ("rows", a song back in one has another: smart_touched): a new one only
+    once its cues are in there again. had (an Undo, {place: {rel: cues}}): what the state said each held before it,
+    which stands but for its own writes: it looks for no change of yours, so the next run must see one."""
     import smartcues
     for rel in rels:
         mine = smartcues.cued(songs.get(rel) or {})
         for p in places:
-            cues = p.cues(rel)
-            if mine and rel not in p.failed:
-                state.setdefault("rows", {}).setdefault(rel, {})[p.name] = row_of(p, rel, places)
+            cues, row = p.cues(rel), row_of(p, rel, places)
             if cues is None:
+                if mine and rel not in p.failed:
+                    state.setdefault("rows", {}).setdefault(rel, {})[p.name] = row
                 continue
-            if keep or not mine:
+            if not mine:
                 _hold(state, p.name, rel)
                 continue
             if p.kind == "engine" and rel in CLOCK:
                 state.setdefault("starts", {}).setdefault(p.name, {}).setdefault(rel, first(rel))
-            now = {**cues, **((writes.get(p.name) or {}).get(rel) or {} if p.name in done else {})}
-            _hold(state, p.name, rel, {k: _later(v, -started(state, p, rel)) for k, v in now.items()})
+            late = -started(state, p, rel)
+            put = (writes.get(p.name) or {}).get(rel) or {} if p.name in done else {}
+            now, put = ({k: _later(v, late) for k, v in cs.items()} for cs in (cues, put))
+            _hold(state, p.name, rel, {**(((had or {}).get(p.name) or {}).get(rel) or now), **put})
+            base = {k for k, v in smart_base(state, rel, p.name).items() if v}
+            if not base or base & {k for k, v in {**now, **put}.items() if v}:
+                state.setdefault("rows", {}).setdefault(rel, {})[p.name] = row
 
 
 def row_of(p, rel, places):
@@ -2719,6 +2743,25 @@ def smart_pending(rel, song, truth):
     return {k: truth[k] for k in smart_ours(song, "mac", rel, truth) if truth.get(k)}
 
 
+def serato_form(dir, rel, truth, songs):
+    """A song's shared hot cues ({key: cue}) as Serato's pads get them: by its clock, no loop's end."""
+    to = smart_clock("serato", rel, lead_of(dir, rel, songs))
+    cues = {k: clean(truth.get(k)) for k in (f"hot:{x}" for x in LETTERS)}
+    return {k: {f: to(c["ms"] / 1000) if f == "ms" else v for f, v in c.items() if f != "end"}
+            for k, c in cues.items() if c}
+
+
+def serato_left(state, sent, here, rel, have):
+    """The pads ({pad: cue}) of a USB's copy as a run that was stopped put them there (sent: sending), noted as given:
+    not yours, so the shared cues go over them."""
+    put = (sent.get(here) or {}).get(rel) or {}
+    left = {i: v for i, v in have.items() if i < 8 and v and any(
+        o and not serato_moved(v, o) for o in put.get(f"hot:{LETTERS[i]}", ()))}
+    if left:
+        state["tracks"].setdefault(rel, {"truth": {}}).setdefault(here, {}).update({str(i): v for i, v in left.items()})
+    return left
+
+
 def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=None, later=None, hold=None,
                over=None, wait=None, noted=lambda name, rel: None):
     """Serato keeps cues in the song file itself: on a USB Serato has used, the USB's copy of each song gets your hot
@@ -2762,20 +2805,11 @@ def pad_serato(dir, usb, rels, tracks, truth_of, force, songs, problems, failed=
         t = tracks.get(rel)
         if t is None or (not truth and not t.get(name) and not force.get(rel)):  # (your last cue deleted: still)
             continue
-        to = smart_clock("serato", rel, lead_of(dir, rel, songs))
-        want = {}
         base = t.get(name)
         keep = {f"hot:{x}" for i, x in enumerate(LETTERS) if not (base or {}).get(str(i))
                 and (hold.get(rel) or {}).get(f"hot:{x}") == truth.get(f"hot:{x}") is not None
                 and f"hot:{x}" not in force.get(rel, ())}  # (a copy never given it gets none; one given it follows)
-        for i, x in enumerate(LETTERS):
-            if f"hot:{x}" in keep:
-                continue
-            c = clean(truth.get(f"hot:{x}"))
-            if c:
-                c.pop("end", None)
-                c["ms"] = to(c["ms"] / 1000)
-                want[str(i)] = c
+        want = {str(LETTERS.index(k[4:])): c for k, c in serato_form(dir, rel, truth, songs).items() if k not in keep}
         if base == want and not force.get(rel) and not over.get(rel):
             continue
         if there is None:
@@ -2842,14 +2876,15 @@ def _pad(pads, i, v):
         pads.pop(str(i), None)
 
 
-def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
+def serato_in(dir, usb, rels, state, songs, problems, budget=60.0, failed=None):
     """Hot cues you set in Serato itself, on a USB Serato has used: {rel: (its "serato@<USB>", {pad: cue as Serato
     holds it}, first, its file's time)} for the pads that changed since they were last read there or given (a copy
     is read only when its file changed since it was last read; the rest of a big USB is read on the next runs).
     A copy read for the first time (first: a new song there, or every one once after this update) only notes what
     Serato holds as its starting point: a pad there that differs from the shared cue is yours to review
     (serato_take), never taken in silently. serato_take puts the rest in the shared cues, so they reach rekordbox,
-    Engine DJ and the USB's rekordbox like an edit made there; sync() notes a copy as read once none waits."""
+    Engine DJ and the USB's rekordbox like an edit made there; sync() notes a copy as read once none waits. The songs
+    a stopped run gave pads come first; failed (a set) gets the ones that couldn't be read (sending_done)."""
     here = serato_name(usb) if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else None
     if not here or FOLLOW:  # (a USB you keep up to date only follows: never taken for an edit)
         return {}
@@ -2859,7 +2894,9 @@ def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
     state.pop("seratoRead", None)  # (the old marks: each copy is read once more, for its starting point)
     read = state.setdefault("seratoAt", {}).setdefault(here, {})
     there, out, start, twins_of = layout.places(folder, rels), {}, time.time(), smart_copies(songs)
-    for rel in rels:
+    sent = sending(dir)
+    left_in = sent.get(here) or {}
+    for rel in sorted(rels, key=lambda r: r not in left_in):
         copy = os.path.join(folder, there.get(rel, rel))
         try:
             at = os.stat(copy).st_mtime_ns
@@ -2873,6 +2910,8 @@ def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
             have = serato.cues(copy)
         except Exception as e:
             problems.append(f"Serato's cues on {rel} couldn't be read: {e}"[:300])
+            if failed is not None:
+                failed.add(rel)
             continue
         if have is None:  # (a kind of file Serato's cues can't be put in)
             read[rel] = at
@@ -2880,10 +2919,12 @@ def serato_in(dir, usb, rels, state, songs, problems, budget=60.0):
         song = songs.get(rel) or {}
         pads = {f"hot:{LETTERS[i]}": v for i, v in have.items() if i < 8}
         ours = smart_known(rel, song, twins_of(rel), "serato", pads, lead=lead_of(dir, rel, songs))
-        first = rel not in read
+        first, left = rel not in read, serato_left(state, sent, here, rel, have)
         if first:  # (its starting point: the pads that hold the shared cue; the rest are Serato's own till you say)
             t = state["tracks"].setdefault(rel, {"truth": {}})
             t[here], mine = serato_first(state, here, rel, have, ours, t.get("truth") or {}, lead_of(dir, rel, songs))
+            t[here].update({str(i): v for i, v in left.items()})
+            mine = {i: v for i, v in mine.items() if i not in left}
         else:
             mine, last = serato_new(state, here, rel, have, ours), (state["tracks"].get(rel) or {}).get(here) or {}
             own, given = smart_ours(song, "serato", rel, pads), [v for v in last.values() if v]
@@ -3515,6 +3556,8 @@ def smart_touched(rel, song, places, state, twins, wiped=(), sending=None):
         return False  # (an older version's state, cues not kept in step any more: what the others held isn't noted)
     for p in places:
         put, cues, late = (sending.get(p.name) or {}).get(rel) or {}, p.cues(rel), started(state, p, rel)
+        if p.kind == "engine":  # (noted by Engine's own clock)
+            put = {k: [_later(v, first(rel)) for v in vs] for k, vs in put.items()}
         base = {k: v for k, v in smart_base(state, rel, p.name).items() if v}
         was = {k: _later(v, late) for k, v in base.items()}
         if p.kind == "engine" and rel in CLOCK and was and cues and all(cues.get(k) and abs(
@@ -3569,7 +3612,7 @@ def smart_yours(dir, data, rels, places, state, copies, more=None):
     an edit still on its way): from then on no Redo auto cues takes the song (smartedit.redo_ok), the change long
     since the same everywhere too. more: Serato's cues (smart_swapped). Returns True when any was new."""
     import cueedit, smartcues
-    state, sending = {} if state is None else state, load(os.path.join(dir, SENDING), {})
+    state, sent = {} if state is None else state, sending(dir)
     edits, wiped, new = {r: e for r, e in cueedit.pending(dir).items() if isinstance(e, dict)}, None, False
     for rel in rels:
         song = data["songs"].get(rel) or {}
@@ -3580,8 +3623,8 @@ def smart_yours(dir, data, rels, places, state, copies, more=None):
             keys = set(cueedit.changed(edits[rel])) & set(smart_known(rel, song, copies(rel), "mac", base))
         if not keys:
             wiped = smart_wiped(rels, places, state) if wiped is None else wiped
-        if keys or smart_touched(rel, song, places, state, copies(rel), wiped, sending) or \
-                smart_swapped(rel, song, state, copies(rel), more, sending, lead_of(dir, rel, data["songs"])):
+        if keys or smart_touched(rel, song, places, state, copies(rel), wiped, sent) or \
+                smart_swapped(rel, song, state, copies(rel), more, sent, lead_of(dir, rel, data["songs"])):
             song["touched"], new = 1, True
     return new
 
@@ -3893,9 +3936,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                         if have is not None and k not in force.get(rel, ()) and have.get(k) != v:
                             hist.append({"rel": rel, "key": k, "place": p.name, "old": have.get(k), "new": v,
                                          "redo": True})
-            sending_note(dir, writes, serato_name(usb), [*redone, *late])
-            done = apply(places, usb, writes, backups, problems, is_open)
             here = serato_name(usb)
+            sent = sending_note(dir, writes, here, [*redone, *late])
+            done = apply(places, usb, writes, backups, problems, is_open)
             sall, sfailed = {r: [] for r in [*rels, *redone, *late]}, set()
             smart_serato(dir, src, usb, rels, data, marks, problems,
                          lambda rel, more: smart_own(rel, songs.get(rel) or {}, places, {}, more), want, refill, sall,
@@ -3914,13 +3957,16 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             smart_mark(data, marks, done, places, writes)
             smart_held(data, places, writes, done, marks, rels, want, smart_undone(edits, writes, done))
             alone_seen(state, rels, places, writes, done)  # what the Cue Editor shows while cues aren't in step
-            held_note(state, rels, places, songs, writes, done, False)
+            held_note(state, rels, places, songs, writes, done)
+            for r in (r for r, keys in (sent.get(here) or {}).items() if keys and r in rels):  # (pads a stopped run
+                for _, have in serato_of(r):  # in step gave: known as that when cues are kept in step again)
+                    serato_left(state, sent, here, r, {LETTERS.index(k[4:]): v for k, v in have.items()})
             for r, hs in sall.items():
                 if hs:
                     _hold(state, here, r, {**smart_base(state, r, here), **{
                         str(LETTERS.index(h["key"][4:])): h["new"] for h in hs}})
             save(os.path.join(dir, "cues-state.json"), state)
-            sending_done(dir, places, rels, writes, done, here, sfailed | sfail)
+            sending_done(dir, places, rels, writes, done, here, sfailed | sfail | serato_of.failed)
             hist = [h for h in hist if h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
             hist += [dict(h, redo=True) for r in rels if r in sseen for h in sseen[r]
                      if h["key"] not in force.get(r, ())]
@@ -3974,7 +4020,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             return {"line": ", ".join(([f"smart cues on {n} song{'s' * (n != 1)}"] if n else []) + problems[:1]),
                     "in": {}, "out": {}, "unmapped": [], "waiting": len(waiting), "held": 0, "problems": problems,
                     "smart": smartcues.counts(data)}
-        sin = serato_in(dir, usb, rels, state, songs, problems)  # (hot cues you set in Serato: to every app)
+        sunread = set()
+        sin = serato_in(dir, usb, rels, state, songs, problems, failed=sunread)  # (cues set in Serato: to every app)
         s_over, s_wait = {}, {}
         for rel in rels:
             t = state["tracks"].setdefault(rel, {"truth": {}})
@@ -4146,7 +4193,13 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         if later:
             unmapped.append(f"{len(later)} MP3 song{'s' * (len(later) != 1)}: still timing where Engine DJ starts "
                             "them; their cues reach it on a later run")
-        sending_note(dir, writes, serato_name(usb), [*redone, *late])
+        here, due = serato_name(usb), {}
+        for rel in rels if usb and os.path.isfile(os.path.join(usb, "_Serato_", "database V2")) else ():
+            t = state["tracks"].get(rel) or {}
+            form = serato_form(dir, rel, t.get("truth") or {}, songs)
+            if form != {f"hot:{LETTERS[int(i)]}": v for i, v in (t.get(here) or {}).items() if v}:
+                due[rel] = form  # (pad_serato's)
+        sending_note(dir, writes, here, [*redone, *late], due)
         done = apply(places, usb, writes, backups, problems, is_open)
         smart_serato(dir, src, usb, rels, data, marks, problems,
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
@@ -4241,9 +4294,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         if namer:  # (a library with no cues yet is known from now on too: the next ones there are new)
             state["read"] = sorted(known | {p.name for p in places})
         read_now(state, places, rels, full)
-        held_note(state, rels, places, songs, writes, done, True)
+        held_note(state, rels, places, songs, writes, done)
         save(os.path.join(dir, "cues-state.json"), state)
-        sending_done(dir, places, rels, writes, done, serato_name(usb), sfail)
+        sending_done(dir, places, rels, writes, done, here, sfail | sunread)
         if pads:
             pad_take(dir, taken, writes, done, sfail, {r: pads[r].get("t") for r in force}, hist)
         for rel, why, last in namer.failed if namer else ():
@@ -4621,13 +4674,17 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 writes.setdefault(p.name, {}).setdefault(c["rel"], {})[c["key"]] = c["old"]
             elif mend is not None and have.get(c["key"]) != c["old"]:  # (changed there since: yours, it stays)
                 kept.add(c["rel"])
-        here, pads = serato_name(usb), {}
-        sending_note(dir, writes, here, {c["rel"] for c in last["changes"] if c["place"] == here})
+        here, pads, back = serato_name(usb), {}, {}
+        for c in last["changes"]:
+            if c["place"] == here:
+                back.setdefault(c["rel"], {})[c["key"]] = c["old"]
+        was = sending_note(dir, writes, here, back, back)
         done = apply(places, usb, writes, backups, problems, is_open)
         tags = serato_undo(dir, usb, [c for c in last["changes"] if c["place"].startswith("serato@") and
                                       not (c["old"] is None and not c.get("redo")) and not c.get("lost") and
                                       (mend is None or c.get("mend"))], left, pads)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        had = {p.name: {rel: dict(smart_base(state, rel, p.name)) for rel in rels} for p in places}
         for rel, back in pads.items():
             _hold(state, here, rel, {**smart_base(state, rel, here), **back})
         added = {(c["rel"], c["key"]) for c in last["changes"] if c.get("redo") and c["old"] is None}
@@ -4681,16 +4738,17 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
             nameless_note(state, rel, (state["tracks"].get(rel) or {}).get("truth"),
                           back=(last.get("nameless") or {}).get(rel))
         import smartcues
-        held_note(state, rels, places, smartcues.load(dir)["songs"], writes, done, not last.get("alone"))
+        held_note(state, rels, places, smartcues.load(dir)["songs"], writes, done, had)
         save(os.path.join(dir, "cues-state.json"), state)
-        sending_done(dir, places, rels, writes, done, here)
+        sending_done(dir, places, rels, writes, done, here, was=was)
         if not left and len(done) == len(writes):
             if redone:  # (the songs as they were before the redo, which isn't done again, nor offered till something
                 # newer is learnt, smartedit.older: yours now)
                 import cuelearn, smartedit
                 data, learnt = smartedit.load(dir), cuelearn.tags(dir, redone)
-                for rel, was in redone.items():
-                    data["songs"][rel] = {**was, "re": smartedit.VERSION, "rst": learnt[rel]}
+                for rel, was in redone.items():  # (changed by you since: still so)
+                    yours = {"touched": 1} if (data["songs"].get(rel) or {}).get("touched") else {}
+                    data["songs"][rel] = {**was, **yours, "re": smartedit.VERSION, "rst": learnt[rel]}
                 save(os.path.join(dir, "smart-cues.json"), data)
             if mend is not None and mend.get("notes"):  # (the parts of the songs' smart cue notes it changed, where
                 import smartedit  # still as it left them: a redo, a rename or a mark since stays)
