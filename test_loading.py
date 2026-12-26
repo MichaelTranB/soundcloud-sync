@@ -187,7 +187,7 @@ class Opening(unittest.TestCase):
         with open(os.path.join(HERE, "dj.html")) as f:
             dj = f.read()  # the first load runs in a background tab too, so switching to it never shows gray bars
         self.assertIn("const firstLoad = load(true);", dj)
-        self.assertIn("if ((document.hidden && first !== true) || saving) return;", dj)
+        self.assertIn("if ((document.hidden && first !== true) || saving || asking) return;", dj)
         with open(os.path.join(HERE, "index.html")) as f:
             self.assertNotIn('class="skel"', f.read())  # no gray bars on opening: the loading screen instead
 
