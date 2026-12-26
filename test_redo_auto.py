@@ -93,6 +93,43 @@ class RedoAuto(Songs):
             self.sync([mac, usb])
             self.assertEqual(self.decks([mac, usb]), after)
 
+    def test_a_cue_set_in_any_app_after_the_press_keeps_the_song_and_reaches_every_place(self):
+        """Yours ticked and the redo waiting for the USB (Michael, Dec 25: he goes back and forth between Engine DJ and
+        rekordbox and is never asked what he changed): a cue he then adds, moves, renames or colours in rekordbox, on
+        the USB or in Engine DJ is seen as the redo runs. The song stays as he left it, the same everywhere, while
+        one he didn't touch is redone."""
+        rel, bar = "pure.mp3", int(test_cue_redo.BAR * 1000)
+        ways = {"added": lambda h: h.update({"hot:G": {**HIS_PAD, "color": "#50b4ff"}}),
+                "added with no name": lambda h: h.update({"hot:G": {"ms": int(at(9) * 1000) + 300, "name": None,
+                                                                    "color": None}}),
+                "moved": lambda h: h["hot:B"].update(ms=h["hot:B"]["ms"] + 2 * bar),
+                "renamed": lambda h: h["hot:B"].update(name="my part"),
+                "coloured": lambda h: h["hot:B"].update(color="#50b4ff"),
+                "all moved": lambda h: [v.update(ms=v["ms"] + bar) for v in h.values()]}
+        for where in range(3):
+            for how, change in ways.items():
+                with self.subTest(where=("rekordbox", "USB", "Engine DJ")[where], how=how), \
+                        mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):  # (each MP3's start measured)
+                    self.tearDown(), self.setUp()
+                    places = list(self.placed())
+                    places.append(test_cue_redo.Fake("engine@X", "engine", {
+                        r: {k: dict(v) for k, v in places[0].cues(r).items() if v} for r in self.rels}))
+                    self.sync(places), self.sync(places)
+                    smartedit.queue(self.dir, {"op": "redo", "files": ["mix.mp3", rel], "yours": ["mix.mp3", rel]})
+                    self.assertIs(smartedit.view(self.dir)["songs"][rel].get("again"), True)  # (waiting)
+                    had = {k: dict(v) for k, v in places[where].cues(rel).items() if v}
+                    places[where].have[rel]["cues"] = had
+                    change(had)
+                    seen = lambda p: {k: (v["ms"], v.get("name") or None, v.get("color"))
+                                      for k, v in p.cues(rel).items() if v}
+                    left = seen(places[where])
+                    for _ in range(2):  # (and the next run leaves it so)
+                        self.sync(places)
+                        for p in places:
+                            self.assertEqual(seen(p), left, p.name)
+                    self.assertEqual(smartcues.load(self.dir)["songs"][rel].get("again"), "mine")
+                    self.assertIn("Build-up (9.1)", self.by_name(places[0], "mix.mp3"))
+
     def test_his_own_cue_seen_on_a_deck_counts_it_skipped(self):
         mac, usb = self.mixed()
         self.assertIn("pad.mp3", self.seen())  # (his pad, as the page knows it)
