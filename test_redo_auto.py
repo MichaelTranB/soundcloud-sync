@@ -756,6 +756,162 @@ class RedoAuto(Songs):
                 self.run_on(places, usb)
                 self.assertEqual(self.marked(), [rel])
 
+    def stopped_at(self, at, places, usb="", **kw):
+        """A run that stops there: that many libraries written, or as it calls that function of cues.py."""
+        if isinstance(at, int):
+            return self.stopped(places, at, usb, **kw)
+        with mock.patch.object(cues, at, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_on(places, usb, **kw)
+
+    def test_a_change_a_stopped_run_took_in_is_still_yours(self):
+        """A cue of The Crate's you moved or renamed in one app, on a song with something else to write too: what the
+        stopped run noted as its own never holds it, so it stays, everywhere, and the next run marks the song."""
+        rel, look = "pure.mp3", {"look": {what: {"name": "Hit", "color": "#305aff"} for what in ("Drop", "Build-up")}}
+        ways = {"moved": lambda c: c.update(ms=c["ms"] + 3750), "renamed": lambda c: c.update(name="my part")}
+        for where in (*self.WHERE, "Engine DJ, its start measured anew", "Serato"):
+            for how, change in ways.items():
+                for at in (0, 1, 3, "pad_serato", "read_now"):
+                    for undo in (False, True) if at == "read_now" and where in self.WHERE else (False,):
+                        with self.subTest(where=where, how=how, at=at, undo=undo), \
+                                mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                            places, usb, folder = self.with_serato()
+                            self.run_on(places, usb, bars=False)
+                            if where == "Serato":
+                                ms, name = self.in_serato(folder, rel, lambda pads: change(pads[1]))[1]
+                            else:
+                                place = places[min(2, [*self.WHERE, where].index(where))]
+                                self.change(place, rel, lambda had: change(had["hot:B"]))
+                                ms, name = self.held(place, rel)["hot:B"][:2]
+                            if where[-4:] == "anew":
+                                cues.CLOCK[rel] += 0.02
+                                for v in places[2].have[rel]["cues"].values():
+                                    v["ms"] += 20
+                            self.stopped_at(at, places, usb, bars=False, **look)
+                            undo and self.undo(usb)
+                            self.run_on(places, usb, bars=False)
+                            self.assertEqual(self.marked(), [rel])
+                            self.ask()
+                            for _ in range(2):
+                                self.run_on(places, usb, bars=False)
+                            for held in (*(self.held(p, rel) for p in places), self.in_serato(folder, rel)):
+                                self.assertTrue([v for v in held.values() if abs(v[0] - ms) < 50 and (
+                                    how == "moved" or v[1] == name)], held)
+
+    def test_a_library_only_the_second_stopped_run_wrote_is_no_change_of_yours(self):
+        """What the first left in the others is known for its own there, so the second still notes all it writes."""
+        for what in ("redo", "look"):
+            with self.subTest(what=what), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places, usb, folder = self.with_serato()
+                self.run_on(places, usb, bars=False)
+                what == "redo" and self.ask()
+                look = {"look": {"Drop": {"name": "Hit", "color": "#305aff"}}} if what == "look" else {}
+                self.stopped_at("read_now", places[::2], "", bars=False, **look)
+                self.stopped_at("read_now", places, usb, bars=False, **look)
+                for _ in range(2):
+                    self.run_on(places, usb, bars=False, **look)
+                    self.assertEqual(self.marked(), [])
+
+    def named(self):
+        """hot:G gets a name from The Crate when it has none (cuename.py, the listening left out)."""
+        import cuename
+
+        def name(namer, rel, truth, note, *a, **k):
+            v = truth.get("hot:G")
+            if not v or v.get("name"):
+                return {}
+            note["gave"] = {"hot:G": [v["ms"], "Drop 3"]}
+            namer.count += 1
+            return {"hot:G": "Drop 3"}
+        return mock.patch.object(cuename.Namer, "song", name)
+
+    @staticmethod
+    def nameless(had):
+        had["hot:G"] = {"ms": 60000, "name": "", "color": None}
+
+    def test_a_named_cue_and_an_undo_after_a_stopped_redo_are_no_change_of_yours(self):
+        """The Undo takes back the run that named a cue of yours; what the redo stopped after it left stays noted."""
+        rel = "his.mp3"
+        for at in (1, 2, 3):
+            with self.subTest(at=at), self.named(), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places = self.crate_with_engine()
+                self.change(places[0], rel, self.nameless)
+                self.run_on(places, names=True, bars=False)
+                self.assertEqual(self.held(places[1], rel)["hot:G"][1], "Drop 3")
+                before = self.marked()
+                self.ask()
+                self.stopped(places, at, names=True)
+                self.undo()
+                for _ in range(2):
+                    self.run_on(places, names=True)
+                    self.assertEqual(self.marked(), before)
+
+    def test_what_a_stopped_run_left_on_a_new_stick_is_not_asked_about(self):
+        """The name it gave a cue of yours in Serato is The Crate's, though that song's file is first read now, or
+        couldn't be in a run between, cues not kept in step: the cue moves in Serato as you move it in rekordbox."""
+        import serato
+        rel, real = "pure.mp3", serato.cues
+
+        def locked(path):
+            if path.endswith(rel):
+                raise OSError("locked")
+            return real(path)
+        for between in (False, True):
+            with self.subTest(between=between), self.named(), \
+                    mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places, usb, folder = self.with_serato()
+                self.change(places[0], rel, self.nameless)
+                self.run_on(places, usb)
+                path = os.path.join(self.dir, "cues-state.json")
+                state = cues.load(path, {})
+                for t in state["tracks"].values():  # (as a stick it doesn't know)
+                    [t.pop(n) for n in list(t) if n.startswith("serato@")]
+                state.pop("seratoAt")
+                cues.save(path, state)
+                self.stopped_at("read_now", places, usb, names=True)
+                self.assertEqual(self.in_serato(folder, rel)[6][1], "Drop 3")
+                if between:
+                    with mock.patch.object(serato, "cues", locked):
+                        self.run_on(places, usb, names=True, keep=False)
+                self.change(places[0], rel, lambda had: had["hot:G"].update(ms=62000))
+                self.run_on(places, usb, names=True)
+                self.assertEqual(self.in_serato(folder, rel)[6], (62000, "Drop 3"))
+                self.assertEqual((self.marked(), self.noted()), ([], {}))
+
+    def test_what_a_stopped_run_took_off_is_no_change_of_yours_in_a_library_read_later(self):
+        """A cue you took off on the page: a library that can't be read in the next run is seen in the one after."""
+        rel = "pure.mp3"
+        for i, where in enumerate(self.WHERE):
+            with self.subTest(where=where), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places = self.crate_with_engine()
+                self.run_on(places)
+                song = smartcues.load(self.dir)["songs"][rel]
+                last = [p["id"] for p in smartedit.ids(song) if p["id"] in smartedit.placed(song)][-1]
+                smartedit.queue(self.dir, {"op": "delete", "f": rel, "id": last})
+                self.stopped(places, 3)
+                had = places[i].have.pop(rel)
+                with mock.patch.object(places[i], "failed", {rel}):
+                    self.run_on(places)
+                places[i].have[rel] = had
+                for _ in range(2):
+                    self.run_on(places)
+                    self.assertEqual((self.marked(), self.noted()), ([], {}))
+
+    def test_the_songs_a_stopped_run_gave_pads_are_read_first(self):
+        """A big stick is read a part at a time: theirs come before the rest, whatever their names."""
+        import serato
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places, usb, folder = self.with_serato()
+            self.run_on(places, usb, bars=False)
+            self.ask("pure.mp3")
+            self.stopped_at("read_now", places, usb, bars=False)
+            for r in self.rels:
+                self.in_serato(folder, r)
+            state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+            with mock.patch.object(serato, "cues", side_effect=serato.cues) as read:
+                cues.serato_in(self.dir, usb, self.rels, state, smartcues.load(self.dir)["songs"], [])
+            self.assertEqual([os.path.basename(c.args[0]) for c in read.call_args_list],
+                             ["pure.mp3", *(r for r in self.rels if r != "pure.mp3")])
+
     def test_a_stopped_redos_pads_on_other_places_are_its_own(self):
         """It may have put its cues in song order in Serato: that is no swap of yours (smart_swapped)."""
         rel = "pure.mp3"
