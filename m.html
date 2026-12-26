@@ -1601,11 +1601,13 @@ $('#loops').onclick = e => { const b = e.target.closest('button'); if (!b || !cu
 A.ontimeupdate = () => loopKeep();
 const noSound = () => toast(cur && !soundUp(cur.s) && !cur.s.big ? (macAway ? 'Still on your Mac: open The Crate there to send it.'
   : 'Still coming from your Mac. Keep the Mac on.') : "This song isn't saved on your phone.");
-$('#play').onclick = () => { if (!A.src) return noSound(); A.paused ? A.play().catch(() => {}) : A.pause(); };
+const hasSound = () => !!A.getAttribute('src');  // (A.src set to '' reads back as this page's address)
+const play = () => A.play().catch(e => { if (!isOn && e.name === 'NotSupportedError') noSound(); });
+$('#play').onclick = () => { if (!hasSound()) return noSound(); A.paused ? play() : A.pause(); };
 A.onplay = () => { $('#play').textContent = '❚❚'; loop(); if (cur) played(cur.s.f); };
 A.onpause = A.onended = () => { $('#play').textContent = '▶'; draw(); };
 A.onerror = async () => {  // (refused partway through: at the account's limit, its words and its one button)
-  if (!A.src) return;
+  if (!hasSound()) return;
   $('#state').textContent = "Can't play this here";
   if (HOME !== 'the cloud' || A.src.startsWith('blob:')) return;
   const me = await api('/api/me').catch(() => null);
@@ -1711,14 +1713,13 @@ function holdable(box, sel, tap, hold) {
   box.addEventListener('pointerup', () => { if (!press) return; clearTimeout(press.timer); const p = press; press = null; if (!p.long) tap(p.b); });
   box.addEventListener('pointercancel', () => { if (press) clearTimeout(press.timer); press = null; });
   box.addEventListener('contextmenu', e => e.preventDefault());
-  box.addEventListener('click', () => { if (owed && A.src && A.paused) A.play().catch(() => {}); owed = false; });
+  box.addEventListener('click', () => { if (owed && hasSound() && A.paused) A.play().catch(() => {}); owed = false; });
 }
 holdable($('#pads'), '.pad', b => tapPad(+b.dataset.i), b => { const i = +b.dataset.i; if (cur.pads[i]) menu({pad: i}); });
 holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playCue(cur.mem[+b.dataset.m]),
   b => { const c = cur.mem[+b.dataset.m]; if (c) menu({mem: c}); });
 let owed = false;  // (still paused: the phone refused sound as the finger lifted, so the click right after asks again)
-function playFrom(t) { seek(t); if (!A.src) return noSound();
-  A.play().catch(e => { if (!isOn && e.name === 'NotSupportedError') noSound(); }); owed = A.paused; }
+function playFrom(t) { seek(t); if (!hasSound()) return noSound(); play(); owed = A.paused; }
 function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
   const s = quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000;  // (Quantize off: where you tapped)
   return {s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000))};
@@ -1726,12 +1727,12 @@ function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms 
 function tapPad(i) {
   const c = cur.pads[i];
   if (c) return playCue(c);
-  if (!A.src && !cur.W) return;
+  if (!hasSound() && !cur.W) return;
   change(() => { cur.pads[i] = looping() ? loopCue() : {...cueAt(A.currentTime), name: '', code: null}; });
 }
 const sortMem = () => cur.mem.sort((a, b) => a.ms - b.ms);
 function addMem() {
-  if (!A.src && !cur.W) return;
+  if (!hasSound() && !cur.W) return;
   const n = looping() ? loopCue() : {...cueAt(A.currentTime), name: '', code: null};
   if (cur.mem.some(c => c.ms === n.ms)) return;  // (one memory cue a spot)
   change(() => { cur.mem.push(n); sortMem(); });
