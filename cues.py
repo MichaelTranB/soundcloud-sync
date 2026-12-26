@@ -1601,7 +1601,7 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
     times (ms) of its cues whose colour you took off on a deck, for tint() to leave."""
     if not song.get("points") and not song.get("gone"):
         return []
-    import smartedit
+    import cuemend, smartedit
     pts, bared = {q["id"]: q for q in smartedit.ids(song)}, []
     was = dict(truth)  # (the pads' names before this run takes any off: a USB's nameless cue goes by them)
     if keep:
@@ -1632,11 +1632,16 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
                 last = base.get(key)  # (None: a stick not seen before, which can't tell an edit from an old copy)
                 had = (last or {}).get("color")
                 off = bool(undeck(key, had)) and not v.get("color")
-                yours = last is not None and pid in pts and had != v.get("color") and (
-                    off or smart_recolored(song, pts[pid], p.kind, key, rel, v))
+
+                def mine(c):
+                    return smart_recolored(song, pts[pid], p.kind, key, rel, {**v, "color": c})
+                saved = v.get("color") in cuemend._forms(key, {"color": had})  # (what a deck's own save makes of it)
+                yours = last is not None and pid in pts and not saved and (  # (the part's own colour is your pick
+                    off or mine(v.get("color")) or mine(had) or  # where it had one of yours, or you had it off)
+                    not had and not (truth.get(key) or {}).get("color"))
                 base[key] = clean({**v, "color": had}) if yours else v  # (but a colour you gave it there, or took
                 if yours and off:  # off, since the last run is your edit: merge() takes that, and that alone)
-                    bared.append(v["ms"])
+                    bared.append((truth.get(key) or v)["ms"])  # (tint() goes by the shared cues' time)
             out = {k: v for k, v in out.items() if v is None}
         if out:
             writes.setdefault(p.name, {}).setdefault(rel, {}).update(out)
