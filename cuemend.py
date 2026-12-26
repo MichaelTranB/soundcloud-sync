@@ -148,6 +148,11 @@ def judge(rel, key, now, was, older, pre, clock, shift=None):
     return "moved", was  # (a new spot or name, a fine-tune on a deck in its own colour too: yours)
 
 
+def _timed(v):
+    """v is a cue with its time (a record cut short or edited by hand may hold anything)."""
+    return isinstance(v, dict) and isinstance(v.get("ms"), (int, float))
+
+
 def mixed(rel, key, was, cs, clock):
     """The cue a run made of two (cs: its changes to it), as it left it, or None: an older copy's time under this Mac's
     name ("Build-up 1 (31.1)" at bar 34). Proved by that run's own record alone: just before it this Mac held the cue
@@ -155,9 +160,9 @@ def mixed(rel, key, was, cs, clock):
     at the new time under one other name. That time under the cue's own name anywhere, or under none, is a move."""
     name = lambda v: v.get("name") or ""  # noqa: E731
     at = lambda a, b: _near(rel, a["ms"], b["ms"], clock) or _near(rel, b["ms"], a["ms"], clock)  # noqa: E731
-    held = [c for c in cs if c.get("old") and c.get("new")]
+    held = [c for c in cs if isinstance(c.get("place"), str) and _timed(c.get("old")) and _timed(c.get("new"))]
     mac = next((c for c in held if c["place"] == "mac"), None)
-    if not was or not mac or not name(was):
+    if not _timed(was) or not mac or not name(was):
         return None
     old, new = mac["old"], mac["new"]
     if not name(old) == name(new) == name(was) or abs(old["ms"] - was["ms"]) > cues.SAME_MS or at(new, was):
@@ -173,11 +178,10 @@ def mixed(rel, key, was, cs, clock):
     return new
 
 
-def _as_left(rel, key, left, now, since, clock):
-    """The cue is still as that run left it: nothing since (the changes to it) but a deck's saves of the same cue."""
-    same = lambda v: resaved(rel, key, v, left, clock) or resaved(rel, key, left, v, clock)  # noqa: E731
-    return same(now) and all(c["place"] != "page" and same(c.get("old")) and same(c.get("new")) for c in since)
-
+def _as_left(key, left, now):
+    """The cue is still exactly as that run left it, but for a deck's form of its colour (no run says which it was)."""
+    return bool(now) and all((now.get(f) or None) == (left.get(f) or None) for f in ("ms", "end", "name")) \
+        and (now.get("color") in _forms(key, left) or left.get("color") in _forms(key, now))
 
 def _same(rel, f, a, b, clock, shift=None):
     return _near(rel, a.get(f), b.get(f), clock, shift) if f in ("ms", "end") else (a.get(f) or None) == (b.get(f) or None)
@@ -287,12 +291,6 @@ def _later(runs, i):
                    for rel in set(r.get("redone") or {}) | set((r.get("mend") or {}).get("cues") or {})
                    | set((r.get("mend") or {}).get("notes") or {})}
     return later, later_songs, tints
-
-
-def _since(runs, i, rel, key):
-    """What the runs after run i changed of one cue, but for The Crate giving it its part's colour."""
-    return [c for r in runs[i + 1:] if not r.get("undone") for c in r.get("changes") or ()
-            if (c["rel"], c["key"]) == (rel, key) and not _toned(r, c)]
 
 
 def _copies(dir, name):
@@ -610,14 +608,12 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=No
             tone = tints.get((rel, key))
             tone = tone if tone and cur and cur.get("color") == tone[1] else None  # (judged as the run left it, and the
             as_was = cues.clean({**cur, "color": tone[0]}) if tone else cur  # part's colour it has since stays)
-            lost = [c for c in cs if c.get("lost") and c["place"] == "page"]
-            since = (rel, key) in later
-            kind, to = ("moved", was) if since else \
-                judge(rel, key, as_was, was, older.get((rel, key), ()), pre, clock, shift)
-            mix = mixed(rel, key, was, cs, clock) if kind == "moved" and not lost else None
-            mix = bool(mix) and _as_left(rel, key, mix, as_was, _since(runs, i, rel, key) if since else (), clock)
-            if since and not mix:
+            if (rel, key) in later:
                 continue
+            kind, to = judge(rel, key, as_was, was, older.get((rel, key), ()), pre, clock, shift)
+            lost = [c for c in cs if c.get("lost") and c["place"] == "page"]
+            mix = mixed(rel, key, was, cs, clock) if kind == "moved" and not lost else None
+            mix = bool(mix) and _as_left(key, mix, as_was)  # (one changed since, however little, is yours)
             kind = "mixed" if mix else kind
             if tone and to and to.get("name") == cur.get("name") and cues.undeck(key, to.get("color")) in (None, tone[1]):
                 to = {**to, "color": tone[1]}
@@ -959,6 +955,7 @@ def _mend(dir, src, usb, p, smart, bars, look, is_open, mac_db, backups, sync):
             shutil.copy2(os.path.join(dir, f), os.path.join(at, f))
     job = {"run": p["run"], "fix": {s["rel"]: s["fix"] for s in p["songs"]},
            "fill": {s["rel"]: s["fill"] for s in p["songs"] if s["fill"]},
+           "mix": {s["rel"]: [b["key"] for b in s["back"] if b.get("mix")] for s in p["songs"]},
            "order": [s["rel"] for s in p["songs"] if s["order"]]}
     got = (sync or cues.sync)(dir, src, usb, mac_db=mac_db, rels=[s["rel"] for s in p["songs"]], is_open=is_open,
                     backups=backups, smart=smart, keep=True, bars=bars, look=look, mend=job)
@@ -970,6 +967,10 @@ def _mend(dir, src, usb, p, smart, bars, look, is_open, mac_db, backups, sync):
                 None)
     if not mine:  # (nothing needed writing after all)
         return "Nothing to put back.", False
-    said = f"Cues put back on {p['n']} song{'s' * (p['n'] != 1)}"
-    note(dir, done={"run": p["run"], "at": mine["time"], "line": said, "n": p["n"]}, undone=None)
+    took = (mine.get("mend") or {}).get("cues") or {}  # (a mix you changed since its last sync stays: not counted)
+    n = sum(s["rel"] in took or not set(s["fix"]) <= set(job["mix"][s["rel"]]) for s in p["songs"])
+    if not n:
+        return "Nothing to put back.", False
+    said = f"Cues put back on {n} song{'s' * (n != 1)}"
+    note(dir, done={"run": p["run"], "at": mine["time"], "line": said, "n": n}, undone=None)
     return said, True

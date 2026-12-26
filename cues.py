@@ -3754,6 +3754,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             marks0 = {k: state["nameless"][rel][k] for k in nameless_kept(state, rel, truth)}
             if rel in mfix:  # (cuemend: the cues as they were before a deck import changed them; to every place below)
                 mpre[rel] = json.loads(json.dumps(truth))
+                mine = _edited(rel, places, t, truth, sin.get(rel)) if (mend.get("mix") or {}).get(rel) else ()
+                for k in set(mend["mix"][rel]) & mine if mine else ():  # (a mixed cue you changed since: yours, as it
+                    mfix[rel].pop(k, None)  # is, goes to every app as any edit of yours does)
                 for k, v in mfix[rel].items():
                     if v is None:
                         truth.pop(k, None)
@@ -4055,16 +4058,35 @@ def smart_undone(edits, writes, done):
 
 
 def _set_since(rel, places, bases, truth):
-    """A cue set in a library since its last run, as merge reads an edit (neither what that run left there nor the
-    shared cue): Put them back's plan judged the song before it, so its fill is no longer sure."""
+    """A cue set in a library since its last run: Put them back's plan judged the song before it, so its fill is no
+    longer sure."""
+    return any(_changed(p, rel, bases.get(p.name) or {}, truth) for p in places)
+
+
+def _changed(p, rel, base, truth):
+    """The cues set in a place since its last run (base: what it left there), as merge reads an edit: neither that nor
+    the shared cue."""
+    out = set()
+    for key, v in (p.cues(rel) or {}).items():
+        should = project(p.kind, key, truth[key], rel) if truth.get(key) else None
+        if v is not None and v != base.get(key) and v != should and not same(p.kind, key, rel, v, base.get(key)) \
+                and not same(p.kind, key, rel, v, should):
+            out.add(key)
+    return out
+
+
+def _edited(rel, places, t, truth, sin):
+    """The song's cues you set or took off in any app since its last run, that no run has seen yet (t: what each place
+    had then; sin: serato_in's pads of it): Put them back leaves a mixed cue of these alone."""
+    out = {f"hot:{LETTERS[i]}" for i in sin[1]} if sin and not sin[2] else set()
     for p in places:
-        for key, v in (p.cues(rel) or {}).items():
-            base = (bases.get(p.name) or {}).get(key)
-            should = project(p.kind, key, truth[key], rel) if truth.get(key) else None
-            if v is not None and v != base and v != should and not same(p.kind, key, rel, v, base) \
-                    and not same(p.kind, key, rel, v, should):
-                return True
-    return False
+        had, has = t.get(p.name), p.cues(rel)
+        if had is None and p.kind == "engine" and rel in CLOCK:  # (an MP3 first kept in step: as it is there)
+            continue
+        out |= _changed(p, rel, had or {}, truth)
+        if has is not None:
+            out |= {k for k, v in (had or {}).items() if v and truth.get(k) and not has.get(k)}
+    return out
 
 
 def _mend_snap(truth, writes, rel):

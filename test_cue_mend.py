@@ -481,14 +481,18 @@ class Mend(unittest.TestCase):
         self.assertEqual((list(song["fix"]), song["fill"], song["order"], song["yours"]), (["hot:F"], [], False, ""))
 
     def test_a_mixed_cue_edited_since_stays(self):
-        """Moved, renamed, coloured or taken off after it; set in the Cue Editor, even a few ms off; a song worked out
-        again or a Cue Editor save on its way."""
+        """Moved, renamed, coloured, looped or taken off after it, even by a few ms or by just an MP3's start, in the
+        Cue Editor or an app; a song worked out again or a Cue Editor save on its way."""
         for i, (new, more) in enumerate([({"ms": 47000}, {}), ({"name": "Vocals"}, {}), ({"color": "#305aff"}, {}),
                                          (None, {}), ({"ms": 45618}, {"place": "page"}),
-                                         ({}, {"redone": {"lamp.mp3": 1}}), ({"ms": 45690}, {})]):
+                                         ({}, {"redone": {"lamp.mp3": 1}}), ({"ms": 45690}, {}),
+                                         ({"ms": 45671}, {}), ({"ms": 45717}, {}), ({"ms": 45717}, {"place": ENGINE}),
+                                         ({"ms": 45618, "color": DECK_PURPLE}, {"place": ENGINE}),
+                                         ({"end": 49666}, {}), ({"color": DECK_PURPLE}, {})]):
             _, now = self.mixed()
             f = now["hot:F"]
             self.since("lamp.mp3", f, new if new is None else {**f, **new}, **more)
+            cuemend.hide(self.dir, "2026-12-22 09:00:00")  # (that run's own alert, put away)
             self.assertIsNone(cuemend.plan(self.dir, smart=False, fresh=True), i)
         self.mixed()
         with mock.patch.object(cuemend, "_pending", lambda d: {"lamp.mp3"}):
@@ -512,34 +516,87 @@ class Mend(unittest.TestCase):
         self.since("lamp.mp3", {**f, "ms": 47000}, f, day="2026-12-22 10:00:00")
         self.assertIsNone(cuemend.plan(self.dir, smart=False, fresh=True))
 
-    def test_a_mixed_cue_a_deck_saved_again_since_still_goes_back(self):
-        """Saved again on a deck since, the MP3's start later or earlier, in its own colour: no edit."""
-        for ms in (45717, 45618):
+    def test_a_mixed_cue_only_its_shade_or_an_undone_run_touched_still_goes_back(self):
+        """No run since: the deck's shade of its colour, or The Crate's own colour on it; moved by a run since undone."""
+        for shade in (DECK_PURPLE, PURPLE):
             before, now = self.mixed()
-            self.since("lamp.mp3", now["hot:F"], {**now["hot:F"], "ms": ms, "color": DECK_PURPLE}, place=ENGINE)
-            cuemend.hide(self.dir, "2026-12-22 09:00:00")  # (that save's own alert, put away)
-            self.assertEqual(cuemend.plan(self.dir, smart=False, fresh=True)["songs"][0]["fix"], before, ms)
-        self.assertTrue(self.mend()[1])
-        self.assertEqual(self.truth("lamp.mp3"), before)
-
-    def test_a_mixed_cue_a_run_only_coloured_since_or_an_undone_one_changed_still_goes_back(self):
-        """Saved again on a deck, then given its part's colour by The Crate, which stays; moved by a run since undone."""
-        bare = {"ms": 41477, "name": self.NEW}
-        _, now = self.mixed(mac=bare, eng={"ms": 45666, "name": self.OLD})
-        saved = {**now["hot:F"], "ms": 45717}
-        self.since("lamp.mp3", now["hot:F"], saved, place=ENGINE)
-        self.since("lamp.mp3", saved, {**saved, "color": YELLOW}, day="2026-12-22 10:00:00",
-                   tinted={"lamp.mp3": {"hot:F": [45717, YELLOW]}})
-        cuemend.hide(self.dir, "2026-12-22 09:00:00")
-        self.assertEqual(cuemend.plan(self.dir, smart=False, fresh=True)["songs"][0]["fix"],
-                         {"hot:F": {**bare, "color": YELLOW}})
+            state = cues.load(self.path("cues-state.json"), {})
+            state["tracks"]["lamp.mp3"]["truth"]["hot:F"]["color"] = shade
+            cues.save(self.path("cues-state.json"), state)
+            self.assertEqual(cuemend.plan(self.dir, smart=False, fresh=True)["songs"][0]["fix"], before, shade)
         before, now = self.mixed()
         f = now["hot:F"]
         self.since("lamp.mp3", f, {**f, "ms": 47000}, undone=True)
         self.since("lamp.mp3", {**f, "ms": 47000}, f, day="2026-12-22 10:00:00", undone=True)
-        self.since("lamp.mp3", f, {**f, "ms": 45717}, place=ENGINE, day="2026-12-22 11:00:00")
-        cuemend.hide(self.dir, "2026-12-22 11:00:00")
         self.assertEqual(cuemend.plan(self.dir, smart=False, fresh=True)["songs"][0]["fix"], before)
+        self.assertTrue(self.mend()[1])
+        self.assertEqual(self.truth("lamp.mp3"), before)
+
+    def test_a_mixed_cue_changed_in_an_app_no_sync_has_seen_stays_as_changed(self):
+        """Renamed, looped, moved a little or coloured in rekordbox, on the USB or in Engine DJ, then Put them back
+        before any sync: yours, everywhere. One taken off there comes back as it was (a sync never takes a cue missing
+        in one place for deleted)."""
+        g = {"hot:G": {"ms": 60000, "name": "Vocals", "color": RED}}
+        for at in ("mac", "deck", "eng"):
+            for change in ({"name": "My name"}, {"end": 49666}, {"ms": 45690}, {"color": "#305aff"}, None):
+                if at == "eng" and change == {"end": 49666}:
+                    continue  # (Engine's own loops are no hot cue's end)
+                _, now = self.mixed(also=g)
+                p = getattr(self, at)
+                h = cuemend.digest(cuemend.plan(self.dir, smart=False, fresh=True))
+                have = dict(p.cues("lamp.mp3"))
+                held = have.pop("hot:F")
+                self.put(p, "lamp.mp3", have if change is None else {**have, "hot:F": {**held, **change}})
+                self.assertEqual(self.mend(h=h), ("Nothing to put back.", False), (at, change))
+                self.assertFalse(cuemend.status(self.dir, False).get("done"), (at, change))
+                got = self.truth("lamp.mp3")
+                self.assertEqual(got.get("hot:G"), g["hot:G"])
+                change = change or {}
+                self.assertEqual({k: got["hot:F"].get(k) for k in change}, change, (at, change))
+                self.assertEqual(got["hot:F"]["name"], change.get("name", self.NEW), (at, change))
+                self.assertGreater(got["hot:F"]["ms"], 45000, (at, change))
+                for pl in self.places:
+                    f = pl.cues("lamp.mp3")["hot:F"]
+                    self.assertEqual(f.get("name"), got["hot:F"]["name"], (at, change, pl.name))
+                    self.assertGreater(f["ms"], 45000, (at, change, pl.name))
+
+    def test_a_mix_changed_in_an_app_stays_while_another_song_goes_back_and_only_that_one_counts(self):
+        """Two songs, one renamed in rekordbox since the last sync: the other goes back and is the one counted; Undo
+        takes back that one alone."""
+        before, _ = self.mixed()
+        one = {f: cues.load(self.path(f), None) for f in ("cues-history.json", "cues-state.json")}
+        have = {p.name: dict(p.cues("lamp.mp3")) for p in self.places}
+        other, _ = self.mixed("kite.m4a")
+        hist, state = one["cues-history.json"], cues.load(self.path("cues-state.json"), {})
+        now2 = cues.load(self.path("cues-history.json"), [])
+        hist[-1]["changes"] += now2[-1]["changes"]
+        hist[-1]["truth"].update(now2[-1]["truth"])
+        state["tracks"]["lamp.mp3"] = one["cues-state.json"]["tracks"]["lamp.mp3"]
+        cues.save(self.path("cues-history.json"), hist)
+        cues.save(self.path("cues-state.json"), state)
+        for p in self.places:
+            self.put(p, "lamp.mp3", have[p.name])
+        cues.CLOCK.update({r: ms / 1000 for r, ms in self.LATE.items() if ms})
+        self.assertEqual(cuemend.plan(self.dir, smart=False, fresh=True)["n"], 2)
+        mine = {**self.mac.cues("lamp.mp3")["hot:F"], "name": "My name"}
+        self.put(self.mac, "lamp.mp3", {**self.mac.cues("lamp.mp3"), "hot:F": mine})
+        self.assertEqual(self.mend(), ("Cues put back on 1 song", True))
+        self.assertEqual(self.truth("kite.m4a"), other)
+        got = self.truth("lamp.mp3")["hot:F"]
+        self.assertEqual((got["name"], got["ms"]), ("My name", mine["ms"]))
+        cues.undo(self.dir, self.src, self.usb, is_open=lambda: False, at=cuemend.status(self.dir, False)["at"])
+        self.assertGreater(self.truth("kite.m4a")["hot:F"]["ms"], 45000)
+        self.assertEqual(self.truth("lamp.mp3")["hot:F"]["name"], "My name")
+
+    def test_a_record_with_odd_rows_keeps_its_alert(self):
+        """A row with no time, or one that is no cue: no proof of a mix, and the other cues' alert stays."""
+        for old in ({"name": "a"}, {"ms": "12", "name": "a"}, "x"):
+            self.mixed()
+            hist = cues.load(self.path("cues-history.json"), [])
+            row = next(c for c in hist[-1]["changes"] if c["key"] == "hot:F" and c["place"].startswith("engine@"))
+            row["old"] = old
+            cues.save(self.path("cues-history.json"), hist)
+            cuemend.plan(self.dir, smart=False, fresh=True)  # (raises nothing)
 
     def test_a_mixed_cue_goes_back_off_a_beat_its_name_does_not_say(self):
         at = self.grid("lamp.mp3")
