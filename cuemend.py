@@ -11,9 +11,11 @@ shared cues now.
 plan(): read only, for the alert and its confirm. Per song of the newest such run (hidden ones left out): each cue
 that run changed and nothing changed since, as it was before (a deck's re-save, an older copy, a mix of two) or as you
 set it in the Cue Editor that run (it lost); a cue the run only added stays (the deck really had it), but for an add
-that was a re-save of a cue the USB already had, which goes back to the USB's. A song with no re-saved, older or mixed
-cue is left as it is. Untouched songs (no cues of yours, a lone 1.1 aside) also get The Crate's own cues back in song
-order and their waiting parts in empty pads (smartcues refill).
+that was a re-save of a cue the USB already had, which goes back to the USB's. Where only the run's own record shows
+the mix (mixed(): both of the USB's libraries held that time under another name just before it), that cue goes back
+and the song gets nothing else. A song with no re-saved, older or mixed cue is left as it is. Untouched songs (no cues
+of yours, a lone 1.1 aside) also get The Crate's own cues back in song order and their waiting parts in empty pads
+(smartcues refill).
 Apart from that list, unticked, they go only when he ticks them:
 - "Moved together by the deck": songs a deck's save moved every cue on by one sample count with the grid as it was
   (a Prime 4, Dec 21 04:45), back to the last library The Crate wrote or backed up before that save (engine.backup's
@@ -22,6 +24,7 @@ Apart from that list, unticked, they go only when he ticks them:
   so no pruning drops it again.
 - "Set by you on a deck": a song with a cue moved on a deck by hand (a new spot or name, a fine-tune: not one move of
   them all), its other cues too: what he set there is his (You Got Me's A, B, F and G, set on a Prime 4 on Dec 21).
+  A mix that run's own record proves is no such cue.
 
 mend(): with rekordbox and Engine DJ closed and the USB in, through cues.sync (each library backed up first, one run
 in the history: the page's Undo puts all of it back, the songs' smart cue notes too). Standard library only."""
@@ -145,6 +148,37 @@ def judge(rel, key, now, was, older, pre, clock, shift=None):
     return "moved", was  # (a new spot or name, a fine-tune on a deck in its own colour too: yours)
 
 
+def mixed(rel, key, was, cs, clock):
+    """The cue a run made of two (cs: its changes to it), as it left it, or None: an older copy's time under this Mac's
+    name ("Build-up 1 (31.1)" at bar 34). Proved by that run's own record alone: just before it this Mac held the cue
+    as it was, name and time, and both of the USB's libraries, Engine and rekordbox (no one hand sets both), held it
+    at the new time under one other name. That time under the cue's own name anywhere, or under none, is a move."""
+    name = lambda v: v.get("name") or ""  # noqa: E731
+    at = lambda a, b: _near(rel, a["ms"], b["ms"], clock) or _near(rel, b["ms"], a["ms"], clock)  # noqa: E731
+    held = [c for c in cs if c.get("old") and c.get("new")]
+    mac = next((c for c in held if c["place"] == "mac"), None)
+    if not was or not mac or not name(was):
+        return None
+    old, new = mac["old"], mac["new"]
+    if not name(old) == name(new) == name(was) or abs(old["ms"] - was["ms"]) > cues.SAME_MS or at(new, was):
+        return None
+    there = [c for c in held if c["place"].startswith(DECKS) and at(c["old"], new)]
+    if len({c["place"].startswith("engine@") for c in there}) < 2 or len({name(c["old"]) for c in there}) != 1 \
+            or name(there[0]["old"]) in ("", name(was)):
+        return None
+    parts = [old] + [c["old"] for c in there]  # (its loop's end and its colour one of theirs too: none set there)
+    if not any(_near(rel, new.get("end"), v.get("end"), clock) for v in parts) \
+            or not any(new.get("color") in _forms(key, v) for v in parts):
+        return None
+    return new
+
+
+def _as_left(rel, key, left, now, since, clock):
+    """The cue is still as that run left it: nothing since (the changes to it) but a deck's saves of the same cue."""
+    same = lambda v: resaved(rel, key, v, left, clock) or resaved(rel, key, left, v, clock)  # noqa: E731
+    return same(now) and all(c["place"] != "page" and same(c.get("old")) and same(c.get("new")) for c in since)
+
+
 def _same(rel, f, a, b, clock, shift=None):
     return _near(rel, a.get(f), b.get(f), clock, shift) if f in ("ms", "end") else (a.get(f) or None) == (b.get(f) or None)
 
@@ -253,6 +287,12 @@ def _later(runs, i):
                    for rel in set(r.get("redone") or {}) | set((r.get("mend") or {}).get("cues") or {})
                    | set((r.get("mend") or {}).get("notes") or {})}
     return later, later_songs, tints
+
+
+def _since(runs, i, rel, key):
+    """What the runs after run i changed of one cue, but for The Crate giving it its part's colour."""
+    return [c for r in runs[i + 1:] if not r.get("undone") for c in r.get("changes") or ()
+            if (c["rel"], c["key"]) == (rel, key) and not _toned(r, c)]
 
 
 def _copies(dir, name):
@@ -565,17 +605,22 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=No
         shift = shift_of(rel, [(now.get(k), truth0[rel].get(k)) for k in keys], clock)
         far = cues.from_beat(rel, grids=grids or {})
         for key, cs in sorted(by[rel].items(), key=lambda kv: (cues.letter(kv[0]) < 0, kv[0])):
-            if (rel, key) in later:
-                continue
             cur, was = now.get(key), truth0[rel].get(key)
             pre = next((c["old"] for p in ("usbanlz@", "usbdb@") for c in cs if c["place"].startswith(p)), None)
             tone = tints.get((rel, key))
             tone = tone if tone and cur and cur.get("color") == tone[1] else None  # (judged as the run left it, and the
             as_was = cues.clean({**cur, "color": tone[0]}) if tone else cur  # part's colour it has since stays)
-            kind, to = judge(rel, key, as_was, was, older.get((rel, key), ()), pre, clock, shift)
+            lost = [c for c in cs if c.get("lost") and c["place"] == "page"]
+            since = (rel, key) in later
+            kind, to = ("moved", was) if since else \
+                judge(rel, key, as_was, was, older.get((rel, key), ()), pre, clock, shift)
+            mix = mixed(rel, key, was, cs, clock) if kind == "moved" and not lost else None
+            mix = bool(mix) and _as_left(rel, key, mix, as_was, _since(runs, i, rel, key) if since else (), clock)
+            if since and not mix:
+                continue
+            kind = "mixed" if mix else kind
             if tone and to and to.get("name") == cur.get("name") and cues.undeck(key, to.get("color")) in (None, tone[1]):
                 to = {**to, "color": tone[1]}
-            lost = [c for c in cs if c.get("lost") and c["place"] == "page"]
             if lost:  # (your Cue Editor edit, beaten that run: it wins)
                 kind, to, yours, beaten = kind or "yours", cues.clean(lost[-1]["old"]), run.get("time"), True
             if kind == "moved" and not lost:  # (a move made on a deck, a fine-tune too: yours, as it is)
@@ -585,7 +630,7 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=No
             if kind is None or to == cur:
                 continue  # (an add: as it is)
             kinds.add(kind)
-            full, to = to, _on_beat(far, cur, to)
+            full, to = to, to if mix else _on_beat(far, cur, to)  # (a mix's name says another bar than it is on)
             if to == cur:  # (on the beat now, and nothing else of it changed)
                 continue
             fix[key] = cues.clean(to)
@@ -593,7 +638,7 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=No
                 yours = set_on.get(rel) or run.get("time")
             back.append({"key": key, "kind": kind, "back": _show(key, to),
                          "what": _what("shift" if to is not full else "yours" if lost else kind, cur, to),
-                         **({"color": to["color"]} if to and to.get("color") else {})})
+                         **({"mix": True} if mix else {}), **({"color": to["color"]} if to and to.get("color") else {})})
         if not kinds & {"shift", "old", "mixed"}:
             continue  # (nothing a deck's save changed: a move there is yours)
         target = {k: v for k, v in {**now, **fix}.items() if v}
@@ -606,8 +651,9 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=No
         if not fix:
             continue
         free = not kept and (_untouched(rel, song, target) if song else False)  # (a cue moved on a deck: his song)
-        wait = _waiting(song) if free and smart else []
-        order = free and (bool(wait) or _order(rel, song, target))
+        only = any(b.get("mix") for b in back)  # (a mix the run's record proves: that cue goes back, nothing more is
+        wait = _waiting(song) if free and smart and not only else []  # added to the song or changes pads)
+        order = free and not only and (bool(wait) or _order(rel, song, target))
         if kept:
             yours = yours or run.get("time")
         if free and not beaten:
@@ -670,9 +716,10 @@ def plan(dir, smart=True, fresh=False):
         rels, dk = {x["rel"] for x in deck}, {x["rel"]: x for x in deck}
         his = {x["rel"] for x in got if any(b["kind"] == "kept" for b in x["back"])}  # (a cue he set on a deck)
 
-        def his_row(x):  # (only the cues a deck's own save moved go back: no older copy, no Cue Editor edit, none off)
+        def his_row(x):  # (only the cues a deck's own save moved, and proven mixes, go back: no older copy, no Cue
+            #              Editor edit, none off)
             d = dk.get(x["rel"]) or {"fix": {}, "back": []}
-            moved = {b["key"] for b in x["back"] if b["kind"] == "shift"}
+            moved = {b["key"] for b in x["back"] if b["kind"] == "shift" or b.get("mix")}
             fix = {**{k: v for k, v in x["fix"].items() if k in moved and v}, **d["fix"]}
             back = [b for b in x["back"] if b["key"] in fix or b["kind"] == "kept"] + d["back"]
             return {**x, "fix": fix, "back": back, "fill": [], "order": False}
