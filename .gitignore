@@ -170,6 +170,8 @@ cues-state.json.tmp
 cues-history.json
 cues-history.json.tmp
 cues-unmapped.txt
+cue-check.json
+cue-check.json.tmp
 liked.json
 liked-state.json
 .liked-kinds.json

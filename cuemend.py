@@ -230,13 +230,29 @@ def _order(rel, song, truth):
         return False
 
 
+def _toned(run, c):
+    """Whether a change of that run is only The Crate giving the cue its part's colour (cues.tint)."""
+    old, new = c.get("old"), c.get("new")
+    return c["key"] in ((run.get("tinted") or {}).get(c["rel"]) or {}) and bool(old and new) and \
+        {**old, "color": None} == {**new, "color": None}
+
+
 def _later(runs, i):
-    """What the runs after run i changed: its (song, cue)s, and the songs worked out again or put back since."""
-    later = {(c["rel"], c["key"]) for r in runs[i + 1:] if not r.get("undone") for c in r.get("changes") or ()}
+    """What the runs after run i changed: its (song, cue)s, the songs worked out again or put back since, and the cues
+    whose colour alone The Crate changed since, to their part's (cues.tint): {(song, cue): [colour before, after]}."""
+    later, tints = set(), {}
+    for r in runs[i + 1:]:
+        if r.get("undone"):
+            continue
+        for rel, ks in (r.get("tinted") or {}).items():
+            for k, (_, c) in ks.items():
+                was = ((r.get("truth") or {}).get(rel) or {}).get(k) or {}
+                tints[rel, k] = [tints.get((rel, k), [was.get("color")])[0], c]
+        later |= {(c["rel"], c["key"]) for c in r.get("changes") or () if not _toned(r, c)}
     later_songs = {rel for r in runs[i + 1:] if not r.get("undone")
                    for rel in set(r.get("redone") or {}) | set((r.get("mend") or {}).get("cues") or {})
                    | set((r.get("mend") or {}).get("notes") or {})}
-    return later, later_songs
+    return later, later_songs, tints
 
 
 def _copies(dir, name):
@@ -476,7 +492,7 @@ def _deck_plan(dir, runs, i, state, songs, pend, offs, plan, out=(), kept=None, 
     save moving no more than two cues on a song must have moved another song by just as much: a fine-tune of a song's
     only two cues alike is his."""
     run = runs[i]
-    later, later_songs = _later(runs, i)
+    later, later_songs, _ = _later(runs, i)
     truth0, redone, by = run.get("truth") or {}, set(run.get("redone") or {}), {}
     for c in run.get("changes") or ():
         by.setdefault(c["rel"], {}).setdefault(c["key"], []).append(c)
@@ -532,11 +548,12 @@ def _when(stamp):
 def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=None):
     """plan() of one run: [song]. set_on: {rel: time} each song's cues were last set on the Mac or the page before."""
     run = runs[i]
-    later, later_songs = _later(runs, i)
+    later, later_songs, tints = _later(runs, i)
     truth0, redone = run.get("truth") or {}, set(run.get("redone") or {})
     by = {}
     for c in run.get("changes") or ():
-        by.setdefault(c["rel"], {}).setdefault(c["key"], []).append(c)
+        if not _toned(run, c):
+            by.setdefault(c["rel"], {}).setdefault(c["key"], []).append(c)
     out = []
     for rel in sorted(set(by) & set(truth0)):
         song = songs.get(rel) if isinstance(songs.get(rel), dict) else {}
@@ -552,7 +569,12 @@ def _run_plan(runs, i, state, songs, pend, clock, smart, older, set_on, grids=No
                 continue
             cur, was = now.get(key), truth0[rel].get(key)
             pre = next((c["old"] for p in ("usbanlz@", "usbdb@") for c in cs if c["place"].startswith(p)), None)
-            kind, to = judge(rel, key, cur, was, older.get((rel, key), ()), pre, clock, shift)
+            tone = tints.get((rel, key))
+            tone = tone if tone and cur and cur.get("color") == tone[1] else None  # (judged as the run left it, and the
+            as_was = cues.clean({**cur, "color": tone[0]}) if tone else cur  # part's colour it has since stays)
+            kind, to = judge(rel, key, as_was, was, older.get((rel, key), ()), pre, clock, shift)
+            if tone and to and to.get("name") == cur.get("name") and cues.undeck(key, to.get("color")) in (None, tone[1]):
+                to = {**to, "color": tone[1]}
             lost = [c for c in cs if c.get("lost") and c["place"] == "page"]
             if lost:  # (your Cue Editor edit, beaten that run: it wins)
                 kind, to, yours, beaten = kind or "yours", cues.clean(lost[-1]["old"]), run.get("time"), True

@@ -2,7 +2,7 @@
 queues that I had set ... Make sure this never happens again"): a song whose cues are on a deck is his
 (smartedit.on_deck). No Redo of many songs, no new VERSION or FIX, no Learn and no sync moves, renames, recolours or
 takes off one of its cues; only his own edits, one song's redo he confirms and Undo do."""
-import json, os, time, unittest
+import json, os, re, time, unittest
 from unittest import mock
 import app, dj, smartcues, smartedit
 import test_redo_auto
@@ -22,6 +22,11 @@ class OnDeck(test_redo_auto.Songs):
                         mock.patch.object(app, "dj_run"), mock.patch.object(app.autodecks, "mark")]
         for p in self.patches:
             p.start()
+
+    def test_the_app_ships_with_it_off(self):
+        """The file itself says so (every other test sets it): on, a raised VERSION alone would redo your decks' songs."""
+        with open(smartedit.__file__) as f:
+            self.assertEqual(re.findall(r"^REDO_ON_DECK = (\w+)", f.read(), re.M), ["False"])
 
     def age(self, days=2):
         """The songs' cues on the decks for days now: used (smartedit.unused), as every song's was on Dec 20."""

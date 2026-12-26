@@ -257,6 +257,44 @@ class Scopes(Songs):
         self.assertIsNone(self.undo())
         self.assertEqual(self.decks([mac, usb]), before)
 
+    def test_a_song_a_deck_saved_in_its_own_shades_is_offered_and_redone(self):
+        """A deck that saves a song again gives The Crate's cues its own nearest colours (cues.DECK): nobody's pick, so
+        the button's number holds (an Outro's purple, the one shade with a rekordbox colour of its own: 357 songs were
+        offered, then left as "yours", Dec 25)."""
+        mac, usb = self.placed(old=test_cue_redo.OLD + [{"s": at(57), "label": "Outro"}])
+        shade = {v: k for k, v in reversed(list(cues.DECK.items()))}
+        state, n = cues.load(os.path.join(self.dir, "cues-state.json"), {}), 0
+        for p in (mac, usb, None):  # (every deck's copy, and the shared cues)
+            have = p.have["pure.mp3"]["cues"] if p else state["tracks"]["pure.mp3"]["truth"]
+            for k, v in have.items():
+                if v and v.get("color") in shade:
+                    v, n = dict(v, color=shade[v["color"]]), n + 1
+                    have[k] = cues.project(p.kind, k, v, "pure.mp3") if p else v  # (rekordbox: its nearest to the shade)
+        for name, have in state["tracks"]["pure.mp3"].items():
+            if name != "truth":
+                have.update({k: dict(v) for k, v in {mac.name: mac, usb.name: usb}[name].cues("pure.mp3").items()})
+        self.assertGreater(n, 3)
+        self.assertIn("#aa72ff", [v.get("color") for v in mac.cues("pure.mp3").values()])  # (as on Michael's)
+        cues.save(os.path.join(self.dir, "cues-state.json"), state)
+        smartedit.REDO_ON_DECK = False
+        self.rules(1)
+        self.assertIn("pure.mp3", self.older())
+        before = self.decks([mac, usb], ["pure.mp3"])
+        self.new[3] = {"s": at(49), "label": "Breakdown"}
+        self.assertIsNone(app.redo_do({"scope": "older", "unused": True, "yours": True}))
+        self.sync([mac, usb])
+        self.assertNotEqual(self.decks([mac, usb], ["pure.mp3"]), before)
+        song = smartedit.view(self.dir)["songs"]["pure.mp3"]
+        self.assertEqual((song.get("again"), song.get("re")), (None, smartedit.VERSION))
+        self.assertEqual(self.older(), [])
+
+    def test_own_cues_file_of_the_wrong_shape_counts_as_none(self):
+        self.mixed()
+        data = smartedit.view(self.dir)
+        for odd in (7, "x", {"a": 1}, None, [3, None, []]):
+            self.assertEqual(smartedit.redo_groups(data, ["pure.mp3"], {"pure.mp3": odd}),
+                             smartedit.redo_groups(data, ["pure.mp3"], {}))
+
     def test_a_style_learnt_since_offers_the_songs_cued_with_another(self):
         mac, usb = self.mixed()
         smartedit.REDO_ON_DECK = False
