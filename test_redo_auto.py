@@ -130,13 +130,13 @@ class RedoAuto(Songs):
                     self.assertEqual(smartcues.load(self.dir)["songs"][rel].get("again"), "mine")
                     self.assertIn("Build-up (9.1)", self.by_name(places[0], "mix.mp3"))
 
-    def crate_with_engine(self):
-        """rekordbox, the USB and Engine DJ holding the same cues, two runs in."""
+    def crate_with_engine(self, keep=True):
+        """rekordbox, the USB and Engine DJ holding the same cues, two runs in (keep: cues kept in step)."""
         self.tearDown(), self.setUp()
-        places = list(self.placed())
+        places = list(self.placed(keep))
         places.append(test_cue_redo.Fake("engine@X", "engine", {
             r: {k: dict(v) for k, v in places[0].cues(r).items() if v} for r in self.rels}))
-        self.sync(places), self.sync(places)
+        self.sync(places, keep), self.sync(places, keep)
         return places
 
     def change(self, place, rel, how):
@@ -198,6 +198,321 @@ class RedoAuto(Songs):
         some = test_cue_redo.Fake("usbdb@X", "usbdb", {r: {} if i < 4 else {"hot:A": {"ms": 5}}
                                                        for i, r in enumerate(rels)})
         self.assertEqual(cues.smart_wiped(rels, [some], state), set())  # (you took them off four songs)
+
+    def run_on(self, places, usb="", **kw):
+        """One run, with the settings given (sync() above knows only in step or not)."""
+        cues.gather = lambda src, usb_, rels, mac_db, is_open, problems, dir=None, **k: (places, [], [])
+        return cues.sync(self.dir, self.src, usb, **{"rels": self.rels, "smart": "all", "keep": True, "bars": True,
+                                                     "is_open": lambda: False, **kw})
+
+    def marked(self):
+        return sorted(r for r, s in smartcues.load(self.dir)["songs"].items() if s.get("touched"))
+
+    def ask(self, *rels):
+        rels = list(rels or ("mix.mp3", "pure.mp3"))
+        smartedit.queue(self.dir, {"op": "redo", "files": rels, "yours": rels})
+
+    def stopped(self, places, written, usb="", **kw):
+        """A run that stops (quit, crash, the 15-minute kill) once that many libraries are written."""
+        real = cues.apply
+
+        def some(places, usb, writes, *a, **k):
+            real(places, usb, {p.name: writes[p.name] for p in places[:written] if p.name in writes}, *a, **k)
+            raise KeyboardInterrupt
+        with mock.patch.object(cues, "apply", some), self.assertRaises(KeyboardInterrupt):
+            self.run_on(places, usb, **kw)
+
+    WHERE = ("rekordbox", "USB", "Engine DJ")
+
+    def test_a_run_stopped_after_a_library_was_written_is_no_change_of_yours(self):
+        """Its own new cues are in the libraries, the state still says the old ones."""
+        rel = "pure.mp3"
+        for keep in (True, False):
+            for written in (1, 2, 3):
+                for what in ("redo", "bar numbers off"):
+                    with self.subTest(keep=keep, written=written, what=what), \
+                            mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                        places, kw = self.crate_with_engine(keep), {"keep": keep, "bars": what == "redo"}
+                        what == "redo" and self.ask()
+                        self.stopped(places, written, **kw)
+                        self.assertTrue(os.path.exists(os.path.join(self.dir, "cues-sending.json")))
+                        for _ in range(2):
+                            self.run_on(places, **kw)
+                            self.assertEqual(self.marked(), [])
+                        self.assertFalse(os.path.exists(os.path.join(self.dir, "cues-sending.json")))  # (all noted)
+                        self.assertTrue(smartedit.redo_ok(smartcues.load(self.dir)["songs"][rel], True))
+                        if what == "redo":
+                            for p in places:
+                                self.assertIn("Build-up (9.1)", self.by_name(p, rel), p.name)
+
+    def test_a_change_after_a_stopped_run_is_still_yours(self):
+        """What that run was putting in, or left as it was, and you then changed."""
+        rel = "pure.mp3"
+        for keep in (True, False):
+            for where in range(3):
+                for written in (0, 3):
+                    for how in ("colour off", "two pads swapped", "one taken off"):
+                        with self.subTest(keep=keep, where=self.WHERE[where], written=written, how=how), \
+                                mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                            places = self.crate_with_engine(keep)
+                            self.ask()
+                            self.stopped(places, written, keep=keep)
+                            self.change(places[where], rel, self.STILL_LOOKS_ITS_OWN[how])
+                            self.run_on(places, keep=keep), self.run_on(places, keep=keep)
+                            self.assertEqual(self.marked(), [rel])
+
+    def test_a_dry_run_notes_nothing(self):
+        places = self.crate_with_engine()
+        self.ask()
+        with mock.patch.object(cues, "DRY", True):
+            self.run_on(places, keep=True)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "cues-sending.json")))
+
+    def test_cues_not_kept_in_step_any_more_are_no_change_of_yours(self):
+        """In step, then off, then on again: The Crate's own new names, and a redo, are its own."""
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine()
+            for keep, bars, redo in ((False, True, 0), (False, False, 0), (False, False, 0), (False, True, 0),
+                                     (False, True, 0), (False, False, 0), (True, False, 0), (True, True, 1),
+                                     (True, True, 0), (False, False, 0), (True, True, 0), (True, True, 0)):
+                redo and self.ask()
+                self.run_on(places, keep=keep, bars=bars)
+                self.assertEqual(self.marked(), [], (keep, bars, redo))
+            self.assertIn("Build-up (9.1)", self.by_name(places[2], "pure.mp3"))
+
+    def test_a_state_from_before_marks_no_song(self):
+        """An older version's, cues not kept in step any more: it says nothing of what the USB and Engine held."""
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine()
+            self.run_on(places, keep=False, bars=False)
+            path = os.path.join(self.dir, "cues-state.json")
+            state = cues.load(path, {})
+            del state["rows"], state["held"]
+            cues.save(path, state)
+            for keep in (False, True, True):
+                self.run_on(places, keep=keep, bars=False)
+                self.assertEqual(self.marked(), [])
+            self.change(places[1], "pure.mp3", self.STILL_LOOKS_ITS_OWN["colour off"])
+            self.run_on(places, bars=False)
+            self.assertEqual(self.marked(), ["pure.mp3"])
+
+    def test_a_change_with_cues_not_kept_in_step_is_still_yours(self):
+        """Made while they are off after The Crate renamed its own there; seen while off, or once they are on again."""
+        rel = "pure.mp3"
+        ways = {**self.STILL_LOOKS_ITS_OWN, "the old name back": lambda h: h["hot:B"].update(name="Build-up (13.1)")}
+        del ways["name cut to the part"]  # (its name there by then)
+        for on in (False, True):
+            for where in range(3):
+                for how, change in ways.items():
+                    if not on and where == 2 and how == "moved by the MP3's start":
+                        continue  # (a deck saves them so itself: near(); resaved() tells one alone, in step only)
+                    with self.subTest(on=on, where=self.WHERE[where], how=how), \
+                            mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                        places = self.crate_with_engine()
+                        self.run_on(places, keep=False, bars=False)
+                        self.change(places[where], rel, change)
+                        self.run_on(places, keep=on, bars=False), self.run_on(places, keep=on, bars=False)
+                        self.assertEqual(self.marked(), [rel])
+
+    def test_a_change_with_cues_never_kept_in_step_is_yours_in_any_library(self):
+        rel = "pure.mp3"
+        for where in range(2):
+            with self.subTest(where=self.WHERE[where]), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                self.tearDown(), self.setUp()
+                places = list(self.placed(keep=False))
+                self.run_on(places, keep=False)
+                self.assertEqual(self.marked(), [])
+                self.change(places[where], rel, self.STILL_LOOKS_ITS_OWN["two pads swapped"])
+                self.run_on(places, keep=False), self.run_on(places, keep=False)
+                self.assertEqual(self.marked(), [rel])
+
+    def test_auto_cues_asked_for_again_stay_the_crates_after_a_change_seen_while_not_in_step(self):
+        """The change was seen once; Add auto cues makes the song The Crate's again, and it stays so."""
+        rel = "pure.mp3"
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine()
+            self.run_on(places, keep=False)
+            self.change(places[1], rel, self.STILL_LOOKS_ITS_OWN["colour off"])
+            self.run_on(places, keep=False)
+            self.assertEqual(self.marked(), [rel])
+            smartedit.queue(self.dir, {"op": "add", "files": [rel]})
+            self.run_on(places, keep=False), self.run_on(places, keep=False)
+            self.assertEqual(self.marked(), [])
+
+    def test_an_mp3s_start_measured_anew_is_no_change_of_yours(self):
+        """Engine's cues are read on its own clock: a start found 20 ms later moves every one of them as read."""
+        rel, bar = "pure.mp3", int(test_cue_redo.BAR * 1000)
+        ways = {"nothing": None, "moved": lambda h: h["hot:B"].update(ms=h["hot:B"]["ms"] + 2 * bar),
+                **{k: self.STILL_LOOKS_ITS_OWN[k] for k in ("colour off", "name cut to the part", "two pads swapped",
+                                                            "on another pad", "one taken off")}}
+        for keep in (True, False):
+            for late in (20, -20):
+                for how, change in ways.items():
+                    with self.subTest(keep=keep, late=late, how=how):
+                        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                            places = self.crate_with_engine(keep)
+                        for r in self.rels:  # (the same samples in Engine, read with the new start)
+                            self.change(places[2], r, lambda h: [v.update(ms=v["ms"] + late) for v in h.values()])
+                        change and self.change(places[2], rel, change)
+                        with mock.patch.dict(cues.CLOCK, {r: 0.05 + late / 1000 for r in self.rels}):
+                            self.run_on(places, keep=keep), self.run_on(places, keep=keep)
+                        self.assertEqual(self.marked(), [rel] if change else [])
+
+    def test_a_decks_own_save_is_no_change_of_yours(self):
+        """Every cue in Engine by the MP3's start (50), later, or earlier as far as that start; in step or not."""
+        for keep in (True, False):
+            for late in (50, -50):
+                with self.subTest(keep=keep, late=late), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                    places = self.crate_with_engine(keep)
+                    self.change(places[2], "pure.mp3", lambda h: [
+                        v.update(ms=max(v["ms"] + late, 50)) for v in h.values()])
+                    self.run_on(places, keep=keep), self.run_on(places, keep=keep)
+                    self.assertEqual(self.marked(), [])
+                    self.change(places[1], "pure.mp3", self.STILL_LOOKS_ITS_OWN["two pads swapped"])
+                    self.run_on(places, keep=keep)
+                    self.assertEqual(self.marked(), ["pure.mp3"])
+
+    def test_a_song_back_in_a_library_without_cues_is_no_change_of_yours(self):
+        """Gone from it and back, or put in it anew between two runs: its cues are just put back there."""
+        rel = "pure.mp3"
+        for keep in (True, False):
+            for where in range(3):
+                for seen_gone in (True, False):
+                    with self.subTest(keep=keep, where=self.WHERE[where], seen_gone=seen_gone), \
+                            mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                        places = self.crate_with_engine()
+                        p = places[where]
+                        for i, r in enumerate(self.rels):
+                            p.have[r]["id"] = i + 1
+                        self.run_on(places, keep=keep)
+                        had = self.held(p, rel)
+                        del p.have[rel]
+                        seen_gone and self.run_on(places, keep=keep)
+                        p.have[rel] = {"cues": {}, "id": 99}
+                        self.run_on(places, keep=keep)
+                        self.assertEqual(self.marked(), [])
+                        if keep:
+                            self.assertEqual(self.held(p, rel), had)
+                        self.change(p, "mix.mp3", self.STILL_LOOKS_ITS_OWN["all taken off"])  # (the same entry)
+                        self.run_on(places, keep=keep)
+                        self.assertEqual(self.marked(), ["mix.mp3"])
+
+    def test_a_song_back_with_its_cues_changed_is_still_yours(self):
+        rel = "pure.mp3"
+        with mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+            places = self.crate_with_engine()
+            entry = places[1].have.pop(rel)
+            self.run_on(places)
+            places[1].have[rel] = entry
+            self.change(places[1], rel, self.STILL_LOOKS_ITS_OWN["colour off"])
+            self.run_on(places)
+            self.assertEqual(self.marked(), [rel])
+
+    def with_serato(self, keep=True):
+        """As crate_with_engine, with a USB Serato has used too: (libraries, the USB, its song folder)."""
+        places = self.crate_with_engine(keep)
+        usb, folder = test_cue_redo.Redo.serato_stick(self)
+        for _ in range(2):
+            self.run_on(places, usb, keep=keep)
+        return places, usb, folder
+
+    def in_serato(self, folder, rel, how=lambda pads: None):
+        """how(pads) done to a song's pads in Serato, which saves its file; the pads it then holds."""
+        import serato
+        path = os.path.join(folder, rel)
+        pads = {i: dict(c) for i, c in serato.cues(path).items()}
+        how(pads)
+        serato.add_cues(path, pads, replace=True)
+        s = os.stat(path)
+        os.utime(path, ns=(s.st_atime_ns, s.st_mtime_ns + 5_000_000_000))
+        return {i: (c["ms"], c.get("name")) for i, c in serato.cues(path).items()}
+
+    SWAP = staticmethod(lambda pads: pads.update({1: pads[2], 2: pads[1]}))
+
+    def test_two_pads_swapped_in_serato_make_the_song_yours(self):
+        """Before the redo is asked for or while it waits: the redo leaves the song and Serato's pads alone."""
+        rel = "pure.mp3"
+        for keep in (True, False):
+            for late in (False, True):
+                with self.subTest(keep=keep, late=late), \
+                        mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                    places, usb, folder = self.with_serato(keep)
+                    late or self.ask()
+                    left = self.in_serato(folder, rel, self.SWAP)
+                    self.run_on(places, usb, keep=keep), self.run_on(places, usb, keep=keep)
+                    if late:
+                        self.ask()
+                        self.run_on(places, usb, keep=keep), self.run_on(places, usb, keep=keep)
+                    self.assertEqual(self.marked(), [rel])
+                    self.assertEqual(self.in_serato(folder, rel), left)
+                    self.assertNotIn("Build-up (9.1)", self.by_name(places[0], rel))
+                    self.assertIn("Build-up (9.1)", self.by_name(places[0], "mix.mp3"))
+
+    def test_the_crates_own_pads_in_serato_are_no_change_of_yours(self):
+        """A redo's, new names, a stopped run's, an Undo's; Serato saving its files; a stick away and back; a first
+        read. And a swap after any of them is seen."""
+        rel = "pure.mp3"
+
+        def redo(places, usb, folder, keep):
+            self.ask()
+            self.run_on(places, usb, keep=keep)
+
+        def names(places, usb, folder, keep):
+            self.run_on(places, usb, keep=keep, bars=False)
+            self.run_on(places, usb, keep=keep)
+
+        def stopped(places, usb, folder, keep):
+            self.ask()
+            with mock.patch.object(cues, "alone_seen", side_effect=KeyboardInterrupt), \
+                    mock.patch.object(cues, "read_now", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # (Serato's files written too, the state not)
+                self.run_on(places, usb, keep=keep)
+
+        def undo(places, usb, folder, keep):
+            redo(places, usb, folder, keep)
+            cues.undo(self.dir, self.src, usb, is_open=lambda: False)
+
+        def away(places, usb, folder, keep):
+            self.ask()
+            self.run_on(places, "", keep=keep)
+
+        def new_stick(places, usb, folder, keep):  # (nothing noted of it yet)
+            path = os.path.join(self.dir, "cues-state.json")
+            state = cues.load(path, {})
+            for t in state["tracks"].values():
+                [t.pop(n) for n in list(t) if n.startswith("serato@")]
+            [state.pop(k, None) for k in ("held", "seratoAt")]
+            cues.save(path, state)
+            self.ask()
+        for keep in (True, False):
+            for what in (redo, names, stopped, undo, away, new_stick):
+                with self.subTest(keep=keep, what=what.__name__), \
+                        mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                    places, usb, folder = self.with_serato(keep)
+                    what(places, usb, folder, keep)
+                    for _ in range(2):
+                        for r in self.rels:
+                            self.in_serato(folder, r)  # (Serato saves its file again)
+                        self.run_on(places, usb, keep=keep)
+                        self.assertEqual(self.marked(), [])
+                    self.in_serato(folder, rel, self.SWAP)
+                    self.ask()  # (its pads are read when it's to be redone)
+                    self.run_on(places, usb, keep=keep)
+                    self.assertEqual(self.marked(), [rel])
+
+    def test_a_crate_pad_renamed_or_moved_in_serato_makes_the_song_yours(self):
+        rel = "pure.mp3"
+        for how, change in {"renamed": lambda c: c[1].update(name="my part"),
+                            "moved": lambda c: c[1].update(ms=c[1]["ms"] + 3750)}.items():
+            with self.subTest(how=how), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
+                places, usb, folder = self.with_serato()
+                self.assertEqual(self.marked(), [])
+                left = self.in_serato(folder, rel, change)
+                self.run_on(places, usb)
+                self.assertEqual(self.marked(), [rel])
+                self.ask()
+                self.run_on(places, usb)
+                self.assertEqual(self.in_serato(folder, rel), left)
 
     def test_asked_for_auto_cues_again_the_song_is_the_crates_again(self):
         smartcues.save(self.dir, {**smartcues.load(self.dir), "songs": {"a.mp3": {"touched": 1, "points": []}}})

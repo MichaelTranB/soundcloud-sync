@@ -354,7 +354,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   unlocked ones (`cues.smart_lock`); new parts go in empty pads (`fill`) only where no cue is his. Tests: `test_cue_redo.py`.
   One of The Crate's own cues changed by hand in any library or on the page (moved, renamed, colour or name off, another pad,
   taken out) sets the song's `touched` (`cues.smart_yours`, read against what that library held after the last run): no redo
-  takes it from then on; Add auto cues clears it. The person is never asked whether they changed cues.
+  takes it from then on; Add auto cues clears it. Not a change: what a stopped run wrote (`cues-sending.json`), an MP3's
+  start measured anew, a song back in a library without cues. The person is never asked whether they changed cues.
   A song on a deck is never redone by a raised VERSION alone (`REDO_ON_DECK`): the page's button **Redo N untouched
   songs** (`redo_older`, scope `older`) offers every song made by older rules or an older learnt style (`re`, `rst`; no
   mark = no style) that holds no cue of his, none waiting in `cue-edits.json` either (`cueedit.waiting`), and is on a

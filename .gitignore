@@ -167,6 +167,8 @@ details-undo/
 .details-progress
 cues-state.json
 cues-state.json.tmp
+cues-sending.json
+cues-sending.json.tmp
 cues-history.json
 cues-history.json.tmp
 cues-unmapped.txt
