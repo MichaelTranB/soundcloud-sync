@@ -67,13 +67,35 @@ def number(song, p):
     return (int(bar) - 1) * 4 + int(beat) - 1
 
 
-def fit(song, grid):
+def phrases(dat):
+    """When each of rekordbox's phrases starts, in seconds on its clock (dat: the song's .DAT file; [] without any)."""
+    import smartcues
+    try:
+        return [t for t, _ in smartcues.pssi_parts(os.path.splitext(dat)[0] + ".EXT", smartcues.rb_grid(dat))[0]]
+    except Exception:  # (not analysed, or not readable now: which way isn't known then)
+        return []
+
+
+def way(song, grid, starts):
+    """Which way cues half a bar off their lines go, in beats: 2 or -2 where every cue with one of rekordbox's phrases
+    (starts) near it has it there, 0 where they disagree or none has one. The song's start says nothing: it is where
+    the count began."""
+    beat, says = grid["bar"] / 4, set()
+    for p in song["points"]:
+        at = [d for d in (-2.0, 0.0, 2.0) if any(abs(p["s"] + d * beat - t) < 0.3 * beat for t in starts)]
+        if p.get("label") != "Start" and len(at) == 1:
+            says.add(at[0])
+    return says.pop() if len(says) == 1 else 0.0
+
+
+def fit(song, grid, late=lambda: 0.0):
     """(What was wrong, the song's record with every auto cue on the bar its name says, or None when nothing is to be
-    done, how far it moved in beats). What was wrong: "" (nothing), "early" (half a bar before the line), "heard"
-    (its bars were heard off the grid: the cues stay on the music and get the number the grid has there), "tempo"
-    (the same, the grid has another tempo), "offset" (all off by the same bit: onto their lines), "number" (on a line,
-    counted from another bar 1), or why it's left: "mixed", "before" (a part before the grid's bar 1), "start" (its
-    "1.1 Bars" would be on another bar), "edge" (shown())."""
+    done, how far it moved in beats). late(): the way "early" cues go (way()). What was wrong: "" (nothing), "early"
+    (half a bar off the line, counted from rekordbox's first phrase: two beats later or earlier, as late() says),
+    "heard" (its bars were heard off the grid: the cues stay on the music and get the number the grid has there),
+    "tempo" (the same, the grid has another tempo), "offset" (all off by the same bit: onto their lines), "number" (on
+    a line, counted from another bar 1), or why it's left: "mixed", "before" (a part before the grid's bar 1), "start"
+    (its "1.1 Bars" would be on another bar), "edge" (shown())."""
     pts, beat = song["points"], grid["bar"] / 4
     if not pts or float(song.get("bar") or 0) <= 0 or song.get("heard") and counted(song, grid):
         return "", None, 0  # ("heard": they stay between its lines)
@@ -92,16 +114,20 @@ def fit(song, grid):
             return "mixed", None, 0
         why = "tempo"
     elif early and song.get("early") in (None, "music"):
-        why, move, onto = "early", 2.0, not song.get("gridoff")
+        why, move, onto = "early", late(), not song.get("gridoff")
+        if not move:
+            return "mixed", None, 0  # (the music doesn't say which way)
     elif song.get("gridoff"):
         why = "heard"
     elif all(abs(e) <= ON for e in line):
         why = "number"
     elif early:
-        return "mixed", None, 0  # (which way isn't known)
+        return "mixed", None, 0
     else:
         why, move, onto = "offset", -sum(line) / len(line), True
     to = [x + move for x in at]
+    if why == "early":  # (the song's start goes onto bar 1, whichever way that is)
+        to = [x - 2 * move if p["label"] == "Start" and abs(x - 2 * move) < 0.5 else x for x, p in zip(to, pts)]
     if onto:
         to = [round(x) for x in to]
     parts = [(x, p["label"] == "Start") for x, p in zip(to, pts)]
@@ -112,8 +138,8 @@ def fit(song, grid):
     new = named(song, grid, move, not onto and why != "number")
     if why == "early":
         new["early"] = "yours"  # (on the grid's bars now: smartcues.same_one)
-    if onto:
-        for p, x in zip(new["points"], to):
+    for p, x in zip(new["points"], to):
+        if onto or why == "early" and p["label"] == "Start":
             p["s"] = round(grid["down"] + x * beat, 3)
     return why, new, round(move, 2)
 
@@ -143,12 +169,13 @@ def named(song, grid, move=0.0, heard=True):
     return new
 
 
-def onto(rel, song, tempo, grids):
+def onto(rel, song, tempo, grids, starts=None):
     """A song just worked out (smartcues.find), or not on a deck yet when its grid moved (cues.smart_start): on the
     bars of the grid shown and named after them. Bars heard in the sound (gridoff) stay where they were heard, and so
-    does what fit() leaves: those get the names alone."""
+    does what fit() leaves: those get the names alone. starts(): when rekordbox's phrases start (way()); without it
+    cues half a bar off stay too (your own cues in the song are there: smartcues.by_yours)."""
     grid = shown(rel, song, tempo, grids) if song.get("points") else None
-    why, new, _ = fit(song, grid) if grid else ("", None, 0)
+    why, new, _ = fit(song, grid, lambda: way(song, grid, starts() if starts else ())) if grid else ("", None, 0)
     if why and (new is None or song.get("gridoff")):
         new = None if counted(song, grid) else named(song, grid)
     return new or song
@@ -194,7 +221,7 @@ def set_list(dir):
     """The newest SoundCloud import's songs, in its order."""
     import cues
     got = _load(os.path.join(dir, "sc-imports.json"), {}).get("imports") or [{}]
-    return [cues.nfc(t.get("rel") or "") for t in got[0].get("tracks") or []]
+    return [cues.nfc(t.get("rel") or "") for t in max(got, key=lambda i: i.get("added") or 0).get("tracks") or []]
 
 
 def beats_of(path):
@@ -246,19 +273,21 @@ class Frozen:
 KEPT = {"yours": "you changed its cues", "own": "it has a cue you set", "waiting": "an edit or a redo is on its way",
         "rekordbox": "its cues or grid changed since the frozen copy", "apart": "a library has its cues another way",
         "away": "a library with it can't be read or written now", "asks": "a cue of yours is waiting for your Go",
-        "mixed": "its cues are off by different amounts", "before": "a cue sits before the first full bar",
-        "start": "its 1.1 Bars would be on another bar", "edge": "the Cue Editor counts its first bar another way"}
+        "mixed": "its cues are off by different amounts, or the music doesn't say which way they go",
+        "before": "a cue sits before the first full bar", "start": "its 1.1 Bars would be on another bar",
+        "edge": "the Cue Editor counts its first bar another way"}
 
 
 class Fit:
     """The songs to put right, worked out inside a sync on what every library holds that minute (cues.sync: mend's
-    "fit"). fits: {rel: what was wrong}, kept: {rel: why it's left (KEPT)}, odd: {rel: what's odd about its grid},
-    before and after: {rel: how many of its cues have a name that isn't their bar}, fine: songs right already. usb: your
-    main USB was read too."""
+    "fit"). fits: {rel: what was wrong}, moved: {rel: how far its cues go, in beats}, kept: {rel: why it's left (KEPT)},
+    odd: {rel: what's odd about its grid}, before and after: {rel: how many of its cues have a name that isn't their
+    bar}, fine: songs right already. usb: your main USB was read too."""
 
     def __init__(self, dir, frozen, skip=(), usb=True):
         self.dir, self.frozen, self.skip, self.usb = dir, frozen, set(skip), bool(usb)
         self.fits, self.kept, self.odd, self.before, self.after, self.fine = {}, {}, {}, {}, {}, 0
+        self.moved = {}
 
     def __call__(self, songs, places, state, busy, more, blind, rels):
         import cues
@@ -272,7 +301,8 @@ class Fit:
             if not isinstance(song, dict) or not song.get("points") or not truth or not smartedit.on_deck(song):
                 continue
             grid = shown(rel, song, tempo, grids)
-            why, new, _ = fit(song, grid) if grid else ("", None, 0)
+            late = lambda: way(song, grid, phrases(dats.get(rel) or ""))  # noqa: B023,E731 (asked at once)
+            why, new, move = fit(song, grid, late) if grid else ("", None, 0)
             if not why:
                 self.fine += bool(grid)
                 continue
@@ -287,7 +317,7 @@ class Fit:
             if left:
                 self.kept[rel] = left
             else:
-                self.fits[rel], self.after[rel], out[rel] = why, off(new, grid), new
+                self.fits[rel], self.moved[rel], self.after[rel], out[rel] = why, move, off(new, grid), new
         return out
 
 
@@ -331,8 +361,10 @@ def _tell(got, listed):
     print(f"Right already: {got.fine}. To put right: {len(got.fits)}. Left as they are: {len(got.kept)}.")
     print(f"Cues whose name isn't their bar, on the songs to put right: {sum(got.before[r] for r in got.fits)} now, "
           f"{sum(got.after.values())} after (those sit between two beats of the grid).")
-    for why in sorted(set(got.fits.values())):
-        rels = [r for r, w in got.fits.items() if w == why]
+    way_of = lambda r: got.fits[r] + (f", 2 beats {'later' if got.moved[r] > 0 else 'earlier'}"  # noqa: E731
+                                      if got.fits[r] == "early" else "")
+    for why in sorted({way_of(r) for r in got.fits}):
+        rels = [r for r in got.fits if way_of(r) == why]
         print(f"  {why}: {len(rels)}" + (f" (set list {said(rels)})" if said(rels) else ""))
     for why in sorted(set(got.kept.values())):
         rels = [r for r, w in got.kept.items() if w == why]

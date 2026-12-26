@@ -3741,12 +3741,12 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         smartcues.save(dir, data)
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
-    edits, sat = gridedit.load(dir), False
+    edits, sat, dats = gridedit.load(dir), False, analyses(next((p for p in places if p.kind == "mac"), None))
     for r in want:  # (one worked out before its grid was moved, on any of them: onto the bars shown now)
         song = data["songs"].get(r) or {}
         if song.get("points") and not smartedit.on_deck(song) and not song.get("touched") and \
                 not any(smartedit.his(song, p) for p in song["points"]):
-            now = cuebars.onto(r, song, grid, edits)
+            now = cuebars.onto(r, song, grid, edits, lambda: cuebars.phrases(dats.get(r) or ""))  # noqa: B023
             if now is not song:
                 song.clear(), song.update(now)
                 sat = True
@@ -3884,7 +3884,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                  if keep else None, blind, state)
         songs = data["songs"]
         twins_of = smart_copies(songs)
-        redone = {r: songs[r].pop("redid") for r in list(songs) if isinstance(songs[r], dict) and "redid" in songs[r]}
+        halfway = {r for r, s in songs.items() if isinstance(s, dict) and "redid" in s and
+                   (r not in rels or (mend or {}).get("fit"))}  # (a redo of a song this run leaves out stays marked:
+        # the run that finishes it is the one whose Undo takes it back)
+        redone = {r: songs[r].pop("redid") for r in list(songs) if isinstance(songs[r], dict) and "redid" in songs[r]
+                  and r not in halfway}
         redkeys = {r: set(songs[r].pop("redkeys", None) or ()) for r in redone}  # (the redo's own keys, from a run
         # that couldn't write every place: they're still the redo's where they go now, for Undo)
         redtruth = {r: songs[r].pop("redtruth") for r in redone if isinstance(songs[r].get("redtruth"), dict)}
@@ -3894,7 +3898,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         mend = mend or {}
         fits = {}
         if mend.get("fit"):  # (cuebars.py: auto cues put on the bar their name says, worked out on what every library
-            fits = mend["fit"](songs, places, state, {*pads, *redone}, serato_of, blind, rels) if keep else {}
+            fits = mend["fit"](songs, places, state, {*pads, *halfway}, serato_of, blind, rels) if keep else {}
             rels = [r for r in rels if r in fits]  # holds now; a song it leaves is no part of this run at all)
             mend = {**mend, "fix": {r: {} for r in rels}}
         mfix = {r: f for r, f in (mend.get("fix") or {}).items() if keep and r in rels and r not in pads}
@@ -3925,7 +3929,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         # (and, from such a run, the shared cues before the redo and what it changed in the places it did write: the
         # run that finishes it is the one Undo takes back, so it puts back all of the redo)
         for r in list(songs):  # (a song not redone now carries none of it)
-            if isinstance(songs[r], dict) and r not in redone:
+            if isinstance(songs[r], dict) and r not in redone and r not in halfway:
                 songs[r].pop("redtruth", None), songs[r].pop("redhist", None), songs[r].pop("redserato", None)
                 songs[r].pop("redsince", None), songs[r].pop("redsticks", None), songs[r].pop("rednames", None)
         redids, pre = {}, {}

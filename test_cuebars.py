@@ -47,7 +47,7 @@ class Base(unittest.TestCase):
                        ((MAC, "mac"), (DECK, "usbdb"), (ENGINE, "engine"))]
         self.mac, self.deck, self.eng = self.places
         self.mac.file = os.path.join(self.dir, "master.db")
-        self.open = False
+        self.open, self.starts = False, {}  # (starts: {song: when rekordbox's phrases start in it})
         for p in (mock.patch.object(cues, "apply", fake_apply),
                   mock.patch.object(cues, "gather", lambda *a, **k: (  # (a dry run writes on nothing real)
                       copy.deepcopy(self.places) if cues.DRY else list(self.places), [], [])),
@@ -55,6 +55,8 @@ class Base(unittest.TestCase):
                   mock.patch.object(cues, "crate", lambda src: list(self.rels)),
                   mock.patch.object(cuebars, "_stick", lambda *a: contextlib.nullcontext(self.usb)),
                   mock.patch("usbroles.allowed", lambda *a, **k: True),
+                  mock.patch.object(cues, "analyses", lambda mac: {r: r for r in self.rels}),
+                  mock.patch.object(cuebars, "phrases", lambda dat: self.starts.get(dat, [])),
                   mock.patch.object(cuebars, "Frozen", lambda *a: self.frozen)):
             p.start()
             self.addCleanup(p.stop)
@@ -90,9 +92,12 @@ class Base(unittest.TestCase):
         return {**song, "gs": smartedit.gridtag(self.load("dj-tempo.json")[rel], os.path.join(self.src, rel))}
 
     def place(self, songs, grids=None):
-        """Those songs' cues put on every library by an ordinary sync, as The Crate did before (no last check)."""
-        for r in songs:
+        """Those songs' cues put on every library by an ordinary sync, as The Crate did before (no last check). A song
+        counted from rekordbox's first phrase has the others two beats after its cues, unless the test says."""
+        for r, s in songs.items():
             self.grid(r, *(grids or {}).get(r, (0.5,)))
+            if s.get("early") == "music":
+                self.starts[r] = [p["s"] + BAR / 2 for p in s["points"]]
         data = smartcues.load(self.dir)
         data["songs"].update({r: self.tagged(r, s) for r, s in songs.items()})
         smartcues.save(self.dir, data)
@@ -155,9 +160,18 @@ class New(Base):
         data["songs"].update({"one.aiff": self.tagged("one.aiff", self.song(early="music")),
                               "two.aiff": self.tagged("two.aiff", self.song())})
         smartcues.save(self.dir, data)
+        self.starts["one.aiff"] = [p["s"] + BAR / 2 for p in data["songs"]["one.aiff"]["points"]]
         self.sync(smart="all")
         self.right("one.aiff", 1.5)
+        self.assertEqual(self.record("one.aiff")["points"][2]["s"], 33.5)
         self.right("two.aiff", 0.5)
+
+    def test_half_a_bar_off_when_just_worked_out_gets_the_number_there(self):
+        self.grid("one.aiff", 1.5)  # (counted from where your own cues sit, half a bar off the grid's lines)
+        song = self.song(early="music")
+        new = cuebars.onto("one.aiff", song, self.load("dj-tempo.json"), {})
+        self.assertEqual([p["s"] for p in new["points"]], [p["s"] for p in song["points"]])
+        self.assertEqual(smartedit.bar(new, new["points"][2]["s"]), "16.3")
 
     def test_worked_out_with_bars_of_its_own_counts_from_the_grid(self):
         song = self.song(down=1.0, gridoff=[1, 0])  # (the bars were heard a beat after the grid's)
@@ -250,6 +264,50 @@ class Command(Base):
                 self.right("two.aiff", 0.5)
                 self.assertEqual(self.run_it()[0].fits, {})  # (nothing left to do)
 
+    def early(self, starts):
+        """A song whose cues sit half a bar off the lines of the grid shown, with rekordbox's phrases at starts (how
+        many beats from each cue)."""
+        self.tearDown()  # (each on libraries of its own)
+        self.setUp()
+        song = self.song(early="music")
+        song["points"][0]["label"] = "Start"
+        self.place({"one.aiff": song}, {"one.aiff": (1.5,)})
+        self.starts["one.aiff"] = [p["s"] + b * BAR / 4 for p, b in
+                                   zip(self.record("one.aiff")["points"], starts) if b is not None]
+
+    def test_half_a_bar_off_goes_where_the_music_is(self):
+        for beats, words in ((2, "later"), (-2, "earlier")):
+            with self.subTest(words):
+                self.early((0, None, beats, beats, 1, beats, None))
+                was = self.all()
+                by = {v["ms"]: v["ms"] + (1000 if v["ms"] == 500 else beats * 500)  # (its start: onto bar 1 always)
+                      for v in self.mac.cues("one.aiff").values() if v}
+                got, at = self.go(listed=["one.aiff"], rest=False)
+                self.assertEqual((got.fits, got.moved), ({"one.aiff": "early"}, {"one.aiff": beats}))
+                self.right("one.aiff", 1.5)  # (each on the bar its name says)
+                for p, a in zip(self.places, was):
+                    self.assertEqual({k: v["ms"] for k, v in p.cues("one.aiff").items()},
+                                     {k: by[v["ms"]] for k, v in a["one.aiff"].items()}, p.name)
+                self.assertEqual(self.run_it()[0].fits, {})
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    cuebars._tell(got, ["one.aiff"])
+                self.assertIn(f"early, 2 beats {words}: 1 (set list 1)", out.getvalue())
+                self.undo()
+                self.assertEqual(self.all(), was)
+
+    def test_half_a_bar_off_stays_where_the_music_doesnt_say(self):
+        for what, starts in (("both ways", (0, 2, -2, 2, 2, 2, 2)), ("one is right", (0, 2, 0, 2, 2, 2, 2)),
+                             ("nothing near", (0, 1, 1, 1, None, None, None)), ("the start alone", (2, *[None] * 6)),
+                             ("no phrases", (None,) * 7)):
+            with self.subTest(what):
+                self.early(starts)
+                was = self.all()
+                for go in (False, True):
+                    got = self.run_it(go=go)[0]
+                    self.assertEqual((got.fits, got.kept), ({}, {"one.aiff": "mixed"}))
+                self.assertEqual(self.all(), was)
+
     def test_all_off_by_the_same_bit(self):
         self.place({"one.aiff": self.song()}, {"one.aiff": (0.7,)})  # (0.4 of a beat)
         self.assertEqual(self.go()[0].fits, {"one.aiff": "offset"})
@@ -319,6 +377,48 @@ class Command(Base):
         self.undo("2026-01-01 11:00:00")
         self.assertEqual(self.held(self.mac, "two.aiff"), two)
         self.assertAlmostEqual(self.held(self.mac, "one.aiff")["17.1"], 32.5, delta=0.01)
+
+    def test_the_set_list_is_the_import_added_last(self):
+        with open(self.path("sc-imports.json"), "w") as f:
+            json.dump({"imports": [{"added": 10, "tracks": [{"rel": "one.aiff"}]},
+                                   {"added": 30, "tracks": [{"rel": "two.aiff"}, {}]},
+                                   {"added": 20, "tracks": []}]}, f)
+        self.assertEqual(cuebars.set_list(self.dir), ["two.aiff", ""])
+        os.remove(self.path("sc-imports.json"))
+        self.assertEqual(cuebars.set_list(self.dir), [])
+
+    def test_a_redo_waiting_on_another_song_can_still_be_undone(self):
+        """two.aiff was worked out again with rekordbox open; a run that leaves it out comes before the sync that puts
+        the new cues in rekordbox. Undo then still brings back what the redo replaced."""
+        only = lambda: cues.sync(self.dir, self.src, self.usb, rels=["one.aiff"], smart=False,  # noqa: E731
+                                 keep=True, bars=True, is_open=lambda: False)
+        for name, between in (("the repair", self.go), ("a sync of part of the library", only)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.place({"one.aiff": self.song(early="music"), "two.aiff": self.song()}, {"one.aiff": (1.5,)})
+                was, data = self.all(), smartedit.load(self.dir)
+                two = data["songs"]["two.aiff"]
+                redid = copy.deepcopy(two)
+                smartedit.ids(two)
+                two["redid"] = redid
+                for p in two["points"][2:4]:
+                    p["was"] = smartedit.gone_names(two, p)
+                    p["s"] = round(p["s"] + 8.0, 3)
+                two["rev"] = two["moved"] = int(two.get("rev") or 0) + 1
+                smartcues.save(self.dir, data)
+                self.mac.writable = False
+                self.sync()
+                self.mac.writable = True
+                self.frozen = Frozen(self)
+                between()
+                self.assertIn("redid", self.record("two.aiff"))
+                self.sync()
+                self.assertNotIn("redid", self.record("two.aiff"))
+                self.assertNotEqual([a["two.aiff"] for a in self.all()], [a["two.aiff"] for a in was])
+                cues.undo(self.dir, self.src, self.usb, is_open=lambda: False, only=["two.aiff"])
+                for p, a in zip(self.places, was):
+                    self.assertEqual(p.cues("two.aiff"), a["two.aiff"], p.name)
 
     def test_a_copy_is_kept_first_and_a_plan_writes_nothing(self):
         self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
@@ -403,7 +503,7 @@ class Command(Base):
         with contextlib.redirect_stdout(out):
             cuebars._tell(self.run_it(listed=["two.aiff", "one.aiff"], rest=False)[0], ["two.aiff", "one.aiff"])
         self.assertIn("To put right: 1. Left as they are: 1.", out.getvalue())
-        self.assertIn("early: 1 (set list 2)", out.getvalue())
+        self.assertIn("early, 2 beats later: 1 (set list 2)", out.getvalue())
         self.assertIn("1. two: bars were heard starting 1 beat later", out.getvalue())
 
 
@@ -511,6 +611,12 @@ class Yours(Base):
         self.assertEqual(got.fits, {})
         self.assertEqual({p.cues("one.aiff")[at]["ms"] for p in self.places}, {33700})
         self.assertEqual(len({v["ms"] for v in self.mac.cues("one.aiff").values()} & {500, 16500}), 2)  # (none moved)
+
+
+class Phrases(unittest.TestCase):
+    def test_a_song_rekordbox_hasnt_looked_at(self):
+        self.assertEqual(cuebars.phrases(""), [])
+        self.assertEqual(cuebars.phrases("/no/such/ANLZ0000.DAT"), [])
 
 
 class Copy(unittest.TestCase):
