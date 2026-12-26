@@ -771,7 +771,7 @@ class Phrased(unittest.TestCase):
     def test_fake_drop_lines_where_the_bass_dips(self):
         """A build-up with some bass, the sub-bass gone 3 bars, then the drop: the line goes where it dips (Drop 1 on
         16, its Hit on 19), not on the hit. Gone only 2 bars, that's the end of the build (Dec 20, "Champagne Drip -
-        Me and You"'s 33): Drop 1 on the drop, 19, its Build-up 8 bars before."""
+        Me and You"'s 33): Drop 1 on the drop, 19, its Build-up on 9, where its bass comes in (Dec 26)."""
         song = self.song([(18, 32), (58, 80)])
         song["F"][8:15, 1], song["F"][48:55, 1] = -11, -11
         self.assertEqual(smartcues.phase(song["F"], song["parts"]), 7)
@@ -782,7 +782,7 @@ class Phrased(unittest.TestCase):
         self.assertEqual(smartcues.phase(song["F"], song["parts"]), 2)
         got = self.labels(song)
         self.assertIn((19.0, "Drop 1"), got)
-        self.assertIn((11.0, "Build-up 1"), got)
+        self.assertIn((9.0, "Build-up 1"), got)
         self.assertNotIn("Drop 1 Hit", [lab for _, lab in got])
 
     def test_half_bar_grid_drop_half_in_its_bar(self):

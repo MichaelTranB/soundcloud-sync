@@ -112,7 +112,8 @@ class Sections(unittest.TestCase):
             song = bars([x for x in spec if x[0]], [(0, "Intro"), (24, "Drop"), (40 + late, "Breakdown"), (64 + late, "Drop")])
             got = on_bars(song, smartcues.place(song, self.STEP))
             self.assertEqual((got["Drop 1"], got["Drop 2"]), (25 + late, 65 + late), (late, got))
-            self.assertEqual((got["Build-up 1"], got["Build-up 2"]), (17 + late, 57 + late), (late, got))
+            # (late: the build still comes in on 17.1, a line of the song's count, 10 or 11 bars before (Dec 26, build()))
+            self.assertEqual((got["Build-up 1"], got["Build-up 2"]), (17, 57 + late), (late, got))
 
     QUIET, UP, HOLD, LOUD, END = (-12, -25, -25), (-9, -20, -17), (-8, -18, -16), (-3, -6, -11), (-14, -30, -25)
 
@@ -151,13 +152,14 @@ class Sections(unittest.TestCase):
         self.assertEqual((got["Drop 1"], got["Breakdown 1"], got["Drop 2"]), (25, 33, 57), got)
 
     def test_only_the_drop_that_disagrees_moves(self):
-        """Drop 1 is right on the song's count and Drop 2's bass comes in 2 bars after it: only Drop 2's section moves."""
+        """Drop 1 is right on the song's count and Drop 2's bass comes in 2 bars after it: only Drop 2's section moves.
+        Its Build-up is where the build comes in, 57.1, a line of the song's count (Dec 26, build())."""
         song = bars([(16, -14, -30, -25), (8, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (10, -9, -20, -17),
                      (24, -3, -6, -11), (8, -14, -30, -25)],
                     [(0, "Intro"), (24, "Drop"), (40, "Breakdown"), (64, "Drop")])
         got = on_bars(song, smartcues.place(song, self.STEP))
         self.assertEqual((got["Build-up 1"], got["Drop 1"], got["Breakdown 1"]), (17, 25, 41), got)
-        self.assertEqual((got["Build-up 2"], got["Drop 2"]), (59, 67), got)
+        self.assertEqual((got["Build-up 2"], got["Drop 2"]), (57, 67), got)
 
     def test_a_song_on_one_count_has_no_lines_of_its_own(self):
         even = bars([(8, -14, -30, -25), (16, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (24, -3, -6, -11), (8, -14, -30, -25)],
