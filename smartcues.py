@@ -109,32 +109,32 @@ def boundaries(F, step=None):
 
 def anchor(parts):
     """The bar 1.1 counts from: where rekordbox's first phrase starts when it starts half a bar before the first
-    downbeat (rekordbox put its grid half a bar off the music and you count from the music: your cues sit there,
-    though its later phrases follow its own grid), else bar 1."""
+    downbeat, else bar 1. Only a song whose own cues of yours sit there still has such a phrase after by_yours()."""
     if parts and -0.7 < parts[0][0] < -0.3:
         return float(parts[0][0])
     return 0.0
 
 
 def by_yours(song, own):
-    """Where rekordbox's first phrase starts half a bar early (anchor()), your own cues say which 1.1 is right: more
-    of them on rekordbox's bars than half a bar off them, and its bars are the song's, so bar 1 is its first downbeat
-    (Michael, Dec 24: "Postman", "Ur Alive" and 90 more had your 1.1 cue there and auto cues two beats before it and
-    before the drop). None of yours, or as many each way: as anchor() has it. own(lead): gives your cues' seconds
-    on rekordbox's clock, asked for only then (lead: the song's, as just heard)."""
+    """Bar 1 is the grid's first downbeat, also where rekordbox's first phrase starts half a bar before it (anchor()):
+    where you have cues of your own in such a song they are on the grid's bars (Dec 24: "Postman", "Ur Alive" and 90
+    more), and every auto cue counted from that phrase sat two beats before its bar line (Dec 26: "You Make Me Feel"
+    and 100 more). Only where more of your own cues sit half a bar off its bars than on them is the phrase right.
+    own(lead): gives your cues' seconds on rekordbox's clock, asked for only then (lead: the song's, as just heard);
+    None, or not readable just now: the grid's bars."""
     parts, at = song.get("parts") or [], song["at"]
-    if own is None or not anchor(parts) or len(at) < 2 or song.get("rb") is False:  # (not on rekordbox's own bars)
+    if not anchor(parts) or len(at) < 2:
         return song
-    try:
-        if not on_bars(own(song.get("lead")), song.get("rbat") or at):  # (as same_one() asks it)
+    try:  # (another grid than rekordbox's own: same_one() has only rekordbox's to go by, so yours aren't asked)
+        if own is not None and song.get("rb") is not False and half_off(own(song.get("lead")), song.get("rbat") or at):
             return song
     except Exception:  # (your cues can't be read just now)
-        return song
+        pass
     return carried(dict(song, parts=[(0.0, parts[0][1])] + [q for q in parts[1:] if q[0] > 0]))
 
 
-def on_bars(own, at):
-    """True when more of your cues (seconds) are on these downbeats than half a bar off them, each within half a beat
+def half_off(own, at):
+    """True when more of your cues (seconds) are half a bar off these downbeats than on them, each within half a beat
     (as smartedit.start_tol) of the bars around it: a song whose tempo drifts has bars of other lengths later on. One
     cue seen in several libraries (within 60 ms) counts once."""
     import cuelearn
@@ -143,7 +143,7 @@ def on_bars(own, at):
         if last is None or ms - last > 60:
             near.append(cuelearn.barno(ms / 1000, at) % 1)
             last = ms
-    return sum(x <= 0.125 or x >= 0.875 for x in near) > sum(0.375 <= x <= 0.625 for x in near)
+    return sum(0.375 <= x <= 0.625 for x in near) > sum(x <= 0.125 or x >= 0.875 for x in near)
 
 
 def yours_at(dir, rel):
@@ -181,9 +181,10 @@ def same_one(have, pssi, own):
     """True when points worked out before (a song's saved entry) still count from the bar 1 by_yours() would take now:
     a cue you set, or took off, since can change it. None: it couldn't be told just now (rekordbox's files of the
     song, or your cues, can't be read). have["early"] says which it was: "" (rekordbox's first phrase
-    starts on a bar: your cues change nothing), "yours" or "music"; an entry from before it was kept is "music", and
-    gets "" here when that's what it is. pssi: rekordbox's two files of the song, or a function that finds them (only
-    asked when they're needed). Reads those two small files at most, never the song's sound."""
+    starts on a bar: your cues change nothing), "yours" (on the grid's bars) or "music" (from the phrase, half a bar
+    before them); an entry from before it was kept is "music", and gets "" here when that's what it is. pssi:
+    rekordbox's two files of the song, or a function that finds them (only asked when they're needed). Reads those two
+    small files at most, never the song's sound."""
     if one_bar(have):
         return True
     was = have.get("early")
@@ -192,11 +193,9 @@ def same_one(have, pssi, own):
         if not pssi:
             return None
         mine = list(own(have.get("lead")))
-        if not mine:
-            return was != "yours"
         rb = rb_grid(pssi[1])
         at = [t for t, k in rb if k == 1]
-        if len(at) <= 8:  # (analyse() goes by another grid then, and by_yours() leaves its bar 1 alone)
+        if len(at) <= 8:  # (analyse() goes by another grid then, and bar 1 is always its first downbeat)
             have["early"] = "" if was != "yours" else was
             return was != "yours"
         if was is None:
@@ -204,7 +203,7 @@ def same_one(have, pssi, own):
             if not anchor([(barpos(t, at), None)]):
                 have["early"] = ""
                 return True
-        return (was == "yours") == on_bars(mine, at)
+        return (was == "yours") != half_off(mine, at)
     except Exception:  # (not readable just now)
         return None
 

@@ -281,7 +281,7 @@ def bars(path, W, starts, at, parts=(), stay=None):
     size = float(np.median(np.diff(on)))
     early = not other and len(parts) > 0 and -0.7 < place(parts[0][0] - late, starts) < -0.3
     k = turned(W, on, heard)
-    if early and k == 2:                    # rekordbox's first phrase is there already (smartcues.anchor())
+    if early and k == 2:  # (rekordbox's first phrase says it too, and your cues never do: smartcues.by_yours())
         k = 0
     if not k and not got:
         return None
