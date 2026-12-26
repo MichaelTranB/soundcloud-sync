@@ -96,9 +96,7 @@ class Base(unittest.TestCase):
             os.makedirs(p)
 
     def tearDown(self):
-        to = os.path.expanduser("~/.Trash")  # (temp folders only: moved to the Trash, never deleted)
-        if os.path.isdir(self.tmp):
-            shutil.move(self.tmp, os.path.join(to, os.path.basename(self.tmp)))
+        shutil.rmtree(self.tmp, ignore_errors=True)  # (its own temp folder: nothing is left behind, in the Trash or anywhere)
 
     def put(self, rel, n, where=None):
         for base in ([where] if where else [self.src, self.crate]):
