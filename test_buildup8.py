@@ -161,7 +161,7 @@ class FixTool(unittest.TestCase):
         self.assertFalse(smartedit.his(new, p))  # (still The Crate's: a later redo may work it out again)
 
     def test_forced_when_touched(self):
-        got = fix_buildups.plan(levity(), [DOWN, s(30)], (), fix_buildups.FORCE[REL])
+        got = fix_buildups.plan(levity(), [DOWN, s(30)], (), {"Build-up 1"})
         self.assertEqual([(m["label"], m["to"]) for m in got], [("Build-up 1", s(16))])
 
     def test_his_never_moved(self):
@@ -289,7 +289,7 @@ class DropLines(unittest.TestCase):
         song = levity()
         song["points"][3]["name"] = "my drop"  # (Drop 2 renamed on the page: his song)
         self.assertEqual(fix_buildups.plan(song, [DOWN]), [])
-        got = fix_buildups.plan(levity(), [DOWN, s(30)], (), fix_buildups.FORCE[REL])  # (his song: only pad B)
+        got = fix_buildups.plan(levity(), [DOWN, s(30)], (), {"Build-up 1"})  # (his song: only pad B)
         self.assertEqual([m["label"] for m in got], ["Build-up 1"])
 
 

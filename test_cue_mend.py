@@ -367,6 +367,23 @@ class Mend(unittest.TestCase):
         self.assertEqual(json.dumps(self.mac.have), keep)
         self.assertEqual(cuemend.plan(self.dir, smart=False)["run"], RUN)  # (still there to press)
 
+    def test_the_parts_colours_given_since_hide_no_song_and_stay(self):
+        """The deck's yellow and purple got their parts' own colours (cues.tint, asked for) before he pressed Put
+        them back: the song is still offered, its cues go back to their times, the colours stay."""
+        before, after = self.bones()
+        self.seed({"bones.mp3": before})
+        self.hurt({"bones.mp3": after})
+        with mock.patch.object(cues, "tint_free", lambda *a: None):
+            cues.sync(self.dir, self.src, self.usb, rels=["bones.mp3"], is_open=lambda: False, keep=True)
+        green = {**before["hot:A"], "color": "#28e214"}
+        self.assertEqual(self.truth("bones.mp3")["hot:A"], {**after["hot:A"], "color": "#28e214"})
+        self.assertEqual(cuemend.plan(self.dir, smart=False)["songs"][0]["fix"],
+                         {"hot:A": green, "hot:B": before["hot:B"], "hot:C": before["hot:C"]})
+        self.assertTrue(self.mend()[1])
+        self.assertEqual(self.truth("bones.mp3"), {**before, "hot:A": green, "hot:D": after["hot:D"]})
+        cues.sync(self.dir, self.src, self.usb, rels=["bones.mp3"], is_open=lambda: False, keep=True)
+        self.assertEqual(self.truth("bones.mp3")["hot:A"], green)
+
     def test_a_backup_first_and_one_undo_puts_all_of_it_back(self):
         before, after = self.bones()
         self.seed({"bones.mp3": before})

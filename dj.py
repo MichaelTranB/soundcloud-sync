@@ -1783,7 +1783,9 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
     bad = [l for l in out if l.startswith("PROBLEM:")]
     for p in bad:  # (a library that couldn't take them: never "done")
         log(dir, f"CUES PROBLEM {where}: " + p[8:].strip()[:300])
-    out = [l for l in out if not l.startswith("PROBLEM:")]
+    for l in (l for l in out if l.startswith("NOTE:")):
+        log(dir, "cue check: " + l[5:].strip()[:300])
+    out = [l for l in out if not l.startswith(("PROBLEM:", "NOTE:"))]
     if out:
         log(dir, ("cues put back: " if undo or mend else "cues: ") + out[-1][:300])
     return bad[-1][8:].strip()[:200] if mend and bad else None
