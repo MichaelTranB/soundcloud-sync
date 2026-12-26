@@ -95,8 +95,7 @@ class Redo(unittest.TestCase):
             self.assertIn("vocal", {v["name"] for v in got.values()}) if p is mac else None
             names = self.by_name(p, "mix.mp3")
             bu = [n for n in names if n.startswith("Build-up")]
-            self.assertEqual([names[n] for n in bu], [int(at(9) * 1000)], (p.name, names))  # moved: 13.1 to 9.1
-            self.assertIn("Build-up (9.1)", names)
+            self.assertEqual([names[n] for n in bu], [int(at(13) * 1000)], (p.name, names))  # (the song is his: whole)
         self.assertEqual(json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True), his_before)
         after = smartcues.load(self.dir)["songs"]
         self.assertEqual(json.dumps({k: v for k, v in after["his.mp3"].items() if k not in ("re", "rst")}, sort_keys=True),
@@ -108,7 +107,7 @@ class Redo(unittest.TestCase):
             self.assertNotIn("Build-up (13.1)", names)
             self.assertEqual(names.get("Outro (65.1)"), int(at(65) * 1000), (p.name, names))
             self.assertNotIn("Outro (65.1)", self.by_name(p, "mix.mp3"))
-        self.assertFalse(any(smartedit.redo_due(s) for s in after.values()))
+        self.assertFalse(smartedit.redo_due(after["pure.mp3"]))
         before = {p.name: {r: dict(p.cues(r)) for r in self.rels} for p in (mac, usb)}
         self.new = [{"s": at(5), "label": "Drop"}]  # (worked out differently later: done once, not again)
         self.sync([mac, usb])
@@ -117,7 +116,7 @@ class Redo(unittest.TestCase):
     def test_a_redo_puts_the_crates_pads_in_song_order(self):
         """FIXION's "6 Foot 7 Foot" (Dec 19): the redo's new Build-up 1 went on the pad after the last one, Drop 1
         staying on B. After a redo The Crate's pads read in song order, on every library, kept or not kept in step;
-        a cue of yours keeps its pad."""
+        a song you put a cue in keeps every pad as it is (yourwork.py)."""
         for keep in (True, False):
             with self.subTest(keep=keep):
                 old = [{"s": at(1), "label": "Intro"}, {"s": at(17), "label": "Drop"}, {"s": at(49), "label": "Breakdown"}]
@@ -131,7 +130,7 @@ class Redo(unittest.TestCase):
                     self.assertEqual(self.pads(p, "pure.mp3"), [("A", at(1)), ("B", at(9)), ("C", at(17)),
                                                                 ("D", at(41))], p.name)
                     self.assertEqual(self.pads(p, "his.mp3")[-1], ("H", at(25)))
-                    self.assertEqual(self.pads(p, "his.mp3")[:3], [("A", at(1)), ("B", at(17)), ("C", at(41))])
+                    self.assertEqual(self.pads(p, "his.mp3")[:3], [("A", at(1)), ("B", at(17)), ("C", at(49))])
                 self.tearDown()
                 self.setUp()
 
@@ -176,8 +175,6 @@ class Redo(unittest.TestCase):
         self.sync([mac, usb])
         self.assertEqual(json.dumps({p.name: p.cues("his.mp3") for p in (mac, usb)}, sort_keys=True), decks)
         got = smartcues.load(self.dir)["songs"]["his.mp3"]
-        self.assertEqual(got.pop("re"), smartedit.VERSION)
-        self.assertEqual(got.pop("rst"), "")  # (looked at with the built-in style: smartedit.older)
         self.assertEqual(json.dumps(got, sort_keys=True), song)
 
     def test_a_cue_of_his_moved_by_an_older_version_stays(self):
@@ -198,8 +195,6 @@ class Redo(unittest.TestCase):
         before = smartcues.load(self.dir)["songs"]["his.mp3"]
         self.sync([mac, usb])
         got = smartcues.load(self.dir)["songs"]["his.mp3"]
-        self.assertEqual(got.pop("re"), smartedit.VERSION)
-        self.assertEqual(got.pop("rst"), "")  # (looked at with the built-in style: smartedit.older)
         self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(before, sort_keys=True))
 
     def test_every_crate_cue_moved_in_one_library_makes_them_all_his(self):
@@ -374,9 +369,8 @@ class Redo(unittest.TestCase):
         self.sync([mac, usb], keep=False)
         self.assertEqual(self.by_name(mac, "pure.mp3"), before)
 
-    def test_his_1_1bars_gets_no_second_one_at_its_spot(self):
-        """His own "1.1Bars" on bar 1: The Crate's cue there doesn't become a "1.1 Bars" beside it (one name, spelt
-        two ways); it comes off, and his stays (review: GRiZ, FUNKONAUT)."""
+    def test_his_1_1bars_stays_as_he_set_it_and_so_does_the_song(self):
+        """His own "1.1Bars" on bar 1: the song is his, so The Crate's cue there gets no new name, and his no colour."""
         mac, usb = self.placed()
         mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(1) * 1000), "name": "1.1Bars"}
         self.sync([mac, usb]), self.sync([mac, usb])
@@ -386,13 +380,12 @@ class Redo(unittest.TestCase):
         self.sync([mac, usb])
         for p in (mac, usb):
             there = [v["name"] for v in p.cues("pure.mp3").values() if v and abs(v["ms"] - at(1) * 1000) <= 150]
-            self.assertEqual(there, ["1.1Bars"], (p.name, p.cues("pure.mp3")))
-            self.assertIn("Build-up (9.1)", self.by_name(p, "pure.mp3"))
-            self.assertEqual(next(v["color"] for v in p.cues("pure.mp3").values() if v["name"] == "1.1Bars"),
-                             "#28e214")  # (the redo gives it the start's green)
+            self.assertEqual(there, ["Intro (1.1)", "1.1Bars"], (p.name, p.cues("pure.mp3")))
+            self.assertIn("Build-up (13.1)", self.by_name(p, "pure.mp3"))
+            self.assertFalse(next(v for v in p.cues("pure.mp3").values() if v["name"] == "1.1Bars").get("color"))
 
-    def test_no_crate_cue_of_a_part_within_8_bars_of_his(self):
-        """His own Breakdown on 43.1: The Crate's doesn't go to 41.1, two bars from it (review: Disco Lines, Swim)."""
+    def test_a_song_with_a_part_of_his_own_isnt_redone(self):
+        """His own Breakdown on 43.1: no cue of The Crate's in the song moves (yourwork.py)."""
         mac, usb = self.placed()
         mac.have["pure.mp3"]["cues"]["hot:H"] = {"ms": int(at(43) * 1000), "name": "Breakdown (43.1)"}
         self.sync([mac, usb])
@@ -400,9 +393,9 @@ class Redo(unittest.TestCase):
         self.sync([mac, usb])
         for p in (mac, usb):
             names = self.by_name(p, "pure.mp3")
-            self.assertEqual([n for n in names if n.startswith("Breakdown")], ["Breakdown (43.1)"], (p.name, names))
-            self.assertEqual(names["Breakdown (43.1)"], int(at(43) * 1000))
-            self.assertIn("Build-up (9.1)", names)
+            self.assertEqual(names, {"Intro (1.1)": int(at(1) * 1000), "Build-up (13.1)": int(at(13) * 1000),
+                                     "Drop (17.1)": int(at(17) * 1000), "Breakdown (49.1)": int(at(49) * 1000),
+                                     "Breakdown (43.1)": int(at(43) * 1000)}, p.name)
 
     def test_a_song_on_no_deck_here_waits_for_its_redo(self):
         """Plugged in: another USB without the song, rekordbox away. Its cues can't be read anywhere, so its redo
@@ -445,6 +438,7 @@ class Redo(unittest.TestCase):
         """Smart cues switched off: the redo still moves The Crate's cues, but its new part (Outro) goes on no pad."""
         for keep in (True, False):
             with self.subTest(keep=keep):
+                self.tearDown(), self.setUp()
                 mac, usb = self.placed(keep)
                 self.due()
                 self.new.append({"s": at(65), "label": "Outro"})
@@ -499,7 +493,8 @@ class Redo(unittest.TestCase):
             self.assertEqual(smartedit.redo_due(song), due, v)
 
     def test_a_colour_only_change_is_his(self):
-        """He only recoloured The Crate's Build-up on the USB: it's his, so it stays where it is, named as it was."""
+        """He only recoloured The Crate's Build-up on the USB: the song is his, so every cue stays where it is, named as
+        it was."""
         mac, usb = self.placed()
         self.due()
         k = next(k for k, v in usb.cues("pure.mp3").items() if v and v["name"].startswith("Build-up"))
@@ -509,7 +504,7 @@ class Redo(unittest.TestCase):
             names = self.by_name(p, "pure.mp3")
             self.assertEqual(names.get("Build-up (13.1)"), int(at(13) * 1000), (p.name, names))
             self.assertNotIn("Build-up (9.1)", names)
-            self.assertEqual(names.get("Breakdown (41.1)"), int(at(41) * 1000), (p.name, names))  # (the rest move)
+            self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
 
     def test_undo_after_a_redo_sticks(self):
         """Undo of the run that redid the songs puts their cues back, takes off the new ones it added, and the next
@@ -610,9 +605,9 @@ class Redo(unittest.TestCase):
                 self.assertNotIn("Build-up (9.1)", names)
                 self.assertEqual(names.get("Breakdown (49.1)"), int(at(49) * 1000), (p.name, names))
 
-    def test_undo_of_a_redo_in_two_runs_says_whose_a_nameless_cue_is(self):
-        """The Crate's nameless cue, named on the USB as the redo's first run went out: Undo of the run that finished
-        the redo puts it back as it was, and its mark (cues.nameless_note) with it."""
+    def test_a_nameless_cue_he_named_on_the_usb_is_his_and_the_redo_leaves_the_song(self):
+        """The Crate's nameless cue, named on the USB before a redo's run that couldn't write rekordbox: his name goes
+        to rekordbox next run, and the song isn't redone (yourwork.py)."""
         mac, usb = self.placed()
         path, bare = os.path.join(self.dir, "cues-state.json"), {"ms": 200000, "name": "", "color": ""}
         state = cues.load(path, {})
@@ -638,10 +633,9 @@ class Redo(unittest.TestCase):
         self.assertEqual(state["tracks"]["pure.mp3"]["truth"]["hot:H"]["name"], "mine")
         self.assertFalse(state.get("nameless"))
         self.assertNotIn("rednames", smartcues.load(self.dir)["songs"]["pure.mp3"])
-        cues.undo(self.dir, self.src, "", is_open=lambda: False)
-        state = cues.load(path, {})
-        self.assertEqual(state["tracks"]["pure.mp3"]["truth"]["hot:H"], bare)
-        self.assertEqual(state.get("nameless"), {"pure.mp3": {"hot:H": 200000}})
+        for p in (mac, usb):
+            self.assertEqual(p.cues("pure.mp3")["hot:H"]["name"], "mine", p.name)
+            self.assertIn("Build-up (13.1)", self.by_name(p, "pure.mp3"))
 
     def test_a_mac_library_there_but_unreadable_holds_the_redo(self):
         """rekordbox's library on this Mac is there but can't be read: not taken for no rekordbox; the redo waits,

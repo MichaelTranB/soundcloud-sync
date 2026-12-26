@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, energy, engineseen, otherdj, safesync, starter, usbroles
+import autodecks, bartag, energy, engineseen, otherdj, safesync, starter, usbroles, yourwork
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -948,8 +948,16 @@ def once(dir, src, volumes, usb=None, keep=None):
     uid, lost = sent or uid, bool(usb) and not stick
     # Every check in this run, and in each program it starts, is for this very stick (usbroles.pin): one swapped in
     # under its name while the songs were converted or analysed is left alone
-    with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
-        got = _once(dir, src, volumes, usb, keep, stick)
+    why = yourwork.safe_copies(dir, stick, rb_open)  # before anything is written: all of rekordbox's library, copied
+    if why:
+        os.environ[yourwork.HOLD] = "1"
+        if why != "open":
+            log(dir, f"REKORDBOX PROBLEM: {why}")
+    try:
+        with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
+            got = _once(dir, src, volumes, usb, keep, stick)
+    finally:
+        os.environ.pop(yourwork.HOLD, None)
     if got is not None and lost and not got["why"]:
         got.update(why="Plug your USB back in", fix="")
     return got

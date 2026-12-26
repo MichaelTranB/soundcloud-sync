@@ -40,6 +40,21 @@ def stamp(db_file, *more):
     return out
 
 
+class Since:
+    """Asked just before a write: was rekordbox open at any moment since the library was read (made right before
+    that), or did the library change since, or is there no safety copy? Then the write waits for the next run, which
+    reads afresh: what was read is older than what you did."""
+
+    def __init__(self, is_open, db_file):
+        self.is_open, self.file, self.was = is_open, db_file, stamp(db_file)
+        self.open = bool(hold() or is_open())
+
+    def __call__(self, changed=True):
+        """changed=False: once the run's own change is on its way in, only whether rekordbox was open."""
+        self.open = bool(self.open or self.is_open() or changed and stamp(self.file) != self.was)
+        return self.open
+
+
 def changed_at(db_file):
     return max((s[0] / 1e9 for s in stamp(db_file) if s), default=0.0)
 
@@ -64,20 +79,36 @@ def side(name):
     return "mac" if name == "mac" else "usb" if name.startswith(("usbdb@", "usbanlz@")) else ""
 
 
-def grid_moved(dir, rels, where="mac"):
+def grid_moved(dir, rels, where="mac", when=None):
     """These songs' beat grids were moved in rekordbox (gridedit.py; where: side()): the whole song is yours, at the
     next cue run."""
     if rels:
         path = os.path.join(dir, GRIDS)
-        _save(path, {**_load(path), **{r: [time.time(), where] for r in rels}})
+        _save(path, {**_load(path), **{r: [when or time.time(), where] for r in rels}})
 
 
-def safe_copy(db_file, folder):
+def safe_copies(dir, stick, is_open):
+    """The whole of rekordbox's libraries (this Mac's, and the USB's own) copied before a run writes them. "" when
+    each is safe; else why nothing may be written there in this run (dj.once sets HOLD for it and its programs)."""
+    if is_open():  # (what this run reads would be older than what you do meanwhile: the run after it closes writes)
+        return "open"
+    mac = os.environ.get("REKORDBOX_DB") or os.path.expanduser("~/Library/Pioneer/rekordbox/master.db")
+    usb = os.path.join(stick, "PIONEER", "rekordbox", "exportLibrary.db") if stick else ""
+    for file, what in ((mac, COPIES), (usb, COPIES + "-usb")):
+        try:
+            if file and os.path.isfile(file):
+                safe_copy(file, os.path.join(dir, "dj-backups"), what)
+        except Exception as e:
+            return f"the safety copy of rekordbox's library couldn't be made ({e}), so nothing was written to rekordbox"
+    return ""
+
+
+def safe_copy(db_file, folder, what=COPIES):
     """rekordbox's whole library (master.db, -wal, -shm) into folder/rekordbox-start/<time>/, checked byte for byte;
     the last KEEP stay. The copy's folder, or the newest one's when nothing changed since. Raises when it can't be
     made whole."""
     import rekordbox
-    home = os.path.join(folder, COPIES)
+    home = os.path.join(folder, what)
     os.makedirs(home, exist_ok=True)
     now, note = [list(s) if s else None for s in stamp(db_file)], os.path.join(home, "last.json")
     last = _load(note)
@@ -160,6 +191,9 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
             shared, base = truth(rel) or {}, {k: v for k, v in cues.smart_base(state, rel, p.name).items() if v}
             put = (sent.get(p.name) or {}).get(rel) or {}
             hit = cues._set_now(rel, [p], state, shared, sent)
+            if p.kind == "usbanlz" and hit and not any(v.get("name") or v.get("color") for v in have.values() if v):
+                hit = {k for k in hit if not base.get(k) or any(  # (a file that holds no names: none was taken off)
+                    not cues.near(p.kind, rel, have[k].get(f), base[k].get(f)) for f in ("ms", "end"))}
             if p.kind == "mac" and not base:  # (never in step: yours if set since)
                 fresh = {k for k, v in have.items() if v and p.time(rel, k) > since
                          and not cues.same(p.kind, k, rel, v,
@@ -347,10 +381,11 @@ def refuse(me, places, writes, force, fixed, problems):
                 if not (p.kind in RB and rel in me.unsure):
                     v = (p.cues(rel) or {}).get(key)
                     mine = key in (edits.get(p.name) or {}) or (gone.get(key) or (0, ""))[1] == p.name
-                    if not mine or side(p.name) == (me.both.get(rel) or (0, 0))[1] or key in force.get(rel, ()) or v == new or \
-                            v and new and cues.same(p.kind, key, rel, v, new) \
-                            or any(key in e for n, e in edits.items() if n != p.name) \
-                            or key in gone and gone[key][1] != p.name:
+                    lost = side(p.name) == (me.both.get(rel) or ("", None))[1]
+                    if not mine or lost or key in force.get(rel, ()) or v == new or \
+                            v and new and cues.same(p.kind, key, rel, v, new) or \
+                            any(key in e for n, e in edits.items() if n != p.name) or \
+                            key in gone and gone[key][1] != p.name:
                         continue
                     over.add(rel)
                 w.pop(key)
