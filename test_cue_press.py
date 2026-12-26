@@ -107,6 +107,31 @@ console.log(JSON.stringify([run(-8), run(8), run(8, again), run(8, D => add(D, f
         self.assertEqual(out, [48.5, 80.5, 28, 96.5, 67.5, 100, 67.5])
         self.assertIn("a.onpause = () => { D.ride = false;", JS)  # (his pause, wherever it came from)
 
+    def test_add_with_no_beat_grid_lands_at_the_playhead(self):
+        out = self.mac("""const D = deck(); click(D, 1); D.audio.currentTime += 3; add(D, false);
+console.log(JSON.stringify([D.pads[D.sel].s, D.sel, changes, D.said]));""")
+        self.assertEqual(out[:3], [67.5, 2, 1])
+        self.assertNotIn("no beat grid", out[3])
+
+    def test_add_long_after_the_press_lands_at_the_playhead(self):
+        out = self.mac("""
+const run = then => { const D = deck(); D.grid = { bpm: 120 }; click(D, 1); then(D); add(D, false); return D.pads[D.sel].s; };
+const on = s => D => { D.audio.currentTime += s; };
+console.log(JSON.stringify([run(on(60)), run(on(10)), run(D => { on(3)(D); add(D, false); on(30)(D); }),
+  run(D => { on(60)(D); click(D, 0); on(3)(D); }),  // (pressed as it plays: at the playhead, as ever)
+  run(D => { D.looping = true; on(3)(D); })]));""")
+        self.assertEqual(out, [124.5, 74.5, 97.5, 15, 67.5])
+        self.assertIn("function setLoop(D) {\n    D.ride = false;", JS)  # (a loop brings the playhead back near the press)
+
+    def test_add_counts_from_the_pressed_cue_only_while_it_is_the_one_touched(self):
+        out = self.mac("""
+const start = () => { const D = deck(); D.grid = { bpm: 120 }; click(D, 0); return D; };
+const D = start(); D.audio.currentTime = 100; click(D, 5); D.audio.currentTime = 120; add(D, false);
+const E = start(); E.audio.currentTime += 2; click(E, 5); E.audio.currentTime += 2; add(E, false);  // (all within seconds)
+const F = start(); F.audio.currentTime += 3; F.sel = 1; add(F, false);  // (B's flag clicked: selected only)
+console.log(JSON.stringify([D, E, F].map(d => d.pads[d.sel].s)));""")
+        self.assertEqual(out, [120, 16, 15])
+
     def test_a_rename_while_the_waveform_glides_never_stops_a_playing_deck(self):
         out = self.mac("""const D = deck(); D.resume = true;  // (a swipe pauses it till the glide ends)
 click(D, 1); D.resume = false; click(D, 1, 2); box(D, 1).ondblclick();
@@ -130,6 +155,8 @@ console.log(JSON.stringify([first, at(D.audio), D.audio.plays]));""")
 FONE = AUDIO + """
 let sets = 0, menus = []; const draw = () => {}, loopShow = () => {}, quant = false, per = g => 60 / g.bpm;
 const change = f => { sets++; f(); }, loopCue = () => ({}), menu = o => menus.push(o), addMem = () => {};
+const said = [], toast = t => said.push(t), enc = encodeURIComponent, API = '', HOME = 'the Mac', macAway = false;
+const soundUp = () => true; let isOn = true, url = null;
 let hold = null; const setTimeout = f => { hold = f; return 1; }, clearTimeout = () => { hold = null; };
 const els = {}, $ = id => els[id] = els[id] || { on: {}, addEventListener(k, f) { this.on[k] = f; } };
 const A = player(NaN);
@@ -141,7 +168,9 @@ const fire = (id, k, data) => { const f = $(id).on[k];  // (a page without that 
   if (f) f({ target: { closest: () => ({ dataset: data }) }, preventDefault() {} }); };
 const tap = (id, data) => { fire(id, 'pointerdown', data); fire(id, 'pointerup', data); };
 """ + cut(PHONE, "function seek(t) {", "function jump(n)") + cut(PHONE, "function holdable(", "const sortMem =") + \
-    cut(PHONE, "function playCue(c) {", "function loopShow()")
+    cut(PHONE, "function playCue(c) {", "function loopShow()") + \
+    cut(PHONE, "const noSound =", "A.onplay =") + \
+    "const open = s => {" + cut(PHONE, "  const up = soundUp(s);", "  $('#state').textContent = hit") + "};\n"
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -182,6 +211,23 @@ fire('#pads', 'pointerup', { i: 1 }); fire('#pads', 'click', { i: 1 }); const he
 tap('#pads', { i: 4 }); fire('#pads', 'click', { i: 4 });
 console.log(JSON.stringify([held, at(A), sets, !!cur.pads[4]]));""")
         self.assertEqual(out, [[["paused", 0], 1], ["paused", 0], 1, True])
+
+    def test_a_jump_waiting_for_its_song_never_moves_the_next_one(self):
+        out = self.phone("""cur.pads[2] = { s: 90, ms: 90000 }; open({ f: 'a' }); tap('#pads', { i: 2 }); const first = at(A);
+A.pause(); open({ f: 'b' });  // (a player keeps a place set before its sound came, whatever it is given next)
+console.log(JSON.stringify([first, at(A)]));""")
+        self.assertEqual(out, [["playing", 90], ["paused", 0]])
+
+    def test_a_pad_with_no_sound_on_the_phone_says_so(self):
+        out = self.phone("""
+isOn = false; open({ f: 'a' }); tap('#pads', { i: 1 }); const none = [A.plays, said.splice(0)];
+$('#play').onclick(); const button = said.splice(0);
+isOn = true; open({ f: 'a' }); A.duration = 200; tap('#pads', { i: 1 }); const sound = said.splice(0);
+A.pause(); isOn = false; A.play = () => Promise.reject(Object.assign(new Error(), { name: 'NotSupportedError' }));
+tap('#pads', { i: 1 });  // (opened online, the signal lost before its sound came)
+setImmediate(() => console.log(JSON.stringify([none, button, sound, said])));""")
+        words = ["This song isn't saved on your phone."]
+        self.assertEqual(out, [[0, words], words, [], words])
 
 
 class Words(unittest.TestCase):

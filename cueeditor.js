@@ -623,15 +623,15 @@
     put(lo ? cut(lo) : '');
   }
   // a press on a pad (mouse, touch or its key): its cue plays from there, paused or not, as in rekordbox; an empty
-  // one is set at the playhead. D.ride: the press started the deck, so Add before / after still count from its cue
-  // till a pause or a jump
+  // one is set at the playhead. D.ride: the press started the deck, so for a few seconds Add before / after still count
+  // from its cue ({ s: that cue, at: the playhead then }), till a pause, a jump or a loop
   function pad(D, i) {
     if (!D.song) return;
     const c = D.pads[i];
     if (c) {
-      const ride = D.audio && D.audio.paused && !D.resume || D.ride || D.cueHeld;
+      const ride = D.audio && D.audio.paused && !D.resume || riding(D) || D.cueHeld;
       if (D.cueHeld) D.keepPlay = true;  // (as Play does: CUE let go, it plays on)
-      D.sel = i; seek(D, c.s); D.ride = !!ride;
+      D.sel = i; seek(D, c.s); D.ride = ride && { s: c.s, at: c.s };
       if (D.audio && D.audio.paused) { D.audio.play().catch(() => {}); drawTrans(D); }
       drawPads(D); drawTools(D); return;
     }
@@ -640,6 +640,7 @@
     D.sel = at;
     change(D, () => { D.pads[at] = fresh(s, D); });
   }
+  const riding = D => D.ride && !D.looping && Math.abs(now(D) - D.ride.at) < 6;
   const fresh = (s, D) => ({ s, name: barsOn() ? withBar('', s, D.grid) : '', code: NEW_CODE, color: HEX[NEW_CODE] });
   // Adding is one press: the cue goes on the beat, named as usual, and the pads after it move down a letter, to the
   // first empty pad (all eight full: nothing is pushed off H). Rename, Move to and Undo are there afterwards.
@@ -657,12 +658,14 @@
     return i;
   }
   // Add before / after the pad you touched, at the playhead's beat; with the playhead still on that cue, 8 bars
-  // before / after it (or playing since the press on it). Nothing touched: at the playhead, in time order.
+  // before / after it (or just pressed, and playing since). Nothing touched: at the playhead, in time order.
   function add(D, before) {
     const c = D.sel >= 0 ? D.pads[D.sel] : null;
-    if (c && (D.ride || D.grid && Math.abs(now(D) - c.s) < 0.1)) {  // the playhead follows (paused), so pressing again goes 8 bars on
+    const ride = c && riding(D) && D.ride.s === c.s;
+    if (c && D.grid && (ride || Math.abs(now(D) - c.s) < 0.1)) {  // the playhead follows (paused), so pressing again goes 8 bars on
       const i = quick(D, before ? -8 : 8);
       if (i >= 0 && D.audio && D.audio.paused) seek(D, D.pads[i].s);
+      else if (i >= 0 && ride) D.ride = { s: D.pads[i].s, at: now(D) };
       return;
     }
     put(D, here(D), c ? (before ? D.sel : D.sel + 1) : null);
@@ -1710,6 +1713,7 @@
 
   // ---- loops: in and out, exit and reloop, a beat loop from the beat you are on, halved or doubled -------------
   function setLoop(D) {
+    D.ride = false;
     const ok = D.audio && D.audio.setLoop ? D.audio.setLoop(D.looping ? D.loopIn : 0, D.looping ? D.loopOut : null) : !D.looping;
     if (!ok) { D.looping = false; say(D, 'Still loading this song: try again in a moment.'); }
     D.dirty = true; retime(D); return ok;
