@@ -917,13 +917,15 @@ class Phrased(unittest.TestCase):
         song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
         with mock.patch.object(smartcues, "analyse", return_value=song):
             got = smartcues.points("x.mp3", step={"number": True})
-        self.assertEqual(got["down"], 0.0)  # (1.1 is half a bar before rekordbox's first downbeat at 1 s)
+        self.assertEqual(got["down"], 1.0)  # (1.1 is the grid's first downbeat, not rekordbox's phrase before it)
         drop = next(p for p in got["points"] if p["label"] == "Drop 1")
-        self.assertEqual(smartedit.bar(got, drop["s"]), "17.1")
+        self.assertEqual((smartedit.bar(got, drop["s"]), drop["s"]), ("17.1", 33.0))
+        for p in got["points"]:  # (Dec 26, "You Make Me Feel": every one sat two beats before its bar line)
+            self.assertEqual((p["s"] - 1.0) % 2.0, 0.0, p)
 
     def test_your_own_cues_say_which_1_1_is_right(self):
         """rekordbox's first phrase half a bar early, your 1.1 cue on rekordbox's own bar 1 ("Levity - Postman",
-        Dec 24): the auto cues count from your 1.1, never two beats before it."""
+        Dec 24) or none of yours (Dec 26): the auto cues are on the grid's bars, never two beats before them."""
         def got(*own):
             song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
             song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
@@ -933,14 +935,15 @@ class Phrased(unittest.TestCase):
         self.assertEqual(got(1.02), (1.0, 33.0))  # (on rekordbox's bar 1: its bars hold)
         self.assertEqual(got(1.02, 17.0, 32.0), (1.0, 33.0))  # (most of yours on its bars)
         self.assertEqual(got(0.0)[0], 0.0)  # (yours half a bar before: as rekordbox's first phrase)
-        self.assertEqual(got()[0], 0.0)  # (none of yours: as before)
-        self.assertEqual(got(1.0, 2.0)[0], 0.0)  # (one each way: as before)
-        self.assertEqual(got(1.5)[0], 0.0)  # (on neither)
+        self.assertEqual(got(), (1.0, 33.0))  # (none of yours: the grid's bars)
+        self.assertEqual(got(1.0, 2.0), (1.0, 33.0))  # (one each way)
+        self.assertEqual(got(1.5), (1.0, 33.0))  # (on neither)
 
-    def test_your_cues_unreadable_change_nothing(self):
+    def test_your_cues_unreadable_count_from_the_grid(self):
         song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
-        self.assertIs(smartcues.by_yours(song, lambda lead: 1 / 0), song)
-        self.assertIs(smartcues.by_yours(song, None), song)
+        song["at"] = [1.0 + i * 2.0 for i in range(97)]
+        for own in (lambda lead: 1 / 0, None):
+            self.assertEqual(smartcues.by_yours(song, own)["parts"], [(0.0, "Intro"), (16, "Drop")])
         plain = self.song([(16, 32)], parts=[(0, "Intro"), (16, "Drop")])  # (no half bar: yours aren't even read)
         self.assertIs(smartcues.by_yours(plain, lambda lead: 1 / 0), plain)
 
@@ -950,18 +953,18 @@ class Phrased(unittest.TestCase):
         for i in range(96):
             at.append(at[-1] + 2.0 + i * 0.02)
         self.assertGreater(((at[41] - at[0]) / (at[1] - at[0])) % 1, 0.125)  # (by the first bar's length: off it)
-        self.assertTrue(smartcues.on_bars([at[41]], at))
-        self.assertTrue(smartcues.on_bars([at[41], at[60], at[60] + 0.03, at[70]], at))
-        self.assertFalse(smartcues.on_bars([(at[41] + at[42]) / 2], at))
-        self.assertFalse(smartcues.on_bars([at[41], (at[60] + at[61]) / 2], at))  # (one each way)
-        self.assertFalse(smartcues.on_bars([], at))
+        self.assertFalse(smartcues.half_off([at[41]], at))
+        self.assertFalse(smartcues.half_off([at[41], at[60], at[60] + 0.03, at[70]], at))
+        self.assertTrue(smartcues.half_off([(at[41] + at[42]) / 2], at))
+        self.assertFalse(smartcues.half_off([at[41], (at[60] + at[61]) / 2], at))  # (one each way)
+        self.assertFalse(smartcues.half_off([], at))
 
     def test_a_cue_seen_in_two_libraries_counts_once(self):
         at = [1.0 + i * 2.0 for i in range(97)]
-        self.assertFalse(smartcues.on_bars([1.0, 1.02, 1.04, 4.0], at))  # (one on a bar, one half a bar off)
+        self.assertFalse(smartcues.half_off([2.0, 2.02, 2.04, 5.0], at))  # (one half a bar off, one on a bar)
         bars = [1.0 + 2 * i for i in range(20)]
-        self.assertTrue(smartcues.on_bars([1.0, 1.05, 1.1, 2.0], bars))  # (0.1 s from the first is another cue)
-        self.assertFalse(smartcues.on_bars([1.0, 1.06, 2.0], bars))  # (60 ms, to the millisecond: the same one)
+        self.assertTrue(smartcues.half_off([2.0, 2.05, 2.1, 3.0], bars))  # (0.1 s from the first is another cue)
+        self.assertFalse(smartcues.half_off([2.0, 2.06, 3.0], bars))  # (60 ms, to the millisecond: the same one)
 
     def test_points_say_what_bar_1_went_by(self):
         def early(parts, *own):
@@ -971,7 +974,7 @@ class Phrased(unittest.TestCase):
                 return smartcues.points("x.mp3", step={"number": True}, own=lambda lead: own)["early"]
         half = [(-0.5, "Intro"), (16, "Drop")]
         self.assertEqual(early(half, 1.0), "yours")
-        self.assertEqual(early(half), "music")
+        self.assertEqual(early(half), "yours")
         self.assertEqual(early(half, 0.0), "music")
         self.assertEqual(early([(0, "Intro"), (16, "Drop")], 1.0), "")
 
@@ -987,10 +990,11 @@ class Phrased(unittest.TestCase):
         self.assertEqual(self.same([1.0]), (False, None))  # (from before it was kept: half a bar early, yours isn't)
         self.assertEqual(self.same([1.0], "music"), (False, "music"))
         self.assertEqual(self.same([1.0], "yours"), (True, "yours"))
-        self.assertEqual(self.same([], "yours"), (False, "yours"))  # (you took yours off)
+        self.assertEqual(self.same([], "yours"), (True, "yours"))  # (none of yours: the grid's bars)
+        self.assertEqual(self.same([], "music"), (False, "music"))  # (worked out half a bar early before Dec 26)
         self.assertEqual(self.same([0.0], "yours"), (False, "yours"))
         self.assertEqual(self.same([0.0], "music"), (True, "music"))
-        self.assertEqual(self.same([]), (True, None))
+        self.assertEqual(self.same([]), (False, None))
         self.assertEqual(self.same([1.0], first=1.0), (True, ""))  # (its first phrase on a bar: never asked again)
         self.assertEqual(self.same([1.0], "music", **{"from": "sound"}), (True, "music"))
         short = [(1.0 + i * 0.5, i % 4 + 1) for i in range(32)]  # (8 downbeats: rekordbox's grid isn't gone by)
@@ -1016,9 +1020,9 @@ class Phrased(unittest.TestCase):
         song = self.song([(16, 32)], parts=[(-0.5, "Intro"), (16, "Drop")])
         song["at"], song["bar"], song["lead"] = [1.0 + i * 2.0 for i in range(97)], 2.0, 0.0
         there = dict(song, rb=True)
-        self.assertIsNot(smartcues.by_yours(there, lambda lead: [1.0]), there)
+        self.assertIs(smartcues.by_yours(there, lambda lead: [0.0]), there)  # (yours are half a bar off its bars)
         heard = dict(song, rb=False)
-        self.assertIs(smartcues.by_yours(heard, lambda lead: [1.0]), heard)
+        self.assertEqual(smartcues.by_yours(heard, lambda lead: 1 / 0)["parts"][0], (0.0, "Intro"))  # (never asked)
         with mock.patch.object(smartcues, "analyse", return_value=heard):
             self.assertEqual(smartcues.points("a.mp3", own=lambda lead: [1.0])["early"], "")
 
@@ -1040,7 +1044,7 @@ class Phrased(unittest.TestCase):
                         mock.patch.object(smartcues, "pssi_parts", return_value=([(0.0, "Intro")], 1)):
                     return smartcues.fresh(d, d, "a.mp3")["points"][0]["s"]
             self.assertEqual(fresh(1000), 1.0)
-            self.assertEqual((fresh(0), fresh(None)), (0.0, 0.0))  # (yours say the same, or none: the stored ones)
+            self.assertEqual((fresh(0), fresh(None)), (0.0, 1.0))  # (yours say the same: the stored ones; none: afresh)
 
     def test_auto_cues_shared_from_another_format_are_not_yours(self):
         """The .flac's auto cues are on its .mp3 too (the decks share them): none of them says where bar 1 is."""
