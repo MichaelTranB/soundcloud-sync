@@ -183,10 +183,10 @@ class OnDeck(test_redo_auto.Songs):
 
     def test_the_confirm_is_never_one_press(self):
         html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dj.html"), encoding="utf-8").read()
-        js = html[html.index("function redoAsk(c)"):html.index("async function redoUndo()")]
+        js = html[html.index("function redoAsk(c, older)"):html.index("async function redoUndo()")]
         self.assertIn("'This overwrites their cues in rekordbox, on your USB and on the Prime 4.'", js)
         self.assertIn("group('Not used yet', c.files || [], true, false)", js)
-        self.assertIn("group('Yours', c.yours_files || [], false, true)", js)
+        self.assertIn("group('Yours', older ? [] : c.yours_files || [], false, true)", js)
         self.assertIn("ok.textContent = 'Replace cues on ' + songsWord(n); ok.disabled = !n;", js)
         self.assertIn("no.focus()", js)
         self.assertIn("if (e.key === 'Enter' && document.activeElement !== no) e.preventDefault()", js)

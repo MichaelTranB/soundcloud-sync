@@ -301,7 +301,8 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   trashed or filed, and a song he deleted there isn't copied back (keyed per stick by its `.thecrate` mark, a
   reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
   rekordbox DBID, a rebuilt `_Serato_`) gets the folder again; a folder he deleted stays deleted. Liked Songs are filed once (`liked-filed.json`).
-  Tests: `test_handmade`.
+  A Serato line waiting for its file stays its song's, so the crate keeps The Crate's order; a record from before that is
+  put right only on proof in the sync copies (`serato.own_again`). Tests: `test_handmade`.
 - **A SoundCloud list never shrinks by accident (`keeplists.py`, `dj-sc-rows.json`; `tobuy.py --keep`):** the sync
   keeps a track's last `.listing` row while it is still in `.playlist` (all of them when `.playlist` is empty); a file
   whose row is missing anyway gets its last row back while its link is in `.playlist`; a list that would still lose
@@ -351,6 +352,12 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   inside the normal deck run (USB in, rekordbox closed, backups first): `dj.relearn` first runs Learn (marked songs
   ×`cuelearn.WEIGHT` + every song with a part cue of his, `cuelearn.others`), then `smartcues.rerun` moves only the
   unlocked ones (`cues.smart_lock`); new parts go in empty pads (`fill`) only where no cue is his. Tests: `test_cue_redo.py`.
+  A song on a deck is never redone by a raised VERSION alone (`REDO_ON_DECK`): the page's button **Redo N untouched
+  songs** (`redo_older`, scope `older`) offers every song made by older rules or an older learnt style (`re`, `rst`; no
+  mark = no style) that holds no cue of his, none waiting in `cue-edits.json` either (`cueedit.waiting`), and is on a
+  deck (`away`); his press and its confirm start it. Undo stamps both, so it's offered again only for something newer.
+  The page runs on a Python without numpy: nothing `dj_state` calls may import `smartcues`. Tests: `test_redo_auto.py`,
+  `test_redo_guard.py`.
   **Lines, every auto cue:** where a song's drops share a count, each cue sits on bar 1+8k from 1.1, the first
   downbeat with the grid carried back to the start (`smartcues.carried`, as `smartedit.bar` and the Cue Editor count; or
   another offset the whole song shares: `phase`); where they don't, each section has its own lines, 8 bars apart, from
@@ -372,7 +379,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   hold: ±1 beat, move/rename/delete), memory cues (same, `+ Memory`), ✓ looks good (`phone-reviewed.json`). The
   songs in the list view get their cues and a half-detail waveform (`phone.lite`, 75 slices/s; `wave=0` cues only)
   kept on the phone in the background every 6 h, so every song can be reviewed offline; "N edits waiting to sync"
-  + Sync now. `sw.js` waits 4 s for the Mac, then opens the kept page. "Take these" keeps a 128k AAC copy (ffmpeg, made on the
+  + Sync now. `sw.js` waits 4 s for the Mac, then opens the kept page. An open page updates itself: back on screen
+  (and every 15 min) it asks `/m/version.json` (the page's fingerprint, also from `cloud/build.mjs`) and loads the newer
+  one once nothing is going on, or offers Update. A saved song is never fetched twice: a rename, a move or a half-finished
+  save keeps the sound by its version (`moveKept`, `keepSound`); only a replaced recording is. "Take these" keeps a 128k AAC copy (ffmpeg, made on the
   fly, never kept on the Mac) and the song's cues, grid and waveform on the phone; offline edits wait there and go back
   through `phone.sync` (`phone-sync.json`, one record per edit id, never merged twice): per pad, newest edit wins and
   the other is kept, with Swap and Undo, then `cueedit.queue` and on to every library as a Cue Editor save. The page talks only to

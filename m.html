@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" href="/icon.svg">
 <title>The Crate</title>
+<meta name="crate-page" content="__PAGE__">
 <style>
   :root { --bg: #0c0c12; --panel: #15151d; --line: #282834; --text: #f0eef8; --dim: #a4a2b6; --hot: #c8102e;
           --ok: #9be36b; --warn: #ffc24a; color-scheme: dark; }
@@ -64,12 +65,17 @@
   .tag.tg { max-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   footer { border-top: 1px solid var(--line); }
   /* one song */
-  #song { display: none; flex-direction: column; height: 100%; }
+  #song { display: none; flex-direction: column; height: 100%; overflow-y: auto; }
+  #song > * { flex-shrink: 0; }  /* (a small phone scrolls: a button is never squeezed flat) */
   body.song #song { display: flex; }
   body.song #list { display: none; }
-  #wave { width: 100%; height: 150px; display: block; touch-action: none; background: #07070b; }
+  #wave { width: 100%; height: 164px; display: block; touch-action: none; background: #07070b; }
   #over { width: 100%; height: 40px; display: block; touch-action: none; background: #07070b; border-top: 1px solid var(--line); }
-  #pos { font-variant-numeric: tabular-nums; }
+  #now { display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; padding: 4px 12px; font-variant-numeric: tabular-nums; }
+  #now b { font-size: 1.75rem; line-height: 1.1; }  /* the bar he's on, right over the playhead */
+  #now #left { text-align: right; }
+  #now span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #state:not(:empty)::before { content: " · "; }
   #gridOn[aria-pressed=true] { border-color: var(--hot); color: var(--hot); }
   #gridRow { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
   #gridRow[hidden] { display: none; }
@@ -266,6 +272,7 @@
     <button id="addTo" aria-label="Add to playlist" title="Add to playlist">+</button>
     <button id="ok" aria-label="Looks good">✓</button>
   </header>
+  <div id="now"><span class="dim"><span id="pos"></span><span id="state"></span></span><b id="barNow"></b><span id="left" class="dim"></span></div>
   <canvas id="wave"></canvas>
   <canvas id="over"></canvas>
   <div class="bar">
@@ -276,7 +283,6 @@
     <button id="next" aria-label="Next song"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.5 5H19v14h-2.5zM4 5l11 7L4 19z"/></svg></button>
   </div>
   <div class="loops" id="loops" role="group" aria-label="Loop"><button data-b="1" aria-label="Loop 1 beat">1</button><button data-b="2" aria-label="Loop 2 beats">2</button><button data-b="4" aria-label="Loop 4 beats">4</button><button data-b="8" aria-label="Loop 8 beats">8</button><button data-b="16" aria-label="Loop 16 beats">16</button><button data-x="0.5" aria-label="Halve the loop" disabled>½</button><button data-x="2" aria-label="Double the loop" disabled>×2</button></div>
-  <div class="bar dim" style="padding-top:0"><span id="pos" class="grow"></span><span id="state"></span></div>
   <div id="gridRow" role="group" aria-label="Beat grid" hidden>
     <button data-g="down" aria-label="Bar 1.1 at the playhead">1.1 here</button>
     <button data-g="early" aria-label="Grid earlier">◀</button><button data-g="late" aria-label="Grid later">▶</button>
@@ -430,10 +436,12 @@ const db = new Promise((ok, no) => {
     d.createObjectStore('edits', {keyPath: 'n', autoIncrement: true}); d.createObjectStore('kv'); };
   r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
 });
+let writing = 0;  // (writes under way: the page never loads again by itself in the middle of one)
 async function tx(store, mode, fn) {
-  const d = await db;
-  return new Promise((ok, no) => { const t = d.transaction(store, mode); let out; const r = fn(t.objectStore(store));
-    if (r) r.onsuccess = () => { out = r.result; }; t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); });
+  const d = await db, w = mode === 'readwrite' ? 1 : 0; writing += w;
+  try { return await new Promise((ok, no) => { const t = d.transaction(store, mode); let out; const r = fn(t.objectStore(store));
+    if (r) r.onsuccess = () => { out = r.result; }; t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); }); }
+  finally { writing -= w; }
 }
 const get = (st, k) => tx(st, 'readonly', s => s.get(k));
 const put = (st, v, k) => tx(st, 'readwrite', s => k === undefined ? s.put(v) : s.put(v, k));
@@ -442,10 +450,11 @@ const all = st => tx(st, 'readonly', s => s.getAll());
 const kv = async (k, d) => { const v = await get('kv', k); return v === undefined || v === null ? d : v; };  // (a kept false stays false)
 // every queued edit read and changed in one transaction: a send and a new change never cross
 async function editTx(fn) {
-  const d = await db;
-  return new Promise((ok, no) => { const t = d.transaction('edits', 'readwrite'), s = t.objectStore('edits'); let out;
+  const d = await db; writing++;
+  try { return await new Promise((ok, no) => { const t = d.transaction('edits', 'readwrite'), s = t.objectStore('edits'); let out;
     s.getAll().onsuccess = ev => { out = fn(s, ev.target.result); };
-    t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); });
+    t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error); }); }
+  finally { writing--; }
 }
 // (each edit is the account's that made it: signed in to another account here, it waits for its own, never sent to this one;
 // one made before any account was known, or on the Mac (who empty), belongs to none: sent wherever the phone is now)
@@ -1108,7 +1117,7 @@ async function keepCues() {
   let n = 0;
   try {
     for (const s of list) {
-      if (!isOn || document.hidden || filling) break;
+      if (!isOn || document.hidden || filling || makeWay()) break;
       $('#store').textContent = `Keeping cues for offline: ${++n} of ${list.length}`;
       const had = at[s.f] ? await get('packs', s.f) : null;
       try {
@@ -1214,14 +1223,20 @@ async function ranks() {
 }
 // Songs gone from the library let their saved sound go, but never many in one fill: a list that came back short (the
 // Mac's music drive away, a list half read) would otherwise empty the phone at once. More than GONE_MAX, or a fifth of
-// the saved songs (beyond two), gone at once: none go; they stay until the list has them again, and go one at a time,
-// ranked last, only when room is needed for another (dropOne).
-const GONE_MAX = 10;
-function goneNow(at, keep) {
-  const gone = Object.keys(taken).filter(f => !at.has(f) && !keep.has(f)), n = Object.keys(taken).length;
-  if (gone.length > GONE_MAX || (gone.length > 2 && gone.length > n / 5)) {
-    console.warn(`${gone.length} of ${n} saved songs missing from the library: kept for now`); return []; }
-  return gone;
+// the saved songs (beyond two), newly gone from one list: none of those go (kept as HELD); they stay until the list has
+// them again, and go one at a time, ranked last, only when room is needed for another (dropOne). Nor does one go before
+// it has been missing a day (GONE_WAIT): a song on its way to a new name, a playlist not read yet or picked again an hour
+// later would be fetched twice. The ones already waiting their day don't count: songs taken off one by one all go.
+// Another account's songs are not this one's to let go: they only make room.
+const GONE_MAX = 10, GONE_WAIT = 24 * 3600e3, HELD = -1;
+async function goneNow(at, keep) {
+  const by = await kv('takenBy', {}), was = await kv('goneAt', {}), now = Date.now(), since = {}, n = Object.keys(taken).length;
+  for (const f of Object.keys(taken)) if (!at.has(f) && !keep.has(f) && (by[f] === undefined || by[f] === acct)) since[f] = Math.min(was[f] || now, now);
+  const gone = Object.keys(since), fresh = gone.filter(f => !was[f]);
+  if (fresh.length > GONE_MAX || (fresh.length > 2 && fresh.length > n / 5)) {
+    console.warn(`${fresh.length} of ${n} saved songs missing from the library: kept for now`); for (const f of fresh) since[f] = HELD; }
+  if (gone.length || Object.keys(was).length) await put('kv', since, 'goneAt').catch(() => {});
+  return gone.filter(f => since[f] !== HELD && now - since[f] >= GONE_WAIT);
 }
 // In the cloud a song is listed with its version (v) once its sound is up: one without is still on the Mac, so it isn't
 // asked for (no 404, nothing put off) and is saved as soon as it comes. The Mac's own page makes the sound when asked.
@@ -1250,6 +1265,10 @@ async function freeable(at, than) {
 const shortV = v => typeof v === 'string' ? v.split('.')[0] : '';
 const longV = s => s.v2 || (String(s.v || '').includes('.') ? s.v : '');  // (the whole, in v2 or in v itself)
 async function renewed() {
+  const by = await kv('takenBy', {}), by0 = JSON.stringify(by);
+  for (const f of Object.keys(by)) if (!(f in taken)) delete by[f];
+  for (const s of songs) if (s.f in taken && by[s.f] === undefined) by[s.f] = acct;  // (saved before this was kept)
+  if (JSON.stringify(by) !== by0) await put('kv', by, 'takenBy').catch(() => {});
   const was = await kv('takenV', {}), was2 = await kv('takenV2', {}), now = {}, now2 = {}, old = [];
   // (a version kept in the Mac's old form, size-mtime, counts as none yet: the new one is taken as it is, nothing goes)
   const known = v => v && !/^\d+-\d+$/.test(v) ? shortV(v) : '';
@@ -1284,6 +1303,62 @@ async function renewed() {
   await put('kv', now2, 'takenV2').catch(() => {});
   await put('kv', now, 'takenV').catch(() => {});
 }
+// No sound is fetched twice. A recording is told by its own id: in the cloud its sound copy's (v), on the Mac the whole
+// v2, never the first part alone (two edits of a song can start the same). With no id, or another account's, it's fetched.
+const soundId = s => !s ? '' : HOME === 'the cloud' ? shortV(s.v) : longV(s);
+async function keptIds() {  // {a recording's id: the path it's kept under}, this account's only
+  const v = await kv('takenV', {}), v2 = await kv('takenV2', {}), by = await kv('takenBy', {}), out = new Map();
+  for (const f of Object.keys(taken)) if (by[f] === acct) {
+    const id = HOME === 'the cloud' ? shortV(v[f]) : v2[f] && shortV(v2[f]) === shortV(v[f]) ? v2[f] : '';
+    if (id) out.set(id, f);
+  }
+  return out;
+}
+// the sound kept under this path, whole; null when it isn't there
+async function soundOf(c, f) {
+  const r = await c.match(aacUrl(f)).catch(() => null), b = r ? await r.blob().catch(() => null) : null;
+  return b && b.size && b.size === taken[f] ? b : null;
+}
+// A sound written down: its bytes with their id and whose they are (`there`: already here), its version, then its line in
+// the list, last, once all else is down
+async function keepSound(c, s, b, there) {
+  const f = s.f, id = soundId(s);
+  if (!there) await c.put(aacUrl(f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size),
+    ...(id ? {'X-Crate-Id': id, 'X-Crate-Who': enc(acct)} : {})}}));
+  if (s.v || s.v2) {
+    const v = await kv('takenV', {}), v2 = await kv('takenV2', {});
+    v[f] = shortV(s.v || s.v2); if (longV(s)) v2[f] = longV(s); else delete v2[f];
+    await put('kv', v2, 'takenV2'); await put('kv', v, 'takenV');
+  }
+  const by = await kv('takenBy', {}); if (by[f] !== acct) { by[f] = acct; await put('kv', by, 'takenBy'); }
+  taken[f] = b.size;
+  try { await put('kv', taken, 'taken'); } catch (e) { delete taken[f]; throw e; }
+}
+// A file renamed or moved on the Mac is the same recording: its saved sound, its cues and its place in line go to the new
+// name. The old name's stay while an edit waits on it, or it's open. True when any moved.
+let movedFor = null;  // (once a list)
+async function moveKept() {
+  if (movedFor === songs || !songs.length) return false;
+  const list = songs, here = new Set(list.map(s => s.f)), want = list.filter(s => !(s.f in taken) && soundId(s));
+  let n = 0;
+  if (want.length && Object.keys(taken).some(f => !here.has(f))) try {
+    const ids = await keptIds(), c = await caches.open(AUDIO), keep = await pinned(), pl = await kv('played', {});
+    for (const s of want) {
+      const from = ids.get(soundId(s)); if (!from || here.has(from)) continue;
+      const b = await soundOf(c, from); if (!b) continue;
+      await keepSound(c, s, b); ids.set(soundId(s), s.f); n++;
+      const p = await get('packs', from), had = await get('packs', s.f);
+      if (p && !had) {  // (kept as of long ago: its cues are asked for again when online, its waveform isn't)
+        await put('packs', {...p, f: s.f});
+        const at = await kv('packAt', {}); at[s.f] = 1; await put('kv', at, 'packAt');
+      }
+      if (pl[from]) { pl[s.f] = Math.max(pl[from], pl[s.f] || 0); delete pl[from]; await put('kv', pl, 'played'); }
+      if (!keep.has(from)) { delete taken[from]; await put('kv', taken, 'taken'); await c.delete(aacUrl(from)); }
+    }
+  } catch (e) { console.warn('moving saved songs', e); }  // (what didn't move is fetched as before)
+  movedFor = list;
+  return n > 0;
+}
 // The kept song ranked last goes, if it ranks below `than`. What may not go is read again each time (an edit made or a
 // song opened since the saving began). Its cues stay (small). The bytes freed; 0 when none could go.
 async function dropOne(at, than = Infinity) {
@@ -1313,7 +1388,9 @@ function fill() {
   run.then(done, done);
   return run;
 }
+let makeWay = () => false;  // (a newer page is about to load: saving stops between two songs, and goes on after it)
 async function saveSongs(gen) {
+  if (await moveKept()) shown();
   if (gen !== fillGen || !isOn || document.hidden || !songs.length || !onWifi()) return;
   if ((await fillOn()) !== true || (await askedChoice()) === null) return storeLine();  // (nothing saved before it's chosen)
   if (gen !== fillGen) return;
@@ -1321,7 +1398,7 @@ async function saveSongs(gen) {
   const was = Object.keys(taken).sort().join('\n');
   try {
     const at = await ranks(), c = await caches.open(AUDIO), missed = await kv('missed', {}), now = Date.now(), keep = await pinned();
-    for (const f of goneNow(at, keep)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library (a few at most)
+    for (const f of await goneNow(at, keep)) { await c.delete(aacUrl(f)); delete taken[f]; }  // gone from the library (a few at most)
     await put('kv', taken, 'taken');
     let {used, cap} = await space(), n = 0;
     // (`need` more bytes fit now, or once the songs ranked below make way: checked before any goes)
@@ -1331,9 +1408,9 @@ async function saveSongs(gen) {
       while (used + need > cap) { const freed = await dropOne(at, rank); if (!freed) return false; used -= freed; }
       return true;
     };
-    const byF = new Map(songs.map(x => [x.f, x]));
+    const byF = new Map(songs.map(x => [x.f, x])), ids = await keptIds();
     for (const [f, rank] of at) {
-      if (gen !== fillGen || !isOn || document.hidden || !onWifi()) break;
+      if (gen !== fillGen || !isOn || document.hidden || !onWifi() || makeWay()) break;
       const s = byF.get(f);
       if (f in taken || !soundUp(s)) continue;  // (still on the Mac: saved once the cloud has its sound)
       if (missedNow(missed[f], s, now)) continue;  // (no sound copy yet a while ago: tried again later)
@@ -1342,22 +1419,27 @@ async function saveSongs(gen) {
       try {
         const had = await get('packs', f);  // (one pack a song: one kept with its waveform is used as it is)
         if (!had || !had.wave) await savePack(await api('/m/api/pack?f=' + enc(f), null, PACK_WAIT));
-        const r = await fetch(aacUrl(f));
-        if ([402, 429, 503].includes(r.status)) {
-          const e = new Error((await r.json().catch(() => ({}))).error || ''); e.status = r.status; throw e; }
-        if (!r.ok) { missed[f] = missMark(s); await put('kv', missed, 'missed'); continue; }
-        const b = await r.blob();  // (its real size, whatever the headers say: kept, so it isn't fetched again to no end)
-        sizes.set(f, b.size);
-        if (!(await room(b.size, rank))) { fillWhy = 'full'; break; }
-        await c.put(aacUrl(f), new Response(b, {headers: {'Content-Type': 'audio/mp4', 'Content-Length': String(b.size)}}));
-        if (s && (s.v || s.v2)) {  // (its version first: the list's line is written last, once all else is down)
-          const v = await kv('takenV', {}), v2 = await kv('takenV2', {});
-          v[f] = shortV(s.v || s.v2); if (longV(s)) v2[f] = longV(s); else delete v2[f];
-          await put('kv', v2, 'takenV2'); await put('kv', v, 'takenV');
+        // (here already, with no line in the list: the app was closed between the two. Used when it is this very recording,
+        // whole, and this account's; anything else goes first, or the worker would answer the fetch with it)
+        const id = soundId(s), was = await c.match(aacUrl(f)), h = k => was && was.headers.get(k);
+        let b = was && id && h('X-Crate-Id') === id && h('X-Crate-Who') === enc(acct) ? await was.blob() : null;
+        const there = !!b && b.size > 0 && [null, String(b.size)].includes(h('Content-Length'));
+        if (was && !there) await c.delete(aacUrl(f));
+        if (!there) {
+          b = id && ids.get(id) in taken ? await soundOf(c, ids.get(id)) : null;  // (the same recording kept under another path)
+          if (!b) {
+            const r = await fetch(aacUrl(f));
+            if ([402, 429, 503].includes(r.status)) {
+              const e = new Error((await r.json().catch(() => ({}))).error || ''); e.status = r.status; throw e; }
+            if (!r.ok) { missed[f] = missMark(s); await put('kv', missed, 'missed'); continue; }
+            b = await r.blob();  // (its real size, whatever the headers say: kept, so it isn't fetched again to no end)
+          }
+          sizes.set(f, b.size);
+          if (!(await room(b.size, rank))) { fillWhy = 'full'; break; }
         }
-        taken[f] = b.size;
-        try { await put('kv', taken, 'taken'); } catch (e) { delete taken[f]; throw e; }
-        kept = true; used += b.size;
+        await keepSound(c, s, b, there);
+        kept = true; if (!there) used += b.size;
+        if (id) ids.set(id, f);
         if (++n % 5 === 0) { ({used, cap} = await space()); storeLine(); }
       } catch (e) {
         // (not listed as saved: its sound goes too, whatever went wrong, so the list and the sound files always agree)
@@ -1401,7 +1483,9 @@ $('#later').onclick = async () => { await put('kv', false, 'fill'); storeLine();
 // ---- one song ------------------------------------------------------------------------------------------------------
 let url = null;
 let asked = 0, to = -1;  // (each song asked for has its turn, so a slow one never opens over a later one; to: its place in the list)
-async function openSong(i) {
+let opening = 0;  // (a song tapped and still on its way: the page doesn't update itself under it)
+const openSong = async i => { opening++; try { return await openIt(i); } finally { opening--; } };
+async function openIt(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
   const turn = ++asked; to = i;
@@ -1433,7 +1517,7 @@ async function openSong(i) {
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
-  $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still coming from your Mac') : isOn ? '' : 'No sound on this phone';
+  $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still on your Mac') : isOn ? '' : 'Not on this phone';  // (short: it shares the clock's row)
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
   drawMixes(s);
   $('#ok').classList.toggle('go', !!s.ok);
@@ -1464,7 +1548,7 @@ const snap = (s, g) => { if (!g) return Math.round(Math.max(0, s) * 1000) / 1000
   const p = per(g); return Math.round((g.t0 + Math.max(0, Math.round((s - g.t0) / p)) * p) * 10000) / 10000; };
 function barBeat(s, g) {
   if (!g || s < firstDown(g) - 0.02) return clock(s);
-  const r = Math.floor((s - firstDown(g)) / per(g) + 0.02);
+  const r = Math.max(0, Math.floor((s - firstDown(g)) / per(g) + 0.02));  // (a hair before bar 1 is bar 1, never "0.4")
   return (Math.floor(r / 4) + 1) + '.' + (((r % 4) + 4) % 4 + 1);
 }
 const clock = s => { s = Math.max(0, s); return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
@@ -1731,7 +1815,7 @@ function menuTool(a, c, b) {
 }
 const here = () => { const t = A.currentTime || 0; return quant ? snap(t, cur.grid) : Math.round(Math.max(0, t) * 1000) / 1000; };
 const cueOn = s => ({s, ms: Math.max(0, Math.round((s + (cur.cues.shift || 0)) * 1000)), name: '', code: null});
-const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
+const barOf = (s, g) => { const d = s - firstDown(g); return Math.floor(Math.floor((Math.abs(d) <= 0.02 ? 0 : d) / per(g) + 0.02) / 4) + 1; };  // (a hair before bar 1 is bar 1)
 const FULL = 'All 8 pads are full: delete or move one first.';
 const slot = (pads, s) => { const i = pads.findIndex(c => c && c.s > s + 0.01); return i >= 0 ? i : pads.indexOf(null); };
 const slide = (pads, at, c) => {  // c on letter at, the pads after it down a letter to the first empty one (none: null)
@@ -2016,7 +2100,7 @@ let toastTimer = 0;
 function toast(text, btn, fn, keep) {  // (keep: stays until its button; never without one)
   $('#toastText').textContent = text; $('#toastBtn').hidden = !btn; $('#toastBtn').textContent = btn || '';
   $('#toastBtn').onclick = () => { $('#toast').classList.remove('on'); fn && fn(); };
-  $('#toast').classList.add('on'); clearTimeout(toastTimer);
+  $('#toast').classList.add('on'); $('#toast').classList.toggle('stays', !!(keep && btn)); clearTimeout(toastTimer);
   if (!keep || !btn) toastTimer = setTimeout(() => $('#toast').classList.remove('on'), btn ? 7000 : 3000);
 }
 
@@ -2059,6 +2143,20 @@ function size(cv) {
 }
 const BEATS = 16;  // beats across the close-up, as a deck's default zoom
 const pps = w => w / (cur && cur.grid ? BEATS * per(cur.grid) : 8);
+const TOP = 15, FOOT = 16;  // the close-up's own rows: cue letters above the waveform, bar numbers under it (never on each other)
+// The beat grid, on top of the waveform (under it, a loud song hid every line): each bar's first beat bright, the other
+// beats thinner, both with a dark edge so they show on bright sound too; each bar's number in the row under the waveform
+function gridLines(x, g, a, b, X0, p, h) {
+  const pb = per(g), f = firstDown(g), k = devicePixelRatio || 1, px = v => Math.round(v * k) / k;
+  x.font = '600 12px -apple-system, sans-serif'; x.textAlign = 'center';
+  for (let i = Math.ceil((a - f) / pb - 4); f + i * pb <= b + 4 * pb; i++) {
+    const down = i % 4 === 0, X = X0 + (f + i * pb) * p, lw = down ? 2 : 1, bar = i / 4 + 1;
+    x.fillStyle = down ? 'rgba(7,7,11,.75)' : 'rgba(7,7,11,.35)'; x.fillRect(px(X - lw / 2) - 1, TOP, lw + 2, h - TOP - FOOT);
+    x.fillStyle = down ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.55)'; x.fillRect(px(X - lw / 2), TOP, lw, h - TOP - FOOT + (down ? 3 : 0));
+    if (down && bar >= 1) { x.fillStyle = '#fff'; x.fillText(bar + '.1', X, h - 3); }
+  }
+  x.textAlign = 'start';
+}
 function marks(x, from, X0, p, h, big) {  // the pads' cues (and memory cues) along a waveform
   cur.mem.forEach(c => { const X = X0 + c.s * p; x.fillStyle = '#ff3b30'; x.beginPath(); x.moveTo(X - 5, h); x.lineTo(X + 5, h); x.lineTo(X, h - 7); x.fill(); });
   cur.pads.forEach((c, i) => { if (!c) return; const X = X0 + c.s * p; x.fillStyle = face(c); x.fillRect(X - 1, 0, 2, h);
@@ -2069,23 +2167,25 @@ function draw() {
   const t = A.currentTime;
   { // the close-up: moves past a still playhead, as on a deck
     const [x, w, h] = size($('#wave')), p = pps(w), X0 = w / 2 - t * p, a = t - w / 2 / p, b = t + w / 2 / p;
-    const g = cur.grid;
-    if (g) { const pb = per(g), f = firstDown(g);
-      for (let k = Math.ceil((a - f) / pb); f + k * pb <= b; k++) { const X = X0 + (f + k * pb) * p;
-        x.fillStyle = k % 4 ? '#ffffff22' : '#ffffff66'; x.fillRect(Math.round(X), 0, 1, h); } }
-    if (cur.W) drawBands(x, cur.W, a, b, X0, p, h / 2, h / 2 - 4);
-    if (cur.loop) { x.fillStyle = LOOP_TINT; x.fillRect(X0 + cur.loop.in * p, 0, (cur.loop.out - cur.loop.in) * p, h); }
-    marks(x, a, X0, p, h, true);
-    x.fillStyle = '#fff'; x.fillRect(Math.round(w / 2) - 1, 0, 2, h);
+    const low = h - FOOT, hh = (low - TOP) / 2;
+    if (cur.W) drawBands(x, cur.W, a, b, X0, p, TOP + hh, hh - 1);
+    if (cur.loop) { x.fillStyle = LOOP_TINT; x.fillRect(X0 + cur.loop.in * p, TOP, (cur.loop.out - cur.loop.in) * p, low - TOP); }
+    if (cur.grid) gridLines(x, cur.grid, a, b, X0, p, h);
+    marks(x, a, X0, p, low, true);
+    x.fillStyle = 'rgba(7,7,11,.7)'; x.fillRect(Math.round(w / 2) - 3, 0, 6, low);  // the playhead: wider than any grid line
+    x.fillStyle = '#fff'; x.fillRect(Math.round(w / 2) - 1.5, 0, 3, low);
   }
   { // the whole song
     const [x, w, h] = size($('#over')), S = secs() || 1, p = w / S;
     if (cur.W) drawBands(x, cur.W, 0, S, 0, p, h / 2, h / 2 - 2);
+    if (cur.grid) { let st = 64 * per(cur.grid); while (st * p < 14) st *= 2; x.fillStyle = 'rgba(255,255,255,.3)';  // (every 16 bars, as on the Mac)
+      for (let s = firstDown(cur.grid); s < S; s += st) x.fillRect(Math.round(s * p), 0, 1, h); }
     if (cur.loop) { x.fillStyle = LOOP_TINT; x.fillRect(cur.loop.in * p, 0, Math.max(2, (cur.loop.out - cur.loop.in) * p), h); }
     marks(x, 0, 0, p, h, false);
     x.fillStyle = '#ffffff33'; x.fillRect(0, 0, t * p, h); x.fillStyle = '#fff'; x.fillRect(t * p - 1, 0, 2, h);
   }
-  $('#pos').textContent = `${barBeat(t, cur.grid)}  ·  ${clock(t)} / ${clock(secs())}`;
+  $('#barNow').textContent = cur.grid && t >= firstDown(cur.grid) - 0.02 ? barBeat(t, cur.grid) : '–';
+  $('#pos').textContent = clock(t); $('#left').textContent = '-' + clock(secs() - t);
 }
 // drag the close-up to scrub (as a jog wheel), tap or drag the whole song to go there
 let drag = null;
@@ -2170,9 +2270,92 @@ $('#gridBpm').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $(
 const leave = () => { leaving = true; gridFlush(); };  // (the grid waiting goes now, and its send outlives the page)
 addEventListener('pagehide', leave);
 // (closing the page or reloading mid-save: the browser asks first where it allows; a phone's Home Screen app may close anyway)
-addEventListener('beforeunload', e => { if (keepSay) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', e => { if (keepSay && !updating) { e.preventDefault(); e.returnValue = ''; } });
 addEventListener('pageshow', () => { leaving = false; });
 document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else leaving = false; });
+// ---- a newer page --------------------------------------------------------------------------------------------------
+// An app on the Home Screen is brought back, not loaded again: it would run the page it was opened with for weeks. So
+// back on screen (SOON apart at most), and every EVERY while it stays there, it asks which page the server has
+// (version.json) against its own mark (crate-page: right for a page that came from the phone's copy too). A newer one
+// goes into the phone's copy, then this page loads again by itself once nothing is going on. With a song open or
+// playing it shows "New version · Update" once, and waits for that to be over. By itself it goes to a version once a day at
+// most, so a page that can't become the new one never loads in a loop. No answer, or one that is no page: nothing.
+const PAGE = (document.querySelector('meta[name="crate-page"]') || {}).content || '', isPage = v => /^[0-9a-f]{16}$/.test(v || '');
+const SOON = 180e3, EVERY = 900e3, QUIET = 10e3, DAY = 86400e3;
+let next = '', askReady = false, askedAt = 0, askDue = false, askingPage = false, told = '', touched = 0, updating = false, calmT = 0, noted = true;
+const since = t => Math.abs(Date.now() - t);  // (a clock put back too)
+async function plain(path) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 15000);
+  try { const r = await fetch(path, {cache: 'no-store', signal: ac.signal});
+    if (!r.ok || r.redirected) throw new Error('HTTP ' + r.status);
+    return await r.text(); } finally { clearTimeout(t); }
+}
+async function askPage() {
+  if (!isPage(PAGE) || askingPage || updating || document.hidden || !navigator.onLine || since(askedAt) < SOON) return;
+  askingPage = true; askedAt = Date.now(); askDue = false;
+  try {
+    const v = JSON.parse(await plain('/m/version.json')).v;
+    if (!isPage(v)) return;
+    if (v === PAGE) { next = ''; return; }
+    if (v !== next) {
+      const page = await plain('/m/');
+      if (!page.includes(`name="crate-page" content="${v}"`)) return;  // (the page and its mark not both out yet: the next time)
+      if (globalThis.caches) for (const k of await caches.keys()) if (k.startsWith('crate-shell-'))
+        await (await caches.open(k)).put('/m/', new Response(page, {headers: {'Content-Type': 'text/html; charset=utf-8'}}));
+      next = v;
+    }
+    goCalm();
+  } catch (e) {} finally { askingPage = false; }
+}
+// (what they are in the middle of: a song open or playing, a box open, words being typed, an Undo still offered)
+const inSong = () => !A.paused || document.body.classList.contains('song');
+const typing = () => { const e = document.activeElement; return !!e && e.id !== 'q' && e.matches('input:not([type=checkbox]):not([type=range]), textarea') && !!e.value
+  || !$('#signin').hidden && [...document.querySelectorAll('#signin input')].some(i => i.id !== 'siEmail' && i.value); };
+// (a note that stays until it's tapped, the month's limit, is not one: it would hold every update back)
+const saying = () => $('#toast').classList.contains('on') && !$('#toast').classList.contains('stays');
+const busyHere = () => inSong() || !!document.querySelector('dialog[open]') || typing() || since(touched) < QUIET
+  || opening > 0 || (saying() && !$('#toastBtn').hidden) || !!(globalThis.plists && plists.busy());
+// (and what the page is in the middle of itself)
+const working = () => writing > 0 || !!flushing || filling || keeping || !!gridT || !!(globalThis.ownLists && ownLists.busy());
+const went = () => { try { return JSON.parse(localStorage.getItem('crate-went')) || {}; } catch (e) { return {}; } };
+const wentTo = v => since(went()[v] || 0) < DAY;
+makeWay = () => updating || (!!next && !busyHere() && !wentTo(next));
+function goCalm() {
+  clearTimeout(calmT); if (!next || updating) return;
+  if (!document.hidden) {
+    if ((inSong() || wentTo(next) || !noted) && told !== next && !document.querySelector('dialog[open]') && !saying()) {
+      told = next; toast('New version', 'Update', updateNow); }
+    if (!busyHere() && !working() && !wentTo(next)) {
+      const w = Object.fromEntries(Object.entries(went()).filter(([, t]) => since(t) < DAY)); w[next] = Date.now();
+      try { localStorage.setItem('crate-went', JSON.stringify(w)); } catch (e) {}
+      if (wentTo(next)) return loadNew();
+      noted = false;  // (it can't be written down: never by itself)
+    }
+  }
+  calmT = setTimeout(goCalm, 3000);
+}
+async function updateNow() {
+  if (updating) return; updating = true;
+  toast('Updating…'); A.pause(); gridFlush();
+  for (const end = Date.now() + 15e3; working() && Date.now() < end;) await new Promise(r => setTimeout(r, 100));
+  loadNew();
+}
+function loadNew() {  // (the list where it was: its search and how far down; the rest is kept already)
+  updating = true;
+  try { sessionStorage.setItem('crate-back', JSON.stringify({q: $('#q').value, y: $('#rows').scrollTop, p: $('#plRows').scrollTop})); } catch (e) {}
+  location.reload();
+}
+function putBack() {
+  let b = null; try { b = JSON.parse(sessionStorage.getItem('crate-back')); sessionStorage.removeItem('crate-back'); } catch (e) {}
+  if (!b) return;
+  if (b.q) { $('#q').value = b.q; render(); }
+  $('#rows').scrollTop = b.y || 0; $('#plRows').scrollTop = b.p || 0;
+}
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(ev, () => { touched = Date.now(); }, {capture: true, passive: true});
+const backOn = () => { if (document.hidden || !askReady) return; touched = 0; askDue = true; askPage(); goCalm(); };
+document.addEventListener('visibilitychange', backOn);
+addEventListener('pageshow', backOn);
+setInterval(() => { if (askReady && (askDue || since(askedAt) >= EVERY)) askPage(); }, 30000);
 // ---- start ---------------------------------------------------------------------------------------------------------
 quantShow();
 addEventListener('online', () => { online(true); flush(); fill(); rebell(); });
@@ -2188,7 +2371,7 @@ setInterval(async () => { if (document.hidden) return;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
   skew = await kv('skew', 0);
-  await loadSongs(); refreshNet(); notes(); flush(); fill(); safeNote();
+  await loadSongs(); putBack(); refreshNet(); notes(); flush(); fill(); safeNote(); askReady = true; askPage();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { if (globalThis.plists) plists.reset(false); $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
@@ -2426,7 +2609,7 @@ window.ownLists = (() => {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) fresh(5000); });
   setInterval(() => { if (document.hidden) return; if (ops.some(mine)) send(); else if (document.body.classList.contains('pls')) fresh(110e3); }, 30000);
   // (known: read, and whose they are, which comes with the songs)
-  return {has, can: () => !off, look, over, change, send, load, fresh, songOf, known: () => known && !!songs.length, waiting: () => busy ? 0 : ops.filter(mine).length,
+  return {has, can: () => !off, look, over, change, send, load, fresh, songOf, known: () => known && !!songs.length, busy: () => busy || !!queued, waiting: () => busy ? 0 : ops.filter(mine).length,
     reset: () => { base = seen = raw = null; off = false; },
     newId: () => [...crypto.getRandomValues(new Uint8Array(6))].map(x => x.toString(16).padStart(2, '0')).join('')};
 })();
@@ -2681,7 +2864,7 @@ window.plists = (() => {
     const is = b.getAttribute('aria-pressed') !== 'true'; pressed(b, is); b.lastElementChild.textContent = is ? '✓' : '+'; };
 
   if (on) queueMicrotask(render);  // (once this is set)
-  return {draw, back: () => { back = true; }, reset: (all = true) => { if (all) { lists = imports = null; ownLists.over(null); } on = edit = false; open = ''; top = {}; keep(); draw(); }};
+  return {draw, busy: () => edit || !!drag, back: () => { back = true; }, reset: (all = true) => { if (all) { lists = imports = null; ownLists.over(null); } on = edit = false; open = ''; top = {}; keep(); draw(); }};
 })();
 </script>
 </body>

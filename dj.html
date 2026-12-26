@@ -1667,6 +1667,11 @@ function drawSmart() {
       toast(line, false, el('button', { onclick: redoUndo }));
     }
   }
+  if (how !== 'off' && !(R && !R.undone && R.left)) {  // The Crate learnt since: one press redoes the songs you haven't touched
+    const old = (S.fix || {}).older || 0;
+    if (old) $('smSay').append(' ', el('button', { className: 'ghost', id: 'smOlder', textContent: 'Redo ' + num(old) + ' untouched' + (old === 1 ? ' song' : ' songs'),
+      title: 'The Crate sets cues better now. Songs with your own cues stay as they are.', onclick: () => redoCues({ scope: 'older' }) }));
+  }
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: barEg(o, phrase('Drop').name),
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
@@ -1685,7 +1690,7 @@ $('smLearn').onclick = () => { $('tabCues').click(); scrollTo(0, 0); };
 function redoHidden() { try { return Number(localStorage.getItem('crate-redo-hidden')) || 0; } catch (e) { return 0; } }
 const songsWord = n => num(n) + (n === 1 ? ' song' : ' songs');
 const songName = f => String(f).split('/').pop().replace(/\.[^.]+$/, '');
-function redoAsk(c) {
+function redoAsk(c, older) {  // (older: "Redo untouched songs", one group: nothing of yours is in it)
   return new Promise(done => {
     const back = document.activeElement, dlg = el('dialog', { className: 'ceAsk redoAsk' }); dlg.setAttribute('aria-labelledby', 'redoAskH');
     const h = el('h3', { id: 'redoAskH' }), no = el('button', { className: 'ghost', textContent: 'Cancel' }), ok = el('button', { className: 'ceDanger' });
@@ -1699,22 +1704,24 @@ function redoAsk(c) {
         el('div', { className: 'redoLine' }, el('label', {}, box, ' ' + label + ' (' + num(files.length) + ')'), show), names);
       return { row, box };
     };
-    const fresh = group('Not used yet', c.files || [], true, false);
-    const mine = group('Yours', c.yours_files || [], false, true);  // (cues you changed: never here, only one song at a time)
+    const fresh = older ? group('Songs you haven\'t touched', (c.files || []).concat(c.yours_files || []), true, false)
+      : group('Not used yet', c.files || [], true, false);
+    const mine = group('Yours', older ? [] : c.yours_files || [], false, true);  // (cues you changed: never here, only one song at a time)
     function count() {
-      const n = (fresh.box.checked ? c.n : 0) + (mine.box.checked ? c.yours : 0);
+      const n = (fresh.box.checked ? c.n + (older ? c.yours : 0) : 0) + (mine.box.checked ? c.yours : 0);
       h.textContent = 'Replace the cues on ' + songsWord(n) + '?';
       ok.textContent = 'Replace cues on ' + songsWord(n); ok.disabled = !n; return n;
     }
     count();
-    dlg.append(h, el('p', { textContent: 'This overwrites their cues in rekordbox, on your USB and on the Prime 4.' }), fresh.row, mine.row,
+    dlg.append(h, el('p', { textContent: 'This overwrites their cues in rekordbox, on your USB and on the Prime 4.' + (older ? ' Songs with your own cues stay as they are.' : '') }),
+      fresh.row, older ? '' : mine.row,
       el('div', { className: 'ceAskBtns' }, no, ok));
     const close = r => { if (dlg.open) dlg.close(); dlg.remove(); if (back && back.isConnected && back.focus) back.focus(); done(r); };
     const shown = Date.now();
     no.onclick = () => { if (Date.now() - shown > 200) close(null); };
     dlg.oncancel = e => { e.preventDefault(); close(null); };  // (Escape: Cancel)
     dlg.onkeydown = e => { if (e.key === 'Enter' && document.activeElement !== no) e.preventDefault(); e.stopPropagation(); };  // (Enter never says yes)
-    ok.onclick = () => { if (Date.now() - shown > 200 && count()) close({ unused: fresh.box.checked, yours: mine.box.checked, n: count() }); };
+    ok.onclick = () => { if (Date.now() - shown > 200 && count()) close({ unused: fresh.box.checked, yours: (older ? fresh : mine).box.checked, n: count() }); };
     document.body.append(dlg); dlg.showModal(); no.focus();
   });
 }
@@ -1724,7 +1731,7 @@ async function redoCues(scope, then) {
     c = r.ok ? await r.json() : null; } catch (e) { c = null; }
   if (!c) { const why = 'The app didn\'t answer. Try again in a moment.'; say(why, true); toast(why, true); return; }
   if (!c.n && !c.yours) { const why = c.skipped ? 'No songs to change: ' + (c.skipped === 1 ? 'it\'s yours.' : 'all ' + num(c.skipped) + ' are yours.') : 'No songs with auto cues there.'; say(why); toast(why); return; }
-  const got = await redoAsk(c);
+  const got = await redoAsk(c, scope.scope === 'older');
   if (!got) return;
   if (await post('/api/dj/redo', { ...scope, unused: got.unused, yours: got.yours })) {
     if (then) then(); draw();

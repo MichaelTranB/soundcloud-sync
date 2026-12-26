@@ -589,14 +589,23 @@ class Mend(unittest.TestCase):
         self.assertEqual(self.truth("lamp.mp3")["hot:F"]["name"], "My name")
 
     def test_a_record_with_odd_rows_keeps_its_alert(self):
-        """A row with no time, or one that is no cue: no proof of a mix, and the other cues' alert stays."""
-        for old in ({"name": "a"}, {"ms": "12", "name": "a"}, "x"):
-            self.mixed()
-            hist = cues.load(self.path("cues-history.json"), [])
-            row = next(c for c in hist[-1]["changes"] if c["key"] == "hot:F" and c["place"].startswith("engine@"))
-            row["old"] = old
-            cues.save(self.path("cues-history.json"), hist)
-            cuemend.plan(self.dir, smart=False, fresh=True)  # (raises nothing)
+        """A row with no time, or one that is no cue: no proof of a mix there, and the other song's alert stays."""
+        for old, songs in ((None, 2), ({"name": "a"}, 1), ({"ms": "12", "name": "a"}, 1), ("x", 1)):
+            with self.subTest(old=old):
+                self.mixed("kite.m4a")
+                files = [self.path(f) for f in ("cues-history.json", "cues-state.json")]
+                kite, held = [cues.load(f, None) for f in files]
+                self.mixed()
+                hist, state = [cues.load(f, None) for f in files]
+                row = next(c for c in hist[-1]["changes"] if c["key"] == "hot:F" and c["place"].startswith("engine@"))
+                row["old"] = old or row["old"]
+                hist[-1]["changes"] += kite[-1]["changes"]
+                hist[-1]["truth"].update(kite[-1]["truth"])
+                state["tracks"]["kite.m4a"] = held["tracks"]["kite.m4a"]
+                for f, v in zip(files, (hist, state)):
+                    cues.save(f, v)
+                got = [s["rel"] for s in cuemend.plan(self.dir, smart=False, fresh=True)["songs"]]
+                self.assertEqual(sorted(got), ["kite.m4a", "lamp.mp3"][:songs])
 
     def test_a_mixed_cue_goes_back_off_a_beat_its_name_does_not_say(self):
         at = self.grid("lamp.mp3")

@@ -13,7 +13,6 @@ os.environ.setdefault("REKORDBOX_DB", os.path.join(tempfile.gettempdir(), "crate
 import dj, listsync, myplaylists as mp  # noqa: E402
 
 NODE = shutil.which("node")
-TRASH = os.path.expanduser("~/.Trash")
 
 
 class Conflict(Exception):
@@ -79,7 +78,7 @@ class Temp(unittest.TestCase):
         self.c, self.said = Cloud(), []
 
     def tearDown(self):
-        shutil.move(self.d, os.path.join(TRASH, os.path.basename(self.d)))
+        shutil.rmtree(self.d, ignore_errors=True)  # (its own temp folder: nothing is left behind, in the Trash or anywhere)
 
     def run_(self, songs=None, d=None):
         self.c.asked = []

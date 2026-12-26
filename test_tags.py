@@ -12,7 +12,6 @@ import myplaylists as mp  # noqa: E402
 import tags  # noqa: E402
 
 NODE = shutil.which("node")
-TRASH = os.path.expanduser("~/.Trash")
 
 
 def read(name):
@@ -25,7 +24,7 @@ class Temp(unittest.TestCase):
         self.d = tempfile.mkdtemp(prefix="crate-tags-")
 
     def tearDown(self):
-        shutil.move(self.d, os.path.join(TRASH, os.path.basename(self.d)))
+        shutil.rmtree(self.d, ignore_errors=True)  # (its own temp folder: nothing is left behind, in the Trash or anywhere)
 
     def tag(self, group, name):
         tid, err = tags.tag_add(self.d, group, name)
@@ -744,7 +743,7 @@ class NeverGrows(Temp):
                 v["songs"]["file:s0"] = dark
             path = os.path.join(self.d, tags.FILE)
             if how == "the file gone":
-                shutil.move(path, os.path.join(TRASH, os.path.basename(self.d) + "-tags.json"))
+                os.remove(path)
             else:
                 with open(path, "w") as f:
                     f.write("{" if how == "the file damaged" else json.dumps(v))

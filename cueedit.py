@@ -230,6 +230,11 @@ def pending(dir):
     return _read(dir)
 
 
+def waiting(dir):
+    """The songs with an edit of yours still on its way to a deck: yours, whatever cues the decks have now."""
+    return {r for r, e in _read(dir).items() if isinstance(e, dict) and changed(e)}
+
+
 def take(dir, done, tried=None, settled=None):
     """cues.py: the edits it carried everywhere ({rel: the "t" it read}) let go; a newer one of the song stays.
     So do edits older than KEEP_DAYS, whatever is left of them. tried ({rel: "t"}): the ones it worked on and

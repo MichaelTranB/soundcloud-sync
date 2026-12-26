@@ -158,7 +158,7 @@
   const barAt = (n, g) => g ? firstDown(g) + (n - 1) * 4 * per(g) : null;
   function barBeat(s, g) {
     if (!g || s < firstDown(g) - 0.02) return '';
-    const rel = Math.floor((s - firstDown(g)) / per(g) + 0.02);
+    const rel = Math.max(0, Math.floor((s - firstDown(g)) / per(g) + 0.02));
     return (Math.floor(rel / 4) + 1) + '.' + (((rel % 4) + 4) % 4 + 1);
   }
   // "Bar number in cue names" (Settings, on unless switched off): a cue's name ends in the bar it starts on, "Drop (17.1)"
@@ -188,8 +188,8 @@
   // (17.1), / 17.1, - 17.1 or the picked style; yours stay); moved before bar 1, the bar comes off its name (as a new cue there has none)
   const renumber = (c, g) => { const [base, was, t] = barHit(c.name, [...BAR_STRICT, barTpl()]); if (!was || !g) return c;
     const at = barBeat(c.s, g); return at !== was ? { ...c, name: at ? barOn(base, at, t) : base } : c; };
-  // the bar a time is in (bar 1: the first downbeat), counted as barBeat counts it
-  const barOf = (s, g) => Math.floor(Math.floor((s - firstDown(g)) / per(g) + 0.02) / 4) + 1;
+  // the bar a time is in (bar 1: the first downbeat, or a hair before it), counted as barBeat counts it
+  const barOf = (s, g) => { const d = s - firstDown(g); return Math.floor(Math.floor((Math.abs(d) <= 0.02 ? 0 : d) / per(g) + 0.02) / 4) + 1; };
   // n bars on: the first beat of that bar (a new cue), or the same beat of the bar (the playhead's bar jumps)
   const downbeat = (s, n, g) => barAt(barOf(s, g) + n, g);
   // (the grid's own beats, also before its first marker: bar 1 may start before it)

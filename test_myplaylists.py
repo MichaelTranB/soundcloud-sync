@@ -14,7 +14,6 @@ import engine, ledger, myplaylists as mp  # noqa: E402
 import test_handmade as th  # noqa: E402
 
 NODE = shutil.which("node")
-TRASH = os.path.expanduser("~/.Trash")
 
 
 class Temp(unittest.TestCase):
@@ -24,7 +23,7 @@ class Temp(unittest.TestCase):
         os.makedirs(self.src)
 
     def tearDown(self):
-        shutil.move(self.d, os.path.join(TRASH, os.path.basename(self.d)))
+        shutil.rmtree(self.d, ignore_errors=True)  # (its own temp folder: nothing is left behind, in the Trash or anywhere)
 
     def put(self, rel):
         p = os.path.join(self.src, rel)

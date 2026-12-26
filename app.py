@@ -3292,6 +3292,7 @@ def dj_state():
     lib = dj.library(DIR, OUT)
     looked = {r[6] for r in friend.wanted(DIR)}  # songs a better copy is being looked for
     oks = okmark.rels(DIR)  # songs you marked OK: not called below gig quality
+    redo_at = redo_key()  # (before the files it's about are read: a change made since is counted at the next look)
     sm = smartedit.view(DIR)  # smart cues, with your edits not yet run already in
     smart = {r for r, x in sm["songs"].items() if isinstance(x, dict) and x.get("points") and smartedit.placed(x)}
     songs = [{"key": s["key"], "title": s["title"], "artist": s["artist"], "bpm": s["bpm"], "tone": s["musical_key"],
@@ -3394,6 +3395,7 @@ def dj_state():
                     "lastAiff": last("AIFF: ", "AIFF PROBLEM"), "lastDetails": last("details: ", "DETAILS PROBLEM"),
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm, {s["rel"] for s in lib}),
+                    "older": redo_older(sm, {s["rel"] for s in lib}, redo_at),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
@@ -4162,12 +4164,14 @@ REDO = "cue-redo.json"  # the last Redo auto cues: {"t", "files": the songs it m
 
 
 def redo_songs(body):
-    """Redo auto cues' songs: every song ("all"), the ticked ones ("files") or a playlist's ("list": its name, as
-    the decks have it). None when there's no such choice."""
+    """Redo auto cues' songs: every song ("all"), the ticked ones ("files"), a playlist's ("list": its name, as the
+    decks have it) or the untouched ones whose auto cues come from older rules ("older"). None: no such choice."""
     have = [s["rel"] for s in dj.library(DIR, OUT)]
     scope, ok = body.get("scope"), set(have)
     if scope == "all":
         return have
+    if scope == "older":
+        return redo_untouched(smartedit.view(DIR), have)
     if scope == "files" and isinstance(body.get("files"), list):
         return [r for r in dict.fromkeys(body["files"]) if isinstance(r, str) and r in ok]
     if scope == "list" and isinstance(body.get("list"), str):
@@ -4183,7 +4187,8 @@ def redo_count(body):
     rels = redo_songs(body)
     if rels is None:
         return None
-    todo, yours, kept = smartedit.redo_groups(smartedit.view(DIR), rels, jload("cues-seen.json"))
+    todo, yours, kept = smartedit.redo_groups(smartedit.view(DIR), rels, jload("cues-seen.json"),
+                                              waiting=cueedit.waiting(DIR))
     return {"n": len(todo), "yours": len(yours), "kept": len(kept), "skipped": len(yours) + len(kept),
             "files": todo, "yours_files": yours, "kept_files": kept}
 
@@ -4243,7 +4248,7 @@ def redo_undo():
     # (Dec 20: and every other song a run since the Redo worked out again, a raised VERSION's too: the Undo puts back
     # all the auto cues that went on since, never only the ticked songs, or his cues on the rest stayed replaced)
     files += sorted({r for run in runs() for r in run.get("redone") or {}} - set(files) - skip)
-    smartedit.queue(DIR, {"op": "unredo", "files": files})
+    smartedit.queue(DIR, {"op": "unredo", "files": files, "rst": cuelearn.tags(DIR, files)})
 
     def history():
         return [run for run in runs() if set(run.get("redone") or {}) & set(files)]
@@ -4265,6 +4270,36 @@ def redo_undo():
             json.dump(rec, f, ensure_ascii=False)
         os.replace(os.path.join(DIR, REDO + ".tmp"), os.path.join(DIR, REDO))
     return said
+
+
+_older = {}  # redo_older's last answer, by the files it came from
+
+
+def redo_untouched(sm, rels):
+    """The songs of rels "Redo untouched songs" takes (smartedit.untouched, the style learnt for each now)."""
+    return smartedit.untouched(sm, rels, jload("cues-seen.json"), cuelearn.tags(DIR, rels), cueedit.waiting(DIR))
+
+
+def redo_key():
+    """What redo_older's answer comes from, as its files are now: taken before they are read."""
+    def at(name):
+        try:
+            st = os.stat(os.path.join(DIR, name))
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+    return (DIR, smartedit.VERSION) + tuple(at(f) for f in (
+        smartedit.FILE, smartedit.EDITS, "cues-seen.json", cueedit.EDITS, cuelearn.FILE, cuelearn.STYLE, cuelearn.CLOUD))
+
+
+def redo_older(sm, have, key):
+    """How many songs "Redo untouched songs" would take now, for its button (the page asks often: counted once per
+    change of its files, key: redo_key())."""
+    key = (key, frozenset(have))
+    if _older.get("key") != key:
+        n = len(redo_untouched(sm, sorted(have)))
+        _older.update(key=key, n=n)
+    return _older["n"]
 
 
 def redo_state(sm, have=None):
@@ -5465,6 +5500,18 @@ def service_worker():
         return f.read().replace("__V__", hashlib.sha1(loading_page()).hexdigest()[:12]).encode()
 
 
+def phone_page():
+    """m.html with its own fingerprint in it (sw.js counted in), and that fingerprint: the page asks /m/version.json
+    whether a newer one is out (its "a newer page" part). cloud/build.mjs makes the same two."""
+    import hashlib
+    got = []
+    for name in ("m.html", "sw.js"):
+        with open(os.path.join(DIR, name), "rb") as f:
+            got.append(f.read())
+    v = hashlib.sha256(b"".join(got)).hexdigest()[:16]
+    return got[0].replace(b"__PAGE__", v.encode(), 1), v
+
+
 def no_dl(html):
     """Marks each page's <html> for its edition (edition.py). A paid edition (downloads off; not built today) gets
     class "no-dl", so nothing on it offers SoundCloud or Soulseek: its parts carry class dl-only, and the scripts
@@ -5794,6 +5841,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.end_headers()
         files = {"/m/": ("m.html", "text/html; charset=utf-8"), "/m/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
                  "/m/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json")}
+        if path == "/m/":
+            return self.send(200, phone_page()[0], files[path][1])
+        if path == "/m/version.json":  # (nothing private: which page this is, asked now and then by an open one)
+            return self.send(200, {"v": phone_page()[1]})
         if path in files:
             with open(os.path.join(DIR, files[path][0]), "rb") as f:
                 return self.send(200, f.read(), files[path][1])

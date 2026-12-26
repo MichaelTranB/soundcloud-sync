@@ -712,6 +712,12 @@ def summary(dir):
     return {"version": doc["version"], "updated": doc["updated"], "all": sty["all"], "groups": sty["groups"]}
 
 
+def grouped(dir, data=None):
+    """{rel: its genre group} from smart-learn.json (data: read already), {} for one that can't be read as that."""
+    of = (load(dir) if data is None else data).get("group_of")
+    return {r: g for r, g in of.items() if g is None or isinstance(g, str)} if isinstance(of, dict) else {}
+
+
 def styled(dir, rel=None):
     """(step, flags) for a song: its genre group's when that group had enough songs of yours, else the overall
     style; from style.json, else smart-learn.json as before it. The account's style taken since style.json was
@@ -724,7 +730,7 @@ def styled(dir, rel=None):
         doc = None
     if doc:
         sty = doc["style"]
-        g = (load(dir).get("group_of") or {}).get(rel) if rel else None
+        g = grouped(dir, data).get(rel) if rel else None
         pick = (sty.get("groups") or {}).get(g) or sty.get("all") or {}
         st = {k: v for k, v in (pick.get("step") or {}).items() if k in CHOICES and v in CHOICES[k]}
         flags = dict(pick.get("flags") or {})
@@ -735,11 +741,42 @@ def styled(dir, rel=None):
     return step(dir), dict(data.get("style") or {})
 
 
+def learnt(dir, rel=None):
+    """The settings and cue names learnt from songs you cued (Settings → Smart cues; style.json, the
+    song's genre group's when that group had songs enough): smartcues.STEP's where nothing was learnt."""
+    st, style = styled(dir, rel)
+    st = dict(st)
+    if style.get("number"):
+        st["number"] = True
+    if style.get("start"):  # a "1.1 Bars" cue on the first downbeat, as you put one
+        st["start"] = True
+    if style.get("nine"):  # an Intro on 9.1 (on by default too: STEP)
+        st["nine"] = True
+    if style.get("up") == 16:  # (your Build-ups 16 bars before their Drops; 8, STEP's, adds nothing to the tag)
+        st["up"] = 16
+    return st
+
+
+def tags(dir, rels):
+    """{rel: the mark of the settings learnt for it now}, as smartcues.find() writes it ("pst", "rst"): what
+    smartedit.older() compares a song's own with. Worked out once per genre group. (Here, not in smartcues.py: the page
+    asks for it, and the app's own Python has no numpy.)"""
+    of, got = grouped(dir), {}
+    for rel in rels:
+        g = of.get(rel)
+        if g not in got:
+            try:
+                step = learnt(dir, rel)
+            except Exception:  # (a broken settings file: the built-in settings, as find())
+                step = {}
+            got[g] = json.dumps(step, sort_keys=True) if step else ""
+    return {rel: got[of.get(rel)] for rel in rels}
+
+
 def group_more(dir, src, rels):
     """smart-learn.json's "group_of", with the songs added since the last Learn put in their genre group too (read
     once, when one is missing: groups_of), so a new song gets its group's style. Returns {rel: group}."""
-    data = load(dir)
-    of = data.get("group_of") or {}
+    of = grouped(dir)
     missing = [r for r in rels if r not in of]
     if not missing or not ((load_style(dir) or {}).get("style") or {}).get("groups"):
         return of
@@ -747,7 +784,7 @@ def group_more(dir, src, rels):
     if not more:
         return of
     data = load(dir)  # (afresh: a mark or a Learn made while the library was read stays)
-    of = data.get("group_of") or {}
+    of = grouped(dir, data)
     of.update({r: more.get(r) for r in missing if r not in of})  # (None: not in the library; the overall style)
     data["group_of"] = of
     save(dir, data)
