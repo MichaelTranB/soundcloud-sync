@@ -201,6 +201,10 @@ def queue(dir, rel, base, want, when=None):
         # (Undo), so a library that took it gets yours back
         touch = set(old.get("touch") or []) | (set(changed(old)) if old.get("tried") else set())
         now, times = time.time(), dict(old.get("times") or {})
+        # each slot keeps the time of its own last edit: changing one pad never makes an older edit of another look
+        # newer than a cue changed on a deck in between (cues.pad_apply goes by it)
+        for k in set(changed(old)) - mine if old.get("t") else ():
+            times.setdefault(k, old["t"])
         for k in mine:
             if when:
                 times[k] = min(float(when), now)
