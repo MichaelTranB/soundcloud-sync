@@ -171,7 +171,7 @@ class Failure(Folders):
         autodecks.result(self.dir, g, ok=True, why=autodecks.problems(
             "2026-12-17 10:00:00  ENGINE PROBLEM: on Lexar: the library is locked\n"))
         st = autodecks.status(self.dir, True, "Lexar")
-        self.assertEqual(st["fail"], "Couldn't update your decks: the library is locked.")
+        self.assertEqual(st["fail"], "Couldn't update your DJ apps & USB: the library is locked.")
         self.assertEqual(autodecks.load(self.dir)["n"], 1)  # (a problem never counts as done)
         autodecks.result(self.dir, autodecks.gen(self.dir), ok=True)
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], "")
@@ -184,7 +184,7 @@ class Failure(Folders):
     def test_a_run_that_stopped_short_is_one_line(self):
         autodecks.finish(self.dir, 1, "", rb_open=False)
         self.assertEqual(autodecks.status(self.dir, True)["fail"],
-                         "Couldn't update your decks: the update stopped before it finished.")
+                         "Couldn't update your DJ apps & USB: the update stopped before it finished.")
 
     def test_busy_is_not_a_failure(self):
         autodecks.finish(self.dir, 75, "", rb_open=False)
@@ -194,7 +194,7 @@ class Failure(Folders):
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             page = f.read()
         self.assertIn("el('span', { textContent: K.fail }),\n      el('button', { textContent: 'Try again'", page)
-        self.assertIn('>Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span>', page)
+        self.assertIn('>?</button><span class="deckChip" id="decksSay" role="status" hidden></span>', page)
         self.assertNotIn('Update now', page)  # (one name for it everywhere)
         self.assertIn('class="ghost go" id="run"', page)  # (the main page's red, at the header's size)
         self.assertIn('<a class="ghost lib" href="/">&larr; The Crate</a>', page)  # (milk, as Library Manager)
@@ -1142,7 +1142,7 @@ class EnginePress(HealthOnce):
     def test_mains_press_waits_for_engine_dj_to_close_then_goes_once(self):
         usbroles.set_auto(self.dir, "AAAA-1111", False)
         autodecks.mark(self.dir)
-        self.assertEqual(self.once("Lexar", False, engine_open=True, press="1"), ["Lexar"])  # (Send to decks)
+        self.assertEqual(self.once("Lexar", False, engine_open=True, press="1"), ["Lexar"])  # (Update DJ apps & USB)
         self.assertIn("AAAA-1111", autodecks.held(self.dir))
         self.assertEqual(autodecks.load(self.dir)["n"], 1)  # (not sent: Engine's library on it wasn't written)
         st = autodecks.status(self.dir, True, "Lexar", auto=False)
@@ -1331,7 +1331,7 @@ class AskEachStick(AppMainOnly):
     def test_a_kept_sticks_copy_never_stands_for_mains(self):
         with open(os.path.join(self.dir, ".usb-copy"), "w") as f:
             f.write(f"{os.getpid()} copying 3 keep Lexar 1\n")
-        got = self.app.usb_copy()  # (still a copy running: Send to decks and a rebuild wait for it)
+        got = self.app.usb_copy()  # (still a copy running: Update DJ apps & USB and a rebuild wait for it)
         self.assertEqual((got["total"], got["usb"], got["kept"]), (3, "Lexar 1", True))
         with open(os.path.join(self.dir, ".usb-copy"), "w") as f:
             f.write(f"{os.getpid()} copying 3")

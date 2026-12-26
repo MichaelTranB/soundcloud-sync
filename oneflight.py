@@ -1,6 +1,6 @@
 """One Crate, however many screens: two tabs, the Mac page and the phone, the same press twice.
 
-Presses: every press that writes (Copy Now, Send to decks, a cue save, a playlist change, Redo...) runs one at a time
+Presses: every press that writes (Copy Now, the update one, a cue save, a playlist change, Redo...) runs one at a time
 for its kind. The same press from a second screen while the first still runs joins it: it gets the first one's
 answer, never a second run. (app.py's do_POST, through post().)
 
@@ -99,7 +99,7 @@ def stale(dir, key):
 # Not presses: a page saying it's open, an upload, the cloud's own calls (each has its own), a count before a confirm.
 SKIP = ("/api/alive", "/api/file-convert", "/api/file-convert/show", "/api/cloud/call", "/api/dj/redo-count",
         "/api/whatsnew", "/api/tour")
-# Kinds that are one thing whatever the path: Copy Now and Send to decks both start the copy to the USB.
+# Kinds that are one thing whatever the path: Copy Now and Update DJ apps & USB both start the copy to the USB.
 KIND = {"/api/copy": "usb", "/api/dj/run": "usb"}
 JOIN_WAIT = 600  # seconds a second press waits for the first one's answer; then it runs on its own, in turn
 _guard = threading.Lock()

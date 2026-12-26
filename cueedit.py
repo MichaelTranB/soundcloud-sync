@@ -15,6 +15,7 @@ goes onto the waiting one: only the slots it changes are its own, the rest keep 
 import fcntl, json, os, time
 
 import cues
+import cuetimes
 import oneflight
 
 LETTERS = cues.LETTERS
@@ -209,12 +210,14 @@ def queue(dir, rel, base, want, when=None):
         data[rel] = {"base": first, "cues": want, "t": now, **({"touch": sorted(touch)} if touch else {}),
                      **({"times": times} if times else {})}
         _write(dir, data)
+        cuetimes.note(dir, rel, {k: cues.clean(want.get(k)) for k in mine}, when)
         oneflight.bump(dir, "cue:" + rel)
 
 
 def follow(dir, pairs):
     """A song whose file moved, was converted or swapped for another copy: its waiting edit goes along
     ([(new, old)], the first one for a name wins)."""
+    cuetimes.follow(dir, pairs)
     with _lock(dir):
         data = _read(dir)
         changed = False

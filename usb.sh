@@ -65,10 +65,10 @@ USBID="$(python3 "$DIR/usbroles.py" ok "$DIR" "$DEST" "The copy" "$ROLE")" || {
 }
 export CRATE_USB_ID="$USBID" CRATE_USB_ROLE="$ROLE"
 # Auto sync (your pick per USB, by its id): one whose "Syncs when plugged in" is off is left alone (not even backed
-# up) unless this run is your press (CRATE_PRESS: Send to decks, Copy Now). Every program after this checks it again.
+# up) unless this run is your press (CRATE_PRESS: Update DJ apps & USB, Copy Now). Every program after this checks it again.
 python3 "$DIR/usbroles.py" auto "$DIR" "$DEST" || {
   tail -5 "$DIR/usb.log" 2>/dev/null | grep -qF "USB \"$NAME\": Syncs when plugged in is off" || \
-    echo "$(date '+%F %R')  USB \"$NAME\": Syncs when plugged in is off, so nothing was copied: press Send to decks" >> "$DIR/usb.log"
+    echo "$(date '+%F %R')  USB \"$NAME\": Syncs when plugged in is off, so nothing was copied: press Update DJ apps & USB" >> "$DIR/usb.log"
   # The Mac's own deck libraries still catch up (dj.py leaves this USB alone itself: usbroles.may_sync). Mid-sync
   # the sync does that at its end.
   if [ -z "$KEEP" ] && ! { [ -z "${CRATE_FINAL:-}" ] && kill -0 "$(cat "$DIR/.running" 2>/dev/null)" 2>/dev/null; }; then

@@ -1490,7 +1490,7 @@ class PlugIn(unittest.TestCase):
             self.assertIn("Your USB updates by itself a minute after each change.", f.read())
         with open(os.path.join(HERE, "dj.html"), encoding="utf-8") as f:
             page = f.read()
-        self.assertIn('>Send to decks</button><span class="deckChip" id="decksSay" role="status" hidden></span>', page)
+        self.assertIn('>?</button><span class="deckChip" id="decksSay" role="status" hidden></span>', page)
         self.assertIn("'USB synced and checked: '", page)
         self.assertNotIn("Update decks now", page)
         # the words match the buttons: a cut-short rebuild offers putting it all back; only Rebuild this USB erases
@@ -1502,7 +1502,7 @@ class PlugIn(unittest.TestCase):
         self.assertIn("P.worn ? btn('Use a new USB', newUsb) : P.rebuild ? btn('Rebuild this USB', rebuild) : btn(", page)
         self.assertNotIn("textContent: 'Fix',", page)
         self.assertIn("songList(dmg, H.labels)", page)
-        # Send to decks' result only for this USB's own check, once the copy is done
+        # Update DJ apps & USB' result only for this USB's own check, once the copy is done
         self.assertIn("H.usb === (S.usb || '').trim()", page)
 
 

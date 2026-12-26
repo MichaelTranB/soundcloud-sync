@@ -1518,7 +1518,7 @@ class Automatic(unittest.TestCase):
             with mock.patch.object(app.backup, "progress", return_value={"done": 3, "of": 40, "what": "restore"}):
                 self.assertEqual(app.keep_work()[0], "Putting your backup back · 3 of 40")
             with mock.patch.object(app.dj, "busy", return_value=True):
-                self.assertEqual(app.keep_work()[0], "Sending to your decks")
+                self.assertEqual(app.keep_work()[0], "Updating your DJ apps & USB")
             with mock.patch.object(app, "progress", side_effect=lambda n: [7, 90] if n == ".aiff-progress" else None), \
                     mock.patch.object(app, "learn_state", return_value={"busy": True, "progress": {"done": 2, "total": 9}}):
                 self.assertEqual(app.keep_work()[1], ["Learning your cues · 2 of 9", "Making AIFFs · 7 of 90"])

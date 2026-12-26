@@ -1223,7 +1223,7 @@ def update_said():
 def usb_copy():
     """The copy to the USB running now (usb.sh writes .usb-copy): its stage ("checking" the files first, then
     "copying"), the tracks copied so far and how many it's copying, and for a USB you keep up to date its name (usb)
-    with kept: True (still a copy running: Send to decks and a rebuild wait for it). None when no copy runs."""
+    with kept: True (still a copy running: Update DJ apps & USB and a rebuild wait for it). None when no copy runs."""
     try:
         pid, stage, total, *who = read(".usb-copy").split(None, 4)
         os.kill(int(pid), 0)
@@ -2395,7 +2395,7 @@ def dj_change(kind, wait=0):
 
 def pressed(uid=""):
     """The environment for a run that is your press: it writes a USB whose Syncs when plugged in is off too
-    (usbroles.may_sync). Send to decks and Copy Now: every USB of yours; uid: that one USB alone (a yes or a fix for
+    (usbroles.may_sync). The update button and Copy Now: every USB of yours; uid: that one USB alone (a yes or a fix for
     it). Any other run leaves that USB alone."""
     return dict(os.environ, **{usbroles.PRESS: uid or "1"})
 
@@ -2423,7 +2423,7 @@ def quit_then(press):
 
 def dj_run(wait=0, press=False):
     """Brings the decks' libraries in step (dj.py, through autodecks.py, which notes how it went), now or after a
-    quiet moment. On its own, so a page restart never stops it halfway. press: True for Send to decks (every USB of
+    quiet moment. On its own, so a page restart never stops it halfway. press: True for the update button (every USB of
     yours), or one USB's id for a press for it alone (a fix for Main's problem: main_press()). A run waiting already
     takes it on: your press is never lost to a later edit's quiet minute (one for every USB wins over one for one)."""
     press = together(press, _dj.get("press") if _dj["timer"] else False)
@@ -2576,6 +2576,10 @@ def rekordbox_closes():
             dupes_flush()
         except Exception as e:
             dj.log(DIR, f"DUPES PROBLEM: waiting merges not done ({e!r})"[:300])
+        try:  # cues set on your decks while streaming (streamcues.py)
+            deck_cues_look()
+        except Exception as e:
+            dj.log(DIR, f"DECK CUES: the look at your decks' streamed songs stopped ({e!r})"[:300])
         if was - now:  # (with a fix's press that waited for rekordbox to quit, once)
             press, _dj["after_quit"] = _dj.get("after_quit") or False, False
             dj_run(5, press=press)
@@ -3420,7 +3424,7 @@ def dj_state():
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
             "deckCues": deck_cues(), "cueMend": cue_mend(),
             "problem": dj_problem(log[-6:])}
-    out["safe"] = safe_state(out["options"], True)  # Send to decks' "What will change", Sync history (safesync.py)
+    out["safe"] = safe_state(out["options"], True)  # "What will change", Sync history (safesync.py)
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
     if out["problem"] and not out["plain"].get(out["problem"]):  # (the health check's, once nothing is left to press)
         out["problem"] = ""
@@ -3865,15 +3869,61 @@ _deck_said = set()
 
 
 def deck_cues():
-    """Cues and grids you set on your decks while streaming SoundCloud, ready to come over to the same songs here
-    (streamcues.py): the Library page's "Streamed on your decks" card, None when there's nothing."""
+    """Cues and grids you set on your decks while streaming SoundCloud (streamcues.py): the Library page's line about
+    the ones coming in and what it asks, None when there's nothing. One that's ready starts by itself."""
     try:
-        return streamcues.offer(DIR, OUT)
+        out, ready = streamcues.page(DIR, OUT)
     except Exception as e:  # (never the whole page: the log says so, once each, since the page asks every few seconds)
         if repr(e) not in _deck_said:
             _deck_said.add(repr(e))
             dj.log(DIR, f"DECK CUES: couldn't read the songs you streamed on your decks ({e!r})"[:300])
         return None
+    if ready:
+        deck_cues_go()
+    return out
+
+
+_deck = {"on": False, "after": 0.0, "seen": None}  # deck_cues_go's: running; not before; what the last whole one saw
+_deck_lock = threading.Lock()
+
+
+def deck_cues_go(seen=None):
+    """Brings them in, in the background with nothing to press (streamcues.bring): one at a time, never while a sync or
+    a run writes your decks. What that leaves, or a stop or a restart cuts short, goes on at the next look (the page's,
+    or deck_cues_look every half minute); after an error in ten minutes. Then like a Cue Editor save: the decks' next
+    run carries it."""
+    busy = lambda: sync_running() or dj.busy(DIR)
+    with _deck_lock:
+        if _deck["on"] or time.time() < _deck["after"] or busy():
+            return
+        _deck["on"] = True
+
+    def go():
+        got, bad = None, None
+        try:
+            got = streamcues.bring(DIR, OUT, follow=smart_follow, wait=busy)
+            bad = got and got["error"]
+        except Exception as e:
+            bad = e
+        try:
+            if bad:
+                _deck["after"] = time.time() + 600
+                dj.log(DIR, f"DECK CUES: bringing in your decks' cues stopped ({bad!r})"[:300])
+            elif got and not got["left"] and seen:
+                _deck["seen"] = seen
+            if got and got["songs"]:
+                dj_change("cue", 8)
+        finally:
+            _deck["on"] = False
+    threading.Thread(target=go, daemon=True).start()
+
+
+def deck_cues_look():
+    """The half minute's look, so a USB plugged in is enough, page open or not: only when a deck's library, your songs
+    or your own edits changed since the last one (streamcues.stamp), and every ten minutes."""
+    seen = (streamcues.stamp(DIR), int(time.time() // 600))
+    if seen != _deck["seen"]:
+        deck_cues_go(seen)
 
 
 def cue_mend():
@@ -3934,32 +3984,31 @@ def cue_mend_post(body):
 
 
 def deck_cues_post(body):
-    """The card's buttons: Bring in (anyway: the songs that couldn't be lined up), Same song? Yes/No, Replace or
-    Keep mine, and the gray X on the done line. What comes in waits for the decks' next run, like a Cue Editor save."""
+    """The line's buttons: Try again, Bring in anyway (the songs that couldn't be lined up), Same song? Yes/No, Replace
+    or Keep mine, and on the done line Undo and the gray X."""
     if "bring" in body:
-        if streamcues.running():
-            return None  # (it's under way: the card shows how far)
-
-        def go():
-            try:
-                if streamcues.bring(DIR, OUT, anyway=body.get("bring") == "anyway", follow=smart_follow):
-                    dj_change("cue", 8)
-            except Exception as e:  # (no banner: the card says it stopped, with Try again)
-                dj.log(DIR, f"DECK CUES: bringing in your decks' cues stopped ({e!r})"[:300])
-                streamcues.stopped(DIR)
-        threading.Thread(target=go, daemon=True).start()
-        for _ in range(20):  # (the card shows it at once)
-            if streamcues.running():
+        if body["bring"] == "anyway":
+            streamcues.anyway(DIR, OUT)
+        _deck["after"] = 0.0
+        deck_cues_go()
+        for _ in range(20):  # (the line shows it at once)
+            if streamcues.running() or not _deck["on"]:
                 break
             time.sleep(0.01)
         return None
-    sid = str(body.get("id", ""))
     if body.get("hide"):
-        return streamcues.answer(DIR, OUT, "", hide=True)
+        return streamcues.hide(DIR)
+    if body.get("undo"):
+        if streamcues.undo(DIR, follow=smart_follow):
+            dj_change("cue", 8)
+        return None
+    sid = str(body.get("id", ""))
     if not re.fullmatch(r"\d{1,20}", sid):
         return "That song isn't on your decks any more."
     if "same" in body:
         said = streamcues.answer(DIR, OUT, sid, same=body["same"] is True)
+        if not said and body["same"] is True:
+            deck_cues_go()
         return said
     if "replace" in body:
         said = streamcues.answer(DIR, OUT, sid, replace=body["replace"] is True, follow=smart_follow)
@@ -5145,7 +5194,7 @@ def dj_post(path, body):
         return "bad request"
     if path == "/api/dj/cloud":  # The Crate cloud (cloud.py): connect this Mac with a code, on/off, send now, leave
         return cloud_post(body)
-    if path == "/api/dj/sync-plan":  # Send to decks pressed: what it will change, for the sheet
+    if path == "/api/dj/sync-plan":  # Update DJ apps & USB pressed: what it will change, for the sheet
         safe_plan()
         return None
     if path == "/api/dj/sync-answer":  # the sheet's Go, its "Don't ask again", the chip's Review
@@ -5460,7 +5509,7 @@ def _genres_post(path, body):
                 layout.save(DIR, other=rest)
     elif path != "/api/dj/run":
         return "not found"
-    if path == "/api/dj/run":  # Send to decks
+    if path == "/api/dj/run":  # Update DJ apps & USB
         sync_fix_usb()
         return None
     try:
@@ -6459,7 +6508,7 @@ def usb_follow():
     if usb_copy():
         return
     main = usb_plugged()  # (your main one, by its id)
-    if main and not usbroles.may_sync(DIR, main):  # (Auto sync off: it waits for Send to decks, never retried)
+    if main and not usbroles.may_sync(DIR, main):  # (Auto sync off: it waits for Update DJ apps & USB, never retried)
         with contextlib.suppress(OSError):  # (so does the sync's last copy that waited: kept, it would hold Eject
             os.remove(again)                 # all, backups and MP3 copies for as long as the USB is in)
         return
@@ -6543,7 +6592,7 @@ def usb_role(body):
 
 def usb_auto(body):
     """Auto sync: Syncs when plugged in for one USB, by its id, plugged in or not. Picking it only sets it: nothing
-    runs now (Send to decks does). Only Main and kept USBs have it. Returns an error line or None."""
+    runs now (Update DJ apps & USB does). Only Main and kept USBs have it. Returns an error line or None."""
     if not usbroles.set_auto(DIR, str(body.get("id") or ""), bool(body.get("on"))):
         return "Use it as main or keep it up to date first."
     usb_roles(fresh=True)
@@ -6601,7 +6650,7 @@ def usb_weekly(now=None):
 
 
 def sync_fix_usb():
-    """Send to decks: with your main USB or one you keep up to date plugged in, the plug-in run now (usb.sh: the copy,
+    """The update button: with your main USB or one you keep up to date plugged in, the plug-in run now (usb.sh: copy,
     the decks' libraries in step, then the full check and its repairs, for each of them, Syncs when plugged in off
     too); without Main, or while a sync runs, the decks' libraries as well (dj.py, and its check)."""
     main = usb_plugged()
@@ -6617,14 +6666,14 @@ def sync_fix_usb():
     dj_run(0, press=True)
 
 
-# Safe sync (safesync.py): Send to decks' "What will change" sheet, the cues of yours waiting, Sync history's Undo
+# Safe sync (safesync.py): the update button's "What will change" sheet, the cues of yours waiting, Sync history's Undo
 _safe = {"plan": None, "undo": None}
 _safe_lock = threading.RLock()  # (single-flight: a double tap, or the Mac page, the phone and the cloud at once)
 SAFE_BUSY = "An Undo is already running"
 
 
 def safe_plan():
-    """What Send to decks would change now (dj.py --plan: written to no library), worked out in the background for
+    """What the update button would change now (dj.py --plan: written to no library), worked out in the background for
     the sheet; one at a time."""
     t = _safe["plan"]
     if t and t.is_alive():
@@ -6795,7 +6844,7 @@ _after = {"t": None}
 
 
 def usb_after_copy(most=6 * 3600):
-    """Send to decks pressed while a copy to a USB runs (.usb-copy): the plug-in run as your press once it is done
+    """The update button pressed while a copy to a USB runs (.usb-copy): the plug-in run as your press once it is done
     (one waits at a time; a rebuild started meanwhile goes first)."""
     if _after["t"] and _after["t"].is_alive():
         return
@@ -7062,7 +7111,7 @@ def keep_work():
     run = (autodecks.load(DIR).get("running") or {})
     decks = dj.busy(DIR) or bool(run) and time.time() - float(run.get("at") or 0) < 3600
     bk = backup.progress(DIR) or {}
-    usb = "Rebuilding your USB" if rebuilding() else "Sending to your decks" if decks else (
+    usb = "Rebuilding your USB" if rebuilding() else "Updating your DJ apps & USB" if decks else (
         ("Putting your backup back" if bk["what"] == "restore" else "Backing up your USB")
         + (f" · {bk['done']:,} of {bk['of']:,}" if bk["of"] else "")) if bk else far(
         ".usb-mp3-progress", "Making MP3s for your USB")
