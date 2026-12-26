@@ -44,6 +44,9 @@ const El = (tag, p = {}) => Object.assign({ tag, kids: [], dataset: {}, style: {
 const mk = (tag, p = {}) => El(tag, p), document = { activeElement: null }, LET = 'ABCDEFGH', NEW_CODE = 22;
 const tint = () => '#fff', light = () => false, clock = s => String(s), fitName = () => {}, setTimeout = () => {};
 const drawTrans = () => {}, drawTools = () => {}, retime = () => {}, release = () => {}, moveTo = () => {};
+const barBeat = () => '', slot = p => p.indexOf(null), ask = null, say = (D, t) => { D.said = t; };
+const downbeat = (s, n, g) => s + n * 240 / g.bpm;
+const slide = (p, i, c) => { p = p.slice(); p.splice(i, 0, c); p.pop(); return p; };
 const length = D => D.audio.duration || 0, now = D => D.audio.currentTime, quant = false, snap = s => s;
 const fresh = s => ({ s, name: '' });
 let changes = 0; const change = (D, f) => { changes++; f(); };
@@ -54,7 +57,8 @@ const box = (D, i) => D.padBox.kids.slice(-8)[i];
 const click = (D, i, detail = 1) => box(D, i).onclick({ detail });
 """ + cut(JS, "  const BAR_STYLES =", "  const withBar =") + cut(JS, "  function seek(D, s) {", "  // ◀ ▶:") + \
     cut(JS, "  function drawPads(D) {", "  // a cue's name in two lines") + \
-    cut(JS, "  function pad(D, i) {", "\n  }\n") + "\n  }\n" + \
+    cut(JS, "  const atRest =", "  const fresh =") + cut(JS, "  const FULL =", "  // Delete: the cues") + \
+    cut(JS, "  const cuePoint =", "  // ---- loops: in and out") + \
     "const ACT = {" + cut(JS, "    hot: (D, i) =>", "    clear: (D, i)") + "};\n"
 
 
@@ -90,6 +94,30 @@ const twice = D => { click(D, 1); D.audio.currentTime += 0.2; click(D, 1, 2); bo
 const still = deck(), on = deck(); on.audio.paused = false;
 console.log(JSON.stringify([twice(still), twice(on)]));""")
         self.assertEqual(out, [[["paused", 64.5], 1], [["playing", 64.5], 1]])
+
+    def test_add_counts_from_the_cue_whose_press_started_the_deck_till_a_pause_or_a_jump(self):
+        out = self.mac("""
+const run = (n, then = () => {}) => { const D = deck(); D.grid = { bpm: 120 }; click(D, 1); D.audio.currentTime += 3;
+  then(D); add(D, n < 0); return D.pads[D.sel].s; };
+const again = D => { click(D, 0); D.audio.currentTime += 5; };  // (another cue pressed as it plays on: from that one)
+const paused = D => { D.audio.pause(); D.ride = false; }, playing = () => { const D = deck(); D.grid = { bpm: 120 };
+  D.audio.paused = false; click(D, 1); D.audio.currentTime += 3; add(D, false); return D.pads[D.sel].s; };
+console.log(JSON.stringify([run(-8), run(8), run(8, again), run(8, D => add(D, false)), run(8, paused),
+  run(8, D => seek(D, 100)), playing()]));""")
+        self.assertEqual(out, [48.5, 80.5, 28, 96.5, 67.5, 100, 67.5])
+        self.assertIn("a.onpause = () => { D.ride = false;", JS)  # (his pause, wherever it came from)
+
+    def test_a_rename_while_the_waveform_glides_never_stops_a_playing_deck(self):
+        out = self.mac("""const D = deck(); D.resume = true;  // (a swipe pauses it till the glide ends)
+click(D, 1); D.resume = false; click(D, 1, 2); box(D, 1).ondblclick();
+console.log(JSON.stringify([at(D.audio), D.naming]));""")
+        self.assertEqual(out, [["playing", 64.5], 1])
+
+    def test_a_cue_pressed_while_CUE_is_held_plays_on_when_it_is_let_go(self):
+        out = self.mac("""const D = deck(); D.mem = []; D.cue = 0; cueDown(D); click(D, 1); cueUp(D);
+const on = at(D.audio);
+const E = deck(); E.mem = []; E.cue = 0; cueDown(E); cueUp(E); console.log(JSON.stringify([on, at(E.audio)]));""")
+        self.assertEqual(out, [["playing", 64.5], ["paused", 0]])
 
     def test_a_song_still_loading_starts_at_the_cue_and_not_after_a_stop(self):
         out = self.mac("""

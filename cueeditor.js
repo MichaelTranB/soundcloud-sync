@@ -419,11 +419,11 @@
     if (D.gridT) sendGrid(D);  // (a grid change still waiting goes out for the song it was made on)
     Object.assign(D, { song: s, wave: null, ovKey: '', scrub: null, glide: null, resume: false, vt: null, grid: null, pads: Array(8).fill(null), base: Array(8).fill(null), mem: [], baseMem: [], saved: Array(8).fill(null), savedMem: [],
       sel: -1, undo: [], notes: [], naming: -1, dirty: true, ready: false, gridEdited: false, gridUndo: false, taps: null,  // ready: its cues have come (no edits before)
-      cue: null, cueHeld: false, loopIn: null, loopOut: null, looping: false, tempo: 0, bend: 0, reverse: false, slip: null, metroAt: null });  // (sync and key lock stay with the deck)
+      cue: null, cueHeld: false, ride: false, loopIn: null, loopOut: null, looping: false, tempo: 0, bend: 0, reverse: false, slip: null, metroAt: null });  // (sync and key lock stay with the deck)
     handOver(D);
     const a = D.audio = deckAudio('/play?f=' + encodeURIComponent(s.file));
     if (D.keylock) a.setLock(true);
-    a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
+    a.onplay = a.onended = () => { drawTrans(D); loop(); }; a.onpause = () => { D.ride = false; drawTrans(D); loop(); };
     a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
     drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();  // (a Fill on the song before isn't going now)
@@ -546,7 +546,7 @@
   // Stop: back to the cue you last touched, paused; pressed there, back to the start
   function stop(D) { if (!D.audio) return; D.resume = false; D.audio.pause(); const c = D.sel >= 0 && D.pads[D.sel];
     seek(D, c && Math.abs(now(D) - c.s) > 0.05 ? c.s : 0); }
-  function seek(D, s) { if (!D.audio) return; if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
+  function seek(D, s) { if (!D.audio) return; D.ride = false; if (D.scrub != null) { clearTimeout(D.letGo); release(D); }
     D.audio.currentTime = Math.max(0, Math.min(length(D) || s, s)); retime(D); D.dirty = true; drawTrans(D); }
   // ◀ ▶: the length picked, along the beat grid from the playhead. Playing, it moves exactly that many beats, so the
   // music stays in time (as a deck's beat jump); stopped, it lands on the beat (Quantize on)
@@ -593,7 +593,7 @@
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
       b.onclick = e => {
         if (D.naming === i) return;  // never while its name is being typed (see onkeyup)
-        if (e.detail < 2) D.woke = !!D.audio && D.audio.paused;  // (a double-click's first press started it)
+        if (e.detail < 2) D.woke = atRest(D);  // (a double-click's first press started it)
         pad(D, i);
       };
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
@@ -622,12 +622,16 @@
     put(lo ? cut(lo) : '');
   }
   // a press on a pad (mouse, touch or its key): its cue plays from there, paused or not, as in rekordbox; an empty
-  // one is set at the playhead
+  // one is set at the playhead. D.ride: the press started the deck, so Add before / after still count from its cue
+  // till a pause or a jump
+  const atRest = D => !!D.audio && D.audio.paused && !D.resume;  // (a playing deck is paused while a swipe glides)
   function pad(D, i) {
     if (!D.song) return;
     const c = D.pads[i];
     if (c) {
-      D.sel = i; seek(D, c.s);
+      const ride = atRest(D) || D.ride || D.cueHeld;
+      if (D.cueHeld) D.keepPlay = true;  // (as Play does: CUE let go, it plays on)
+      D.sel = i; seek(D, c.s); D.ride = !!ride;
       if (D.audio && D.audio.paused) { D.audio.play().catch(() => {}); drawTrans(D); }
       drawPads(D); drawTools(D); return;
     }
@@ -653,10 +657,10 @@
     return i;
   }
   // Add before / after the pad you touched, at the playhead's beat; with the playhead still on that cue, 8 bars
-  // before / after it. Nothing touched: at the playhead, in time order.
+  // before / after it (or playing since the press on it). Nothing touched: at the playhead, in time order.
   function add(D, before) {
     const c = D.sel >= 0 ? D.pads[D.sel] : null;
-    if (c && D.grid && Math.abs(now(D) - c.s) < 0.1) {  // the playhead follows (paused), so pressing again goes 8 bars on
+    if (c && (D.ride || D.grid && Math.abs(now(D) - c.s) < 0.1)) {  // the playhead follows (paused), so pressing again goes 8 bars on
       const i = quick(D, before ? -8 : 8);
       if (i >= 0 && D.audio && D.audio.paused) seek(D, D.pads[i].s);
       return;
