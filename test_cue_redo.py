@@ -1548,7 +1548,7 @@ class RealDrop(unittest.TestCase):
         s["F"][16:30, 1] = -5.0  # (the bass near full, then out for 2 bars, then the drop on 33)
         self.assertEqual(smartcues._lined(s["F"], 32), 32)
         b = self.bars(smartcues.phrased(s, {"number": True}))
-        self.assertEqual((b["Drop 1"], b["Build-up 1"]), (33.0, 25.0))
+        self.assertEqual((b["Drop 1"], b["Build-up 1"]), (33.0, 17.0))  # (the build's bass comes in on 17: build())
         self.assertNotIn("Drop 1 Hit", b)
         F = np.array(s["F"])
         F[16:29, 1], F[29, 1] = -5.0, -30.0  # (out for 3 bars: a fake drop, its line on 30)

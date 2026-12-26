@@ -112,7 +112,8 @@ class Sections(unittest.TestCase):
             song = bars([x for x in spec if x[0]], [(0, "Intro"), (24, "Drop"), (40 + late, "Breakdown"), (64 + late, "Drop")])
             got = on_bars(song, smartcues.place(song, self.STEP))
             self.assertEqual((got["Drop 1"], got["Drop 2"]), (25 + late, 65 + late), (late, got))
-            self.assertEqual((got["Build-up 1"], got["Build-up 2"]), (17 + late, 57 + late), (late, got))
+            # (late: the build still comes in on 17.1, a line of the song's count, 10 or 11 bars before (Dec 26, build()))
+            self.assertEqual((got["Build-up 1"], got["Build-up 2"]), (17, 57 + late), (late, got))
 
     QUIET, UP, HOLD, LOUD, END = (-12, -25, -25), (-9, -20, -17), (-8, -18, -16), (-3, -6, -11), (-14, -30, -25)
 
@@ -151,13 +152,14 @@ class Sections(unittest.TestCase):
         self.assertEqual((got["Drop 1"], got["Breakdown 1"], got["Drop 2"]), (25, 33, 57), got)
 
     def test_only_the_drop_that_disagrees_moves(self):
-        """Drop 1 is right on the song's count and Drop 2's bass comes in 2 bars after it: only Drop 2's section moves."""
+        """Drop 1 is right on the song's count and Drop 2's bass comes in 2 bars after it: only Drop 2's section moves.
+        Its Build-up is where the build comes in, 57.1, a line of the song's count (Dec 26, build())."""
         song = bars([(16, -14, -30, -25), (8, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (10, -9, -20, -17),
                      (24, -3, -6, -11), (8, -14, -30, -25)],
                     [(0, "Intro"), (24, "Drop"), (40, "Breakdown"), (64, "Drop")])
         got = on_bars(song, smartcues.place(song, self.STEP))
         self.assertEqual((got["Build-up 1"], got["Drop 1"], got["Breakdown 1"]), (17, 25, 41), got)
-        self.assertEqual((got["Build-up 2"], got["Drop 2"]), (59, 67), got)
+        self.assertEqual((got["Build-up 2"], got["Drop 2"]), (57, 67), got)
 
     def test_a_song_on_one_count_has_no_lines_of_its_own(self):
         even = bars([(8, -14, -30, -25), (16, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (24, -3, -6, -11), (8, -14, -30, -25)],
@@ -929,8 +931,8 @@ class Aim(unittest.TestCase):
         self.assertEqual(seen, {"a.mp3": [1.02], "b.mp3": []})
 
     def test_a_song_on_no_deck_is_worked_out_again_when_your_cues_say_another_bar_1(self):
-        """Nothing of its file changed since, but the cue you set did: its points count from another bar 1 now. Once
-        its auto cues are on a deck, only you move them."""
+        """Nothing of its file changed since, but the cue you set did: its points count from another bar 1 now. None of
+        yours: the grid's (Dec 26). Once its auto cues are on a deck, only you move them."""
         cues.smart_find = self.old[2]
         rb = [(1.0 + i * 0.5, i % 4 + 1) for i in range(400)]
         def run(**extra):
@@ -943,7 +945,8 @@ class Aim(unittest.TestCase):
                 smartcues.find(self.dir, self.src, ["a.mp3"], {"a.mp3": ("x.EXT", "x.DAT")}, own=lambda r, s, lead=None: mine)
         with open(os.path.join(self.src, "x.DAT"), "wb"):
             pass
-        for mine, extra, want in (([1.02], {}, 1), ([], {}, 0), ([1.02], {"done": ["truth"], "put": ["0"]}, 0)):
+        for mine, extra, want in (([1.02], {}, 1), ([], {}, 1), ([0.02], {}, 0),
+                                  ([1.02], {"done": ["truth"], "put": ["0"]}, 0)):
             worked = []
             run(**extra)
             self.assertEqual((mine, extra, len(worked)), (mine, extra, want))
@@ -1073,7 +1076,7 @@ class Aim(unittest.TestCase):
         data = smartcues.load(self.dir)
         data["songs"]["a.mp3"].update(stale=True, early="music")
         smartcues.save(self.dir, data)
-        with mock.patch.object(smartcues, "on_bars", side_effect=OSError):  # (rekordbox's files can't be read)
+        with mock.patch.object(smartcues, "half_off", side_effect=OSError):  # (rekordbox's files can't be read)
             self.assertTrue(find(60)["stale"])  # (not told to be right: it goes on waiting)
         self.assertEqual(asked, ["a.mp3"])  # (asked once)
         self.assertTrue(find(60, (0.02,)).get("stale") is None)  # (yours say the same bar 1: it goes on the decks)
@@ -1208,7 +1211,7 @@ class Aim(unittest.TestCase):
                 self.assertIsNone(smartcues.same_one(dict(have), ("e", "d"), smartcues.yours_at(self.dir, "a.mp3")), bad)
                 self.assertEqual(cuelearn.yours(self.dir, "a.mp3"), [])  # (Learn goes on without)
             os.remove(state)
-            self.assertIs(smartcues.same_one(dict(have), ("e", "d"), smartcues.yours_at(self.dir, "a.mp3")), False)
+            self.assertIs(smartcues.same_one(dict(have), ("e", "d"), smartcues.yours_at(self.dir, "a.mp3")), True)
 
     def test_a_nameless_smart_cue_only_in_the_usbs_files_is_no_vote(self):
         """The USB's DAT files keep no names: one of The Crate's for another format of the song, only there, is The
