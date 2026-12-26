@@ -1393,8 +1393,8 @@ def one(job, master=None, is_open=running):
         if is_open():  # (the analysis files were mended above; the library itself waits)
             keep_copies(job, cp, seen, cp0)
             ids = {o["id"]: s["rel"] for s in songs for o in [own.get(at[s["rel"]])] if o}
-            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]
-                            + [s for s, _, _ in recomment]}
+            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved]
+                            + [s for s, _ in rename] + [s for s, _, _ in recomment]}
                            | set(old_covers) | {ids[i] for i, _ in retempo if i in ids}) or int(lists_due) or 1)
             return "; ".join([OPEN] + ([mended] if mended else []))
         lib.close()

@@ -55,6 +55,13 @@ class StickGrid(test_gridedit.UsbRekordbox):
             self.assertNotIn(rekordbox_usb.OPEN, rekordbox_usb.one(dict(job), is_open=lambda: False))
 
 
+    def test_a_name_to_fix_while_rekordbox_is_open_waits_and_never_stops_the_run(self):  # (KeyError: 'rel', Dec 26)
+        song = {"rel": self.rel, "bpm": 120, "title": "New", "artist": "Them"}
+        with mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: {}), \
+                mock.patch.object(rekordbox_usb.naming, "follows", lambda s, t, a: {"title": "New"}):
+            self.assertIn(rekordbox_usb.OPEN, rekordbox_usb.one(dict(self.job, songs=[song]), is_open=lambda: True))
+
+
 class GridIsYours(test_grid_main.Main):
     """A grid you move in rekordbox makes the whole song yours (yourwork.find takes it at the cue run)."""
 
