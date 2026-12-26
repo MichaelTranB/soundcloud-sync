@@ -114,6 +114,42 @@ class Sections(unittest.TestCase):
             self.assertEqual((got["Drop 1"], got["Drop 2"]), (25 + late, 65 + late), (late, got))
             self.assertEqual((got["Build-up 1"], got["Build-up 2"]), (17 + late, 57 + late), (late, got))
 
+    QUIET, UP, HOLD, LOUD, END = (-12, -25, -25), (-9, -20, -17), (-8, -18, -16), (-3, -6, -11), (-14, -30, -25)
+
+    def placed(self, spec, parts):
+        song = bars([(n, *v) for n, v in spec], parts)
+        return on_bars(song, smartcues.place(song, self.STEP))
+
+    def test_a_last_drop_near_the_end_has_its_line_once(self):
+        """Its last drop moved with no 8 bars after it: no Outro there, and no line of the song's twice (11 songs'
+        were: nine got a cue on a wrong bar)."""
+        spec, parts = [(16, self.END), (8, self.UP), (4, self.LOUD), (8, self.UP), (8, self.LOUD), (2, self.END)], \
+            [(0, "Intro"), (24, "Drop"), (36, "Drop")]
+        self.assertEqual(self.placed(spec, parts), {"Start": 1, "Intro": 9, "Build-up 1": 29, "Drop 1": 37})
+        for end in range(1, 13):
+            song = bars([(n, *v) for n, v in spec[:-1] + [(end, self.END)]], parts)
+            at = smartcues.starts(song["F"], parts)
+            self.assertEqual(at, sorted(set(at)), end)
+
+    def test_the_outro_goes_where_the_sound_falls(self):
+        """Counted from its last real drop, not on the whole song's line 4 bars before the end of it."""
+        got = self.placed([(16, self.END), (8, self.UP), (4, self.LOUD), (8, self.UP), (16, self.LOUD), (12, self.END)],
+                          [(0, "Intro"), (24, "Drop"), (36, "Drop")])
+        self.assertEqual((got["Drop 1"], got["Outro"]), (37, 53), got)
+
+    def test_a_drop_with_no_room_before_the_next_stays(self):
+        """Its bass 2 bars late and the next drop 16 bars on: moved, there'd be no 8 bars for a Build-up between."""
+        got = self.placed([(16, self.END), (8, self.UP), (2, self.HOLD), (6, self.LOUD), (8, self.UP), (24, self.LOUD), (12, self.END)],
+                          [(0, "Intro"), (24, "Drop"), (40, "Drop")])
+        self.assertEqual((got["Drop 1"], got["Drop 1 Hit"], got["Build-up 2"], got["Drop 2"]), (25, 27, 33, 41), got)
+
+    def test_a_moved_drop_that_would_be_lost_stays(self):
+        """Four loud bars, 3 bars late: moved there no block of it is full, and Drop 1 would go to the next one."""
+        got = self.placed([(16, self.END), (8, self.UP), (3, self.HOLD), (4, self.LOUD), (16, self.QUIET), (8, self.UP),
+                           (2, self.HOLD), (8, self.LOUD), (12, self.END)],
+                          [(0, "Intro"), (24, "Drop"), (31, "Breakdown"), (55, "Drop")])
+        self.assertEqual((got["Drop 1"], got["Breakdown 1"], got["Drop 2"]), (25, 33, 57), got)
+
     def test_only_the_drop_that_disagrees_moves(self):
         """Drop 1 is right on the song's count and Drop 2's bass comes in 2 bars after it: only Drop 2's section moves."""
         song = bars([(16, -14, -30, -25), (8, -9, -20, -18), (16, -3, -6, -11), (16, -12, -25, -25), (10, -9, -20, -17),
@@ -643,6 +679,60 @@ class Aim(unittest.TestCase):
         got = {v["name"]: v for v in mac.cues("a.mp3").values()}
         self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
         self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
+
+    def held(self, places):
+        """The Drop's colour in each library and in the shared cues, by its time (each keeps its own names)."""
+        rows = [p.cues("a.mp3") for p in places] + [cues.load(os.path.join(self.dir, "cues-state.json"), {})["tracks"]["a.mp3"]["truth"]]
+        return [cueedit.code(c) if (c := next(v for v in r.values() if abs(v["ms"] - 45000) < 100).get("color")) else None for r in rows]
+
+    def four(self):
+        """The Drop on all four libraries, kept in step."""
+        self.dir = tempfile.mkdtemp(dir=self.tmp.name)  # (nothing kept from the last one)
+        self.seed()
+        clock = mock.patch.dict(cues.CLOCK, {"a.mp3": 0.051})  # (an mp3's time on Engine: known, so its cues go there)
+        clock.start()
+        self.addCleanup(clock.stop)
+        places = [Fake(k if k == "mac" else k + "@X", k, {"a.mp3": {}, "b.mp3": {}}) for k in ("mac", "usbdb", "usbanlz", "engine")]
+        for _ in range(2):
+            self.run_sync(places, keep=True, bars=True)
+        return places
+
+    def drop_on(self, place):
+        return next(v for v in place.have["a.mp3"]["cues"].values() if abs(v["ms"] - 45000) < 100)
+
+    def test_a_colour_changed_or_taken_off_in_any_library_stays(self):
+        """Kept in step: a smart cue's colour picked on one library reaches the others; one taken off stays off, three
+        syncs on (Dec 25: it came back, as The Crate read it as its own and gave the part's colour again)."""
+        for i, kind in enumerate(("mac", "usbdb", "usbanlz", "engine")):
+            for color in ("#305aff", None):
+                with self.subTest(kind=kind, color=color):
+                    places = self.four()
+                    self.assertEqual(set(self.held(places)), {cueedit.code("#e62828")})
+                    self.drop_on(places[i]).pop("color")
+                    if color:
+                        self.drop_on(places[i]).update(cues.project(kind, "hot:C", {"ms": 45000, "color": color}, "") or {})
+                    for _ in range(3):
+                        self.run_sync(places, keep=True, bars=True)
+                        got = self.held(places)
+                        self.assertEqual(set(got), {cueedit.code(color) if color else None}, got)
+
+    def test_a_decks_own_colour_is_not_your_edit(self):
+        """A player that saves a pad in its default colour (its times later by the file's start) hasn't recoloured it, and a stick
+        never seen before can't: the part's colour stays."""
+        for new in (False, True):
+            with self.subTest(new=new):
+                places = self.four()
+                if new:
+                    st = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+                    st["tracks"]["a.mp3"].pop("usbdb@X")
+                    cues.save(os.path.join(self.dir, "cues-state.json"), st)
+                    self.drop_on(places[1])["color"] = "#305aff"
+                else:
+                    for k, v in places[1].have["a.mp3"]["cues"].items():
+                        v.update(ms=v["ms"] + 51, color=cues.DECK_DEFAULT[cues.letter(k)])
+                for _ in range(3):
+                    self.run_sync(places, keep=True, bars=True)
+                self.assertEqual(self.held(places)[-1], cueedit.code("#e62828"), self.held(places))
 
     def test_cues_taken_off_with_the_usb_out_still_go_by_every_name_they_had(self):
         """Bar numbers on, then off, then the song's smart cues taken off before the USB comes back: its cues there

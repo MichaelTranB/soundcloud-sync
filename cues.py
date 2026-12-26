@@ -1597,9 +1597,12 @@ def smart_recolored(song, p, place, key, rel, v, want=None):
 def smart_edit(rel, song, places, truth, bases, writes, keep, held):
     """Your edits on the page (renamed, moved, taken off) reach every place that has the song. keep: the shared
     cues (truth) change, and merge() takes the change everywhere; a cue taken off is taken off each place here
-    (merge never takes one off). Places that can't be written now (rekordbox open): held, for next run."""
+    (merge never takes one off). Places that can't be written now (rekordbox open): held, for next run. Returns the
+    times (ms) of its cues whose colour you took off on a deck, for tint() to leave."""
     if not song.get("points") and not song.get("gone"):
-        return
+        return []
+    import smartedit
+    pts, bared = {q["id"]: q for q in smartedit.ids(song)}, []
     was = dict(truth)  # (the pads' names before this run takes any off: a USB's nameless cue goes by them)
     if keep:
         for p in places:  # (placed before cues were kept in step: the shared cues get them first)
@@ -1624,11 +1627,20 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
             held.add(rel)
             continue
         if keep and not apart:
-            for key in smart_ours(song, p.kind, rel, cues, named):  # merge() mustn't take the old one for your edit
-                bases.setdefault(p.name, {})[key] = cues[key]
+            for key, pid in smart_ours(song, p.kind, rel, cues, named).items():  # merge() mustn't take the old one
+                v, base = cues[key], bases.setdefault(p.name, {})  # for your edit
+                last = base.get(key)  # (None: a stick not seen before, which can't tell an edit from an old copy)
+                had = (last or {}).get("color")
+                off = bool(undeck(key, had)) and not v.get("color")
+                yours = last is not None and pid in pts and had != v.get("color") and (
+                    off or smart_recolored(song, pts[pid], p.kind, key, rel, v))
+                base[key] = clean({**v, "color": had}) if yours else v  # (but a colour you gave it there, or took
+                if yours and off:  # off, since the last run is your edit: merge() takes that, and that alone)
+                    bared.append(v["ms"])
             out = {k: v for k, v in out.items() if v is None}
         if out:
             writes.setdefault(p.name, {}).setdefault(rel, {}).update(out)
+    return bared
 
 
 def part_color(v, song, look=None, looks=(), tpl=None):
@@ -3768,7 +3780,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                     bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})  # Engine comes in)
             sure = rel in mfix and not _set_since(rel, places, bases, truth)  # (a cue set after its plan: his,
             snap = _mend_snap(truth, writes, rel) if rel in mfix else None  # so its own fill looks again)
-            smart_edit(rel, song, places, truth, bases, writes, True, edits)
+            tinted_note(state, rel, "leave", smart_edit(rel, song, places, truth, bases, writes, True, edits))
             refilled = refill and song.get("fill") and rel not in pads \
                 and smart_refill(rel, song, places, truth, writes, marks, True, lambda: serato_of(rel), sure)
             if rel in want and rel not in pads:

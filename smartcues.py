@@ -514,7 +514,8 @@ def starts(F, parts, a0=0.0, full=3.0):
         for a, b in zip(ds, ds[1:]):
             at += _fit(F, a0, a, b, False)
         e = _ends(F, a0, old, ds[-1], end, _said(F, parts, a0, full)[2])
-        at += _fit(F, a0, ds[-1], e, True) + [e + 8 * k for k in range(int(np.ceil((end - e) / 8)))]
+        at += _fit(F, a0, ds[-1], e, True) if e > ds[-1] else []  # (its last Drop's own line with no Outro after it:
+        at += [e + 8 * k for k in range(int(np.ceil((end - e) / 8)))]  # that line once)
         now = _drops(F, blocks(F, a0, at, full, outs, rbd), a0, rbd)
         lost = next((d for d in to if to[d] not in now), None)
         if lost is None:
