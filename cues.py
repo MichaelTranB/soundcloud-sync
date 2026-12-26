@@ -1635,7 +1635,8 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
 
                 def mine(c):
                     return smart_recolored(song, pts[pid], p.kind, key, rel, {**v, "color": c})
-                saved = v.get("color") in cuemend._forms(key, {"color": had})  # (what a deck's own save makes of it)
+                saved = undeck(key, v.get("color")) == undeck(key, had) or (  # (a deck's own save of it: the stick's
+                    p.kind == "usbdb" and v.get("color") in cuemend._forms(key, {"color": had}))  # by its code too)
                 yours = last is not None and pid in pts and not saved and (  # (the part's own colour is your pick
                     off or mine(v.get("color")) or mine(had) or  # where it had one of yours, or you had it off)
                     not had and not (truth.get(key) or {}).get("color"))
