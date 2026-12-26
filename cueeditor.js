@@ -593,7 +593,8 @@
       b.setAttribute('aria-label', 'Cue ' + LET[i] + (c ? ' ' + (c.name || '') + ' at ' + clock(c.s) : ', empty: set a cue here'));
       b.onclick = e => {
         if (D.naming === i) return;  // never while its name is being typed (see onkeyup)
-        if (e.detail < 2) D.woke = atRest(D);  // (a double-click's first press started it)
+        if (e.detail < 2) D.woke = !!D.audio && D.audio.paused && !D.resume;  // (a double-click's first press
+        // started it; a playing deck is paused while a swipe glides)
         pad(D, i);
       };
       if (c) { b.draggable = true; b.ondragstart = e => { e.dataTransfer.setData('text/plain', 'pad' + i); e.dataTransfer.effectAllowed = 'move'; D.dragging = i; }; }
@@ -624,12 +625,11 @@
   // a press on a pad (mouse, touch or its key): its cue plays from there, paused or not, as in rekordbox; an empty
   // one is set at the playhead. D.ride: the press started the deck, so Add before / after still count from its cue
   // till a pause or a jump
-  const atRest = D => !!D.audio && D.audio.paused && !D.resume;  // (a playing deck is paused while a swipe glides)
   function pad(D, i) {
     if (!D.song) return;
     const c = D.pads[i];
     if (c) {
-      const ride = atRest(D) || D.ride || D.cueHeld;
+      const ride = D.audio && D.audio.paused && !D.resume || D.ride || D.cueHeld;
       if (D.cueHeld) D.keepPlay = true;  // (as Play does: CUE let go, it plays on)
       D.sel = i; seek(D, c.s); D.ride = !!ride;
       if (D.audio && D.audio.paused) { D.audio.play().catch(() => {}); drawTrans(D); }

@@ -57,7 +57,7 @@ const box = (D, i) => D.padBox.kids.slice(-8)[i];
 const click = (D, i, detail = 1) => box(D, i).onclick({ detail });
 """ + cut(JS, "  const BAR_STYLES =", "  const withBar =") + cut(JS, "  function seek(D, s) {", "  // ◀ ▶:") + \
     cut(JS, "  function drawPads(D) {", "  // a cue's name in two lines") + \
-    cut(JS, "  const atRest =", "  const fresh =") + cut(JS, "  const FULL =", "  // Delete: the cues") + \
+    cut(JS, "  function pad(D, i) {", "  const fresh =") + cut(JS, "  const FULL =", "  // Delete: the cues") + \
     cut(JS, "  const cuePoint =", "  // ---- loops: in and out") + \
     "const ACT = {" + cut(JS, "    hot: (D, i) =>", "    clear: (D, i)") + "};\n"
 
