@@ -320,7 +320,8 @@ class Routes(unittest.TestCase):
 
     def test_two_screens_changing_different_cues_both_keep_theirs(self):
         # Both screens loaded the song at version 0. One sets pad A; the other, still on version 0, sets pad B and a
-        # memory cue: both are kept. Then that one changes pad A too, which the first changed: turned away.
+        # memory cue: both are kept. Then that one changes pad A too, which the first changed: what it did just now
+        # wins, and the pads it never touched stay (never turned away, nothing to put back by hand).
         open(os.path.join(self.tmp, "a.aiff"), "wb").close()
         cue = lambda ms, name: {"ms": ms, "s": ms / 1000, "name": name, "code": 1}
         save = lambda pads, mem=(): self.post("/api/dj/padcues", {"file": "a.aiff", "base": [None] * 8, "baseMem": [],
@@ -333,9 +334,9 @@ class Routes(unittest.TestCase):
             self.assertEqual([c and c["name"] for c in got["pads"]][:3], ["One", "Two", None])
             self.assertEqual([c["name"] for c in got["mem"]], ["Mem"])
             clash = save([cue(3000, "Mine")])
-            self.assertEqual((clash["code"], clash["reply"]["stale"]), (409, True))
-            self.assertEqual(app.pad_cues("a.aiff")["pads"][0]["name"], "One")
-            self.assertEqual(oneflight.version(self.tmp, "cue:a.aiff"), 2)
+            self.assertEqual((clash["code"], clash["reply"]["v"]), (200, 3))
+            self.assertEqual([c and c["name"] for c in app.pad_cues("a.aiff")["pads"]][:3], ["Mine", "Two", None])
+            self.assertEqual([c["name"] for c in clash["reply"]["merged"]["mem"]], ["Mem"])
 
     def test_a_loop_on_a_smart_cue_is_not_marked_the_crates(self):
         cue = {"ms": 10000, "name": "Drop 1", "color": "#e62828"}

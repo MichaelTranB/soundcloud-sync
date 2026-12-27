@@ -1489,17 +1489,20 @@ async function openIt(i) {
   gridFlush();  // (a grid change still in its quiet moment: kept for the song it was made on)
   const s = view[i], who = acct; if (!s) return;
   const turn = ++asked; to = i;
-  let pack = null;
-  try {
-    pack = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
-    if (pack.cloud && !pack.wave) {  // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
-      const kept = await get('packs', s.f).catch(() => null);
-      if (kept && kept.wave) pack = {...pack, wave: kept.wave};
-    }
-    await savePack(pack).catch(() => {});
+  const kept = await get('packs', s.f).catch(() => null), was = kept && JSON.stringify(kept.cues);
+  const fresh = (async () => { const p = await api('/m/api/pack?f=' + enc(s.f), null, PACK_WAIT); online(true);
+    // (the cloud can't read its waveform for now: the one kept here stays, with the new cues)
+    return p.cloud && !p.wave && kept && kept.wave ? {...p, wave: kept.wave} : p; })();
+  let pack = null, wait = 0, said = 0;
+  const tell = () => { if (turn === asked) toast('Loading…'); said = setTimeout(tell, 2500); }; said = setTimeout(tell, 600);
+  try {  // (one kept here opens as kept when the answer takes longer; what's newer then comes onto it)
+    pack = await (kept && kept.wave ? Promise.race([fresh, new Promise(go => { wait = setTimeout(go, 2500, null); })]) : fresh);
+    if (pack) await savePack(pack).catch(() => {}); else fresh.then(p => who === acct && newer(p, was)).catch(() => {});
   }
-  catch (e) { pack = (await get('packs', s.f)) || null; if (!e.status && !e.slow) online(false); }
+  catch (e) { if (!e.status && !e.slow) online(false); }
+  clearTimeout(wait); clearTimeout(said); pack = pack || kept;
   if (turn !== asked) return;
+  if ($('#toastText').textContent === 'Loading…') $('#toast').classList.remove('on');
   if (!pack) { to = idx; return toast("That song isn't on this phone yet.", 'Try again', () => openSong(i)); }
   const q = await editsFor(s.f), last = q[q.length - 1], lastGrid = [...q].reverse().find(e => e.grid),
     undo = await kv(undoKey(who, s.f), null).catch(() => null);
@@ -1525,6 +1528,10 @@ async function openIt(i) {
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
   drawGridRow(); loopShow(); notes();  // (the pads and waveforms drawn with it)
+}
+async function newer(p, was) {  // (not over cues that changed here meanwhile)
+  const now = await get('packs', p.f); if (now && JSON.stringify(now.cues) !== was) return;
+  await savePack(p); await takePacks({[p.f]: p.cues});
 }
 function closeSong(draw = true) {
   gridFlush(); A.pause(); asked++; cur = null; if ($('#menu').open) $('#menu').close();
@@ -1962,7 +1969,7 @@ async function undo() {
         const g = gStep || last.grid ? {grid: clone(back)} : {};
         // (back to where it started: nothing left to send; one that carries the grid keeps it)
         if (!last.grid && !gStep && last.base && cueSame(last.base, prev)) s.delete(last.n);
-        else s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
+        else s.put(Object.assign(last, {id: rid(), t, ats: {...slotTimes(last, {pads, mem}, t), ...(gStep ? {grid: t} : {})}, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
       } else {
         const base = last ? {pads: clone(last.pads), mem: clone(last.mem)} : first;
         if (gStep || !cueSame(base, prev)) s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who,
@@ -1998,7 +2005,7 @@ async function change(fn) {
       at = t;
       const g = wasDirty || (last && !last.sent && last.grid) ? {grid} : {};
       // (one made before any account was known, changed again here: this account's now, never sent to another)
-      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
+      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, ats: {...slotTimes(last, {pads, mem}, t), ...(wasDirty ? {grid: t} : {})}, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
       else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who, ...g,
         gbase: clone((last && last.grid) || song.cues.grid || null),
         base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
@@ -2009,6 +2016,16 @@ async function change(fn) {
     return Object.keys(taken).length ? toast(why, 'Make room', () => makeRoom(10)) : toast(why);
   }
   undoPush(song, {...was, grid: wasDirty ? song.gridWas || null : grid}, {pads, mem, grid}, at); persist(); refreshNet(); flush();
+}
+// Each slot has its own time (ats): changes made while the last one still waits are one entry, and an older one in it
+// must not count as made when the newest was.
+function slotTimes(last, now, t) {
+  const at = (a, b, t) => { const out = {}, key = c => JSON.stringify(c || null), was = a.mem || [], is = b.mem || [];
+    const had = new Set(was.map(key)), has = new Set(is.map(key));
+    (b.pads || []).forEach((c, i) => { if (key(c) !== key((a.pads || [])[i])) out['hot:' + 'ABCDEFGH'[i]] = t; });
+    for (const c of [...is.filter(c => !had.has(key(c))), ...was.filter(c => !has.has(key(c)))]) out['mem:' + Math.round(c.s * 1000)] = t;
+    return out; };
+  return {...(last.ats || {...(last.base ? at(last.base, last, last.t) : {}), ...(last.grid ? {grid: last.t} : {})}), ...at(last, now, t)};
 }
 // flush(): true when the Mac was reached (or nothing waited), false when it couldn't be
 let flushing = null, again = false;
@@ -2039,7 +2056,7 @@ async function send(retry = true) {
     if (q.length) {
       // (with the account they're for: one signed in here since, in another tab, takes none of them)
       let r;
-      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, base, pads, mem, grid, gbase}) => ({id, f, t, base, pads, mem, ...(grid ? {grid, gbase: gbase || null} : {})}))}); }
+      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, ats, base, pads, mem, grid, gbase}) => ({id, f, t, ...(ats ? {ats} : {}), base, pads, mem, ...(grid ? {grid, gbase: gbase || null} : {})}))}); }
       catch (e) {
         if (e.status !== 409 || !e.data || !e.data.account) throw e;
         // (the list asked for again, so each edit waits for its own account; then sent once more, to this one)
@@ -2058,7 +2075,7 @@ async function send(retry = true) {
       }
       const name = f => (songs.find(s => s.f === f) || {t: f}).t;
       const ns = await kv('notices', []);
-      for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
+      for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, ask: c.ask, t: name(c.f)});
       for (const e of q) if (r.bad.includes(e.id) && !ns.some(n => n.bad && n.f === e.f)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
       const held = new Set((await editTx((s, rows) => rows.filter(e => e.held && mine(e)))).map(e => e.f));  // (sent at last: said no more)
       await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
@@ -2089,15 +2106,15 @@ async function notes() {
   const ns = await kv('notices', []), hint = Object.keys(taken).length > 0 && !(await kv('usbHint', false));  // (said once, when the first songs are saved)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
       ? `Cues on “${esc(n.t)}” are kept on this phone until the song is back on ${HOME}.`
-      : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
-      ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
+      : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too${n.ask ? '' : `: kept the ${n.mine ? "phone's" : "Mac's"} (newer)`}.`}</span>
+      ${n.bad ? '' : `<button data-swap="${i}">${n.ask ? 'Keep mine' : 'Swap'}</button>`}${n.ask ? `<button data-x="${i}">Keep theirs</button>` : `<button data-x="${i}" aria-label="Dismiss">✕</button>`}</div>`).join('');
 }
 $('#notes').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.hint !== undefined) { await put('kv', true, 'usbHint'); return notes(); }
   const ns = await kv('notices', []), i = +(b.dataset.swap ?? b.dataset.x), n = ns[i]; if (!n) return;
   if (b.dataset.swap !== undefined) {
-    try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast('Swapped.'); }
+    try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast(n.ask ? 'Yours is in.' : 'Swapped.'); }
     catch (err) { return toast(err.status ? err.message : 'Swap needs ' + HOME + ': try again online.'); }
   }
   ns.splice(i, 1); await put('kv', ns, 'notices'); notes();

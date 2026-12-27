@@ -4,7 +4,7 @@ queues that I had set ... Make sure this never happens again"): a song whose cue
 takes off one of its cues; only his own edits, one song's redo he confirms and Undo do."""
 import json, os, re, time, unittest
 from unittest import mock
-import app, dj, smartcues, smartedit
+import app, cueedit, dj, smartcues, smartedit
 import test_redo_auto
 
 
@@ -56,6 +56,19 @@ class OnDeck(test_redo_auto.Songs):
         self.assertEqual({r: self.song(r) for r in self.rels}, songs)
         for p in (mac, usb):
             self.assertNotIn("Build-up (9.1)", self.by_name(p, "pure.mp3"))  # (today's rules never put in)
+
+    def test_a_song_open_in_the_cue_editor_waits_for_the_next_run(self):
+        mac, usb = self.placed()
+        self.age()
+        before = self.decks([mac, usb])
+        app.redo_do({"scope": "files", "files": ["pure.mp3"], "yours": True})
+        cueedit.opened(self.dir, "pure.mp3")
+        self.sync([mac, usb])
+        self.assertEqual(self.decks([mac, usb]), before)  # (open: not a cue of it changes under you)
+        self.assertIs(smartcues.load(self.dir)["songs"]["pure.mp3"].get("again"), True)  # (still asked for)
+        with mock.patch.object(cueedit, "OPEN_SECS", 0):  # (minutes later)
+            self.sync([mac, usb])
+        self.assertIn("Build-up (9.1)", self.by_name(mac, "pure.mp3"))
 
     def test_yours_only_when_the_request_itself_says_so(self):
         mac, usb = self.placed()

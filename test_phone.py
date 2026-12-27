@@ -217,6 +217,47 @@ class GridSync(unittest.TestCase):
         got = phone.sync(self.dir, [{**self.gedit("e2", G2, G1), "gwon": False}], self.current, keyed, grid=g)
         self.assertEqual((got["conflicts"], g.g, g.lost_), ([], G3, [("song.aiff", G2)]))
 
+    def test_a_grid_set_in_rekordbox_nobody_can_date_waits_to_be_asked(self):
+        for name, more in (("at home", {}), ("cloud", {"gwon": True, "gwas": G3})):
+            with self.subTest(name):
+                g = FakeGrid(G3)
+                got = phone.sync(self.dir, [{**self.gedit(name, G2, G1), **more}], self.current, keyed, grid=g)
+                self.assertEqual(got["conflicts"], [{"key": "grid", "kept": G3, "lost": G2, "mine": False, "ask": True,
+                                                     "f": "song.aiff", "id": name}])
+                self.assertEqual((g.g, g.puts, g.lost_), (G3, [], [("song.aiff", G2)]))  # (the Mac's stays, his in history)
+                self.assertEqual(phone.swap(self.dir, name, "grid", self.current, g), "song.aiff")
+                self.assertEqual(g.g, G2)
+
+    def test_a_grid_the_cloud_had_not_seen_goes_by_time_not_by_its_word(self):
+        for ago, want in ((60, G3), (7200, G2)):  # (fixed on the Mac after the phone's edit, or before it)
+            with self.subTest(ago):
+                g = FakeGrid(G3, time.time() - ago)
+                phone.sync(self.dir, [{**self.gedit(f"e{ago}", G2, G1, time.time() - 3600), "gwon": True, "gwas": G1}],
+                           self.current, keyed, grid=g)
+                self.assertEqual(g.g, want)
+        g = FakeGrid(G3)  # (a Swap or Undo in the cloud was made looking at this very grid: it goes in)
+        phone.sync(self.dir, [{**self.gedit("s1", G2, G3), "gwon": True, "gwas": G3}], self.current, keyed, grid=g)
+        self.assertEqual(g.g, G2)
+
+    def test_a_grid_from_a_cloud_that_had_none_goes_by_time_too(self):
+        now = time.time()
+        for name, ago, said, want in (("set on the Mac since", 300, {"gwas": None}, G3),
+                                      ("older", 7200, {"gwas": None}, G2),
+                                      ("an older cloud that didn't say", 300, {}, G2)):
+            with self.subTest(name):
+                g = FakeGrid(G3, now - ago)
+                got = phone.sync(self.dir, [{**self.gedit(name, G2, None, now - 600), "gwon": True, **said}],
+                                 self.current, keyed, grid=g)
+                self.assertEqual(g.g, want)
+                self.assertEqual(g.lost_, [("song.aiff", G2)] if want == G3 else [])
+                self.assertEqual([(c["key"], c["mine"]) for c in got["conflicts"]],
+                                 [("grid", want == G2)] if said else [])
+        for was, want in ((G2, None), (None, G2)):  # (Undo back to no grid: only of the grid it undid)
+            g = FakeGrid(G2, now - 300)
+            phone.sync(self.dir, [{**self.edit(f"u{want}", pads(A=A), pads(A=A)), "gclear": True, "gwas": was}],
+                       self.current, keyed, grid=g)
+            self.assertEqual(g.g, want)
+
     def test_undo_where_the_song_had_no_grid_leaves_none(self):
         g = FakeGrid(None)
         phone.sync(self.dir, [self.gedit("e1", G2, None)], self.current, keyed, grid=g)

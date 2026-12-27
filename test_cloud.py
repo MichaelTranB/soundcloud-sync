@@ -571,6 +571,53 @@ class Cloud(unittest.TestCase):
                             "gbase": {"bpm": 120.0, "t0": 0, "b0": 1}, "gwon": False}]
         cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
         self.assertEqual(got, [("lost", mine)])  # (newer by its own clock, but the cloud kept the Mac's: so does the Mac)
+        got.clear()  # (an Undo there back to no grid comes with the grid it undid, and clears that one)
+        self.fake.edits = [{"seq": 9, "id": "u1", "f": "song.aiff", "source": "undo", "t": time.time() + 60, "gclear": True,
+                            "gwas": g, "base": {"pads": pads(), "mem": []}, "pads": pads(), "mem": []}]
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
+        self.assertEqual(got, [("clear", None)])
+        now, seq = time.time(), 9  # (the cloud had no grid, and this Mac's was set 30 s ago: the newest of the two)
+        for ago, said, want in ((600, {"gwas": None}, "lost"), (5, {"gwas": None}, "put"), (600, {}, "put")):
+            with self.subTest(ago=ago, **said):  # ({}: an older cloud that didn't say: its word, as before)
+                got.clear()
+                seq += 1
+                self.fake.edits = [{"seq": seq, "id": f"n{seq}", "f": "song.aiff", "source": "phone", "t": now - ago,
+                                    "base": {"pads": pads(), "mem": []}, "pads": pads(), "mem": [], "grid": mine,
+                                    "gbase": None, "gwon": True, **said}]
+                cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
+                self.assertEqual(got, [(want, mine)])
+
+    def test_cues_that_cant_be_read_are_never_sent_as_no_cues(self):
+        self.connect()
+        self.run_once()
+        was = self.fake.songs["song.aiff"]["cues"]
+        self.assertTrue(was)
+        unread = lambda rel: None if rel == "song.aiff" else self.current(rel)
+        cloud.run(self.dir, self.listing, unread, keyed, self.extra)
+        self.assertEqual(self.fake.songs["song.aiff"]["cues"], was)
+        self.mac["song.aiff"] = {}  # (all of them deleted: that does go up)
+        self.run_once()
+        self.assertFalse(any(self.fake.songs["song.aiff"]["cues"].values()))
+
+    def test_each_pads_own_time_comes_along_and_one_nobody_can_date_keeps_the_macs_and_is_logged(self):
+        self.connect()
+        self.run_once()
+        now, C = time.time(), {**B, "ms": 3000}
+        self.mac["song.aiff"] = {"hot:A": B}
+        for id, when, ats, want in (("e1", (now - 3600, True), {"hot:A": now - 86400, "hot:C": now}, B),
+                                    ("e2", (now - 3600, True), {"hot:A": now - 60, "hot:C": now}, C),
+                                    ("e3", (0, False), {"hot:A": now, "hot:C": now}, B)):
+            with self.subTest(id):
+                if os.path.exists(os.path.join(self.dir, "cue-edits.json")):
+                    os.replace(os.path.join(self.dir, "cue-edits.json"), os.path.join(self.dir, "was.json"))
+                self.fake.edits = [{"seq": 7 + int(id[1]), "id": id, "f": "song.aiff", "source": "phone", "t": now, "ats": ats,
+                                    "base": {"pads": pads(A=A), "mem": []}, "pads": pads(A=C, C=A), "mem": []}]
+                cloud.run(self.dir, self.listing, self.current, keyed, self.extra, when=lambda rel, cues: lambda k: when,
+                          at=lambda ats, k, rel: ats.get(k))
+                got = self.current("song.aiff")
+                self.assertEqual((got["hot:A"]["ms"], got["hot:C"]["ms"]), (want["ms"], A["ms"]))
+        with open(os.path.join(self.dir, "cloud.log"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("no telling which came first"), 1)
 
     def test_an_odd_edit_never_holds_up_the_rest(self):
         self.connect()

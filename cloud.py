@@ -732,7 +732,8 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None,
+        when=None, at=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
     when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
@@ -747,7 +748,8 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, s
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came, mine=mine)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came, mine=mine,
+                           when=when, at=at)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -1121,7 +1123,8 @@ def _send_lists(dir, st, decks, came=None):
         _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None,
+         when=None, at=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -1180,21 +1183,26 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
         got = api(dir, "GET", f"/api/mac/edits?since={seq}")
         edits = got.get("edits") or []
         if edits or held:
-            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "base", "pads", "mem", "grid", "gbase", "gwon", "gclear")}
-                             for e in edits]
+            batch = held + [{k: e.get(k) for k in ("id", "f", "t", "ats", "base", "pads", "mem", "grid", "gbase",
+                                                 "gwon", "gwas", "gclear") if k != "gwas" or k in e} for e in edits]
             bad = set()
             try:
-                res = phone.sync(dir, batch, current, keyed, grid=grid)
+                res = phone.sync(dir, batch, current, keyed, grid=grid, when=when, at=at)
                 bad = set(res.get("bad") or [])
             except Exception:  # one odd edit never holds up the rest: each on its own, a bad one logged and passed
-                res = {"files": []}
+                res = {"files": [], "conflicts": []}
                 for e in batch:
                     try:
-                        one = phone.sync(dir, [e], current, keyed, grid=grid)
+                        one = phone.sync(dir, [e], current, keyed, grid=grid, when=when, at=at)
                         res["files"] += one.get("files") or []
+                        res["conflicts"] += one.get("conflicts") or []
                         bad |= set(one.get("bad") or [])
                     except Exception as err:
                         _log(dir, f"CLOUD PROBLEM: a phone edit to {e.get('f')!r} could not be read ({err!r}); passed over")
+            for x in res.get("conflicts") or []:
+                if x.get("ask"):
+                    _log(dir, f"cloud: {x['key']} of {x['f']!r} changed here and on the phone, no telling which came "
+                              "first: this Mac's stays")
             changed = changed or bool(res.get("files"))
             was = {e["id"] for e in held}
             held = [e for e in batch if e.get("id") in bad]
@@ -1342,8 +1350,11 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                 if not x:
                     cant.add(rel)
                     continue
+                mine = current(rel)
+                if mine is None:  # (not the same as no cues: sent as none, the phone would lose them)
+                    raise ValueError("its cues didn't come through")
                 meta = {k: v for k, v in row.items() if k not in ("f", "ok")}
-                body = {"f": rel, "meta": meta, "cues": current(rel) or {}, "shift": x.get("shift") or 0,
+                body = {"f": rel, "meta": meta, "cues": mine, "shift": x.get("shift") or 0,
                         "grid": x.get("grid"), "smart": x.get("smart") or [], "ok": row.get("ok") or 0}
                 m = media.get(rel) or {}
                 sig = _sig(x["path"])

@@ -94,6 +94,8 @@ sync-time.txt
 .edit-versions.json
 .edit-versions.json.tmp
 .edit-versions.lock
+open-songs.json
+open-songs.json.tmp
 .menu.lock
 .usb-mid
 .to-buy.lock

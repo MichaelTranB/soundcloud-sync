@@ -12,7 +12,7 @@ The Cue Editor's close-up (fine) is drawn as rekordbox's "3Band" waveform: the l
 apart. macOS's converter does the splitting: a copy at 400 samples a second holds only what is under 200 Hz (the
 kick and the bass), one at 5,000 only what is under 2,500 Hz; the mids are the second's loudness less the first's,
 the highs the whole song's less the second's."""
-import array, base64, hashlib, json, operator, os, subprocess, sys, tempfile, wave
+import array, base64, hashlib, json, operator, os, subprocess, sys, tempfile, threading, wave
 
 try:
     import audioop  # quicker sums (macOS's Python 3.9 has it; gone in Python 3.13)
@@ -156,6 +156,9 @@ def work(path, n=N):
     return {"secs": round(len(a) / RATE, 1), "top": top, "avg": avg}
 
 
+_works, _guard = {}, threading.Lock()  # (a song asked for twice is worked out once: the second finds it kept)
+
+
 def get(dir, path, fine=False):
     """The song's waveform, from the kept one when the file hasn't changed since. fine: bands(), FINE slices a
     second, for the Cue Editor."""
@@ -163,11 +166,27 @@ def get(dir, path, fine=False):
         kept = os.path.join(dir, KEEP, name(path, fine))
     except OSError:
         return None
+    got = _kept(kept)
+    if got:
+        return got
+    with _guard:
+        turn = _works.setdefault(kept, threading.Lock())
+    try:
+        with turn:
+            return _kept(kept) or _make(kept, path, fine)
+    finally:
+        _works.pop(kept, None)
+
+
+def _kept(kept):
     try:
         with open(kept) as f:
             return json.load(f)
     except (OSError, ValueError):
-        pass
+        return None
+
+
+def _make(kept, path, fine):
     got = bands(path) if fine else work(path)
     if got:
         try:

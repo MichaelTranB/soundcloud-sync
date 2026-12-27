@@ -305,7 +305,7 @@ class WeeklyById(Twins):
         with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
                 mock.patch.object(app.subprocess, "Popen", lambda cmd, **k: started.append(cmd)):
             self.assertTrue(app.usb_weekly(now + 60))
-        self.assertEqual(started, [[os.path.join(self.dir, "usb.sh")]])
+        self.assertEqual(started, [app.low([os.path.join(self.dir, "usb.sh")])])
 
 
 class Wiring(unittest.TestCase):
@@ -384,7 +384,7 @@ class ReviewFixes(Twins):
                 mock.patch.object(app, "rebuilding", lambda: False), \
                 mock.patch.object(app, "dj_run", lambda *a, **k: got.append(("dj", k.get("press")))), \
                 mock.patch.object(app.subprocess, "Popen",
-                                  lambda cmd, **k: got.append((os.path.basename(cmd[0]), (k.get("env") or {}).get(usbroles.PRESS)))):
+                                  lambda cmd, **k: got.append((os.path.basename(cmd[-1]), (k.get("env") or {}).get(usbroles.PRESS)))):
             out = getattr(app, fn)(*a)
         return got, out
 
@@ -520,7 +520,7 @@ class RoundThree(Twins):
                 mock.patch.object(app, "rebuilding", lambda: False), \
                 mock.patch.object(app, "dj_run", lambda *a, **k: got.append(("dj", k.get("press")))), \
                 mock.patch.object(app.subprocess, "Popen",
-                                  lambda cmd, **k: got.append((os.path.basename(cmd[0]), (k.get("env") or {}).get(usbroles.PRESS)))):
+                                  lambda cmd, **k: got.append((os.path.basename(cmd[-1]), (k.get("env") or {}).get(usbroles.PRESS)))):
             out = getattr(app, fn)(*a)
         return got, out
 

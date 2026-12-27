@@ -119,7 +119,8 @@ export function view(cues, song = {}) {
 
 /**
  * phone.merge: one song's cues as the phone started from (base), as it left them (mine) and as they are now (cur).
- * theirs(k): when that slot last changed here (0 unknown). Returns {want, conflicts: [{key, kept, lost, mine}]}.
+ * theirs(k): when that slot last changed here (0 unknown); mineT the same for the phone, or one time for all of it.
+ * Returns {want, conflicts: [{key, kept, lost, mine}]}.
  */
 export function merge(base, mine, cur, mineT, theirs) {
   const want = {}, conflicts = [];
@@ -130,7 +131,7 @@ export function merge(base, mine, cur, mineT, theirs) {
     if (eq(m, b) || eq(m, c)) want[k] = c;
     else if (eq(c, b)) want[k] = m;
     else {
-      const win = mineT >= (theirs(k) || 0);
+      const win = (typeof mineT === 'function' ? mineT(k) : mineT) >= (theirs(k) || 0);
       want[k] = win ? m : c;
       conflicts.push({key: k, kept: win ? m : c, lost: win ? c : m, mine: win});
     }
