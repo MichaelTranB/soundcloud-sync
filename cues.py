@@ -1441,13 +1441,15 @@ def smart_ours(song, place, rel, cues, named=None, resave=True):
     a deck is yours. (The USB's DAT files keep no names: a nameless cue there goes by its time alone, unless named,
     the same pads in a library that keeps names, shows a cue of yours on that pad: then it's yours.) resave: False
     leaves out a cue known only at a deck's re-saved time (smart_marks)."""
-    import smartedit
+    import smartedit, yourwork
     marks = smart_marks(song, place, rel, resave)
     clock = smart_clock(place, rel, song.get("lead", 0))
     yours = [(clock(ms / 1000), name) for ms, name in (song.get("labeled") or {}).get(rel) or ()]  # (yours: it only named them)
     out = {}
     for key, v in cues.items():
         if not v or not marks or v.get("end") is not None:  # (The Crate puts no loops: a loop on its cue is yours)
+            continue
+        if song.get("mine") and yourwork.is_own(song, place, key, rel, v):  # (you set it, on its spot with its name)
             continue
         bare = place == "usbanlz" and not v.get("name")
         twin = smart_twin(named, key, v) if bare and named else None
@@ -1557,10 +1559,9 @@ def smart_want(song, p, place, key, rel, lead):
 
 def smart_fix(song, place, rel, cues, named=None):
     """What a place must get so The Crate's smart cues on it are as on the page: {key: cue, or None to take off}."""
-    import smartedit, yourwork
+    import smartedit
     pts = {p["id"]: p for p in smartedit.ids(song)}
-    out, ours = {}, {k: i for k, i in smart_ours(song, place, rel, cues, named).items()
-                     if not yourwork.is_own(song, place, k, rel, cues[k])}  # (one you set there yourself stays)
+    out, ours = {}, smart_ours(song, place, rel, cues, named)
     held = set(ours) - set(smart_ours(song, place, rel, cues, named, resave=False)) if rel in CLOCK else set()
     for key, pid in ours.items():
         v, p = cues[key], pts.get(pid)

@@ -7,7 +7,7 @@ from unittest import mock
 
 import cueedit, cues, safesync, smartcues, smartedit, yourwork
 import test_cue_redo
-from test_cue_redo import OLD, at
+from test_cue_redo import BAR, DOWN, OLD, at
 from test_smartcues import Fake
 
 A, B, C = ({"ms": ms, "name": n} for ms, n in ((1000, "One"), (9000, "Two"), (17000, "Three")))
@@ -691,6 +691,36 @@ class Before(Base):
         self.sync(places)
         self.assertNotIn(SONG, smartcues.load(self.dir).get("yours", {}))
 
+    def test_what_the_crate_put_there_in_another_way_is_no_change_of_yours(self):
+        """Its bar number, its colour as a deck shows it, a run that was undone, one that was stopped halfway."""
+        shown, full = next((d, f) for d, f in cues.DECK.items() if d != f)
+        for case in ("bar", "shade", "undone", "stopped"):
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                places, _ = self.older("")
+                p, key = places[3], "hot:B"
+                was = dict(p.cues(SONG)[key])
+                runs = cues.load(self.file("cues-history.json"), [])
+                row = next(h for h in runs[0]["changes"] if h["place"] == p.name and h["key"] == key)
+                if case == "bar":
+                    p.have[SONG]["cues"][key] = {**was, "name": "Part B (9.1)"}
+                elif case == "shade":
+                    row["new"] = {**was, "color": full}
+                    p.have[SONG]["cues"][key] = {**was, "color": shown}
+                else:
+                    now = {**was, "ms": was["ms"] + 5000}
+                    if case == "undone":
+                        runs.append({"time": 2, "usb": "", "undone": True, "changes": [{**row, "old": was, "new": now}]})
+                    else:
+                        p.have[SONG]["cues"][key] = now
+                        cues.save(self.file("cues-sending.json"), {p.name: {SONG: {key: [now]}}})
+                cues.save(self.file("cues-history.json"), runs)
+                state = cues.load(self.file("cues-state.json"), {})
+                state["tracks"][SONG][p.name] = json.loads(json.dumps(p.have[SONG]["cues"]))
+                got = yourwork.recall(self.dir, state, places, [SONG], cues.sending(self.dir))
+                self.assertEqual(got, {})
+
     def test_a_library_that_only_lags_behind_is_no_change_of_yours(self):
         """The stick's files have what The Crate itself wrote there last, the other libraries what came after."""
         places, want = self.older("")
@@ -797,6 +827,55 @@ class Asked(Base):
                         self.assertEqual({k: v["ms"] for k, v in p.cues(SONG).items() if v and k.startswith("hot:")},
                                          {k: v["ms"] for k, v in got.items() if v and k.startswith("hot:")}, p.name)
                     self.age(5)
+
+    def test_your_cues_stay_yours_after_add_auto_cues(self):
+        """The Crate cued the song, you set D and H and took C out, then pressed Add auto cues: only the new ones are
+        The Crate's. No later run, redo or new rule touches yours, and the one you took out doesn't come back."""
+        parts = [{"s": at(b), "label": n} for b, n in ((1, "Intro"), (13, "Build-up"), (17, "Drop"), (49, "Breakdown"))]
+        spots = {"a name": ((at(18), "my drop"), (at(66), "2nd")), "none": ((at(18), None), (at(66), None)),
+                 "on its own": ((at(17), "Drop (17.1)"), (at(41), "Breakdown (41.1)"))}
+        for i in (0, 3):
+            for case, yours in spots.items():
+                with self.subTest(place=i, case=case):
+                    self.tearDown()
+                    self.setUp()
+                    places = self.four({})
+                    smartcues.save(self.dir, {"songs": {SONG: {"points": parts, "bar": round(BAR, 4), "lead": 0,
+                                                              "down": DOWN, "v": smartcues.VERSION, "size": 0, "rb": False}},
+                                              "since": 0})
+                    self.sync(places)
+                    self.age()
+                    have = places[i].have[SONG]["cues"]
+                    have.pop("hot:C")
+                    want = {}
+                    for k, (s, name) in zip("DH", yours):
+                        v = have[f"hot:{k}"] = {"ms": round(s * 1000), "color": "#e62828", **({"name": name} if name else {})}
+                        want[f"hot:{k}"] = v["ms"]
+                    self.now(places[i])
+                    self.sync(places)
+                    names = self.names(places[0])
+                    smartedit.queue(self.dir, {"op": "add", "files": [SONG]})
+                    for step in range(5):
+                        if step in (1, 3):  # (a new rule: every part sits elsewhere, and there are more of them)
+                            self.new = [{"s": at(b + step), "label": n} for b, n in (
+                                (1, "Intro"), (9, "Build-up"), (17, "Drop"), (41, "Breakdown"), (65, "Drop"), (81, "Outro"))]
+                            self.due()
+                        if step == 4:  # (a run by the version before this one wrote the state in between)
+                            path = os.path.join(self.dir, "cues-state.json")
+                            state = cues.load(path, {})
+                            state.pop("by", None)
+                            cues.save(path, state)
+                            data = smartcues.load(self.dir)
+                            data.pop("yours", None)
+                            smartcues.save(self.dir, data)
+                        self.sync(places)
+                        for p in places:
+                            got = p.cues(SONG)
+                            self.assertEqual({k: got[k]["ms"] for k in want}, want, (p.name, step))
+                            self.assertEqual([got[k].get("name") for k in want], [names.get(k) for k in want], (p.name, step))
+                            self.assertEqual([got[k]["color"] for k in want], ["#e62828"] * 2 if p.kind != "usbanlz" else
+                                             [got[k]["color"] for k in want], (p.name, step))
+                        self.age()
 
     def test_redo_auto_cues_leaves_the_song(self):
         places = self.his()

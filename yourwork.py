@@ -208,13 +208,21 @@ def signed(state):
     return {n for n, v in _marks(state).items() if had.get(n) == v}
 
 
-def recall(dir, state, places, rels):
+def _fresh(state, places):
+    """The places the state says nothing of yet: all it will say of them is this version's own."""
+    return {p.name for p in places} - {n for t in (state.get("tracks") or {}).values() for n, v in (t or {}).items() if v}
+
+
+def recall(dir, state, places, rels, sent, known=lambda rel, kind, have: {}):
     """What you changed before this version looked: an older one took a cue of yours in as if it were its own, so the
     state alone no longer tells. A cue that isn't what The Crate itself last wrote in that library (cues-history.json)
     is yours; one on the stick it never wrote, when rekordbox's other libraries have it otherwise. Where the shared cues
     lost it, the state gets what The Crate wrote, so find() sees your change. Returns {rel: {key: (cue, when,
-    place)}}."""
+    place)}}. Only its bar number, or its colour as a deck shows it, tells nothing; nor does what a stopped run may
+    have put in (sent: cues.sending)."""
+    import bartag
     import cues
+    tpl = bartag.chosen(dir)
     fits, out = signed(state), {}
     old = [p for p in places if p.kind in RB + ("engine",) and p.name not in fits and not (cues.FOLLOW and p.kind != "mac")
            and any((t or {}).get(p.name) for t in (state.get("tracks") or {}).values())]
@@ -224,7 +232,7 @@ def recall(dir, state, places, rels):
     for run in cues.load(os.path.join(dir, "cues-history.json"), []):
         for h in run.get("changes") or []:
             if not h.get("lost"):
-                last[h["place"], h["rel"], h["key"]] = h["new"]
+                last[h["place"], h["rel"], h["key"]] = h["old" if run.get("undone") else "new"]
                 if h["new"]:
                     ever.setdefault((h["rel"], h["key"]), []).append(h["new"])
     for p in old:
@@ -238,7 +246,15 @@ def recall(dir, state, places, rels):
             def alike(key, a, b):
                 return bool(a) == bool(b) and (not a or cues.same(p.kind, key, rel, a, b) or nameless and all(
                     cues.near(p.kind, rel, a.get(f), b.get(f)) for f in ("ms", "end")))
-            truth = t.get("truth") or {}
+
+            def as_ours(key, v, was):
+                if not v or not was:
+                    return alike(key, v, was)
+                a, b = ({**c, "name": bartag.strip(c.get("name"), tpl)} for c in (v, was))
+                return any(alike(key, a, {**b, "color": c}) for c in
+                           [b.get("color"), *(d for d, full in cues.DECK.items() if full == b.get("color"))])
+            truth, put = t.get("truth") or {}, (sent.get(p.name) or {}).get(rel) or {}
+            auto = {k for k, pid in known(rel, p.kind, have).items() if pid is not None}  # (The Crate's own, not taken off)
             for key, v in have.items():
                 if not v or not alike(key, v, t[p.name].get(key)):
                     continue  # (changed since the last run: find)
@@ -250,11 +266,12 @@ def recall(dir, state, places, rels):
                             key, v, cues.project(p.kind, key, b[key], rel) if b.get(key) else None) for b in libs):
                         continue
                     was = libs[0].get(key)
-                if alike(key, v, was) or was and _players_save(p, rel, {key}, have, {**t[p.name], key: was}, truth):
+                now = cues.project(p.kind, key, truth[key], rel) if truth.get(key) else None
+                if key in auto and alike(key, v, now) or any(as_ours(key, v, o) for o in (was, *put.get(key, ()))) or \
+                        was and _players_save(p, rel, {key}, have, {**t[p.name], key: was}, truth):
                     continue
                 at = p.time(rel, key)
                 out.setdefault(rel, {})[key] = (v, at, p.name)
-                now = cues.project(p.kind, key, truth[key], rel) if truth.get(key) else None
                 if alike(key, v, now) or any(alike(key, v, e) for e in ever.get((rel, key), ())):
                     continue  # (the shared cues have it, or had it and it was changed since)
                 if (p.name, rel, key) not in last and any(q.kind == "mac" and q.cues(rel) is not None and
@@ -271,8 +288,9 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
     truth(rel): the shared cues; sent: what a stopped run may have put in (cues.sending)."""
     import cues
     me, songs = Yours(), data.setdefault("songs", {})
-    me.sent, me.fits = sent, signed(state)
-    before = recall(dir, state, places, rels)
+    me.sent, me.fits = sent, signed(state) | _fresh(state, places)
+    before = recall(dir, state, places, rels, sent, lambda rel, kind, have: cues.smart_known(
+        rel, songs.get(rel) or {}, twins(rel), kind, have))
     try:
         last = os.path.getmtime(os.path.join(dir, "cues-state.json"))
     except OSError:
