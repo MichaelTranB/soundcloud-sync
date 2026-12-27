@@ -307,7 +307,7 @@ class Learning(unittest.TestCase):
             sg = Score().song(16)
             ex = [(sg, cuelearn.truth([(0.0, "Intro", 9), (32.0, "Drop 1", 42)], sg["at"]))]
 
-            def examples(src_, rels, pssi, mine, tick=None, used=None):
+            def examples(src_, rels, pssi, mine, tick=None, used=None, grids=None):
                 for n in range(len(rels)):
                     tick(n, len(rels))
                     seen.append(cuelearn.how_far(d))
@@ -531,6 +531,22 @@ class Learning(unittest.TestCase):
             got, _ = cuelearn.examples("/x", ["mine.mp3", "none.mp3"], {},
                                        lambda rel: [{"ms": 1000, "name": "Drop"}] if rel == "mine.mp3" else [], None, took)
         self.assertEqual((len(got), took), (1, ["mine.mp3"]))
+
+    def test_your_cues_are_read_on_the_grid_the_song_has(self):
+        """Your cues are measured on the bars you set them on: the grid its libraries have, not a new count's."""
+        from unittest import mock
+        import smartcues
+        with tempfile.TemporaryDirectory() as src:
+            open(os.path.join(src, "a.wav"), "wb").close()
+            own, seen = {"bpm": 147.0, "first": 0.169, "bar": 1, "lead": 0.0}, []
+
+            def analyse(path, pssi=None, grid=None, check=None, lead=None):
+                seen.append(grid)
+                return {"F": [], "at": []}
+            with mock.patch.object(smartcues, "analyse", analyse):
+                for e in ({"from": "grid", "own": own}, {"from": "you", "own": own, "grid": {**own, "bpm": 73.5}}, None):
+                    cuelearn.examples(src, ["a.wav"], {}, lambda rel: [{"ms": 1000, "name": "Drop"}], grids={"a.wav": e})
+        self.assertEqual(seen, [own, {**own, "bpm": 73.5}, None])
 
     def test_start_cue_when_learnt(self):
         from unittest import mock

@@ -390,20 +390,53 @@ def on(e, path=None):
     return {"grid": e["grid"], **({"mine": True} if e.get("from") == "you" else {})}
 
 
+def kept(e, path):
+    """The grid a song's libraries have (tempo.plays()), for this very file: its settled one, else The Crate's own.
+    None for a song with neither."""
+    return on({**e, "grid": e.get("grid") or e.get("own")}, path).get("grid") if isinstance(e, dict) else None
+
+
 def start(e, path):
     """smartcues.points()'s lead= for a song whose grid keeps the start it had (another app holds cues for it,
     cues.held_elsewhere): its smart cues are worked out on that one too. {} for any other."""
     import beats
-    g = on({**e, "grid": e.get("grid") or e.get("own")}, path).get("grid") if isinstance(e, dict) else None
+    g = kept(e, path)
     was = beats.lead(path, far=False) if g and not g.get("lead") else None
     return {} if was is None or was == beats.lead(path) else {"lead": was}
 
 
 def gridtag(e, path):
-    """The settled grid a song's points were worked out on, as text (smartcues.find() works an uncued song out again
-    when it changes); "" for none."""
+    """The grid a song's points were worked out on, as text (smartcues.find() works an uncued song out again when it
+    changes, ongrid()): its settled one, else where The Crate's own has its beats; "" for none."""
     g = on(e, path).get("grid")
-    return json.dumps(g, sort_keys=True) if g else ""
+    if g:
+        return json.dumps(g, sort_keys=True)
+    g = kept(e, path)
+    return json.dumps({"own": [g.get(k) for k in ("bpm", "first", "bar", "lead")]}) if g else ""
+
+
+OWN = '{"own"'  # (how gridtag() starts for The Crate's own)
+
+
+def ongrid(song, e, path, key="gs"):
+    """Are a song's points the ones for the grid it has now (gridtag(); key: "gs", or "pgs" for the one they were
+    worked out on)? The Crate's own wasn't noted before Dec 27 (""): then by where they are, its bar and bar 1. And a
+    song without a grid just now (its file's tags edited, say) keeps the ones worked out on The Crate's own."""
+    was, now = song.get(key, ""), gridtag(e, path)
+    if was == now:
+        return True
+    if not now:
+        return was.startswith(OWN)
+    if was or not now.startswith(OWN):
+        return False
+    import beats
+    try:
+        g = kept(e, path)
+        bar = 240 / float(g["bpm"])
+        off = (float(song["down"]) - beats.one({"bar": 0, "lead": 0.0, "secs": 60.0, **g}) + bar / 2) % bar - bar / 2
+        return abs(float(song["bar"]) - bar) < 0.0001 and abs(off) < 0.005
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return False
 
 
 def grids(dir, own=False):
@@ -441,8 +474,18 @@ def waiting(song, e, path):
     smartcues.find() works them out again."""
     if not song.get("points") or song.get("placed") or song.get("put") or song.get("done"):
         return False
-    return bool(song.get("stale")) or int(song.get("v") or 0) < VERSION or song.get("gs", "") != gridtag(e, path) \
-        or relead(song, e, path)
+    return bool(song.get("stale")) or int(song.get("v") or 0) < VERSION or offgrid(song, e, path)
+
+
+def offgrid(song, e, path):
+    """Points for another grid than the song has now (ongrid(), relead()). Not for The Crate's own drawn again under a
+    song with a smart cue you changed: that one stays."""
+    if relead(song, e, path):
+        return True
+    yours = edited(song) or song.get("cut") or any(p.get("you") for p in song.get("points") or [])
+    if yours and not on(e, path) and song.get("gs", "")[:6] in ("", OWN):
+        return False
+    return not ongrid(song, e, path)
 
 
 FIX = 3  # smartcues.VERSION that put smart cues on bar 1's downbeats and counted their bar numbers from it

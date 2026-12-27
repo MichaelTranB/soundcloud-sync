@@ -17,6 +17,7 @@ from multiprocessing import Pool
 
 VERSION = 2  # raise it to listen to everything again after a change to how tempo or key is found
 GRID_VERSION = 1  # raise it to draw every beat grid and waveform again (beats.py, anlz.py)
+FINE = 1  # a grid drawn since beats.tempo goes by the whole song ("fine" in a song's note: coarse())
 GRIDS = "dj-grids"
 WAS = "was"  # in a song's folder there: its rekordbox files from before its grid was drawn again (keep())
 FLAT = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb"}
@@ -188,11 +189,11 @@ def third(path):
 def draw(path, rate, home, gid, near=False):
     """The song's beat grid and waveforms (beats.py), and its rekordbox and Engine DJ files written into
     home/<gid>/ (anlz.py). Returns the cache's part: {"grid", "grid_id"} (and "bpm3" where Beat This is set up).
-    near: its start as it was read before (settled())."""
+    near: its start as it was read before, or the start it has, in seconds (settled())."""
     import anlz, beats
     g, W = beats.analyse(path, rate)
-    if near:
-        g["lead"] = beats.lead(path, far=False)
+    if near is not False:
+        g["lead"] = beats.lead(path, far=False) if near is True else near
     dat, ext = anlz.files(g, W, path, path)
     folder = os.path.join(home, gid)
     os.makedirs(folder, exist_ok=True)
@@ -203,7 +204,7 @@ def draw(path, rate, home, gid, near=False):
             f.write(data)
     for at, _ in files:
         os.replace(at + ".tmp", at)
-    out = {"grid": {**g, "v": GRID_VERSION}, "grid_id": gid}
+    out = {"grid": {**g, "v": GRID_VERSION}, "grid_id": gid, "fine": FINE}
     try:
         b3 = third(path)
         if b3:
@@ -221,6 +222,14 @@ def early(path, c):
     """Was this song's grid drawn without its MP3's start? (One with a big cover, before beats.lead read past it.)"""
     import beats
     return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
+
+
+def coarse(c, note):
+    """Is this song's grid The Crate's own, between two tempos, and from before beats.tempo went by the whole song (it
+    leaned to a side: 147 drawn as 146.84)? note: the song's in dj-tempo.json; one that goes by rekordbox's grid, a
+    deck's, the main app's (a "grid" of its own there) or yours stays as it is."""
+    return gridded(c) and c.get("fine") != FINE and isinstance(note, dict) and note.get("from") == "grid" and not note.get("grid") \
+        and (c["grid"].get("bpm") or 0) * 2 % 1 != 0
 
 
 def holds(cache):
@@ -254,11 +263,14 @@ def holding(dir, cache, src, rels):
 
 def settled(jobs, cache, dir, volumes):
     """The jobs, with the start of a song another app has left as it is (cues.held_elsewhere): it isn't drawn again for
-    it, and one drawn again for another reason (or new) gets the start as it was read before. One held because the
+    it, and one drawn again for another reason (or new) gets the start as it was read before; for its tempo (coarse()),
+    the very start it has, and it's asked about only where that would change. One held because the
     notes of its cues are lost is noted in the cache ("held"), and stays so on later runs (holding())."""
     import beats
     full = {j[1]: beats.lead(os.path.join(j[0], j[1])) for j in jobs}
-    ask = [j[1] for j in jobs if j[5] or full[j[1]] != beats.lead(os.path.join(j[0], j[1]), far=False)]
+    has = {j[1]: j[2]["grid"].get("lead") or 0.0 for j in jobs if j[5] == "tempo"}
+    ask = [j[1] for j in jobs if (has[j[1]] != full[j[1]] if j[1] in has else
+                                  j[5] or full[j[1]] != beats.lead(os.path.join(j[0], j[1]), far=False))]
     if not ask:
         return jobs
     import cues
@@ -270,7 +282,9 @@ def settled(jobs, cache, dir, volumes):
         cache[rel] = {**(cache.get(rel) or {}), "held": True}
     kept = cues.load(os.path.join(dir, "dj-tempo.json"), {}) if held else {}
     for root, rel, had, home, gid, redo, near in jobs:
-        if rel in held:
+        if rel in held and rel in has:
+            near = has[rel]
+        elif rel in held:
             if redo and ("bpm" not in had or "bpm2" in had):  # (nothing else to do for it)
                 continue
             was, e = cache.get(rel) or {}, kept.get(rel) or {}  # (e: the grid it had, where the cache was lost)
@@ -314,7 +328,7 @@ def keep(folder):
 
 
 def one(job):
-    root, rel, had, home, gid, redo, near = job  # (redo: its grid is there, and is drawn again: early(); near: draw())
+    root, rel, had, home, gid, redo, near = job  # (redo: its grid is there, and is drawn again: early(), or "tempo": coarse(); near: draw())
     path = os.path.join(root, rel)
     gid = gid or uuid.uuid4().hex[:16]
     if had:  # listened to before: only what's missing is added (the second count, the beat grid)
@@ -383,6 +397,15 @@ def main():
     except Exception:
         cache = {}
     home = os.path.join(os.path.dirname(os.path.abspath(cache_path)), GRIDS)
+    try:
+        with open(os.path.join(os.path.dirname(home), "dj-tempo.json")) as f:
+            tempos = dict(json.load(f))
+    except (OSError, ValueError, TypeError):
+        tempos = {}
+    import gridedit
+    for theirs in (gridedit.load, gridedit.carried):  # (set by hand or carried, maybe since the tempo was last settled)
+        for rel in theirs(os.path.dirname(home)):
+            tempos.pop(rel, None)
     jobs = []
     for rel in rels:
         try:
@@ -392,7 +415,7 @@ def main():
         c = cache.get(rel)
         rest = bool(c) and "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400  # (tried again a day on)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and ("bpm" in c or "listen_error" in c) and "tag_error" not in c and c.get("v") == VERSION:
-            redo = not rest and early(os.path.join(root, rel), c)
+            redo = not rest and ("tempo" if coarse(c, tempos.get(rel)) else early(os.path.join(root, rel), c))
             if ("bpm" not in c or "bpm2" in c) and (gridded(c) and not redo or rest):
                 continue
             jobs.append((root, rel, c, home, c.get("grid_id", ""), redo, False))

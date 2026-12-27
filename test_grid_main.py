@@ -175,6 +175,111 @@ class BigCover(unittest.TestCase):
         self.assertEqual(now.pop("big.mp3"), {**cache.pop("big.mp3"), "far": 0.048, "grid": {**G, "lead": 0.048, "v": dj_analyze.GRID_VERSION}})
         self.assertEqual(now, cache)
 
+    def test_an_own_tempo_between_two_is_found_again_once(self):
+        """beats.tempo leaned to a side (147 drawn as 146.84): a grid it drew between two tempos is drawn again, once,
+        and only where the song goes by it: never under rekordbox's grid, a deck's or one set by hand."""
+        import dj_analyze, io
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        src = os.path.join(d, "music")
+        os.makedirs(src)
+        songs = {"off.mp3": (146.84, "grid"), "whole.mp3": (147.0, "grid"), "half.mp3": (97.5, "grid"), "rb.mp3": (146.84, "rekordbox"),
+                 "you.mp3": (146.84, "you"), "deck.mp3": (146.84, "engine"), "none.mp3": (146.84, None), "main.mp3": (146.84, "grid"),
+                 "set.mp3": (146.84, "grid"), "carried.mp3": (146.84, "grid")}
+        cache, tempos = {}, {}
+        for i, (rel, (bpm, by)) in enumerate(songs.items()):
+            with open(os.path.join(src, rel), "wb") as f:
+                f.write(bytes(400))
+            st = os.stat(os.path.join(src, rel))
+            cache[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "v": dj_analyze.VERSION, "bpm": 147, "bpm2": 147, "rate": 44100,
+                          "grid_id": f"{i:016x}", "bpm3": 147, "grid": {**G, "bpm": bpm, "v": dj_analyze.GRID_VERSION}}
+            if by:
+                tempos[rel] = {"from": by}
+        tempos["main.mp3"]["grid"] = {**G, "from": "main"}  # (the main app's grid, carried: tempo.settle)
+        with open(os.path.join(d, gridedit.EDITS), "w") as f:
+            json.dump({"set.mp3": {"bpm": 146.84, "ms": 48}}, f)  # (set by hand since the tempo was last settled)
+        with open(os.path.join(d, gridedit.CARRY), "w") as f:
+            json.dump({"carried.mp3": {"grid": [146.84, 48], "from": "serato"}}, f)  # (and one carried since)
+        note = os.path.join(d, "dj-analysis.json")
+        for path, data in ((note, cache), (os.path.join(d, "dj-tempo.json"), tempos)):
+            with open(path, "w") as f:
+                json.dump(data, f)
+        drawn = []
+
+        def draw(path, rate, home, gid, near=False):  # (still between two: not drawn a second time all the same)
+            drawn.append(os.path.basename(path))
+            return {"grid": {**G, "bpm": 146.9, "v": dj_analyze.GRID_VERSION}, "grid_id": gid, "fine": dj_analyze.FINE}
+
+        class Here:
+            def __init__(self, n): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            imap_unordered = staticmethod(map)
+        for _ in range(2):
+            with mock.patch.object(dj_analyze, "draw", draw), mock.patch.object(dj_analyze, "Pool", Here), \
+                    mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
+                    mock.patch.object(sys, "stdin", io.StringIO("\n".join(songs) + "\n")), mock.patch("builtins.print"):
+                dj_analyze.main()
+        self.assertEqual(drawn, ["off.mp3"])
+        with open(note) as f:
+            now = json.load(f)
+        self.assertEqual(now.pop("off.mp3")["grid"]["bpm"], 146.9)
+        cache.pop("off.mp3")
+        self.assertEqual(now, cache)
+
+    def test_a_tempo_found_again_keeps_the_start_another_app_holds(self):
+        """A tempo drawn again isn't a start measured anew: with Serato used here (cues.held_elsewhere: every song) it's
+        still done, once, and the song keeps the start it had, so no cue moves. One whose start isn't in doubt isn't
+        even asked about."""
+        import anlz, cues, dj_analyze, io
+        from test_otherdj import big
+        for held in (True, False):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            src = os.path.join(d, "music")
+            os.makedirs(src)
+            big(os.path.join(src, "big.mp3"))
+            big(os.path.join(src, "right.mp3"))
+            with open(os.path.join(src, "a.wav"), "wb") as f:
+                f.write(bytes(400))
+            leads, cache = {"big.mp3": 0.0, "right.mp3": 0.048, "a.wav": 0.0}, {}
+            for i, (rel, lead) in enumerate(leads.items()):
+                st = os.stat(os.path.join(src, rel))
+                cache[rel] = {"size": st.st_size, "mtime": int(st.st_mtime), "v": dj_analyze.VERSION, "bpm": 147, "bpm2": 147, "rate": 44100,
+                              "grid_id": f"{i:016x}", "grid": {**G, "bpm": 146.84, "lead": lead, "v": dj_analyze.GRID_VERSION}}
+            note = os.path.join(d, "dj-analysis.json")
+            for path, data in ((note, cache), (os.path.join(d, "dj-tempo.json"), {r: {"from": "grid"} for r in leads})):
+                with open(path, "w") as f:
+                    json.dump(data, f)
+            drawn, asked, W = [], [], np.zeros((3000, 5), np.float32)
+
+            def analyse(path, rate=0):
+                drawn.append(os.path.basename(path))
+                return {**G, "bpm": 146.9, "lead": beats.lead(path)}, W
+
+            def ask(dir, rels, *a):
+                asked.append(sorted(rels))
+                return set(rels) if held else set()
+
+            class Here:
+                def __init__(self, n): pass
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                imap_unordered = staticmethod(map)
+            for _ in range(3):
+                with mock.patch.object(beats, "analyse", analyse), mock.patch.object(dj_analyze, "third", lambda p: None), \
+                        mock.patch.object(dj_analyze, "Pool", Here), mock.patch.object(cues, "held_elsewhere", ask), \
+                        mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
+                        mock.patch.object(sys, "stdin", io.StringIO("\n".join(leads) + "\n")), mock.patch("builtins.print"):
+                    dj_analyze.main()
+            with open(note) as f:
+                now = json.load(f)
+            self.assertEqual(drawn, ["big.mp3", "right.mp3", "a.wav"], held)  # (each once)
+            self.assertEqual({r: (c["grid"]["bpm"], c["grid"]["lead"], c.get("far")) for r, c in now.items()},
+                             {"big.mp3": (146.9, 0.0, None) if held else (146.9, 0.048, 0.048), "right.mp3": (146.9, 0.048, None),
+                              "a.wav": (146.9, 0.0, None)}, held)
+            self.assertEqual(asked[0], ["big.mp3"])
+
     def test_a_song_another_app_holds_cues_for_keeps_its_start(self):
         """cues.held_elsewhere: not drawn again for its start; what else is due for it is still done, on that start."""
         import cues, dj_analyze
