@@ -268,8 +268,7 @@ def unnoted(dir, state, places, rels, data, keep=True):
         state["by"] = {**(state.get("by") or {}), **{p.name: by[p.name] for p in new if p.name in by}}
         state["lost"] = sorted({*state["lost"], *(p.name for p in new)})
         for rel, keys in differ.items():  # (rekordbox's isn't the shared one either when you change another cue: take)
-            loose = state.setdefault("loose", {})
-            loose[rel] = sorted(keys | set(loose.get(rel) or ()))
+            state.setdefault("loose", {}).setdefault(rel, {}).update(dict.fromkeys(sorted(keys), time.time()))
     state["left"] = sorted(left | set(differ))
     return len(differ)
 
