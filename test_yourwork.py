@@ -749,6 +749,24 @@ class Pads(Base):
                         self.age()
 
 
+class First(Base):
+    """The first cues of a song that had none: yours like any other, so no auto cue comes in beside them."""
+    def test_the_first_cues_you_set_make_the_song_yours(self):
+        for i in range(4):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places = self.four({})
+                self.now(places[i])
+                places[i].have[SONG]["cues"].update({"hot:D": {"ms": 33000}, "hot:H": {"ms": 97000}})
+                for _ in range(2):
+                    self.sync(places)
+                    self.assertEqual([{k: v["ms"] for k, v in p.cues(SONG).items() if v} for p in places],
+                                     [{"hot:D": 33000, "hot:H": 97000}] * 4)
+                    self.age(5)
+                self.assertIn(SONG, smartcues.load(self.dir)["yours"])
+
+
 class Asked(Base):
     """What you ask for on the page, in a song you changed yourself (yours, whole)."""
     def his(self, i=3):

@@ -278,6 +278,7 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
     except OSError:
         last = float("inf")  # (a first run: nothing to compare with)
     wiped = cues.smart_wiped(rels, places, state)
+    seen = cues.read_before({"tracks": {}, **state, "read": [n for k in ("read", "readAt", "apart") for n in state.get(k) or ()]})
     main = [p for p in places if p.kind in RB + ("engine",) and not (cues.FOLLOW and p.kind != "mac")]
     files = next((p for p in places if p.kind == "usbanlz"), None)
     for rel in rels:
@@ -300,12 +301,13 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
             if saved:
                 me.saved.setdefault(rel, {})[p.name] = saved
                 hit -= saved
-            if p.kind == "mac" and not base:  # (never in step: yours if set since)
-                fresh = {k for k, v in have.items() if v and p.time(rel, k) > since
+            empty = p.kind != "mac" and seen(p, rel)  # (read by the last run, and no cue then: any now is yours)
+            if not base and (p.kind == "mac" or empty):  # (this Mac's, never in step: yours if set since)
+                fresh = {k for k, v in have.items() if v and (empty or p.time(rel, k) > since)
                          and not cues.same(p.kind, k, rel, v,
                                            cues.project(p.kind, k, shared[k], rel) if shared.get(k) else None)
                          and not any(o and cues.same(p.kind, k, rel, v, o) for o in put.get(k, ()))}
-                hit |= fresh - (set(cues.smart_known(rel, songs.get(rel) or {}, twins(rel), "mac", have))
+                hit |= fresh - (set(cues.smart_known(rel, songs.get(rel) or {}, twins(rel), p.kind, have))
                                 if fresh else set())
             if hit:
                 me.edits.setdefault(rel, {})[p.name] = {k: p.time(rel, k) for k in hit}

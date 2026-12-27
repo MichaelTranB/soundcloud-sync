@@ -5,7 +5,7 @@ stay off. Run with the private Python (numpy):
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cuename
 
 Made-up sounds and libraries in temp folders: nothing of yours is read or written."""
-import json, os, tempfile, unittest
+import json, os, tempfile, time, unittest
 from unittest import mock
 
 import numpy as np
@@ -566,6 +566,42 @@ class Sync(unittest.TestCase):
         self.mac.writable = True
         self.run_sync()
         self.assertEqual(self.names()["hot:D"], "Drop 1 (20.1)")
+
+    def test_a_name_you_type_while_the_filled_one_waits_wins_everywhere(self):
+        """rekordbox was open, so the name The Crate gave isn't in it yet, and you type your own there."""
+        self.known()
+        self.set("hot:D")
+        self.run_sync()
+        self.mac.writable = False
+        self.set("hot:G")
+        self.run_sync()
+        self.assertEqual((self.on(self.mac, "hot:G"), self.on(self.deck, "hot:G")["name"]), ({}, "Drop 2 (44.1)"))
+        self.mac.have[REL]["cues"]["hot:G"] = {"ms": 104452, "name": "BIG ONE", "at": time.time()}
+        for open_ in (True, False, False):
+            self.mac.writable = not open_
+            self.run_sync()
+        self.assertEqual({p.name: self.on(p, "hot:G")["name"] for p in self.places if p.kind != "usbanlz"},
+                         {"mac": "BIG ONE", "engine@X": "BIG ONE"})
+        self.assertEqual({self.on(p, "hot:G")["ms"] for p in self.places}, {104452})
+
+    def test_a_filled_name_never_wins_over_what_you_did_since(self):
+        """A name filled in is The Crate's change: in the history as that, the spot, colour and pad left as they were,
+        and a move you made on a library not in at the time (older than the naming) still goes everywhere."""
+        self.known()
+        self.set("hot:D")
+        stick, self.places = self.usb, [self.mac, self.deck]
+        self.run_sync()
+        hist = cues.load(os.path.join(self.dir, "cues-history.json"), [])[-1]
+        self.assertTrue(hist["labels"][REL])
+        self.assertEqual(self.on(self.deck, "hot:D"), {"ms": 46852, "name": "Drop 1 (20.1)"})
+        self.places = [self.mac, self.deck, stick]
+        self.run_sync()
+        stick.have[REL]["cues"]["hot:D"] = {"ms": 47000}
+        for _ in range(2):
+            self.run_sync()
+            self.assertEqual({p.name: self.on(p, "hot:D")["ms"] for p in self.places}, dict.fromkeys(
+                [p.name for p in self.places], 47000))
+        self.assertEqual(self.on(self.mac, "hot:D")["name"], "Drop 1 (20.1)")
 
     def test_a_song_that_cant_be_read_is_left_after_three_tries(self):
         self.known()
