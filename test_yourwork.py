@@ -885,25 +885,110 @@ class Asked(Base):
             self.sync(places)
             self.assertEqual([p.cues(SONG) for p in places], want)
 
-    def test_undo_sticks_and_a_later_change_still_goes_everywhere(self):
+
+class Undo(Base):
+    """Undo takes back what The Crate did with a cue of yours, never the cue: the next run carries it again."""
+
+    def undo(self):
+        return cues.undo(self.dir, self.src, "", is_open=lambda: False)
+
+    def stays(self, places, want, line=True):
+        self.age(5)
+        said = self.undo()
+        self.assertEqual("the cues you set yourself stay (1 song)" in said, line, said)
+        for _ in range(2):
+            got = self.sync(places, smart="off")
+            self.assertEqual([p.cues(SONG) for p in places], want, got)
+            self.age(5)
+        self.assertEqual(got["out"], {})
+
+    def ran(self, i, do):
+        places = self.four()
+        self.now(places[i])
+        do(places[i].have[SONG]["cues"])
+        self.sync(places, smart="off")
+        return places, [json.loads(json.dumps(p.cues(SONG))) for p in places]
+
+    def each(self, do, line=True):
+        for i in (0, 1, 3):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places, want = self.ran(i, do)
+                self.assertEqual({len(w) for w in want}, {len(want[i])})
+                self.stays(places, want, line)
+
+    def test_a_cue_you_moved(self):
+        self.each(lambda c: c.update({"hot:B": dict(c["hot:B"], ms=9700)}))
+
+    def test_a_cue_you_added(self):  # (one only added stays in every place, as ever)
+        self.each(lambda c: c.update({"hot:D": {"ms": 25000, "name": "Four"}}), line=False)
+
+    def test_a_cue_you_took_out(self):
+        self.each(lambda c: c.pop("hot:B"))
+
+    def test_a_song_you_emptied_stays_empty(self):
+        self.each(lambda c: c.clear())
+
+    def test_a_later_change_still_goes_everywhere(self):
         for i in (0, 3):
             with self.subTest(place=i):
                 self.tearDown()
                 self.setUp()
-                places = self.four()
-                self.now(places[i])
-                places[i].have[SONG]["cues"]["hot:B"] = dict(places[i].cues(SONG)["hot:B"], ms=9700)
-                self.sync(places, smart="off")
-                self.age(5)
-                cues.undo(self.dir, self.src, "", is_open=lambda: False)
-                for _ in range(2):
-                    self.sync(places, smart="off")
-                    self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places], [9000] * 4)
-                    self.age(5)
+                places, want = self.ran(i, lambda c: c.update({"hot:B": dict(c["hot:B"], ms=9700)}))
+                self.stays(places, want)
                 self.now(places[i])
                 places[i].have[SONG]["cues"]["hot:B"] = dict(places[i].cues(SONG)["hot:B"], ms=9900)
                 self.sync(places, smart="off")
                 self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places], [9900] * 4)
+
+    def test_an_edit_on_the_page_that_lost_to_rekordbox_never_goes_over_it(self):
+        for i in (0, 3):
+            for do in (lambda c: c.update({"hot:B": dict(c["hot:B"], ms=9700)}), lambda c: c.pop("hot:B")):
+                with self.subTest(place=i):
+                    self.tearDown()
+                    self.setUp()
+                    places = self.four()
+                    cueedit.queue(self.dir, SONG, {"hot:B": B}, {"hot:B": {"ms": 9100, "name": "Page"}}, time.time() - 60)
+                    do(places[i].have[SONG]["cues"])
+                    places[i].have[SONG].update(time=time.time() - 30, changed=time.time() - 30)
+                    self.sync(places, smart="off")
+                    want = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+                    self.stays(places, want)
+
+    def test_a_pad_you_took_out_on_the_page_that_lost_to_a_deck_comes_out(self):
+        places = self.four()
+        cueedit.queue(self.dir, SONG, {"hot:B": B}, {}, time.time() - 60)
+        places[1].have[SONG]["cues"]["hot:B"] = {"ms": 9700, "name": "Deck"}
+        places[1].have[SONG].update(time=time.time() - 30, changed=time.time() - 30)
+        self.sync(places, smart="off")
+        self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places], [9700] * 4)
+        self.age(5)
+        self.undo()
+        for _ in range(2):
+            self.sync(places, smart="off")
+            self.assertEqual([p.cues(SONG).get("hot:B") for p in places], [None] * 4)
+
+    def test_an_edit_on_the_page_is_still_undone(self):
+        places = self.four()
+        was = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+        cueedit.queue(self.dir, SONG, {"hot:B": B}, {"hot:B": {"ms": 9100, "name": "Page"}})
+        self.sync(places, smart="off")
+        self.assertEqual(self.names(places[0])["hot:B"], "Page")
+        self.stays(places, was, line=False)
+
+    def test_after_a_run_of_the_older_version(self):
+        """Its history doesn't say what you set."""
+        for i in (0, 3):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places, want = self.ran(i, lambda c: c.update({"hot:B": dict(c["hot:B"], ms=9700)}))
+                path = os.path.join(self.dir, "cues-history.json")
+                runs = cues.load(path, [])
+                self.assertIn(SONG, runs[-1].pop("yours"))
+                cues.save(path, runs)
+                self.stays(places, want)
 
 
 if __name__ == "__main__":

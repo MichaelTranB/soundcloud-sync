@@ -4401,6 +4401,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                          "truth": old_truth, **({"redone": redone} if redone else {}),
                          **({"labels": labels} if labels else {}), **({"renamed": renamed} if renamed else {}),
                          **({"nameless": names} if names else {}), **({"tinted": tinted} if tinted else {}),
+                         "yours": yourwork.record(me),
                          **({"mend": {"run": mend.get("run"), "cues": mcues, "notes": mnotes}} if mfix else {})})
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
         if namer:  # (a library with no cues yet is known from now on too: the next ones there are new)
@@ -4647,6 +4648,8 @@ def chain(runs, songs, every=False):
                 out["truth"].setdefault(rel, run["truth"][rel])
             for k, ms in ((run.get("nameless") or {}).get(rel) or {}).items():
                 out.setdefault("nameless", {}).setdefault(rel, {}).setdefault(k, ms)
+            for k, by in ((run.get("yours") or {}).get(rel) or {}).items():  # (the newest run's say)
+                out.setdefault("yours", {}).setdefault(rel, {})[k] = by
         for c in run.get("changes") or []:
             if c.get("rel") not in songs or not (every or c["rel"] in redid or c.get("redo")):
                 continue
@@ -4744,11 +4747,16 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     places, closers, _ = gather(src, usb, rels, mac_db, is_open, problems, dir=dir, budget=0)
     try:
         writes, left = {}, []
+        import yourwork
+        state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        did = yourwork.undone(last, places, state) if mend is None else {}
         lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is
         known = []  # (the smart cues' notes, read once: each MP3's lead, for Engine's cues kept apart)
         for c in last["changes"]:
             if mend is not None:  # (an edit that lost that run is no part of Put them back)
                 break
+            if c.get("lost") and yourwork.side((yourwork.last_word(did, c["rel"], c["key"]) or ("",))[0]):
+                continue  # (it lost to what you did in rekordbox: never over that)
             if c.get("lost") and c["new"] is not None:  # (old None: a cue you took out, the newer one comes out)
                 lost[(c["rel"], c["key"])] = c["old"]
                 for p in places:
@@ -4808,8 +4816,6 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
         tags = serato_undo(dir, usb, [c for c in last["changes"] if c["place"].startswith("serato@") and
                                       not (c["old"] is None and not c.get("redo")) and not c.get("lost") and
                                       (mend is None or c.get("mend"))], left, pads)
-        state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
-        import yourwork
         fits = yourwork.signed(state)
         had = {p.name: {rel: dict(smart_base(state, rel, p.name)) for rel in rels} for p in places}
         for rel, back in pads.items():
@@ -4850,6 +4856,7 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
             for rel, keys in writes[name].items():
                 if (name, rel) not in apart:  # (no starting point kept for cues kept apart)
                     state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}).update(keys)
+        yours = yourwork.standing(did, places, state, writes, done, lost, had)
         if last.get("alone"):  # (cues not kept in step: what the Cue Editor shows is put back too, Codex)
             alone_seen(state, rels, places, writes, done)
         renamed = {} if mend is not None else last.get("renamed") or {}
@@ -4874,8 +4881,9 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 import cuelearn, smartedit
                 data, learnt = smartedit.load(dir), cuelearn.tags(dir, redone)
                 for rel, was in redone.items():  # (changed by you since: still so)
-                    yours = {"touched": 1} if (data["songs"].get(rel) or {}).get("touched") else {}
-                    data["songs"][rel] = {**was, **yours, "re": smartedit.VERSION, "rst": learnt[rel]}
+                    now = data["songs"].get(rel) or {}
+                    his = {k: now[k] for k in ("touched", "mine") if now.get(k)}
+                    data["songs"][rel] = {**was, **his, "re": smartedit.VERSION, "rst": learnt[rel]}
                 save(os.path.join(dir, "smart-cues.json"), data)
             if mend is not None and mend.get("notes"):  # (the parts of the songs' smart cue notes it changed, where
                 import smartedit  # still as it left them: a redo, a rename or a mark since stays)
@@ -4925,6 +4933,8 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
         names = [os.path.splitext(os.path.basename(r))[0] for r in sorted(kept)]
         out += "; what you set since stays on " + (names[0] if len(names) == 1 else
                                                     f"{len(names)} songs ({', '.join(names[:3])}{', …' if len(names) > 3 else ''})")
+    if yours:
+        out += f"; the cues you set yourself stay ({len(yours)} song{'s' * (len(yours) != 1)})"
     return ", ".join([out] + problems[:1]), ok
 
 

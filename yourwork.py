@@ -154,6 +154,7 @@ class Yours:
         self.edits, self.gone, self.grid, self.won, self.both, self.unsure = {}, {}, {}, {}, {}, set()
         self.his, self.new, self.dropped, self.refused = set(), set(), set(), []
         self.agreed, self.sent = {}, {}
+        self.held = {}  # {rel: {place: {key: cue}}}: your edits as they were read, before anything is written
         self.saved = {}  # {rel: {place: keys}}: what only a player's own save changed (_players_save), no edit of yours
 
     def settle(self, rel):
@@ -357,6 +358,9 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
         me.settle(rel)
     _hand(me, before, places, data)
     _still_waiting(me, state, main, rels)
+    here = {p.name: p for p in places}
+    me.held = {rel: {n: {k: dict(here[n].cues(rel)[k]) for k in keys if here[n].cues(rel).get(k)} for n, keys in e.items()}
+               for rel, e in me.edits.items()}
     me.his = {r for r in rels if r in marks} | me.unsure
     _own(me, before, places, songs)
     for rel in me.his:
@@ -544,6 +548,82 @@ def on_way(state, rel, keys, held):
         state["way"].pop(rel)
         if not state["way"]:
             state.pop("way")
+
+
+def record(me):
+    """What you did yourself, for this run's history: {rel: {key: {place: [when, the cue, or None: you took it out]}}}.
+    Undo takes back what The Crate did with it, never the cue itself (standing)."""
+    out = {}
+    for rel, e in me.edits.items():
+        for n, keys in e.items():
+            for k, at in keys.items():
+                if k in me.held[rel][n]:
+                    out.setdefault(rel, {}).setdefault(k, {})[n] = [at, me.held[rel][n][k]]
+    for rel, g in me.gone.items():
+        for k, (at, n) in g.items():
+            out.setdefault(rel, {}).setdefault(k, {})[n] = [at, None]
+    return out
+
+
+def undone(last, places, state):
+    """record() of the run Undo takes back. One of a version that didn't keep it: a cue the shared ones have since that
+    run, in a library that run didn't write it to, is one you set there."""
+    import cues
+    if last.get("chain") or isinstance(last.get("yours"), dict):
+        return last.get("yours") or {}
+    out, wrote = {}, {(c["place"], c["rel"], c["key"]) for c in last.get("changes") or [] if not c.get("lost")}
+    for rel, was in (last.get("truth") or {}).items():
+        now = {} if rel in (last.get("redone") or {}) else ((state.get("tracks") or {}).get(rel) or {}).get("truth") or {}
+        for key, v in now.items():
+            for p in places if v != was.get(key) else ():
+                have = (p.cues(rel) or {}).get(key)
+                if p.kind in RB + ("engine",) and have and (p.name, rel, key) not in wrote and \
+                        cues.same(p.kind, key, rel, have, cues.project(p.kind, key, v, rel)):
+                    out.setdefault(rel, {}).setdefault(key, {})[p.name] = [p.time(rel, key), have]
+    return out
+
+
+def last_word(did, rel, key):
+    """The library where you changed a cue last in the run Undo takes back (undone): (place, when, cue), or None."""
+    at = [(t, n, v) for n, (t, v) in ((did.get(rel) or {}).get(key) or {}).items()]
+    if not at:
+        return None
+    t, n, v = max(at, key=lambda a: a[:2])
+    return n, t, v
+
+
+def standing(did, places, state, writes, done, given, *bases):
+    """After Undo: a cue you set that is still where you set it stays your edit, and one you took out there stays out, so
+    the next run takes it everywhere again instead of putting an older cue over it. bases: what each library held,
+    {place: {rel: cues}}, beside the state's own; given: (rel, key) that went back to your edit on the page. Returns the
+    songs."""
+    import cues
+    here, out = {p.name: p for p in places}, set()
+    for rel in did:
+        for key in did[rel]:
+            name, at, was = last_word(did, rel, key)
+            p, t = here.get(name), (state.get("tracks") or {}).get(rel) or {}
+            if p is None or p.cues(rel) is None or (rel, key) in given:
+                continue
+            put = (writes.get(name) or {}).get(rel) or {} if name in done else {}
+            now = put[key] if key in put else p.cues(rel).get(key)
+            truth = (t.get("truth") or {}).get(key)
+            if was is None and not now:
+                if truth:
+                    t["truth"].pop(key)
+                    out.add(rel)
+                if any((q.cues(rel) or {}).get(key) for q in places):
+                    state.setdefault("off", {}).setdefault(rel, {})[key] = at
+                    out.add(rel)
+            elif was and now and cues.same(p.kind, key, rel, now, was):
+                old = cues.project(p.kind, key, truth, rel) if truth else None
+                if old and cues.same(p.kind, key, rel, now, old):
+                    continue
+                for b in (state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}),
+                          *(b.setdefault(name, {}).setdefault(rel, {}) for b in bases)):
+                    b.update({key: old}) if old else b.pop(key, None)
+                out.add(rel)
+    return out
 
 
 def _players_save(p, rel, hit, have, base, shared):

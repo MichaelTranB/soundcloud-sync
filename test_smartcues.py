@@ -1596,8 +1596,8 @@ class Aim(unittest.TestCase):
         self.assertEqual(cues.smart_vote(self.dir, "a.mp3", {}, at, state, {}, twins=[twin]), [1.0])
 
     def test_undo_brings_back_whose_a_nameless_cue_is(self):
-        """You name it or move it on a deck and take that run back: The Crate's again, no vote (the mark that says so
-        went with the edit). Put them back too, and its own Undo leaves it yours again."""
+        """You name it or move it on a deck and take that run back: The Crate's again in the shared cues, but yours still
+        stands where you set it, so it's a vote and the next run takes it everywhere (yourwork.standing). Put them back too, and its own Undo leaves it yours again."""
         twin, at, put = self.twin_nameless()
         def load(name):
             with open(os.path.join(self.dir, name)) as f:
@@ -1621,7 +1621,7 @@ class Aim(unittest.TestCase):
             cues.undo(self.dir, self.src, "", is_open=lambda: False)
             self.assertEqual(now(), yours)
             cues.undo(self.dir, self.src, "", is_open=lambda: False)
-            self.assertEqual(now(), crates)
+            self.assertEqual(now(), (*crates[:2], [ms / 1000]))
 
     def test_a_nameless_smart_cue_is_no_vote_beside_your_edit(self):
         """Your cue on another pad, set on the page since the last sync, counts; the nameless one still doesn't."""
