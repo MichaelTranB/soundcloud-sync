@@ -1827,10 +1827,10 @@ def cues_back(dir, src, volumes, only=None, since=None, at=None, mend=False):
             return f"Putting the cues back couldn't start: {e.why}"
 
 
-def drop_layout(dir, src, volumes, do, rels, skip=(), at=""):
+def drop_layout(dir, src, volumes, do, rels, skip=(), at="", only=()):
     """Fill in from my drops (droplayout.py) for these songs, on Main and this Mac: do "plan" (reads only, no lock),
     "go" or "undo" (its last run, or the one at that time, whole). {"line": what it did or why it couldn't, "ok", "songs": {rel: what goes on
-    it, or why not}}. Waits for a run in flight to finish first."""
+    it, or why not}}. only: songs that get no more than bar numbers, from now on. Waits for a run in flight to finish first."""
     import droplayout
     no = lambda said: {"line": said, "ok": False, "songs": {}}  # noqa: E731
     if not os.path.exists(PY):
@@ -1851,7 +1851,7 @@ def drop_layout(dir, src, volumes, do, rels, skip=(), at=""):
                 return no("Plug in your USB first.")
             o = options(dir)
             ask = {**cue_job(dir, src, stick, keep=o["cues"], bars=o["smartBars"], look=o["smartLook"]),
-                   "drops": {"do": do, "rels": list(rels), "skip": list(skip)}}
+                   "drops": {"do": do, "rels": list(rels), "skip": list(skip), "only": list(only)}}
             try:
                 r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
                                    input=json.dumps(ask), capture_output=True, text=True, timeout=1800)
@@ -1888,15 +1888,20 @@ def drop_fill(dir, src, volumes, job):
         droplayout.said(dir, failed=got["line"], at=str(time.time()))
 
 
-def drop_layout_said(dir, src, volumes, do, name, skip=()):
-    """The command: drop_layout() for one playlist by its name, one line per song, then the counts."""
-    import droplayout
+def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=()):
+    """The command: drop_layout() for one playlist by its name, one line per song, then the counts. bars: the file names
+    of songs in it that only get bar numbers."""
+    import droplayout, unicodedata
     songs = library(dir, src)
     lists = dict(playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir)))
     if do != "undo" and name not in lists:
         return f'No playlist is called "{name}".'
     order = [s["rel"] for s in lists.get(name) or []]
-    got = drop_layout(dir, src, volumes, do, order, skip)
+    n = lambda f: unicodedata.normalize("NFC", os.path.basename(f)).lower()  # noqa: E731
+    only = {b: [r for r in order if n(r) == n(b)] for b in bars}
+    if none := next((b for b, r in only.items() if not r), None):
+        return f'No song in that playlist is called "{none}".'
+    got = drop_layout(dir, src, volumes, do, order, skip, only=[r for one in only.values() for r in one])
     if got["songs"]:
         for one in droplayout.lines(got["songs"], order):
             print(one)
@@ -2118,12 +2123,13 @@ if __name__ == "__main__":
     elif "--cue-mend-undo" in sys.argv:  # (on stdin, {"at"}: its Undo, that run alone)
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", at=str(json.load(sys.stdin)["at"])))
     elif "--drop-layout" in sys.argv:  # (Fill in from my drops: plan, go or undo, then the playlist; --skip: part
-        # of a song's file name to leave out, as often as needed)
+        # of a song's file name to leave out; --bars-only: a song's file name, it only gets its bar numbers, also on
+        # any later run; both as often as needed)
         a = sys.argv[sys.argv.index("--drop-layout") + 1:]
         if not a or a[0] not in ("plan", "go", "undo") or (a[0] != "undo" and len(a) < 2):
-            sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo "<playlist>" [--skip "<file name>"]')
+            sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo "<playlist>" [--skip "<file name>"] [--bars-only "<file name>"]')
         sys.exit(drop_layout_said(d, s, os.environ.get("VOLUMES") or "/Volumes", a[0], a[1] if len(a) > 1 else "",
-                                  [a[i + 1] for i, x in enumerate(a[:-1]) if x == "--skip"]))
+                                  *([a[i + 1] for i, x in enumerate(a[:-1]) if x == f] for f in ("--skip", "--bars-only"))))
     elif "--drop-fill" in sys.argv:  # (the page's Fill in from my drops, or its Undo)
         drop_fill(d, s, os.environ.get("VOLUMES") or "/Volumes", json.load(sys.stdin))
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)

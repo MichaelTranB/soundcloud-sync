@@ -4946,7 +4946,7 @@ if __name__ == "__main__":
         import cues as lib, droplayout  # (lib: this file as the module droplayout imports)
         lib.FOLLOW, lib.LABEL, lib.OTHERS[:], d = FOLLOW, LABEL, OTHERS, job["drops"]
         ask = dict(keep=job.get("keep", True), bars=job.get("bars", True), look=job.get("look"),
-                   skip=d.get("skip") or (), guard=GUARD)
+                   skip=d.get("skip") or (), guard=GUARD, only=d.get("only") or ())
         if d.get("do") == "plan":
             got, said, ok = droplayout.plan(job["dir"], job["src"], job.get("usb") or "", d["rels"], **ask), "", True
         else:

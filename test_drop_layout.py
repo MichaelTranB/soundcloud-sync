@@ -404,7 +404,7 @@ class Four(test_yourwork.Base):
             for p in self.places:
                 p.have[SONG]["cues"][PAD % k]["name"] = nm
                 state["tracks"][SONG][p.name][PAD % k]["name"] = nm
-        state["labels"] = {SONG: {"gave": {PAD % k: [ms(self.MINE[k][0]), nm] for k, nm in gave.items()}}}
+        state["labels"] = {SONG: {"gave": {PAD % k: [ms({**self.HIS, **self.MINE}[k][0]), nm] for k, nm in gave.items()}}}
         cues.save(path, state)
         self.age()
 
@@ -560,6 +560,84 @@ class Four(test_yourwork.Base):
         self.new = [{"s": at(3), "label": "Drop"}]
         self.sync(self.places)
         self.assertEqual(self.now_on(), was)
+
+    HIS = dict(A=(1, "1.1 Bars", RED), B=(9, "Drop 1 (9.1)", RED), C=(25, "", GREEN), D=(41, "Breakdown", BLUE),
+               E=(51, "Drop 2", RED), F=(65, "Breakdown", BLUE), G=(73, "Outro", PURPLE))
+    BARRED = {"A": "1.1 Bars", "B": "Drop 1 (9.1)", "C": "25.1", "D": "Breakdown (41.1)", "E": "Drop 2 (51.1)",
+              "F": "Breakdown (65.1)", "G": "Outro (73.1)"}
+
+    def bars(self, do=droplayout.run, only=(SONG,)):
+        k = dict(is_open=lambda: False, deck_open=lambda: False) if do is droplayout.run else {}
+        return do(**self.ask(), only=only, **k)
+
+    def test_only_the_bar_number(self):
+        self.mapped(**self.HIS)
+        was = self.now_on()
+        said, ok, got = self.bars()
+        self.assertEqual((said, ok), ("Missing names on 1 song", True))
+        for p in self.places:
+            self.assertEqual(self.names_on(p), self.BARRED, p.name)
+            for k, v in p.cues(SONG).items():  # (no spot, no colour)
+                self.assertEqual({**v, "name": ""}, {**was[p.name][k], "name": ""}, (p.name, k))
+        now, runs = self.now_on(), self.runs()
+        self.age()
+        for again in (self.go, self.bars):  # (kept for the song: said once)
+            self.assertEqual((again()[0], self.now_on(), self.runs()), ("Nothing to fill in.", now, runs))
+        self.sync(self.places, smart="off")
+        self.assertEqual(self.now_on(), now)
+        self.undo()
+        self.assertEqual(self.now_on(), was)
+        self.age()
+        self.go()
+        self.assertEqual(self.now_on(), now)
+
+    def test_only_the_bar_number_not_a_name_an_update_gave(self):
+        self.mapped(**self.HIS)
+        self.named_by_an_update(C="Drop 2 (25.1)")
+        self.bars()
+        for p in self.places:
+            self.assertEqual(self.names_on(p), self.BARRED, p.name)
+
+    def test_only_the_bar_number_on_your_two_drops_fills_nothing(self):
+        self.crates()
+        self.only(D={"ms": ms(37), "name": "Drop 1"}, H={"ms": ms(85)})
+        self.bars()
+        for p in self.places:
+            self.assertEqual(self.names_on(p), {"D": "Drop 1 (37.1)", "H": "85.1"}, p.name)
+
+    def test_the_sticks_names_win_over_older_ones(self):
+        self.mapped(**self.HIS)
+        self.set(D={**self.places[3].cues(SONG)[PAD % "D"], "name": "Quiet"})
+        self.bars()
+        for p in self.places:
+            self.assertEqual(self.names_on(p), {**self.BARRED, "D": "Quiet (41.1)"}, p.name)
+
+    def test_other_songs_keep_their_typed_names(self):
+        self.mapped(**self.HIS)
+        self.bars(only=())
+        self.assertEqual(self.names_on(self.places[3])["D"], "Breakdown")
+
+    def test_plan_of_bar_numbers_writes_and_keeps_nothing(self):
+        self.mapped(**self.HIS)
+        was = self.now_on(), self.files()
+        plan = self.bars(droplayout.plan)
+        self.assertEqual((self.now_on(), self.files()), was)
+        self.assertEqual(json.dumps(plan, sort_keys=True), json.dumps(self.bars()[2], sort_keys=True))
+
+    def test_the_choice_follows_a_renamed_song(self):
+        droplayout.keep_bars(self.dir, ["old.mp3"])
+        with mock.patch("dj.moves", lambda *a: {"old.mp3": "new.mp3"}):
+            self.assertEqual(droplayout.bars_only(self.dir, self.src), {"new.mp3"})
+
+    def test_the_command_takes_a_file_name(self):
+        import dj
+        seen = []
+        with mock.patch.multiple(dj, library=lambda *a: [], playlists=lambda *a: [("Set", [{"rel": "x/One.mp3"}, {"rel": "Two.mp3"}])],
+                                 drop_layout=lambda *a, **k: seen.append(k["only"]) or {"ok": True, "songs": {}, "line": ""}):
+            said = lambda *bars: dj.drop_layout_said(self.dir, self.src, "", "plan", "Set", (), bars)
+            self.assertEqual(said("Three.mp3"), 'No song in that playlist is called "Three.mp3".')
+            self.assertIsNone(said("one.mp3"))
+        self.assertEqual(seen, [["x/One.mp3"]])
 
     def plan_is_go(self):
         was = self.now_on(), self.files()
