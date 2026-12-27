@@ -581,8 +581,9 @@ def _took_out(me, p, rel, key, since, state, files, seen=False):
 
 def take(me, rel, places, truth, bases, writes, hist, held, state, song, twins, page, serato=(), wait=()):
     """A song you changed: what you took out comes out everywhere, and (changed in rekordbox) its cues as they are
-    there become the shared ones, but for a cue you changed in another place, which goes by its own time. page: {key: when} of the Cue Editor's waiting edits, which stay slot by slot
-    (the newest wins, cues.pad_apply). serato: pads just taken from there. wait: cues that wait for your Go (clash)."""
+    there become the shared ones, but for a cue you changed in another place, which goes by its own time. page:
+    {key: when} of the Cue Editor's waiting edits, which stay slot by slot (the newest wins, cues.pad_apply). serato:
+    pads just taken from there. wait: cues that wait for your Go (clash)."""
     import cues
     for p in places if rel in me.his else ():
         for key in (me.saved.get(rel) or {}).get(p.name, ()):

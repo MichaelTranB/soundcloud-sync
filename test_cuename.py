@@ -675,10 +675,10 @@ class OnlyTheName(unittest.TestCase):
         run("CREATE TABLE contentCue (ID, ContentID, Cues, rb_cue_count, UUID, rb_data_status, rb_local_data_status, "
             "rb_local_deleted, rb_local_synced, rb_local_usn, created_at, updated_at)")
         run("CREATE TABLE djmdContent (ID, FolderPath, UUID, AnalysisDataPath, CueUpdated, rb_local_usn, updated_at, "
-            "rb_local_deleted, created_at)")
+            "rb_local_deleted)")
         run("CREATE TABLE djmdCue (ID, ContentID, Kind, InMsec, InFrame, OutMsec, OutFrame, Color, ColorTableIndex, "
             "Comment, updated_at, created_at, rb_local_usn, rb_local_deleted)")
-        run("INSERT INTO djmdContent VALUES ('1', :p, 'u', '', '0', 1, '', 0, '')", p="/m/" + REL)
+        run("INSERT INTO djmdContent VALUES ('1', :p, 'u', '', '0', 1, '', 0)", p="/m/" + REL)
         run("INSERT INTO djmdCue VALUES ('7', '1', 1, 1000, 151, -1, 0, -1, 43, '', '', '', 1, 0)")
         have = cues.mac_read(lib, "/m", [REL])
         cues.mac_write(lib, have, {REL: {k: cues.project("mac", k, dict(v, name="N"), REL)

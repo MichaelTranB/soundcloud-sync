@@ -503,6 +503,22 @@ class Clash(Base):
                 self.assertEqual(self.pad(places), [12000] * 4)
                 self.same(places)
 
+    def test_a_name_the_crate_filled_in_is_no_side(self):
+        """The Crate named the cue in two libraries, the others don't have the name yet; you then move it there."""
+        places = self.four({"hot:A": A, "hot:B": {"ms": 9000}, "hot:C": C})
+        for p in places[:2]:
+            p.have[SONG]["cues"]["hot:B"] = cues.project(p.kind, "hot:B", {"ms": 9000, "name": "Drop (5.1)"}, SONG)
+        state = cues.load(os.path.join(self.dir, "cues-state.json"), {})
+        state["tracks"][SONG]["truth"]["hot:B"] = {"ms": 9000, "name": "Drop (5.1)"}
+        for p in places[:2]:
+            state["tracks"][SONG][p.name]["hot:B"] = p.cues(SONG)["hot:B"]
+        cues.save(os.path.join(self.dir, "cues-state.json"), state)
+        self.age()
+        self.edit(places[3], "hot:B", ms=12000)
+        self.assertEqual(self.go(places), [])
+        self.assertEqual(self.pad(places), [12000] * 4)
+        self.same(places)
+
     def test_the_same_change_in_both_isnt_one(self):
         places = self.four()
         for i in (0, 1):

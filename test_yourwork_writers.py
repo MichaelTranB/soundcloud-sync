@@ -170,5 +170,21 @@ def load_tests(loader, tests, pattern):  # (only the tests written here, not tho
                               for n in vars(c) if n.startswith("test_"))
 
 
+class Tempo(unittest.TestCase):
+    def test_the_tempo_step_reads_the_library_it_is_given(self):
+        """tempo.py as dj.py starts it: REKORDBOX_DB, never the Mac's own library beside it."""
+        import io, runpy, sys
+        import rekordbox_usb
+        got = []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"REKORDBOX_DB": os.path.join(d, "copy.db")}), \
+                mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: got.append(master) or {}), \
+                mock.patch.object(rekordbox_usb, "edited", lambda *a: {}), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"dir": d, "songs": []}))), \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tempo.py"), run_name="__main__")
+            self.assertEqual(got, [os.environ["REKORDBOX_DB"]])
+
+
 if __name__ == "__main__":
     unittest.main()

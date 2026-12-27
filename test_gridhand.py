@@ -3,7 +3,7 @@ library, and your cues stay where you put them (gridedit.hand, yourwork.hands)."
 import json, os, time, unittest
 from unittest import mock
 
-import cues, gridedit, smartcues, usbroles
+import cues, gridedit, safesync, smartcues, usbroles
 from test_yourwork import SONG, Base, Before
 
 STICK, MAC = (140.0, 909.1), (140.0, 280.7)
@@ -129,6 +129,23 @@ class SetNow(Grids, Base):
         self.assertEqual((self.have["mac"][:2], self.have["usb@X"][:2]), (MAC, STICK))
         self.shut = True
         self.both_runs(STICK, his)
+
+    def test_a_cue_waiting_for_your_go_keeps_no_grid_back(self):
+        self.grids(self.four(self.parts), usb=MAC)
+        self.grid_run()
+        self.addCleanup(setattr, cues, "GUARD", cues.GUARD)
+        cues.GUARD = safesync.guard(self.dir, True)
+        for i, ms in ((0, 5000), (3, 7000)):
+            self.now(self.places[i])
+            self.places[i].have[SONG]["changed"] = time.time()
+            self.places[i].have[SONG]["cues"]["hot:D"] = {"ms": ms}
+        self.have["usb@X"] = (*STICK, time.time() + 5)
+        self.grid_run()
+        self.sync(self.places, smart="off")
+        for name, g in self.have.items():
+            self.assertTrue(gridedit.same(g[:2], STICK), (name, g))
+        got = [p.cues(SONG)["hot:D"]["ms"] for p in self.places]
+        self.assertEqual((got[0], got[3]), (5000, 7000))  # (both sides of that cue as you left them)
 
     def test_undo_brings_the_other_grid_back_and_it_stays(self):
         self.grids(self.four(self.parts))

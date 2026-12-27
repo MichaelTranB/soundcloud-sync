@@ -585,8 +585,9 @@ def mac_read(db, src, rels):
     q = lambda sql, **p: db.session.execute(text(sql), p).fetchall()
     want = {nfc(os.path.join(src, r)): r for r in rels}
     out = {}
+    made = "created_at" if any(r[1] == "created_at" for r in q("PRAGMA table_info(djmdContent)")) else "NULL"
     for cid, folder, cuuid, anlz, changed, made in q(
-            "SELECT ID, FolderPath, UUID, AnalysisDataPath, updated_at, created_at FROM djmdContent WHERE "
+            f"SELECT ID, FolderPath, UUID, AnalysisDataPath, updated_at, {made} FROM djmdContent WHERE "
             "FolderPath LIKE :p AND rb_local_deleted = 0", p=nfc(src).rstrip("/") + "/%"):
         rel = want.get(nfc(folder))
         if rel is not None:
