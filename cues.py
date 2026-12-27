@@ -3873,7 +3873,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     "smart": (songs with smart cues, songs where some had no free pad)}. mend: cuemend.py's {"run", "fix": {rel:
     {key: cue or None}}, "fill": {rel: [ids]}, "order": [rel]}: those cues put back first, then synced as any edit
     (kept in step only), one run in the history whose Undo takes all of it back, the songs' smart cue notes too. claim: songs known to
-    be yours, whole (droplayout.claim)."""
+    be yours, whole (droplayout.py)."""
     import bartag, cueedit, smartcues, smartedit
     src = nfc(src).rstrip("/")
     refill = smart is True or bool(smart) and smartedit.mode(smart) != "off"  # (smart cues off: a redo's new parts
@@ -4898,7 +4898,6 @@ def dry(dir, src, usb, rels, mac_db=None, is_open=lambda: False, keep=True, bars
         found = preview(dir, src, usb, rels, mac_db, is_open, keep=keep, bars=bars, look=look, claim=claim)["yours"]
         return {"state": KEPT.get("cues-state.json") or load(os.path.join(dir, "cues-state.json"), {}),
                 "data": KEPT.get("smart-cues.json") or smartedit.load(dir), "unsure": set(YOURS.unsure), "yours": found,
-                "runs": KEPT.get("cues-history.json"),
                 "taken": KEPT.get("taken") or set()}  # (the Cue Editor's edits it would put everywhere)
     finally:
         KEPT.clear()

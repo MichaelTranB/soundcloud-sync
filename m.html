@@ -720,8 +720,8 @@ async function safeCancel(b) {  // (the Undo waiting for the Mac: never run; onc
   if (W && await safePost(b, {op: 'cancel', n: W.n})) { safeAsk = null; toast('Cancelled.'); }
 }
 $('#safeGo').onclick = () => { $('#safeM').close(); safeSend((safeAt.held || []).map(x => x.sig)); };
-// ---- Fill in from my drops (at home; droplayout.py): on songs with a drop of yours on D or H, the other pads worked
-// out back from it on the Mac. Its sheet lists each song and its pads; then a line: under way, done with Undo, undone
+// ---- Fill in from my drops (at home; droplayout.py): on songs with only your drops, D and H or D alone, the other
+// pads worked out back from them on the Mac. Its sheet lists each song and its pads; then a line: under way, done with Undo, undone
 let dropsNow = null;
 async function dropsNote(got) {
   if (HOME !== 'the Mac' || !isOn) { dropsNow = null; $('#drops').innerHTML = ''; return; }
@@ -749,11 +749,11 @@ async function dropsAsk(files) {
   toast('Reading your drops…');
   try { c = await api('/m/api/drops', {count: {scope: 'files', files}}, 60000); }
   catch (e) { return toast(e.status ? e.message : 'Can\'t reach your Mac. Try again in a moment.'); }
-  if (!c.n) return toast(c.left.length === 1 ? 'Left alone: ' + c.left[0].why + '.' : c.left.length ? 'No new drops of yours there.' : 'Already filled in.');
+  if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
   $('#toast').classList.remove('on');
   $('#dropsList').innerHTML = c.songs.map(x => `<div class="ds"><input type="checkbox" checked value="${esc(x.rel)}" aria-label="${esc(x.name)}"><details${c.n === 1 ? ' open' : ''}><summary><span class="grow one">${esc(x.name)}</span><span class="dim">${x.cues.length} ${x.cues.length === 1 ? 'cue' : 'cues'}</span></summary><ul>${
-    x.cues.map(q => `<li><i style="${q.color ? 'background:' + esc(q.color) : ''}"></i>${esc(q.pad)} · ${esc(q.name || 'empty')}${x.yours.includes(q.pad) ? ' <span class="dim">· yours, stays put</span>' : ''}</li>`).join('')}</ul></details></div>`).join('')
-    + (c.left.length ? `<details><summary><span class="grow">${many(c.left.length)} ${c.left.length === 1 ? 'song' : 'songs'} left alone</span></summary><ul>${c.left.map(x => `<li>${esc(x.name)} <span class="dim">· ${esc(x.why)}</span></li>`).join('')}</ul></details>` : '');
+    x.cues.map(q => `<li><i style="${q.color ? 'background:' + esc(q.color) : ''}"></i>${esc(q.pad)} · ${esc(q.name || 'empty')}</li>`).join('')}</ul></details></div>`).join('')
+    + (c.look.length ? `<details><summary><span class="grow">${many(c.look.length)} ${c.look.length === 1 ? 'song' : 'songs'} to look at</span></summary><ul>${c.look.map(x => `<li>${esc(x.name)} <span class="dim">· ${esc(x.why)}</span></li>`).join('')}</ul></details>` : '') + (c.left ? `<p class="dim">${many(c.left)} ${c.left === 1 ? 'song' : 'songs'} left alone</p>` : '');
   dropsCount(); $('#dropsM').showModal();
 }
 function dropsCount() { const n = dropsTicked().length; $('#dropsGo').disabled = !n; $('#dropsGo').textContent = `Fill in ${many(n)} ${n === 1 ? 'song' : 'songs'}`; }
@@ -1746,7 +1746,7 @@ function drawPads() {
     : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">${looping() ? 'Loop' : 'Set'}</span></button>`).join('');
   $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : isLoop(c) ? ' <span class="dim">loop</span>' : ''}</button>`).join('') +
     `<button class="mem add" data-add>${looping() ? '+ Memory loop' : '+ Memory'}</button>` +
-    (HOME === 'the Mac' && (cur.pads[3] || cur.pads[7]) ? '<button class="mem add" data-drops>Fill in from my drops</button>' : '');
+    (HOME === 'the Mac' && (cur.pads[3] && !cur.pads.some((p, i) => p && i !== 3 && i !== 7) || cur.pads.some(p => p && !p.smart && !p.name)) ? '<button class="mem add" data-drops>Fill in from my drops</button>' : '');
   $('#undo').disabled = !(cur.undo && cur.undo.list.length);
 }
 // tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete

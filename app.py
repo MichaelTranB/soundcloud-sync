@@ -3940,8 +3940,8 @@ def drop_state():
 
 
 def drop_count(body):
-    """Its confirm: each song with a drop of yours on D or H, and what goes on its other pads, read from the USB and
-    this Mac now (droplayout.ask). None: no such songs asked for."""
+    """Its confirm: each song with only your drops on D and H and what goes on its other pads, or a pad to name on
+    one with cues of your own, read from the USB and this Mac now (droplayout.ask). None: no such songs asked for."""
     import droplayout
     rels = redo_songs(body)
     if rels is None:
