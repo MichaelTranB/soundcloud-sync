@@ -9,10 +9,12 @@ Editor shows. Only when it's run by hand, never by itself, with the private Pyth
     $P cuebars.py undo --run "<the time go printed>"
 
 --set-list: the newest SoundCloud import. --frozen: a copy of rekordbox's library (master.db, share, grid-edits.json)
-from before you started working in it. go keeps a copy of The Crate's own files first (each library is backed up as on
-every sync) and is one run: undo takes all of it back, each cue only where it's still as go left it. A song with
-anything of yours is left whole (KEPT): a cue or grid you set, an edit on its way, any cue or beat grid in rekordbox
-that isn't as in the frozen copy. All of that is read again just before the write (Fit)."""
+from before you started working in it. go keeps a copy of The Crate's own three files first (each library is backed up
+as on every sync) and is one run: undo takes all of it back, each cue only where it's still as go left it, and after a
+run that was cut short too. A song with anything of yours is left whole (KEPT): a cue or grid you set, an edit on its
+way, any cue or beat grid in rekordbox that isn't as in the frozen copy, a beat grid on the USB that isn't the one
+shown. All of that is read again just before the write (Fit). Cues only go to another beat where the music agrees
+(way, NUDGE)."""
 import argparse
 import contextlib
 import json
@@ -27,6 +29,10 @@ import gridedit
 import smartedit
 
 ON = 0.15  # (of a beat: a cue this near its line is on it; the ones on their bars are within 0.03 of it)
+NUDGE = 0.25  # (of a beat: cues all off by the same bit go onto their lines up to here; further off, the grid may be
+#               what's wrong)
+BASS = 4.0  # (dB: the bass comes in where it gets this much louder)
+HEARD = {}  # ({a song's file and its Drops: what bass() heard}: a run asks more than once)
 LEAD = (".mp3", ".m4a")  # (the page's player starts these later than rekordbox does: app.pad_shift)
 
 
@@ -43,9 +49,11 @@ def zero(rel, song, tempo):
 def shown(rel, song, tempo, grids):
     """The grid the Cue Editor shows (app.song_grid), on rekordbox's clock: {"bar": a bar in seconds, "down": its
     first downbeat, bar 1 (as the decks and smartedit.first count), "edge": True where the page counts one bar less,
-    as its player starts an MP3 a moment later than that downbeat (cueeditor.js firstDown)}, or None without one."""
+    as its player starts an MP3 a moment later than that downbeat (cueeditor.js firstDown), "set": True for one you
+    set}, or None without one."""
     z, e = zero(rel, song, tempo), grids.get(rel)
-    if isinstance(e, dict) and e.get("bpm"):
+    yours = isinstance(e, dict) and bool(e.get("bpm"))
+    if yours:
         g = gridedit.page(e, z)
     else:
         g = (tempo.get(rel) or {}).get("grid")
@@ -56,7 +64,7 @@ def shown(rel, song, tempo, grids):
     down = g["t0"] + (1 - g["b0"]) % 4 * beat + z
     while down - 4 * beat >= -0.02:
         down -= 4 * beat
-    return {"bar": round(4 * beat, 6), "down": round(down, 4), "edge": down < z - 0.02}
+    return {"bar": round(4 * beat, 6), "down": round(down, 4), "edge": down < z - 0.02, "set": yours}
 
 
 def number(song, p):
@@ -76,26 +84,68 @@ def phrases(dat):
         return []
 
 
-def way(song, grid, starts):
-    """Which way cues half a bar off their lines go, in beats: 2 or -2 where every cue with one of rekordbox's phrases
-    (starts) near it has it there, 0 where they disagree or none has one. The song's start says nothing: it is where
-    the count began."""
-    beat, says = grid["bar"] / 4, set()
-    for p in song["points"]:
-        at = [d for d in (-2.0, 0.0, 2.0) if any(abs(p["s"] + d * beat - t) < 0.3 * beat for t in starts)]
+def bass(path, song, beat):
+    """How much louder the bass gets (dB, two beats against the two before) at each Drop of a song and 2 and 4 beats
+    around it: {the point's place in the list: {-4: .., -2: .., 0: .., 2: .., 4: ..}}. {} when it can't be heard."""
+    drops = {i: p["s"] for i, p in enumerate(song["points"]) if str(p.get("label") or "").startswith("Drop")}
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = path, st.st_size, st.st_mtime, beat, tuple(drops.items())
+    if drops and key not in HEARD:
+        HEARD[key] = _bass(path, song, beat, drops)
+    return HEARD.get(key) or {}
+
+
+def _bass(path, song, beat, drops):
+    try:
+        import numpy as np
+        import beats
+        lead = beats.lead(path) if song.get("lead") is None else float(song["lead"])
+        low = beats.slices(beats.decode(path))[:, 2]
+    except Exception:  # (not there, or not readable now)
+        return {}
+    at = lambda t: min(len(low), max(0, round((t - lead - beats.LATE) * beats.PER)))  # noqa: E731
+
+    def level(a, b):
+        got = low[at(a):at(b)]
+        return 20 * float(np.log10((np.sqrt(np.mean(got ** 2)) if len(got) else 0) + 1e-5))
+
+    return {i: {d: round(level(s + d * beat, s + (d + 2) * beat) - level(s + (d - 2) * beat, s + d * beat), 1)
+                for d in (-4, -2, 0, 2, 4)} for i, s in drops.items()}
+
+
+def way(song, grid, starts, heard=lambda: {}):
+    """Which way cues half a bar off their lines go, in beats: 2 or -2, or 0 where it isn't sure. Two things have a
+    say: where rekordbox's phrases start (starts), and where the bass comes in at the Drops (heard(): bass()). At
+    least two cues have to say the same way, the bass at one of them or more, and not one cue another way or that
+    it's right where it is. The song's start says nothing: it is where the count began."""
+    beat, says = grid["bar"] / 4, {}
+    for i, p in enumerate(song["points"]):
+        at = [d for d in (-2, 0, 2) if any(abs(p["s"] + d * beat - t) < 0.3 * beat for t in starts)]
         if p.get("label") != "Start" and len(at) == 1:
-            says.add(at[0])
-    return says.pop() if len(says) == 1 else 0.0
+            says[i] = at[0]
+    if len(set(says.values())) != 1 or 0 in says.values():
+        return 0.0  # (the sound isn't read for nothing)
+    d, sure = next(iter(says.values())), False
+    for i, step in heard().items():
+        if any(db >= BASS and db > step[d] - 3 for at, db in step.items() if at != d):
+            return 0.0  # (it comes in elsewhere too, about as much)
+        if step[d] >= BASS:
+            says[i], sure = d, True
+    return float(d) if sure and len(says) > 1 else 0.0
 
 
-def fit(song, grid, late=lambda: 0.0):
+def fit(song, grid, late=lambda: 0.0, far=False):
     """(What was wrong, the song's record with every auto cue on the bar its name says, or None when nothing is to be
-    done, how far it moved in beats). late(): the way "early" cues go (way()). What was wrong: "" (nothing), "early"
-    (half a bar off the line, counted from rekordbox's first phrase: two beats later or earlier, as late() says),
-    "heard" (its bars were heard off the grid: the cues stay on the music and get the number the grid has there),
-    "tempo" (the same, the grid has another tempo), "offset" (all off by the same bit: onto their lines), "number" (on
-    a line, counted from another bar 1), or why it's left: "mixed", "before" (a part before the grid's bar 1), "start"
-    (its "1.1 Bars" would be on another bar), "edge" (shown())."""
+    done, how far it moved in beats). late(): the way "early" cues go (way()). far: "offset" cues go to their lines
+    however far off they are (onto()). What was wrong: "" (nothing), "early" (half a bar off the line, counted from
+    rekordbox's first phrase: two beats later or earlier, as late() says), "heard" (its bars were heard off the grid:
+    the cues stay on the music and get the number the grid has there), "tempo" (the same, the grid has another tempo),
+    "offset" (all off by the same bit, NUDGE at most: onto their lines), "number" (on a line, counted from another bar
+    1), or why it's left: "mixed", "before" (a part before the grid's bar 1), "start" (its "1.1 Bars" would be on
+    another bar), "edge" (shown())."""
     pts, beat = song["points"], grid["bar"] / 4
     if not pts or float(song.get("bar") or 0) <= 0 or song.get("heard") and counted(song, grid):
         return "", None, 0  # ("heard": they stay between its lines)
@@ -125,6 +175,8 @@ def fit(song, grid, late=lambda: 0.0):
         return "mixed", None, 0
     else:
         why, move, onto = "offset", -sum(line) / len(line), True
+        if abs(move) > NUDGE and not far:
+            return "mixed", None, 0  # (as likely the grid that's off as the cues)
     to = [x + move for x in at]
     if why == "early":  # (the song's start goes onto bar 1, whichever way that is)
         to = [x - 2 * move if p["label"] == "Start" and abs(x - 2 * move) < 0.5 else x for x, p in zip(to, pts)]
@@ -169,13 +221,15 @@ def named(song, grid, move=0.0, heard=True):
     return new
 
 
-def onto(rel, song, tempo, grids, starts=None):
+def onto(rel, song, tempo, grids, starts=None, path=""):
     """A song just worked out (smartcues.find), or not on a deck yet when its grid moved (cues.smart_start): on the
     bars of the grid shown and named after them. Bars heard in the sound (gridoff) stay where they were heard, and so
-    does what fit() leaves: those get the names alone. starts(): when rekordbox's phrases start (way()); without it
-    cues half a bar off stay too (your own cues in the song are there: smartcues.by_yours)."""
+    does what fit() leaves: those get the names alone. Onto a grid you set they go however far off they are (NUDGE).
+    starts(): when rekordbox's phrases start, path: the song's file, for its bass (way()); without them cues half a
+    bar off stay too (your own cues in the song are there: smartcues.by_yours)."""
     grid = shown(rel, song, tempo, grids) if song.get("points") else None
-    why, new, _ = fit(song, grid, lambda: way(song, grid, starts() if starts else ())) if grid else ("", None, 0)
+    late = lambda: way(song, grid, starts() if starts else (), lambda: bass(path, song, grid["bar"] / 4))  # noqa: E731
+    why, new, _ = fit(song, grid, late, far=grid["set"]) if grid else ("", None, 0)
     if why and (new is None or song.get("gridoff")):
         new = None if counted(song, grid) else named(song, grid)
     return new or song
@@ -236,6 +290,41 @@ def beats_of(path):
         return None
 
 
+def on_usb(places, dir, usb, rels, tempo):
+    """{song: the beat grids your USB has for it itself, (bpm, ms) each, None for one whose tempo changes or that can't
+    be read}: rekordbox's there, and Engine DJ's where you moved it on a deck. None when Engine's can't be read."""
+    import cues
+    out, bad = {}, []
+    have = next((p.have for p in places if p.kind == "usbanlz"), {})
+    for rel in rels:
+        for dat in ((have.get(rel) or {}).get("files") or [])[:1]:
+            try:
+                with open(dat, "rb") as f:
+                    out[rel] = [gridedit.pqtz_of(f.read())]
+            except Exception:
+                out[rel] = [None]
+    if usb and any(p.kind == "engine" for p in places):
+        eng = gridedit.engine_place({"usb": usb, "backups": os.path.join(dir, "dj-backups"), "label": cues.LABEL},
+                                    {r: {"rel": r, "own_grid": (tempo.get(r) or {}).get("grid")} for r in rels}, bad,
+                                    cues.CLOCK)
+        for rel in eng.moved if eng else ():
+            out.setdefault(rel, []).append(eng.have[rel][:2])
+    return None if bad else out
+
+
+def differs(there, now):
+    """How a beat grid on the USB isn't the one shown, in a few words ("" when it is)."""
+    if gridedit.same(there, now):
+        return ""
+    if not there:
+        return "its tempo changes along the song on the USB"
+    if abs(there[0] - now[0]) > 0.005:
+        return f"{there[0]:.2f} BPM on the USB, {now[0]:.2f} here"
+    bar = 240000.0 / now[0]
+    ms = (there[1] - now[1] + bar / 2) % bar - bar / 2
+    return f"{abs(ms):.0f} ms {'later' if ms > 0 else 'earlier'} on the USB"
+
+
 class Frozen:
     """rekordbox's cues and beat grids as in a copy kept earlier. The copy itself is never opened as a database: that
     is done on another copy of it."""
@@ -274,6 +363,7 @@ KEPT = {"yours": "you changed its cues", "own": "it has a cue you set", "waiting
         "rekordbox": "its cues or grid changed since the frozen copy", "apart": "a library has its cues another way",
         "away": "a library with it can't be read or written now", "asks": "a cue of yours is waiting for your Go",
         "mixed": "its cues are off by different amounts, or the music doesn't say which way they go",
+        "grids": "the USB has another beat grid for it than the Cue Editor shows",
         "before": "a cue sits before the first full bar", "start": "its 1.1 Bars would be on another bar",
         "edge": "the Cue Editor counts its first bar another way"}
 
@@ -282,12 +372,13 @@ class Fit:
     """The songs to put right, worked out inside a sync on what every library holds that minute (cues.sync: mend's
     "fit"). fits: {rel: what was wrong}, moved: {rel: how far its cues go, in beats}, kept: {rel: why it's left (KEPT)},
     odd: {rel: what's odd about its grid}, before and after: {rel: how many of its cues have a name that isn't their
-    bar}, fine: songs right already. usb: your main USB was read too."""
+    bar}, fine: songs right already, grids: {rel: how its beat grid on the USB isn't the one shown} (right
+    ones too: none of them is touched). usb: where your main USB is ("" when it isn't in)."""
 
-    def __init__(self, dir, frozen, skip=(), usb=True):
-        self.dir, self.frozen, self.skip, self.usb = dir, frozen, set(skip), bool(usb)
+    def __init__(self, dir, src, frozen, skip=(), usb=""):
+        self.dir, self.src, self.frozen, self.skip, self.usb = dir, src, frozen, set(skip), usb
         self.fits, self.kept, self.odd, self.before, self.after, self.fine = {}, {}, {}, {}, {}, 0
-        self.moved = {}
+        self.moved, self.grids = {}, {}
 
     def __call__(self, songs, places, state, busy, more, blind, rels):
         import cues
@@ -296,12 +387,18 @@ class Fit:
         his = {*_load(os.path.join(self.dir, "smart-cues.json"), {}).get("yours", ()),
                *getattr(getattr(cues, "YOURS", None), "his", ())}  # (songs you changed in rekordbox: yours, whole)
         dats, stuck = cues.analyses(mac), mac is None or not cues.DRY and any(not p.writable for p in places)
+        there = on_usb(places, self.dir, self.usb, rels, tempo)
         for rel in rels:
             song, truth = songs.get(rel), (state["tracks"].get(rel) or {}).get("truth") or {}
             if not isinstance(song, dict) or not song.get("points") or not truth or not smartedit.on_deck(song):
                 continue
             grid = shown(rel, song, tempo, grids)
-            late = lambda: way(song, grid, phrases(dats.get(rel) or ""))  # noqa: B023,E731 (asked at once)
+            late = lambda: way(song, grid, phrases(dats.get(rel) or ""),  # noqa: B023,E731 (asked at once)
+                               lambda: bass(os.path.join(self.src, rel), song, grid["bar"] / 4))  # noqa: B023
+            now = grid and (240 / grid["bar"], grid["down"] * 1000)
+            other = next(filter(None, (differs(g, now) for g in (there or {}).get(rel) or ())), "") if grid else ""
+            if other:
+                self.grids[rel] = other
             why, new, move = fit(song, grid, late) if grid else ("", None, 0)
             if not why:
                 self.fine += bool(grid)
@@ -310,7 +407,8 @@ class Fit:
             if odd:
                 self.odd[rel] = odd
             self.before[rel] = off(song, grid)
-            left = why if new is None else "yours" if rel in his else "away" if stuck or blind(rel) else \
+            left = "grids" if other else why if new is None else "yours" if rel in his else \
+                "away" if stuck or there is None or blind(rel) else \
                 mine(rel, song, places, state, truth, busy, more(rel), twins(rel)) or \
                 (None if self.frozen.same(rel, mac.have.get(rel), dats.get(rel), grids.get(rel)) else "rekordbox") or \
                 ("asks" if rel in self.skip else None)
@@ -369,11 +467,17 @@ def _tell(got, listed):
     for why in sorted(set(got.kept.values())):
         rels = [r for r, w in got.kept.items() if w == why]
         print(f"  left, {KEPT[why]}: {len(rels)}" + (f" (set list {said(rels)})" if said(rels) else ""))
-    odd = sorted((r for r in got.odd if r in num), key=num.get)
+    title = lambda r: (f"{num[r]}. " if r in num else "") + os.path.splitext(os.path.basename(r))[0]  # noqa: E731
+    order = lambda rels: sorted(rels, key=lambda r: (num.get(r, len(num) + 1), r))  # noqa: E731
+    odd = order(r for r in got.odd if r in num)
     if odd:
         print("Songs whose grid looks wrong (their cues stay on the music):")
     for r in odd:
-        print(f"  {num[r]}. {os.path.splitext(os.path.basename(r))[0]}: {got.odd[r]}")
+        print(f"  {title(r)}: {got.odd[r]}")
+    if got.grids:
+        print("Songs with another beat grid on the USB than here (left alone till the two match):")
+    for r in order(got.grids):
+        print(f"  {title(r)}: {got.grids[r]}")
 
 
 def run(dir, src, frozen, listed=None, rest=False, go=False, volumes="/Volumes", mac_db=None, is_open=None,
@@ -405,7 +509,7 @@ def run(dir, src, frozen, listed=None, rest=False, go=False, volumes="/Volumes",
             contextlib.nullcontext()
         try:
             with lock:
-                fit = Fit(dir, old, usb=usb)
+                fit = Fit(dir, src, old, usb=usb)
                 dry = cues.preview(dir, src, usb, rels=rels, mac_db=mac_db, is_open=is_open, smart=False,
                                    mend={"run": "bars", "fit": fit}, **how)
                 asks = {f["rel"] for f in dry["yours"]} & set(fit.fits)
@@ -422,7 +526,7 @@ def run(dir, src, frozen, listed=None, rest=False, go=False, volumes="/Volumes",
                 for f in ("cues-state.json", "smart-cues.json", "cues-history.json"):  # (libraries: sync's own)
                     if os.path.exists(os.path.join(dir, f)):
                         shutil.copy2(os.path.join(dir, f), at)
-                real = Fit(dir, old, skip=asks)
+                real = Fit(dir, src, old, skip=asks, usb=usb)
                 cues.GUARD = safesync.Guard()  # (a cue of yours set this very minute waits, as in any sync)
                 got = cues.sync(dir, src, usb, mac_db=mac_db, rels=sorted(fit.fits), is_open=is_open, smart=False,
                                 mend={"run": "bars " + stamp, "fit": real}, **how)
@@ -432,6 +536,7 @@ def run(dir, src, frozen, listed=None, rest=False, go=False, volumes="/Volumes",
         finally:
             cues.LABEL, cues.OTHERS[:], cues.GUARD, cues.FOLLOW = was
     real.kept, real.fine, real.odd = {**fit.kept, **real.kept}, fit.fine, {**fit.odd, **real.odd}
+    real.grids = {**fit.grids, **real.grids}
     mine = next((r for r in reversed(_load(os.path.join(dir, "cues-history.json"), []))
                  if (r.get("mend") or {}).get("run") == "bars " + stamp), None)
     bad = [x for x in got.get("problems") or () if any(w in x for w in cues.FAILS)]

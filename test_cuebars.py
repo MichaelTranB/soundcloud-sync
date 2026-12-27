@@ -6,7 +6,10 @@
      bar 1 only gets the number. However the grid came: the Prime 4, rekordbox, the editor, the phone
   4. never a song with anything of yours: a cue set, moved, renamed, deleted or recoloured, an edit on its way, a cue or
      grid changed in rekordbox since the frozen copy, a library that can't be read; an edit saved mid-run wins
-  5. undo takes back exactly what it did, where still as it left it; the next sync changes nothing more
+  5. undo takes back exactly what it did, where still as it left it, after a run that was cut short too; the next
+     sync changes nothing more
+  6. cues go to another beat only where the sound agrees: never on rekordbox's phrases alone, never half a beat to
+     fit a grid, never where the USB has another beat grid than the one shown
 Run with the private Python:
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cuebars
@@ -21,6 +24,11 @@ from test_smartcues import Fake, fake_apply
 MAC, DECK, ENGINE = "mac", "usbdb@LEXAR", "engine@LEXAR"
 BAR = 2.0  # (120 BPM)
 PARTS = [("Intro", 1), ("Build-up", 9), ("Drop", 17), ("Breakdown", 33), ("Build-up", 41), ("Drop", 49), ("Outro", 65)]
+
+
+def step(*at):
+    """How much louder the bass gets around a Drop: nothing but where (beats, dB) says."""
+    return {**dict.fromkeys((-4, -2, 0, 2, 4), 0.0), **{d: float(db) for d, db in at}}
 
 
 class Frozen:
@@ -48,6 +56,8 @@ class Base(unittest.TestCase):
         self.mac, self.deck, self.eng = self.places
         self.mac.file = os.path.join(self.dir, "master.db")
         self.open, self.starts = False, {}  # (starts: {song: when rekordbox's phrases start in it})
+        self.low, self.stick = {}, {}  # ({song: the bass at its Drops, as cuebars.bass says it: with the phrases
+        # unless the test says}, {song: the grids the USB has itself, None: Engine's can't be read})
         for p in (mock.patch.object(cues, "apply", fake_apply),
                   mock.patch.object(cues, "gather", lambda *a, **k: (  # (a dry run writes on nothing real)
                       copy.deepcopy(self.places) if cues.DRY else list(self.places), [], [])),
@@ -57,6 +67,8 @@ class Base(unittest.TestCase):
                   mock.patch("usbroles.allowed", lambda *a, **k: True),
                   mock.patch.object(cues, "analyses", lambda mac: {r: r for r in self.rels}),
                   mock.patch.object(cuebars, "phrases", lambda dat: self.starts.get(dat, [])),
+                  mock.patch.object(cuebars, "bass", self.bass),
+                  mock.patch.object(cuebars, "on_usb", lambda *a: self.stick),
                   mock.patch.object(cuebars, "Frozen", lambda *a: self.frozen)):
             p.start()
             self.addCleanup(p.stop)
@@ -68,6 +80,14 @@ class Base(unittest.TestCase):
 
     def path(self, f):
         return os.path.join(self.dir, f)
+
+    def bass(self, path, song, beat):
+        rel, out = os.path.basename(path), {}
+        for i, p in enumerate(song["points"]):
+            if p["label"].startswith("Drop"):
+                at = [d for d in (-2, 0, 2) if any(abs(p["s"] + d * beat - t) < 0.01 for t in self.starts.get(rel, ()))]
+                out[i] = step(*((d, 24) for d in at))
+        return self.low.get(rel, out)
 
     def load(self, f):
         with open(self.path(f)) as g:
@@ -309,9 +329,9 @@ class Command(Base):
                 self.assertEqual(self.all(), was)
 
     def test_all_off_by_the_same_bit(self):
-        self.place({"one.aiff": self.song()}, {"one.aiff": (0.7,)})  # (0.4 of a beat)
+        self.place({"one.aiff": self.song()}, {"one.aiff": (0.6,)})  # (a fifth of a beat)
         self.assertEqual(self.go()[0].fits, {"one.aiff": "offset"})
-        self.right("one.aiff", 0.7)
+        self.right("one.aiff", 0.6)
 
     def test_only_the_number_is_wrong(self):
         self.place({"one.aiff": self.song(down=0.5 + 4 * BAR, by=0)}, {"one.aiff": (0.5,)})
@@ -324,7 +344,8 @@ class Command(Base):
         grid = {"bar": BAR, "down": 0.5, "edge": False}
         song["points"] = [{**p, "s": p["s"] + 0.5} for p in song["points"]]
         self.assertEqual(cuebars.fit({**song, "gridoff": [1, 0]}, grid)[0], "heard")
-        self.assertEqual(cuebars.fit(song, grid)[0], "offset")
+        self.assertEqual(cuebars.fit(song, grid)[0], "mixed")  # (a whole beat: as likely the grid that's off)
+        self.assertEqual(cuebars.fit(song, grid, far=True)[0], "offset")
         self.assertEqual(sorted(self.held(self.mac, "one.aiff").values()), before)
 
     def test_a_number_counted_from_another_first_bar(self):
@@ -611,6 +632,280 @@ class Yours(Base):
         self.assertEqual(got.fits, {})
         self.assertEqual({p.cues("one.aiff")[at]["ms"] for p in self.places}, {33700})
         self.assertEqual(len({v["ms"] for v in self.mac.cues("one.aiff").values()} & {500, 16500}), 2)  # (none moved)
+
+
+class Sound(Base):
+    """6: what the sound and the USB's own grid say (the review of Dec 26: songs of the set list and the rest)."""
+
+    def left(self, why="mixed"):
+        was = self.all()
+        for go in (False, True):
+            got, at, _ = self.run_it(go=go)
+            self.assertEqual((got.fits, got.kept, at), ({}, {"one.aiff": why}, None))
+        self.assertEqual(self.all(), was)
+        return got
+
+    def test_half_a_beat_off_the_grid_is_never_moved(self):
+        """Set list 72, 73, 87, 89, 108: the bars were heard 206 to 235 ms off the Mac's grid, the bass comes in on
+        today's cue at every Drop, and the USB's own grid has the cues on its lines."""
+        for ms in (206, 235, 500):  # (105: a whole beat)
+            for stick in (None, [(120.0, 500.0)]):
+                with self.subTest((ms, stick)):
+                    self.tearDown()
+                    self.setUp()
+                    self.place({"one.aiff": self.song()}, {"one.aiff": (0.5 + ms / 1000,)})
+                    self.low["one.aiff"] = {2: step((0, 24)), 5: step((0, 24))}
+                    if stick:
+                        self.stick = {"one.aiff": stick}
+                    got = self.left("grids" if stick else "mixed")
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        cuebars._tell(got, ["one.aiff"])
+                    self.assertEqual(f"  1. one: {ms} ms earlier on the USB" in out.getvalue(), bool(stick))
+
+    def test_the_phrases_alone_are_not_enough(self):
+        yes, no, here = step((2, 24)), step(), step((0, 24))
+        for what, low in (("on the drop today, 2 of 2 or 3 of 3 (Shelter, A.W.E, DAMAGER)", {2: here, 5: here}),
+                          ("one of them on it today", {2: yes, 5: here}),
+                          ("no bass comes in anywhere near (set list 20)", {2: no, 5: no}),
+                          ("it comes in both here and there (46, 85)", {2: step((0, 10), (2, 8)), 5: yes}),
+                          ("it comes in four beats on at one (46)", {2: yes, 5: step((4, 32), (2, 6))}),
+                          ("it comes in the other way at one", {2: yes, 5: step((-2, 24))}),
+                          ("the sound can't be read", {})):
+            with self.subTest(what):
+                self.tearDown()
+                self.setUp()
+                self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+                self.low["one.aiff"] = low
+                self.left()
+
+    def test_one_cue_is_not_enough(self):
+        self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+        at = [p["s"] for p in self.record("one.aiff")["points"]]
+        self.starts["one.aiff"] = [at[2] + BAR / 2]  # (the first Drop: a phrase and the bass, the same cue)
+        self.left()
+        self.starts["one.aiff"] = [at[1] + BAR / 2]  # (a phrase at the Build-up, the bass at a Drop: two)
+        self.low["one.aiff"] = {2: step((2, 24)), 5: step()}
+        self.assertEqual(self.run_it()[0].fits, {"one.aiff": "early"})
+
+    def test_one_phrase_and_the_bass_at_two_drops(self):  # (54)
+        self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+        self.starts["one.aiff"] = [self.record("one.aiff")["points"][2]["s"] + BAR / 2]
+        self.low["one.aiff"] = {2: step((2, 34)), 5: step((2, 34))}
+        self.assertEqual(self.go()[0].moved, {"one.aiff": 2})
+        self.right("one.aiff", 1.5)
+
+    def test_the_way_the_bass_and_the_phrases_say(self):
+        for beats, was, now in ((2, 0.5, 1.5), (-2, 1.5, 0.5)):  # (32, 51; 65: it swells a bit before that too)
+            with self.subTest(beats):
+                self.tearDown()
+                self.setUp()
+                self.place({"one.aiff": self.song(down=was, early="music")}, {"one.aiff": (now,)})
+                pts = self.record("one.aiff")["points"]
+                self.starts["one.aiff"] = [p["s"] + beats * BAR / 4 for p in pts[1:]]
+                self.low["one.aiff"] = {2: step((beats, 20)), 5: step((beats, 29), (beats - 2, 9))}
+                self.assertEqual(self.go()[0].moved, {"one.aiff": beats})
+                self.right("one.aiff", now)
+
+    def test_a_song_on_no_deck_yet_only_moves_where_the_sound_agrees(self):
+        """The same rule as a song's cues go on a deck the first time (cues.smart_start)."""
+        for low, at in (({2: step((0, 24)), 5: step((0, 24))}, 32.5), ({2: step((2, 24)), 5: step((2, 24))}, 33.5)):
+            with self.subTest(at):
+                self.tearDown()
+                self.setUp()
+                self.grid("one.aiff", 0.5)
+                self.grid("one.aiff", 1.5, how="engine@LEXAR")
+                data = smartcues.load(self.dir)
+                data["songs"]["one.aiff"] = self.tagged("one.aiff", self.song(early="music"))
+                smartcues.save(self.dir, data)
+                self.starts["one.aiff"] = [p["s"] + BAR / 2 for p in data["songs"]["one.aiff"]["points"]]
+                self.low["one.aiff"] = low
+                self.sync(smart="all")
+                song = self.record("one.aiff")
+                self.assertEqual(song["points"][2]["s"], at)
+                self.assertEqual(smartedit.bar(song, at), "17.1" if at == 33.5 else "16.3")
+
+    def test_a_new_song_goes_onto_a_grid_you_set_but_not_half_a_beat_onto_rekordboxs(self):
+        for how, at in (("engine@LEXAR", 32.75), (None, 32.5)):
+            with self.subTest(how):
+                self.tearDown()
+                self.setUp()
+                self.grid("one.aiff", 0.5)
+                self.grid("one.aiff", 0.75, how=how)
+                song = cuebars.onto("one.aiff", self.song(), self.load("dj-tempo.json"), gridedit.load(self.dir))
+                self.assertEqual(song["points"][2]["s"], at)
+                self.assertEqual((song["down"], bool(song.get("heard"))), (0.75, how is None))
+
+    def test_another_grid_on_the_usb(self):
+        """A grid changed on the USB alone, in rekordbox or on a deck, before the frozen copy or since."""
+        for what, there, says in (("moved", [(120.0, 500.0)], "1000 ms earlier on the USB"),
+                                  ("another tempo", [(121.0, 1500.0)], "121.00 BPM on the USB, 120.00 here"),
+                                  ("a tempo that changes", [None], "its tempo changes along the song on the USB"),
+                                  ("on a deck", [(120.0, 1500.0), (120.0, 1530.0)], "30 ms later on the USB")):
+            with self.subTest(what):
+                self.tearDown()
+                self.setUp()
+                self.place({"one.aiff": self.song(early="music"), "two.aiff": self.song()}, {"one.aiff": (1.5,)})
+                self.stick = {"one.aiff": there, "two.aiff": [(120.0, 501.0)]}
+                got = self.left("grids")
+                self.assertEqual((got.grids, got.fine), ({"one.aiff": says}, 1))
+
+    def test_a_right_song_with_another_grid_on_the_usb_is_listed(self):
+        self.place({"one.aiff": self.song()})
+        self.stick = {"one.aiff": [(120.0, 740.0)]}
+        got = self.run_it()[0]
+        self.assertEqual((got.fits, got.kept, got.fine, list(got.grids)), ({}, {}, 1, ["one.aiff"]))
+
+    def test_engines_grids_that_cant_be_read(self):
+        self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+        self.stick = None
+        self.left("away")
+
+    def test_a_grid_changed_on_the_usb_in_the_middle_wins(self):
+        self.place({"one.aiff": self.song(early="music"), "two.aiff": self.song(early="music")},
+                   {"one.aiff": (1.5,), "two.aiff": (1.5,)})
+        real, was = cues.preview, self.all()
+
+        def then(*a, **k):
+            out = real(*a, **k)
+            if k.get("mend"):  # (after the dry pass, before the write)
+                self.stick = {"one.aiff": [(120.0, 1250.0)]}
+            return out
+        with mock.patch.object(cues, "preview", then):
+            got = self.run_it(go=True)[0]
+        self.assertEqual((list(got.fits), got.kept), (["two.aiff"], {"one.aiff": "grids"}))
+        self.assertEqual([a["one.aiff"] for a in self.all()], [a["one.aiff"] for a in was])
+        self.right("two.aiff", 1.5)
+
+
+class Killed(BaseException):
+    pass
+
+
+class Cut(Base):
+    """5: a run stopped halfway (the Mac off, the app quit) is undone like a whole one."""
+
+    def cut(self, name, when):
+        """go, stopped in cues.<name>: before it does anything, after the first library, or once it's done."""
+        real = getattr(cues, name)
+
+        def stop(*a, **k):
+            if cues.DRY:  # (the look before it)
+                return real(*a, **k)
+            if when == "one library":
+                real(a[0], a[1], {n: w for n, w in list(a[2].items())[:1]}, *a[3:], **k)
+            elif when == "after":
+                real(*a, **k)
+            raise Killed
+        with mock.patch.object(cues, name, stop), self.assertRaises(Killed):
+            self.run_it(go=True)
+
+    def test_stopped_anywhere_undo_takes_it_back(self):
+        for name, when in (("apply", "before"), ("apply", "one library"), ("apply", "after"), ("smart_end", "before"),
+                           ("smart_end", "after")):
+            with self.subTest((name, when)):
+                self.tearDown()
+                self.setUp()
+                self.place({"one.aiff": self.song(early="music"), "two.aiff": self.song(down=1.0, gridoff=[1, 0])},
+                           {"one.aiff": (1.5,), "two.aiff": (0.5,)})
+                was, songs = self.all(), {r: self.record(r) for r in ("one.aiff", "two.aiff")}
+                self.cut(name, when)
+                self.assertEqual(self.all() == was, (name, when) == ("apply", "before"))
+                self.assertNotEqual(self.undo(), "Nothing to undo.")
+                self.assertEqual(self.all(), was)
+                for r, s in songs.items():
+                    now = self.record(r)
+                    self.assertEqual([(p["s"], p["label"]) for p in now["points"]],
+                                     [(p["s"], p["label"]) for p in s["points"]])
+                    self.assertEqual((now["down"], now["bar"], now.get("touched")),
+                                     (s["down"], s["bar"], s.get("touched")))
+                self.sync(smart="all")
+                self.assertEqual(self.all(), was)
+                self.assertFalse(self.load("smart-cues.json").get("yours"))
+                self.assertEqual(self.undo(), "Nothing to undo.")
+
+    def test_a_cue_you_set_after_it_stopped_stays(self):
+        self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+        self.cut("apply", "after")
+        key = next(k for k, v in self.mac.cues("one.aiff").items() if v["name"].startswith("Drop"))
+        for p in self.places:
+            p.have["one.aiff"]["cues"][key] = {**p.have["one.aiff"]["cues"][key], "ms": 40000, "name": "mine"}
+        self.undo()
+        self.assertEqual({p.cues("one.aiff")[key]["ms"] for p in self.places}, {40000})
+
+    def test_undo_after_the_next_sync_too(self):
+        """(The next sync comes before anyone presses Undo: every cue still goes back where it was.)"""
+        for name, when in (("apply", "one library"), ("apply", "after"), ("smart_end", "after")):
+            with self.subTest((name, when)):
+                self.tearDown()
+                self.setUp()
+                self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+                was = self.all()
+                self.cut(name, when)
+                self.sync(smart="all")
+                self.undo()
+                self.assertEqual(self.all(), was)
+
+    def test_a_whole_run_is_on_file_once(self):
+        self.place({"one.aiff": self.song(early="music")}, {"one.aiff": (1.5,)})
+        _, at = self.go()
+        runs = [r for r in self.load("cues-history.json") if r.get("mend")]
+        self.assertEqual([(r["time"], "cut" in r) for r in runs], [(at, False)])
+
+
+class Usb(unittest.TestCase):
+    """The beat grids the USB has itself: rekordbox's analysis files there, Engine DJ's own where moved on a deck."""
+
+    def test_read(self):
+        import anlz
+        with tempfile.TemporaryDirectory() as d:
+            def dat(name, body):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(b"PMAI" + struct.pack(">II", 28, 28 + len(body)) + bytes(16) + body)
+                return os.path.join(d, name)
+            grid = {"bpm": 140.0, "first": 0.05, "bar": 0, "secs": 9, "lead": 0}
+            files = {"a.mp3": [dat("a.DAT", anlz.pqtz(grid)), "gone.EXT"],
+                     "none.mp3": [dat("n.DAT", b"")], "gone.mp3": [os.path.join(d, "no.DAT")], "new.mp3": []}
+            usb = Fake("usbanlz@LEXAR", "usbanlz", {r: {} for r in files})
+            for r, f in files.items():
+                usb.have[r]["files"] = f
+            eng = mock.Mock(moved={"a.mp3", "e.mp3"}, have={"a.mp3": (140.0, 261.0, 5), "e.mp3": (120.0, 10.0, 5)})
+            places, rels = [usb, Fake("engine@LEXAR", "engine", {})], [*files, "e.mp3"]
+            with mock.patch.object(gridedit, "engine_place", lambda job, songs, bad, clock: eng):
+                got = cuebars.on_usb(places, d, d, rels, {})
+            self.assertAlmostEqual(got["a.mp3"][0][0], 140.0)
+            self.assertAlmostEqual(got["a.mp3"][0][1], 81.0, delta=1)
+            self.assertEqual(got["a.mp3"][1:], [(140.0, 261.0)])
+            self.assertEqual((got["none.mp3"], got["gone.mp3"], got["e.mp3"]), ([None], [None], [(120.0, 10.0)]))
+            self.assertNotIn("new.mp3", got)
+
+            def broken(job, songs, bad, clock):
+                bad.append("PROBLEM")
+            with mock.patch.object(gridedit, "engine_place", broken):
+                self.assertIsNone(cuebars.on_usb(places, d, d, rels, {}))
+            self.assertEqual(list(cuebars.on_usb(places[:1], d, "", ["new.mp3"], {})), [])
+
+
+class Bass(unittest.TestCase):
+    """The bass heard in a real file: a kick and bass that come in two beats after the Drop's cue."""
+
+    def test_heard(self):
+        import wave
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            f, sr = os.path.join(d, "x.wav"), 22050
+            t = np.arange(sr * 20) / sr
+            x = 0.05 * np.sin(2 * np.pi * 1500 * t) + 0.6 * np.sin(2 * np.pi * 55 * t) * (t >= 9.0)
+            with wave.open(f, "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(sr)
+                w.writeframes((x * 32000).astype("<i2").tobytes())
+            song = {"points": [{"s": 4.0, "label": "Intro"}, {"s": 8.0, "label": "Drop"}], "lead": 0}
+            got = cuebars.bass(f, song, 0.5)
+            self.assertEqual(list(got), [1])
+            self.assertEqual(max(got[1], key=got[1].get), 2)
+            self.assertGreater(got[1][2] - max(v for d, v in got[1].items() if d != 2), 12)
+            self.assertEqual(cuebars.bass(os.path.join(d, "no.wav"), song, 0.5), {})
+            self.assertEqual(cuebars.bass(f, {"points": song["points"][:1], "lead": 0}, 0.5), {})
 
 
 class Phrases(unittest.TestCase):
