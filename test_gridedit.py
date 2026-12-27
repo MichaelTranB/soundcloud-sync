@@ -293,6 +293,18 @@ class Run(unittest.TestCase):
         self.assertTrue(gridedit.same(gridedit.norm(sbpm, spos * 1000), (120.0, 150.0)))
         self.assertEqual(gridedit.undo(self.d, self.rel)["ms"], 140.0)  # Undo: yours back
 
+    def test_one_damaged_file_does_not_stop_serato_for_the_others(self):
+        bad = "broken.wav"
+        with open(os.path.join(os.path.dirname(self.song), bad), "wb") as f:
+            f.write(b"\0" * 5000)
+        self.job["songs"] = self.job["songs"] + [dict(self.job["songs"][0], rel=bad)]
+        for rel in (self.rel, bad):
+            gridedit.put(self.d, rel, 120.0, 140.0)
+        said = self.go()
+        self.assertTrue(gridedit.same(gridedit.norm(*[x * m for x, m in zip(serato.grid(self.song), (1, 1000))]),
+                                      (120.0, 140.0)))
+        self.assertEqual(len([l for l in said if bad in l]), 1, said)
+
     def test_a_copy_serato_has_not_read_waits_quietly(self):
         wav(self.song, secs=20)  # no tag yet: one put in would grow the file
         size = os.path.getsize(self.song)

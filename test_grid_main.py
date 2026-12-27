@@ -466,6 +466,14 @@ class Main(unittest.TestCase):
         with open(os.path.join(self.d, gridedit.CARRY)) as f:
             self.assertNotIn("keep", json.load(f)[self.rel])
 
+    def test_a_grid_moved_in_rekordbox_reaches_a_serato_that_was_waiting(self):
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 331.0)))  # (another one there from before: waits)
+        self.mac["have"][self.rel] = (120.0, 151.0, time.time())
+        self.go()
+        self.assertTrue(gridedit.same(self.serato_ms(), (120.0, 151.0)))
+        self.assertTrue(gridedit.can_undo(self.d, self.rel))  # (what Serato held is kept)
+
     def test_the_crates_own_grid_in_serato_is_replaced_unasked(self):
         serato.set_grid(self.song, 120.0, 0.081, same_size=True)  # (what serato.py wrote: The Crate's own grid)
         self.go()

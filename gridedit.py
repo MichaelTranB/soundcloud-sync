@@ -679,7 +679,16 @@ def serato_place(job, songs, problems):
         return None
     at = layout.places(place.folder(usb), list(songs))
     files = {rel: os.path.join(place.folder(usb), at[rel]) for rel in songs}
-    files = {rel: f for rel, f in files.items() if os.path.isfile(f) and serato._id3(f) is not None}
+
+    def tags(rel, f):
+        """Whether Serato keeps a grid in this file. One that can't be read (cut short, damaged) is left out and
+        named; the other songs' grids go on."""
+        try:
+            return os.path.isfile(f) and serato._id3(f) is not None
+        except Exception as e:
+            problems.append(f"Serato: can't read {rel} on the USB, so it gets no beat grid there ({type(e).__name__})")
+            return False
+    files = {rel: f for rel, f in files.items() if tags(rel, f)}
     off = {rel: (lambda lead: lead - ENGINE_MP3 if lead else 0.0)(lead_of(songs[rel])[0]) for rel in files}
     held = {}
     for rel, f in files.items():
@@ -902,7 +911,9 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 continue
             if not may_write(p, rel, main, places):
                 continue
-            if g and not match and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
+            # (moved in the main app just now: newer than whatever Serato held before The Crate kept track; "was" keeps it)
+            newer = app_of(p.name) == "serato" and any(q.name == t[2] for _, q in moved)
+            if g and not match and not newer and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
                 kept[p.name] = kept.get(p.name, 0) + 1  # (maybe moved by hand: never replaced unasked)
                 continue
             writes.setdefault(p.name, {})[rel] = {"bpm": mine[0], "ms": mine[1]}
