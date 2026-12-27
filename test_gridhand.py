@@ -258,6 +258,12 @@ class Fits(Grids, Base):
                     self.assertEqual(set(self.held()["back"]), {"usb@X"} | ({"engine@X"} if engine == STICK or i else set()) |
                                      ({"serato@X"} if i else set()))
 
+    def test_with_engine_as_the_main_app_rekordbox_on_the_mac_keeps_its_own(self):
+        self.main = "engine"
+        for i in range(2):
+            self.go()
+            self.assertEqual([self.have[n][:2] for n in ("mac", "usb@X")], [MAC, STICK])
+
     def test_undo_gives_the_decks_the_analysis_back_and_it_stays(self):
         self.go()
         self.assertTrue(gridedit.can_undo(self.dir, SONG))
