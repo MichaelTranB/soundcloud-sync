@@ -473,7 +473,7 @@
       if (D.song === s && r && !r.ok && r.status < 500) { D.lost = true; drawHead(D); return say(D, 'This song isn\'t on your Mac any more.', true); }
     }
     if (D.song !== s || (still && !still())) return false;
-    D.lastOk = null;  // (the next save is built on this copy)
+    D.lastOk = D.mark = null;  // (the next save is built on this copy)
     try {
       D.pads = c.pads; D.base = c.pads.map(x => x && { ...x }); D.mem = c.mem; D.baseMem = c.mem.map(x => ({ ...x }));
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
@@ -962,7 +962,7 @@
   }
   async function postGrid(D, s, body, rev) {
     if (D.gridStale && D.gridStale.s === s) { D.gridStale.g = body; return keep(D.gridStale, 'grid', body, true); }  // (held until Reload)
-    const job = { s, id: newId(), at: Date.now() / 1000 };
+    const job = { s, id: newId(), at: Date.now() / 1000 }; body = { ...body, at: job.at };
     keep(job, 'grid', withV(D, 'grid', s.file, body));
     D.gridJob = job;
     let [r, j] = await post(D, job, '/api/dj/grid', () => withV(D, 'grid', s.file, body));
@@ -974,7 +974,7 @@
     D.gridJob = null;
     if (!r) return;  // (kept: resend() takes it)
     if (r.ok) { seen(D, 'grid', s.file, j.v); forget(job.id); }
-    if (r.status === 409) { D.gridStale = { s, g: body, id: job.id, at: job.at }; keep(D.gridStale, 'grid', body, true); if (D.song === s) stale(D); else away(D, s); return; }
+    if (r.status === 409 || r.status >= 500) { D.gridStale = { s, g: body, id: job.id, at: job.at, no: r.status !== 409 }; keep(D.gridStale, 'grid', body, true); if (D.song === s) stale(D); else away(D, s); return; }
     if (!r.ok) forget(job.id);  // (a tempo it doesn't take: said below, nothing to send again)
     if (D.song !== s) return;
     if (!r.ok) return say(D, j.error || 'Not saved.', true);
@@ -1245,11 +1245,20 @@
       D.stale.sent = snapshot(D); keep(D.stale, 'cue', cueBody(D, D.stale), true); return stale(D); }
     const before = D.flight && D.flight.s === D.song ? D.flight.sent : { pads: D.saved, mem: D.savedMem };  // (built on the one going out now)
     let job = { s: D.song, sent: snapshot(D), base: before.pads, baseMem: before.mem, loaded: D.loaded || 0, id: newId(), at: Date.now() / 1000 };
+    job.ats = whenEdited(D, job);
     D.q = D.q || [];
     const last = D.q[D.q.length - 1], over = last && last.s === job.s;
     if (over) D.q[D.q.length - 1] = job = { ...job, base: last.base, baseMem: last.baseMem, loaded: Math.min(last.loaded, job.loaded) }; else D.q.push(job);
     keep(job, 'cue', cueBody(D, job)); if (over) forget(last.id);
     if (!D.sending) run(D);
+  }
+  // When each pad was last changed here (the memory cues: together). A save carries pads changed at other times (one
+  // still not in, a few edits in one save), and the app lets the newest change of each pad win, rekordbox's too.
+  function whenEdited(D, job) {
+    const m = D.mark && D.mark.s === D.song ? D.mark : { pads: D.saved, mem: D.savedMem, ats: {} }, ats = { ...m.ats }, now = job.sent;
+    now.pads.forEach((c, i) => { if (cueKey(c) !== cueKey(m.pads[i])) ats['hot:' + 'ABCDEFGH'[i]] = job.at; });
+    if (cueKey(now.mem) !== cueKey(m.mem)) ats.mem = job.at;
+    D.mark = { s: D.song, pads: now.pads, mem: now.mem, ats }; return ats;
   }
   async function run(D) {
     D.sending = true;
@@ -1275,7 +1284,22 @@
     say(D, (why ? why + ' ' : '') + 'Your changes to ' + (s.title || 'a song') + ' weren\'t saved.', true);
     const e = $('ceSaid'); if (e) e.append(' ', mk('button', { type: 'button', className: 'ceMini', textContent: 'Put them back',
       onclick: async () => { say(D, 'Putting them back…', false, true); if (!D.song || D.song.file !== s.file) await load(D, s);
-        if (D.song && D.song.file === s.file) reload(D); else if (D.stale || D.gridStale) away(D, s); } }));
+        if (D.song && D.song.file === s.file) reload(D); else if (D.stale || D.gridStale) away(D, s); } }),
+      mk('button', { type: 'button', className: 'ceX', textContent: '×', title: 'Drop these changes', onclick: () => dropKept(D, s) }));
+  }
+  function dropKept(D, s) {  // (its deck shows the song as it is again)
+    const cut = D.stale && D.stale.s === s, grid = D.gridStale && D.gridStale.s === s;
+    if (cut) { forget(D.stale.id); D.stale = null; } if (grid) { forget(D.gridStale.id); D.gridStale = null; }
+    say(D, ''); if (D.song !== s) return;
+    if (cut) { D.ready = false; D.undo = []; refresh(D); } if (grid) gridLoad(D);
+  }
+  // pads merged slot by slot (got) that drop or double a cue nobody took out (both screens moved cues along to other
+  // pads): app.py pads_clash is the same check
+  function padsClash(base, mine, theirs, got) {
+    const id = c => c && Math.round(c.s * 1000), [b, m, t, g] = [base, mine, theirs, got].map(p => p.filter(Boolean).map(id));
+    const count = (a, x) => a.filter(y => y === x).length;
+    return [...g, ...t].some(x => count(g, x) > Math.max(count(m, x), count(t, x)) || (m.includes(x) && t.includes(x) && !g.includes(x))) ||
+      theirs.some((c, i) => c && !b.includes(id(c)) && !g.includes(id(c)) && got[i] && b.includes(id(got[i])));
   }
   const cueKey = c => c ? JSON.stringify(Object.keys(c).sort().map(k => [k, c[k]])) : '';
   async function reload(D) {
@@ -1285,10 +1309,17 @@
     if (st) D.stale = null; if (gs) D.gridStale = null; D.lastOk = null; D.q = (D.q || []).filter(j => j.s !== s);
     say(D, no ? 'Putting them back…' : 'Reloading…', false, true);
     if (st) { D.ready = false; if (D.busy) D.busy.hidden = false; }  // (Loading…: no edits on the copy about to go)
-    if (gs) { await gridLoad(D); if (D.song !== s) return; }
-    if (st && !await refresh(D)) { if (D.song === s) D.ready = true; D.stale = st; stale(D); return false; }
+    const back = () => { if (st && !D.stale) D.stale = st; if (gs && !D.gridStale) D.gridStale = gs;  // (still not in: asked again)
+      if (D.song === s) { D.ready = true; stale(D); } else away(D, s); return false; };
+    if (gs) { await gridLoad(D); if (D.song !== s) return back(); }
+    if (st && !await refresh(D)) return back();
     if (st) {  // your slots that you changed, onto the newer copy; the rest is the other screen's
-      const pads = D.pads.map((c, i) => cueKey(mine.pads[i]) !== cueKey(st.base[i]) ? mine.pads[i] : c);
+      let pads = D.pads.map((c, i) => cueKey(mine.pads[i]) !== cueKey(st.base[i]) ? mine.pads[i] : c);
+      if (padsClash(st.base, mine.pads, D.pads, pads)) {
+        const y = await ask({ title: 'Which pads for ' + (s.title || 'this song') + '?', text: 'Its cues moved to other pads here and on another screen.', yes: 'Keep mine', other: 'Keep theirs' });
+        if (!y || D.song !== s) { if (D.song === s) { Object.assign(D, { pads: mine.pads, mem: mine.mem, dirty: true }); drawPads(D); drawTools(D); } back(); return null; }
+        pads = y === 'other' ? D.pads : mine.pads;
+      }
       const had = new Set((st.baseMem || []).map(cueKey)), keep = new Set(mine.mem.map(cueKey)), mem = [], got = new Set();
       for (const c of [...D.mem.filter(c => !had.has(cueKey(c)) || keep.has(cueKey(c))), ...mine.mem.filter(c => !had.has(cueKey(c)))])
         if (!got.has(cueKey(c))) { got.add(cueKey(c)); mem.push(c); }
@@ -1305,7 +1336,7 @@
   async function leave(D, s) {
     if (!(D.stale && D.stale.s === D.song || D.gridStale && D.gridStale.s === D.song) || (D.song && s && D.song.file === s.file)) return true;
     return ask({ title: 'Keep your changes to ' + (D.song.title || 'this song') + '?', text: 'It changed on another screen.', yes: 'Keep mine',
-      working: 'Saving…', go: async () => { if (!await reload(D)) throw new Error('Not saved: the app didn\'t answer.'); } });
+      working: 'Saving…', go: async () => { const r = await reload(D); if (!r) throw new Error(r === null ? 'Not saved yet.' : 'Not saved: the app didn\'t answer.'); } });
   }
   // A save made on an older copy that the app merged (the other screen changed other slots): their slots come onto
   // this page, its Undo steps and a save of the song still waiting its turn, wherever you haven't changed them here
@@ -1321,6 +1352,7 @@
         mem: [...t.mem.filter(c => !gone.has(cueKey(c))), ...add.filter(c => !have.has(cueKey(c))).map(c => ({ ...c }))].sort((a, b) => a.s - b.s) };
     };
     for (const q of D.q || []) if (q.s === s) q.sent = { ...q.sent, ...fold(q.sent) };
+    if (D.mark && D.mark.s === s) D.mark = { ...D.mark, ...fold(D.mark) };  // (whenEdited: that slot changed again is new)
     if (D.song !== s) return;
     D.undo = D.undo.map(u => ({ ...u, ...fold(u) }));
     Object.assign(D, fold(D)); D.dirty = true; drawPads(D); drawTools(D);
@@ -1340,14 +1372,20 @@
       if (e && e.body && e.id && Date.now() / 1000 - e.at < 30 * 86400) out.push(e); else localStorage.removeItem(k); } } catch (e) { /* nothing kept */ }
     return out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   }
-  // a save sent until the app answers it (no answer isn't a no: the same one again, which the app takes in only once)
+  // a save sent until the app answers it (no answer isn't a no: the same one again, which the app takes in only once),
+  // never before an earlier one of the same song that isn't in yet
   async function post(D, job, path, body) {
-    for (let n = 0; ; n++) {
+    const kind = path === '/api/dj/grid' ? 'grid' : 'cue';
+    for (let n = 0, bad = 0; ; n++) {
+      let e; while ((e = keptEdits().find(e => e.kind === kind && e.file === job.s.file && !e.no && e.at < job.at && e.id !== job.id))
+        && !onWay(e.id) && await sendKept(e)) /* the next one */;
       const b = JSON.stringify(body());  // (keepalive: it still goes when the page closes; a browser takes 64 KB of those)
-      const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b, keepalive: b.length < 30000, signal: AbortSignal.timeout(20000) }).catch(() => null);
-      const j = r && !(r.status >= 500) ? await r.json().catch(() => null) : null;
-      if (j) return [r, j];
-      if (n > 3 && job.kept && (D.q || []).some(x => x.s !== job.s)) return [null, null];  // (another song's save waits behind it: resend() takes this one)
+      const r = e ? null : await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b, keepalive: b.length < 30000, signal: AbortSignal.timeout(20000) }).catch(() => null);
+      const j = r ? await r.json().catch(() => null) : null;
+      if (j && r.status < 500) return [r, j];
+      if (r && r.status >= 500 && ++bad >= TRIES) return [r, j || {}];
+      // (another song's save waits behind it: resend() takes this one, and any later one of its song, in order)
+      if (n > 3 && job.kept && (D.q || []).some(x => x.s !== job.s) && D.q.every(x => x.s.file !== job.s.file || x.kept)) return [null, null];
       if (n > 1) say(D, 'Not saved yet. Trying again…', false, true);
       await new Promise(go => setTimeout(go, Math.min(8000, 500 * 2 ** n)));
     }
@@ -1358,29 +1396,39 @@
   function cueBody(D, job) {
     const ok = D.lastOk && D.lastOk.s === job.s ? D.lastOk : null;
     return withV(D, 'cue', job.s.file, { file: job.s.file, base: ok ? ok.pads : job.base, baseMem: ok ? ok.mem : job.baseMem,
-      pads: job.sent.pads, mem: job.sent.mem, quantize: quant, loaded: job.loaded || 0, slim: 1, id: job.id, at: job.at });
+      pads: job.sent.pads, mem: job.sent.mem, quantize: quant, loaded: job.loaded || 0, slim: 1, id: job.id, at: job.at, ats: job.ats });
+  }
+  const onWay = id => decks.some(D => [...(D.q || []), D.flight, D.gridJob].some(j => j && j.id === id)), TRIES = 5;  // (on its way from a deck)
+  // One kept edit sent again: true once it's in, 'no' when turned down (kept, only its button sends it again), false when
+  // the app didn't answer. An error it gives every time is a no too, never tried for ever.
+  async function sendKept(e) {
+    const mark = m => { Object.assign(e, m); try { if (localStorage.getItem(EDIT + e.id)) localStorage.setItem(EDIT + e.id, JSON.stringify(e)); } catch (x) { /* nothing kept */ } };
+    if ((isUsb(e.file) || e.kind === 'grid') && Date.now() / 1000 - e.at > 600) { mark({ no: true }); return 'no'; }
+    const r = await fetch(e.kind === 'grid' ? '/api/dj/grid' : '/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...e.body, at: e.at, again: 1 }), signal: AbortSignal.timeout(20000) }).catch(() => null);
+    if (!r) return false;
+    if (r.ok) { forget(e.id); return true; }
+    if (r.status >= 500 && (e.tries || 0) + 1 < TRIES) { mark({ tries: (e.tries || 0) + 1 }); return false; }
+    mark({ no: true }); return 'no';
   }
   // The edits still kept here, oldest first: sent again until they are in. One the app turns down, or an older one of a
   // grid or a USB (what's there may be newer), is said once, with its button.
   async function resend() {
     if (resend.on) return; resend.on = true;
     try {
+      const held = new Set();  // (a song with an earlier one still not in: its later ones wait for it)
       for (const e of keptEdits()) {
-        if (decks.some(D => [...(D.q || []), D.flight, D.gridJob, D.stale, D.gridStale].some(j => j && j.id === e.id))) continue;
-        const usb = isUsb(e.file), s = (typeof S !== 'undefined' && S && S.songs && onMac(e.file)) || (usb ? { file: e.file, title: e.title } : null);
+        if (decks.some(D => [D.stale, D.gridStale].some(j => j && j.id === e.id))) continue;
+        const usb = isUsb(e.file), song = e.kind + ':' + e.file, s = (typeof S !== 'undefined' && S && S.songs && onMac(e.file)) || (usb ? { file: e.file, title: e.title } : null);
         if (!s) continue;  // (not on the Mac now: kept, it may come back)
-        if ((usb || e.kind === 'grid') && Date.now() / 1000 - e.at > 600) e.no = true;
         if (!e.no) {
-          const r = await fetch(e.kind === 'grid' ? '/api/dj/grid' : '/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...e.body, again: 1 }), signal: AbortSignal.timeout(20000) }).catch(() => null);
-          if (!r || r.status >= 500) continue;  // (the next round)
-          if (r.ok) {
-            forget(e.id);
+          const r = !held.has(song) && !onWay(e.id) && await sendKept(e);
+          if (!r) { held.add(song); continue; }  // (the next round)
+          if (r === true) {
             for (const D of decks) if (D.song && D.song.file === e.file && D.ready) {  // (shown on its deck, unless you are at it)
               const rev = D.rev, idle = () => D.rev === rev && !pending(e.file).length && D.naming < 0 && D.scrub == null; if (idle()) refresh(D, idle); }
             continue;
           }
-          e.no = true;
         }
         const D = decks.find(d => d.song && d.song.file === e.file) || decks.find(d => !d.stale && !d.gridStale);
         if (!D || D.stale || D.gridStale) continue;
@@ -1396,7 +1444,7 @@
     D.saving++; say(D, 'Saving…', false, true);
     try {
       const [r, j] = await post(D, job, '/api/dj/padcues', () => body);
-      if (!r) { D.saving--; return; }
+      if (!r) { D.saving--; D.q = (D.q || []).filter(x => x.s.file !== s.file); return; }  // (kept: resend() takes them, in order)
       if (!r.ok) {  // (what you did is kept with it: the newest of yours, here or still waiting)
         const later = (D.q || []).filter(x => x.s === s).pop(); D.q = (D.q || []).filter(x => x.s !== s);
         D.saving--; D.stale = { s, base: body.base, baseMem: body.baseMem, sent: D.song === s ? snapshot(D) : later ? later.sent : sent, id: job.id, at: job.at, no: r.status !== 409, why: isUsb(s.file) ? j.error : '' };

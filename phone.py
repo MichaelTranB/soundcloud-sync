@@ -290,16 +290,28 @@ def merge(base, mine, cur, mine_t, theirs_t):
 
 def mac_times(dir, rel):
     """theirs_t for merge(): when the Mac last changed each slot of a song (its waiting Cue Editor edit, the cue
-    runs' history)."""
-    seen = {}
+    runs' history). 0: not known."""
+    seen, was, last = {}, [], 0
     for run in _load(dir, "cues-history.json", []):
         try:
             t = time.mktime(time.strptime(run.get("time", ""), "%Y-%m-%d %H:%M:%S"))
         except (TypeError, ValueError, OverflowError):
             continue
+        last = max(last, t)
         for ch in run.get("changes") or []:
             if ch.get("rel") == rel and ch.get("key") and not ch.get("lost"):
                 seen[ch["key"]] = max(seen.get(ch["key"], 0), t)
+        if isinstance((run.get("truth") or {}).get(rel), dict):
+            was.append((t, run["truth"][rel]))
+    # a cue changed in rekordbox while no other library was there is written nowhere, so it's in no run's changes: only
+    # in the song's cues as they were before each run ("truth"; a slot that run filled is in it already)
+    if was:
+        was.sort(key=lambda x: x[0])
+        have = ((_load(dir, "cues-state.json", {}).get("tracks") or {}).get(rel) or {}).get("truth")
+        for (t, a), (t2, b) in zip(was, was[1:] + ([(last, have)] if isinstance(have, dict) else [])):
+            for k in set(a) | set(b):
+                if cues.clean(a.get(k)) != cues.clean(b.get(k)):
+                    seen[k] = max(seen.get(k, 0), t, t2 if not a.get(k) else 0)
     ours = {}  # what a phone last put in each slot: the waiting edit's time is then that phone edit's, not the Mac's
     for x in _load(dir, SYNCS, []):  # (another phone, or this one, on the same account: its edit's own time counts)
         if x.get("f") == rel and isinstance(x.get("after"), dict) and isinstance(x.get("before"), dict):

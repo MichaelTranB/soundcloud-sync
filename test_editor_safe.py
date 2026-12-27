@@ -9,7 +9,7 @@ Temp folders only."""
 import io, json, os, shutil, subprocess, tempfile, threading, time, unittest
 from unittest import mock
 
-import app, cueedit, oneflight, smartedit
+import app, cueedit, cues, oneflight, smartedit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = shutil.which("node")
@@ -95,6 +95,116 @@ class TheSamePadTwice(Server):
             grid = {"file": "a.aiff", "bpm": 128, "t0": 0.05, "b0": 0, "v": 0, "slim": 1}
             code, r = self.ask("POST", "/api/dj/grid", grid)
         self.assertIn(code, (200, 400))  # (no beat grid in an empty file: said, not worked out)
+
+
+class NewestWins(Server):
+    """An edit the page kept while the app was away goes by when it was made, pad by pad: whatever order it comes in,
+    and against rekordbox and the decks too, whose changes don't raise the page's version."""
+    def two_saves(self, a, b, key):
+        n0 = time.time() - 60
+        self.assertEqual(self.save(*b, id="j2", at=n0 + 5, slim=1)[0], 200)
+        self.assertEqual(self.save(*a, id="j1", at=n0, slim=1, again=1)[0], 200)
+        e = cueedit._read(self.tmp)["a.aiff"]
+        self.assertIn(key, cueedit.changed(e))  # (what the decks get)
+        return e
+
+    def test_two_saves_landing_the_wrong_way_round_both_reach_the_decks(self):
+        a, b = cue(1, "My A"), cue(2, "My B")
+        e = self.two_saves(([a],), ([a, b], [a]), "hot:A")
+        self.assertEqual((self.now()[:2], set(cueedit.changed(e))), (["My A", "My B"], {"hot:A", "hot:B"}))
+
+    def test_the_wrong_way_round_with_the_same_pad_the_later_one_stays(self):
+        a, b = cue(1, "First"), cue(2, "Second")
+        self.two_saves(([a],), ([b], [a]), "hot:A")
+        self.assertEqual(self.now()[0], "Second")
+
+    def test_the_wrong_way_round_keeps_a_memory_cue(self):
+        m, n0 = cue(4, "Mem"), time.time() - 60
+        body = dict(pads=[cue(2, "My B")], mem=[m], v=0, id="j2", at=n0 + 5, slim=1)
+        self.assertEqual(self.save(**body, baseMem=[m])[0], 200)
+        self.assertEqual(self.save([], mem=[m], v=0, id="j1", at=n0, slim=1, again=1)[0], 200)
+        self.assertIn("mem:4000", cueedit.changed(cueedit._read(self.tmp)["a.aiff"]))
+
+    RB = {"ms": 9000, "name": "RB new", "color": "#28e214"}
+
+    def rekordbox(self, ago, changes=True, before=None):
+        """Pad A was changed in rekordbox, and a sync took it in, this many seconds ago."""
+        t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - ago))
+        run = {"time": t, "changes": [{"rel": "a.aiff", "key": "hot:A", "place": "Engine", "old": None, "new": self.RB}]
+               if changes else []}
+        if before is not None:
+            run["truth"] = {"a.aiff": before}
+        for name, v in (("state", {"tracks": {"a.aiff": {"truth": {"hot:A": self.RB}, "rekordbox": {"hot:A": self.RB}}}}),
+                        ("history", [run])):
+            with open(os.path.join(self.tmp, f"cues-{name}.json"), "w") as f:
+                json.dump(v, f)
+
+    def decks_get(self, ago):
+        """What the next sync puts on pad A, with rekordbox's own copy changed that long ago."""
+        class Place:
+            kind, name, writable = "mac", "rekordbox", True
+            cues = staticmethod(lambda rel: {"hot:A": dict(self.RB)})
+            time = staticmethod(lambda rel, key: time.time() - ago)
+        truth, e = {"hot:A": dict(self.RB)}, cueedit._read(self.tmp).get("a.aiff")
+        if e:
+            cues.pad_apply("a.aiff", e, [Place], truth, {"rekordbox": {"hot:A": dict(self.RB)}}, {}, [], set(), {})
+        return truth["hot:A"]["name"]
+
+    def kept(self, ago, v=0, pads=None, **more):
+        return self.save(pads or [cue(5, "Kept page edit")], [cue(1, "Older")], v=v, id="k", at=time.time() - ago,
+                         again=1, slim=1, **more)
+
+    def test_a_day_old_kept_edit_never_beats_a_newer_rekordbox_change(self):
+        for older_page in (False, True):
+            with self.subTest(older_page=older_page):
+                self.rekordbox(3600)
+                if older_page:
+                    oneflight.bump(self.tmp, "cue:a.aiff")
+                code, r = self.kept(86400, v=oneflight.version(self.tmp, "cue:a.aiff") - older_page)
+                self.assertEqual((code, self.now()[0], self.decks_get(3600)), (200, "RB new", "RB new"))
+                self.assertEqual(names(r["merged"]["pads"])[0], "RB new")  # (the page shows it too)
+
+    def test_a_rekordbox_change_no_other_library_was_there_for_counts_too(self):
+        self.rekordbox(3600, changes=False, before={"hot:A": {"ms": 1000, "name": "Older"}})
+        self.assertEqual((self.kept(86400)[0], self.now()[0], self.decks_get(3600)), (200, "RB new", "RB new"))
+
+    def test_a_kept_edit_made_after_the_rekordbox_change_wins(self):
+        self.rekordbox(3600)
+        self.assertEqual((self.kept(600)[0], self.now()[0]), (200, "Kept page edit"))
+        self.assertEqual(self.decks_get(3600), "Kept page edit")
+
+    def test_changed_nobody_knows_when_is_asked_not_written_over(self):
+        self.rekordbox(3600, changes=False)
+        self.assertEqual((self.kept(86400)[0], self.now()[0]), (409, "RB new"))
+
+    def test_an_older_pad_inside_a_newer_save_keeps_its_own_time(self):
+        self.rekordbox(3600)
+        now = time.time()
+        code, _ = self.kept(600, pads=[cue(5, "Day-old A"), cue(6, "New B")],
+                            ats={"hot:A": now - 86400, "hot:B": now - 600})
+        self.assertEqual((code, self.now()[:2], self.decks_get(3600)), (200, ["RB new", "New B"], "RB new"))
+        self.assertAlmostEqual(cueedit._read(self.tmp)["a.aiff"]["times"]["hot:B"], now - 600, delta=1)
+
+    def test_the_same_for_an_older_pad_in_a_save_just_made(self):
+        self.rekordbox(3600)
+        now = time.time()
+        code, _ = self.save([cue(5, "Day-old A"), cue(6, "New B")], [cue(1, "Older")], v=0, id="k", at=now, slim=1,
+                            ats={"hot:A": now - 86400, "hot:B": now})
+        self.assertEqual((code, self.now()[:2]), (200, ["RB new", "New B"]))
+
+    def test_an_older_grid_never_goes_over_a_newer_one(self):
+        with open(os.path.join(self.tmp, "grid-edits.json"), "w") as f:
+            json.dump({"a.aiff": {"bpm": 128, "ms": 50, "b0": 0, "t": time.time() - 100}}, f)
+        grid = {"file": "a.aiff", "bpm": 127, "t0": .05, "b0": 0, "v": 0, "slim": 1, "again": 1}
+        self.assertEqual(self.ask("POST", "/api/dj/grid", {**grid, "at": time.time() - 500})[0], 409)
+        self.assertNotEqual(self.ask("POST", "/api/dj/grid", {**grid, "at": time.time() - 50})[0], 409)
+
+    def test_pads_moved_along_on_both_screens_never_drop_a_cue(self):
+        one, two, three, x = cue(1, "1"), cue(2, "2"), cue(3, "3"), cue(.5, "X")
+        self.save([one, two, three])
+        self.save([x, one, two, three], [one, two, three], v=1)
+        self.assertEqual(self.save([one, three], [one, two, three], v=1, id="p", slim=1)[0], 409)  # (the page asks)
+        self.assertEqual(self.now(), ["X", "1", "2", "3"])
 
 
 class OneAnswer(Server):
@@ -329,6 +439,90 @@ const D = deck(), U = { file: 'usb:1', title: 'Song U' }; await P.load(D, U); mo
 P.change(D, () => { D.pads[1] = c(2, 'Mine'); }); await nap(60); await P.resend(); await P.resend();
 console.log(JSON.stringify([said.filter(x => x[0] === '!'), posts.length, P.keptEdits().length]));""")
         self.assertEqual(got, [["! No. Your changes to Song U weren't saved."], 1, 1])
+
+    def test_an_earlier_save_always_goes_in_before_a_later_one(self):
+        """Pads A and B set while the app is away, then another song: the moment it's back, A's save goes first."""
+        got = self.run_js(self.APP + """
+let up = false; const land = [], f0 = base.fetch;
+base.fetch = async (u, o) => { if (!o || !o.method) return f0(u, o); const b = JSON.parse(o.body);
+  if (!up && b.file === 'a.aiff' && b.pads[1]) up = true; if (!up) throw new Error('no answer');  // (back just then)
+  land.push([b.file, n(b.pads)]); return answer(200, { v: (b.v || 0) + 1 }); };
+const D = deck(); await P.load(D, A); setTimeout(() => { up = true; }, 400);
+P.change(D, () => { D.pads[0] = c(3, 'My A'); }); P.change(D, () => { D.pads[1] = c(2, 'My B'); });
+await P.load(D, B); P.change(D, () => { D.pads[2] = c(5, 'On B'); });
+for (let i = 0; i < 400 && land.length < 3; i++) { await nap(5); if (i %% 20 === 19) await P.resend(); } await nap(30);
+console.log(JSON.stringify([land.filter(x => x[0] === 'a.aiff').map(x => x[1]), land.length, P.keptEdits().length]));""".replace("%%", "%"))
+        self.assertEqual(got, [[["My A", None, None, None], ["My A", "My B", None, None]], 3, 0])
+
+    def test_a_save_kept_from_before_goes_in_before_a_new_one(self):
+        got = self.run_js(self.APP + """
+let D = deck(); await P.load(D, A); mode = Array(99).fill('down');
+P.change(D, () => { D.pads[1] = c(2, 'First'); }); await nap(30); const first = P.keptEdits()[0].id;
+decks.length = 0; const Q = page(%s); D = deck(); await Q.load(D, A); posts.length = 0; mode = [];
+Q.change(D, () => { D.pads[2] = c(3, 'Then'); }); for (let i = 0; i < 300 && Q.keptEdits().length; i++) await nap(5); await nap(20);
+console.log(JSON.stringify([posts[0] === first, n(db.pads), Q.keptEdits().length]));""" % json.dumps(self.js))
+        self.assertEqual(got, [True, ["A", "First", "Then", None], 0])
+
+    def test_each_pad_says_when_it_was_changed(self):
+        got = self.run_js(self.APP + """
+const D = deck(), sent = []; await P.load(D, A); const f0 = base.fetch;
+base.fetch = async (u, o) => { if (o && o.method) sent.push(JSON.parse(o.body)); return f0(u, o); };
+mode = Array(3).fill('down'); P.change(D, () => { D.pads[1] = c(2, 'B'); }); await nap(15);
+P.change(D, () => { D.pads[2] = c(3, 'C'); }); await settle(); const b = sent[sent.length - 1];
+console.log(JSON.stringify([Object.keys(b.ats).sort(), b.ats['hot:B'] < b.ats['hot:C'], b.ats['hot:C'] === b.at]));""")
+        self.assertEqual(got, [["hot:B", "hot:C"], True, True])
+
+    BUTTONS = """
+let shown = []; const press = t => shown.find(b => b.textContent === t).onclick();
+base.mk = (t, o) => o; base.$ = id => id === 'ceSaid' ? { append: (...x) => { shown = x.filter(b => b.onclick); } } : null;
+"""
+
+    def test_put_them_back_never_goes_dead_when_another_song_is_loaded_meanwhile(self):
+        got = self.run_js(self.APP + self.BUTTONS + """
+base.ask = async () => true; const D = deck(); await P.load(D, A); mode = ['no'];
+P.change(D, () => { D.pads[1] = c(2, 'Mine'); }); await nap(30);
+const f0 = base.fetch; let slow = true; base.fetch = async (u, o) => { if (slow && /padcues.*a\\.aiff/.test(u) && !(o && o.method))
+  throw new Error('no answer'); return f0(u, o); };
+press('Put them back'); await nap(20); await P.load(D, B); slow = false; await nap(80);
+const told = said[said.length - 1], on = D.song.file; await press('Put them back'); await nap(20); await settle();
+console.log(JSON.stringify([told, on, D.song.file, n(D.pads), n(db.pads), P.keptEdits().length]));""")
+        self.assertEqual(got, ["! Your changes to Song A weren't saved.", "b.aiff", "a.aiff",
+                               *[["A", "Mine", None, None]] * 2, 0])
+
+    def test_the_x_drops_what_was_turned_down_for_good(self):
+        got = self.run_js(self.APP + self.BUTTONS + """
+const D = deck(); await P.load(D, A); mode = ['no']; P.change(D, () => { D.pads[1] = c(2, 'Mine'); }); await nap(30);
+const before = [P.keptEdits().length, n(D.pads)[1]]; press('×'); await nap(30); await P.resend();
+console.log(JSON.stringify([before, P.keptEdits().length, !!D.stale, n(D.pads), D.ready, n(db.pads), said[said.length - 1]]));""")
+        self.assertEqual(got, [[1, "Mine"], 0, False, ["A", None, None, None], True, ["A", None, None, None], ""])
+
+    def test_a_save_that_always_gets_an_error_ends_with_its_button_not_for_ever(self):
+        got = self.run_js(self.APP + self.BUTTONS + """
+const f0 = base.fetch; let tries = 0, bad = true; base.fetch = async (u, o) => { if (bad && o && o.method) { tries++; return answer(500, { error: 'x' }); } return f0(u, o); };
+const D = deck(); await P.load(D, A); P.change(D, () => { D.pads[1] = c(2, 'Mine'); });
+for (let i = 0; i < 400 && !D.stale; i++) await nap(5); const at = tries; for (let i = 0; i < 9; i++) await P.resend();
+bad = false; const told = said[said.length - 1]; await press('Put them back'); await nap(20); await settle();
+console.log(JSON.stringify([at, tries, told, n(db.pads), P.keptEdits().length]));""")
+        self.assertEqual(got, [5, 5, "! Your changes to Song A weren't saved.", ["A", "Mine", None, None], 0])
+
+    def test_pads_moved_along_on_both_screens_ask_which(self):
+        for answer, want in (("true", ["1", "3", None, None]), ("'other'", ["X", "1", "2", "3"])):
+            with self.subTest(answer=answer):
+                got = self.run_js(self.APP + self.BUTTONS + """
+const asked = []; base.ask = async x => { asked.push([x.yes, x.other]); return %s; };
+db.pads = pads(c(1, '1'), c(2, '2'), c(3, '3')); const D = deck(); await P.load(D, A); mode = ['no'];
+P.change(D, () => { D.pads[1] = c(3, '3'); D.pads[2] = null; }); await nap(30);
+db.pads = pads(c(.5, 'X'), c(1, '1'), c(2, '2'), c(3, '3')); await press('Put them back'); await nap(20); await settle();
+console.log(JSON.stringify([asked, n(db.pads), n(D.pads), P.keptEdits().length]));""" % answer)
+                self.assertEqual(got, [[["Keep mine", "Keep theirs"]], want, want, 0])
+
+    def test_cancel_on_which_pads_keeps_yours_and_its_button(self):
+        got = self.run_js(self.APP + self.BUTTONS + """
+base.ask = async () => false; db.pads = pads(c(1, '1'), c(2, '2'), c(3, '3')); const D = deck(); await P.load(D, A); mode = ['no'];
+P.change(D, () => { D.pads[1] = c(3, '3'); D.pads[2] = null; }); await nap(30);
+db.pads = pads(c(.5, 'X'), c(1, '1'), c(2, '2'), c(3, '3')); await press('Put them back'); await nap(30);
+console.log(JSON.stringify([n(db.pads), n(D.pads), P.keptEdits().length, shown.map(b => b.textContent)]));""")
+        self.assertEqual(got, [["X", "1", "2", "3"], ["1", "3", None, None], 1, ["Put them back", "×"]])
 
     def test_a_browser_that_keeps_nothing_still_saves(self):
         got = self.run_js(self.APP + """

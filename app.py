@@ -3909,11 +3909,17 @@ def grid_save(body):
     except (KeyError, TypeError, ValueError):
         return "That grid didn't come through. Load the song again."
     try:
-        grid_apply(rel, bpm, t0, b0)
+        grid_apply(rel, bpm, t0, b0, t=made_at(body))
     except ValueError as e:
         return str(e)
     dj_change("grid", 8)  # (each change waits again: a few nudges in a row go out in one run)
     return None
+
+
+def grid_t(rel):
+    """When the song's grid was last set, here or taken from a library (0: never)."""
+    e = gridedit.load(DIR).get(rel)
+    return e.get("t") or 0 if isinstance(e, dict) else 0
 
 
 def settled_grid(rel):
@@ -4107,8 +4113,9 @@ def pad_current(rel):
 def pad_onto_newer(body):
     """A cue save made on an older version (another screen saved since): the slots you changed go onto the newer
     copy, the rest stay the newer one's (a 3-way merge). Where both changed the same slot, yours wins: it's what you
-    did in the page in front of you. Only a save kept in the browser a while ("at": when you made it) gives way to a
-    change made after it. None, so it's turned away, only when the cues can't be read."""
+    did in the page in front of you. Only an edit kept in the browser a while (made_at) gives way to a change made
+    after it, in rekordbox too, slot by slot. None, so it's turned away and the page asks: the cues can't be read, a
+    slot changed and nothing says when, or both moved pads along and a cue would drop out (pads_clash)."""
     rel = str(body.get("file", ""))
     cur = pad_cues(rel) if song_path(rel) else None
     now = cur and pad_keyed(rel, cur["pads"], cur["mem"])
@@ -4117,10 +4124,16 @@ def pad_onto_newer(body):
         return None
     clean = cueedit.cues.clean
     mine = {k for k in set(base) | set(want) if clean(want.get(k)) != clean(base.get(k))}
-    made = made_at(body)
-    if made:
+    moved = {k: made for k in mine if clean(now.get(k)) not in (clean(base.get(k)), clean(want.get(k)))
+             and (made := made_at(body, k))}
+    if moved:
         later = phone.mac_times(DIR, rel)
-        mine = {k for k in mine if clean(now.get(k)) == clean(base.get(k)) or later(k) <= made}
+        if not all(later(k) for k in moved):
+            return None
+        mine -= {k for k, made in moved.items() if later(k) > made}
+    hot = lambda c: [cueedit.cues.clean(c.get("hot:" + x)) for x in cueedit.LETTERS]
+    if pads_clash(hot(base), hot(want), hot(now), hot({**now, **{k: want.get(k) for k in mine}})):
+        return None
     shift = pad_shift(rel)
     key = lambda c: "mem:%d" % max(0, c["ms"] if isinstance(c.get("ms"), int) else
                                      int(round((float(c.get("s", 0)) + shift) * 1000)))
@@ -4130,10 +4143,21 @@ def pad_onto_newer(body):
             "mem": [c for c in cur["mem"] if key(c) not in mine] + [c for c in sent if key(c) in mine]}
 
 
-def made_at(body):
-    """When a cue save was really made ("at"), for one the page kept and sent later (it says "again", or it's over a
-    minute old); None for one made now."""
+def pads_clash(base, mine, theirs, got):
+    """Whether pads merged slot by slot (got) drop or double a cue nobody took out: both screens moved cues along to
+    other pads (cueeditor.js padsClash is the same check)."""
+    ids = lambda pads: [c["ms"] for c in pads if c]
+    b, m, t, g = map(ids, (base, mine, theirs, got))
+    return any(g.count(x) > max(m.count(x), t.count(x)) or x in m and x in t and x not in g for x in {*g, *t}) or \
+        any(c and c["ms"] not in b and c["ms"] not in g and n and n["ms"] in b for c, n in zip(theirs, got))
+
+
+def made_at(body, key=None):
+    """When a save was really made ("at"; one slot of it: its own time in "ats"), for one the page kept and sent later
+    (it says "again", or it's over a minute old); None for one made now."""
     at = body.get("at")
+    if key and isinstance(body.get("ats"), dict):
+        at = body["ats"].get(key if key.startswith("hot:") else "mem") or at
     ok = isinstance(at, (int, float)) and not isinstance(at, bool)
     return float(at) if ok and 0 < at < time.time() - (0 if body.get("again") else 60) else None
 
@@ -4200,7 +4224,7 @@ def pad_save(body):
                     if isinstance(c, dict)]
             kept = {c["ms"] for c in sent if isinstance(c.get("ms"), int) and not isinstance(c.get("ms"), bool)}
             want = cueedit.quantize(base, want, g, shift, kept)
-    cueedit.queue(DIR, rel, base, want, made_at(body))
+    cueedit.queue(DIR, rel, base, want, lambda k: made_at(body, k))
     dj_change("cue", 8)  # (each save waits again: a few edits in a row go out in one run)
     return None
 
@@ -6158,7 +6182,13 @@ class Handler(BaseHTTPRequestHandler):
                     cur = pad_cues(body["file"])
                     return self.send(200, {"v": oneflight.version(DIR, key),
                                            "merged": {"pads": cur["pads"], "mem": cur["mem"]}})
-                if key and not oneflight.fresh(DIR, key, body.get("v")):  # (cues: yours onto the newer copy)
+                ats = body["ats"] if isinstance(body.get("ats"), dict) else ()
+                late = made_at(body) or any(made_at(body, k) for k in ats)
+                if key and key.startswith("grid:") and late and late < grid_t(body["file"]):  # (changed since)
+                    return self.send(409, oneflight.stale(DIR, key))
+                # (cues: yours onto the newer copy. One kept a while too, whatever its version: a change made in
+                # rekordbox or on a deck since doesn't raise it, and the newest change of each pad wins)
+                if key and (not oneflight.fresh(DIR, key, body.get("v")) or late and key.startswith("cue:")):
                     if not (key.startswith("cue:") and (body := pad_onto_newer(body))):
                         return self.send(409, oneflight.stale(DIR, key))
                     merged = {"pads": body["pads"], "mem": body["mem"]}  # (the page takes the other screen's slots in)

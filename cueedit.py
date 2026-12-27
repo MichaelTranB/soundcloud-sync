@@ -176,8 +176,8 @@ def _write(dir, data):
 
 def queue(dir, rel, base, want, when=None):
     """Your edit of one song's pads ({key: cue or None}, rekordbox's clock), kept until a cues.py run takes it.
-    when: when the edit was really made (a phone's, made offline a while ago): the slots it changes keep that time,
-    so a deck's change made after it still wins (else now)."""
+    when: when the edit was really made (a phone's, made offline a while ago; or a function, slot by slot): the slots
+    it changes keep that time, so a deck's change made after it still wins (else now)."""
     with oneflight.edits(dir), _lock(dir):  # (its version goes up with it: an older tab's save is turned away)
         data = _read(dir)
         old = data.get(rel) or {}
@@ -185,14 +185,20 @@ def queue(dir, rel, base, want, when=None):
         # a memory cue the waiting edit itself added: its base stays None, never the edit's own cue, or the cue
         # would look unchanged and be lost (one added in a library since keeps the base it has now)
         added = set(old.get("cues") or {}) - set(first) if isinstance(old.get("base"), dict) else set()
+        held = set(changed(old)) if old else set()
         for k, v in base.items():
             first.setdefault(k, None if k in added and k.startswith("mem:") else v)
         # the slots this save leaves as it found them keep what the waiting edit already does to them: a screen that
         # saved on a copy without another screen's cue (a merged save, the phone) never takes it out by not having it
         mine = {k for k in set(want) | set(base) if cues.clean(want.get(k)) != cues.clean(base.get(k))}
+        # a slot only this save changes starts from what this save found there, not from the waiting edit's copy of it:
+        # that one may have been made after this one, with this very cue already on it, and landed first (it would
+        # look unchanged, and be lost)
+        for k in mine - held if old else ():
+            first[k] = base.get(k)
         if old:
             was, want = old.get("cues") or {}, dict(want)
-            for k in set(changed(old)) - mine:
+            for k in held - mine:
                 if k in was or not k.startswith("mem:"):
                     want[k] = was.get(k)
                 else:
@@ -203,11 +209,11 @@ def queue(dir, rel, base, want, when=None):
         now, times = time.time(), dict(old.get("times") or {})
         # each slot keeps the time of its own last edit: changing one pad never makes an older edit of another look
         # newer than a cue changed on a deck in between (cues.pad_apply goes by it)
-        for k in set(changed(old)) - mine if old.get("t") else ():
+        for k in held - mine if old.get("t") else ():
             times.setdefault(k, old["t"])
         for k in mine:
-            if when:
-                times[k] = min(float(when), now)
+            if t := when(k) if callable(when) else when:
+                times[k] = min(float(t), now)
             else:
                 times.pop(k, None)
         data[rel] = {"base": first, "cues": want, "t": now, **({"touch": sorted(touch)} if touch else {}),
