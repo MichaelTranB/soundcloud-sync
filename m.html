@@ -731,7 +731,7 @@ async function dropsNote(got) {
     : esc(M.done || M.undone || M.failed) + (M.serato ? '<br><span class="dim">Serato follows at the next update</span>' : '') + '</span>' + (M.done ? '<button data-drops="undo">Undo</button>' : '') + x) + '</div>';
   clearTimeout(dropsNote.t);
   if (M && 'doing' in M) { dropsNote.on = true; dropsNote.t = setTimeout(dropsNote, 2500); }
-  else if (dropsNote.on) { dropsNote.on = false; if (M) toast(M.done || M.undone || M.failed); }
+  else if (dropsNote.on) { dropsNote.on = false; if (M && !$('#drops').offsetParent) toast(M.done || M.undone || M.failed); }
 }
 async function dropsDo(body, b) {
   if (b) b.disabled = true;

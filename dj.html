@@ -1397,9 +1397,8 @@ async function dropsAsk(scope, then) {
   let c = null;
   try { const r = await fetch('/api/dj/drop-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
     c = await r.json(); } catch (e) { c = null; }
-  const no = why => { say(why, true); toast(why, true); };
-  if (!c || c.error) return no((c && c.error) || 'The app didn\'t answer. Try again in a moment.');
-  if (!c.n) return no(c.left.length === 1 ? 'Left alone: ' + c.left[0].why + '.' : c.left.length ? 'No new drops of yours there.' : 'Already filled in.');
+  if (!c || c.error) return toast((c && c.error) || 'The app didn\'t answer. Try again in a moment.', true);
+  if (!c.n) return toast(c.left.length === 1 ? 'Left alone: ' + c.left[0].why + '.' : c.left.length ? 'No new drops of yours there.' : 'Already filled in.');
   const L = el('div', { className: 'mendList' }), rows = [];
   const title = () => { const n = rows.filter(r => r.cb.checked).length, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
     if (h) h.textContent = 'Fill in ' + nSongs(n) + ' from your drops?'; if (ok) ok.disabled = !n; };
