@@ -1288,8 +1288,10 @@ def load(dir):
     try:
         with open(os.path.join(dir, FILE)) as f:
             got = json.load(f)
-        return got if isinstance(got, dict) and isinstance(got.get("songs"), dict) else {"songs": {}}
-    except (OSError, ValueError):
+        return got if isinstance(got, dict) and isinstance(got.get("songs"), dict) else {"songs": {}, "lost": 1}
+    except ValueError:  # (damaged: which songs are yours was in it, yourwork.unnoted)
+        return {"songs": {}, "lost": 1}
+    except OSError:
         return {"songs": {}}
 
 
@@ -1568,7 +1570,7 @@ def rerun(have, got, lock=(), step=None, his=()):
 
 
 KEEP = ("placed", "noroom", "asked", "kept", "gone", "cut", "off", "rev", "srev", "barfmt", "wf", "labeled",
-        "touched")  # what stays when a song is worked out again
+        "touched", "mine", "cutat")  # what stays when a song is worked out again
 MOVE = ("done", "look", "looks", "bars", "srev")  # and when the cues The Crate put move with it
 LATE = ("redlate", "latewas", "latehist")  # an earlier redo's write still owed to a USB (cues.sync)
 

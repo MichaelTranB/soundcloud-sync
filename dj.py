@@ -674,6 +674,8 @@ def grids(dir, src, songs, stick, usb, follow=False):
         stick = ""
     job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {}),
            **({"label": at, "main": options(dir)["mainApp"]} if stick else {})}
+    if stick and not follow and options(dir)["cues"]:  # (the USB's name in the cue state: where you set cues last)
+        job["cues"] = label(dir, stick) or ""
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],

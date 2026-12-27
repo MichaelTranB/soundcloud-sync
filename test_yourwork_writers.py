@@ -62,6 +62,37 @@ class StickGrid(test_gridedit.UsbRekordbox):
             self.assertIn(rekordbox_usb.OPEN, rekordbox_usb.one(dict(self.job, songs=[song]), is_open=lambda: True))
 
 
+class MacGrid(unittest.TestCase):
+    """The beat grids' write into rekordbox's library on this Mac: only what was read a moment ago."""
+
+    def put(self, meanwhile=lambda db: None, is_open=lambda: False):
+        import cues, rekordbox
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        file = os.path.join(d, "master.db")
+        with open(file, "wb") as f:
+            f.write(b"x")
+        db, copied = mock.MagicMock(), []
+        db.session.execute.return_value.scalar.return_value = 1
+        have = {"a.aiff": {"id": "1", "cues": {}}}
+        with mock.patch.object(cues, "mac_open", lambda *a: db), mock.patch.object(cues, "mac_file", lambda *a: file), \
+                mock.patch.object(cues, "mac_read", lambda *a, **k: have), \
+                mock.patch.object(cues, "analyses", lambda *a: {"a.aiff": os.path.join(d, "ANLZ0000.DAT")}), \
+                mock.patch.object(rekordbox, "backup", lambda *a, **k: copied.append(a)), \
+                mock.patch.object(gridedit, "newer", lambda *a: None), mock.patch.object(gridedit, "_parts", lambda *a: []):
+            p, _ = gridedit.mac_place({"master": file, "src": d}, {"a.aiff": {"rel": "a.aiff"}}, [], is_open)
+            meanwhile(file)
+            grids = {"a.aiff": {"bpm": 121.5, "ms": 333.0}}
+            p.write(grids, d)
+        self.assertEqual(bool(grids), bool(copied))
+        return bool(grids)
+
+    def test_only_while_nothing_changed_since_it_was_read(self):
+        self.assertTrue(self.put())
+        self.assertFalse(self.put(lambda file: os.utime(file, (1, 1))))
+        self.assertFalse(self.put(is_open=first_open()))
+
+
 class GridIsYours(test_grid_main.Main):
     """A grid you move in rekordbox makes the whole song yours (yourwork.find takes it at the cue run)."""
 
@@ -166,8 +197,25 @@ class Copies(unittest.TestCase):
 
 
 def load_tests(loader, tests, pattern):  # (only the tests written here, not those of the classes they build on)
-    return unittest.TestSuite(c(n) for c in (StickGrid, GridIsYours, MacLibrary, Copies)
+    return unittest.TestSuite(c(n) for c in list(globals().values())
+                              if isinstance(c, type) and issubclass(c, unittest.TestCase) and c.__module__ == __name__
                               for n in vars(c) if n.startswith("test_"))
+
+
+class Tempo(unittest.TestCase):
+    def test_the_tempo_step_reads_the_library_it_is_given(self):
+        """tempo.py as dj.py starts it: REKORDBOX_DB, never the Mac's own library beside it."""
+        import io, runpy, sys
+        import rekordbox_usb
+        got = []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"REKORDBOX_DB": os.path.join(d, "copy.db")}), \
+                mock.patch.object(rekordbox_usb, "mac", lambda job, master=None: got.append(master) or {}), \
+                mock.patch.object(rekordbox_usb, "edited", lambda *a: {}), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"dir": d, "songs": []}))), \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tempo.py"), run_name="__main__")
+            self.assertEqual(got, [os.environ["REKORDBOX_DB"]])
 
 
 if __name__ == "__main__":
