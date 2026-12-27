@@ -276,6 +276,25 @@ def undo(dir, rel):
         return {"keep": dict(keep)}
 
 
+@_yours
+def back(dir, rel, old, new):
+    """A grid put in for you (new: [bpm, ms]) out again: the one the song had before it (old), as a new change; none:
+    let go, so each library's own grid counts again. None when the song's grid isn't that one any more."""
+    with _lock(dir):
+        edits = load(dir)
+        e = edits.get(rel)
+        if not isinstance(e, dict) or not e.get("bpm"):
+            return None
+        if abs(e["bpm"] - new[0]) >= 0.0001 or abs(e["ms"] - new[1]) >= 0.01:
+            return None
+        if old:
+            return _put(dir, rel, old[0], old[1], None, "you")
+        _keep(dir, history(dir) + [{"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "you"}])
+        del edits[rel]
+        save(dir, edits)
+        return {}
+
+
 def can_undo(dir, rel):
     rows, e = history(dir), load(dir).get(rel)
     if isinstance(e, dict):

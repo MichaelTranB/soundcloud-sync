@@ -52,7 +52,7 @@ class Settings(Twins):
         self.assertFalse(usbroles.may_sync(self.dir, self.b))
         self.assertIs(self.rec(A).get("auto"), None)  # (A's record untouched by B's pick)
         self.assertIs(self.rec(B)["auto"], False)
-        with mock.patch.dict(os.environ, {usbroles.PRESS: "1"}):  # Send to decks
+        with mock.patch.dict(os.environ, {usbroles.PRESS: "1"}):  # Update DJ apps & USB
             self.assertTrue(usbroles.may_sync(self.dir, self.b))
         self.assertTrue(usbroles.allowed(self.dir, self.b))  # (a press still may: only the plug-in run waits)
 
@@ -423,7 +423,7 @@ class ReviewFixes(Twins):
             src = f.read()
         self.assertEqual(src.count("env=pressed(main_press())"), 3)  # (a problem's fix, Put back, Undo)
         self.assertEqual(src.count("dj_run(0, press=main_press())"), 2)  # (a health fix, a problem's Try again)
-        self.assertEqual(len(re.findall(r"env=pressed\(\)[,)]", src)), 3)  # (Send to decks, now or after a copy, and Copy Now: every USB of yours)
+        self.assertEqual(len(re.findall(r"env=pressed\(\)[,)]", src)), 3)  # (the update button, Copy Now: every USB)
         import app
         with mock.patch.object(app, "DIR", self.dir):
             self.assertEqual(app.main_press(), A)
@@ -432,8 +432,8 @@ class ReviewFixes(Twins):
         import app, autodecks
         autodecks.mark(self.dir)
         autodecks.mark(self.dir)
-        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Sending in a moment")
-        self.assertEqual(autodecks.status(self.dir, True, "Lexar", auto=False)["say"], "2 changes wait for Send to decks")
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["say"], "Updating in a moment")
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar", auto=False)["say"], "2 changes waiting")
         self.main_off()
         ran = []
         with mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "usb_copy", lambda: None), \
@@ -562,7 +562,7 @@ class RoundThree(Twins):
             app.dj_run(0, press=True)
             app.dj_run(0)
         self.assertEqual(envs, [A, "1", None])
-        app._dj["timer"], app._dj["press"] = mock.Mock(), A  # (one waiting for A, then Send to decks: every USB)
+        app._dj["timer"], app._dj["press"] = mock.Mock(), A  # (one waiting for A, then Update DJ apps & USB: every USB)
         with mock.patch.object(app.threading, "Timer", lambda w, fn: mock.Mock()):
             app.dj_run(0, press="-")
             self.assertEqual(app._dj["press"], A)  # (an id that couldn't be read never replaces one that could)
@@ -583,7 +583,7 @@ class RoundThree(Twins):
             self.assertIsNone(app.problem_fix({"line": "PROBLEM x"}))
         self.assertEqual(posts, ["/api/dj/rekordbox-quit"])
         self.assertEqual(app._dj["after_quit"], A)
-        app.quit_then("-")  # (another, its stick unread: A stays; Send to decks meanwhile: every USB)
+        app.quit_then("-")  # (another, its stick unread: A stays; Update DJ apps & USB meanwhile: every USB)
         self.assertEqual(app._dj["after_quit"], A)
         self.assertIs(app.together(A, True), True)
         apps = iter([{"rekordbox"}, set()])
@@ -610,7 +610,7 @@ class RoundThree(Twins):
         import autodecks
         autodecks.mark(self.dir)
         st = autodecks.status(self.dir, False, "Lexar", auto=False)
-        self.assertEqual(st["say"], "1 change waits for Send to decks")
+        self.assertEqual(st["say"], "1 change waiting")
         self.assertNotIn("plug it in", st["tip"])
         self.assertEqual(autodecks.status(self.dir, False, "Lexar")["say"], "1 change waits for Lexar")
 
@@ -651,7 +651,7 @@ class OwnSection(unittest.TestCase):
         at, fold = page.index('<section class="club" id="autoSync"'), page.index('<details class="fold" id="moreUsb">')
         self.assertLess(at, fold)  # (never inside the folded part)
         js = page[page.index("const au = $('autoSync')"):page.index("// the health check (health.py)")]
-        for say in ("'Syncs when plugged in'", "'Only with Send to decks'", "aria-pressed"):
+        for say in ("'Syncs when plugged in'", "'Only with Update DJ apps & USB'", "aria-pressed"):
             self.assertIn(say, js)
         self.assertNotIn("\u27f3", js)
         self.assertNotIn("⟳", js)

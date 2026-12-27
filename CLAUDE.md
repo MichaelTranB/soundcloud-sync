@@ -285,6 +285,12 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   step for him (rekordbox can't analyse a USB song). Also while rekordbox is open (only files untouched 60 s, `SETTLE`: rekordbox never holds
   them open; its databases still wait), and every minute while it is open (`app.usb_mend`, `rekordbox_usb.py mend`,
   library only read). Tests must set `REKORDBOX_DB` to a scratch copy. Not yet tried on a real deck.
+- **Cues set while streaming on a deck (`streamcues.py`, `stream-cues.json`)** come in by themselves
+  (`app.deck_cues_go`: the half minute's look and the page's), one song at a time, never while a run or sync writes.
+  The newest edit wins per pad: Engine keeps one time per song (`lastEditTime`), yours is in `cue-times.json`
+  (`cuetimes.py`: exact from the Cue Editor, from cue runs for rekordbox). The loser goes to `cues-history.json`. A song
+  with an edit in `cue-edits.json` is left until it's gone. Only what the times can't decide, "Same song?" and a song
+  that can't be lined up are asked about, always by name, never a count. Tests: `test_streamcues.py`.
 - **Close rekordbox to finish (`waiting.py`, `rekordbox-waiting.json`, `rbwait.js`):** what only a closed rekordbox
   can take (`rekordbox_usb.waits`, cues' `heldSongs`) is counted; one Mac notice per plug-in or bigger batch, a banner
   on both pages (Quit rekordbox, Later), "USB ready" once done. rekordbox, Engine DJ or Serato closing runs `dj.py` at
