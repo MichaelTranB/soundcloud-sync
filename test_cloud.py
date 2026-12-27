@@ -576,6 +576,28 @@ class Cloud(unittest.TestCase):
                             "gwas": g, "base": {"pads": pads(), "mem": []}, "pads": pads(), "mem": []}]
         cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
         self.assertEqual(got, [("clear", None)])
+        now, seq = time.time(), 9  # (the cloud had no grid, and this Mac's was set 30 s ago: the newest of the two)
+        for ago, said, want in ((600, {"gwas": None}, "lost"), (5, {"gwas": None}, "put"), (600, {}, "put")):
+            with self.subTest(ago=ago, **said):  # ({}: an older cloud that didn't say: its word, as before)
+                got.clear()
+                seq += 1
+                self.fake.edits = [{"seq": seq, "id": f"n{seq}", "f": "song.aiff", "source": "phone", "t": now - ago,
+                                    "base": {"pads": pads(), "mem": []}, "pads": pads(), "mem": [], "grid": mine,
+                                    "gbase": None, "gwon": True, **said}]
+                cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
+                self.assertEqual(got, [(want, mine)])
+
+    def test_cues_that_cant_be_read_are_never_sent_as_no_cues(self):
+        self.connect()
+        self.run_once()
+        was = self.fake.songs["song.aiff"]["cues"]
+        self.assertTrue(was)
+        unread = lambda rel: None if rel == "song.aiff" else self.current(rel)
+        cloud.run(self.dir, self.listing, unread, keyed, self.extra)
+        self.assertEqual(self.fake.songs["song.aiff"]["cues"], was)
+        self.mac["song.aiff"] = {}  # (all of them deleted: that does go up)
+        self.run_once()
+        self.assertFalse(any(self.fake.songs["song.aiff"]["cues"].values()))
 
     def test_each_pads_own_time_comes_along_and_one_nobody_can_date_keeps_the_macs_and_is_logged(self):
         self.connect()

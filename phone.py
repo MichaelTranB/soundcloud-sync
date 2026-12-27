@@ -442,8 +442,10 @@ def _grid(rec, e, t, grid, rel):
         return []
     won, kept = e.get("gwon"), bool(base and same_grid(cur, base))
     # Decided in the cloud, which told the phone: the same winner here, so its notice and Swap hold. Not over a grid the
-    # cloud hadn't seen (gwas: the one it replaced), nor one set here nobody knows when: those are decided below.
-    if won is False or won is True and (cur is None or kept or mac_t and same_grid(cur, page_grid(e.get("gwas")) or cur)):
+    # cloud hadn't seen (gwas: the one it replaced, None: it had none; not there: an older cloud didn't say), nor one
+    # set here nobody knows when: those are decided below.
+    if won is False or won is True and (cur is None or kept or mac_t and (
+            "gwas" not in e or same_grid(cur, page_grid(e["gwas"])))):
         if won:
             grid.put(rel, mine, "phone", t)
             rec["grid"] = {"before": cur, "after": mine}

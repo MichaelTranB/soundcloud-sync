@@ -1184,7 +1184,7 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
         edits = got.get("edits") or []
         if edits or held:
             batch = held + [{k: e.get(k) for k in ("id", "f", "t", "ats", "base", "pads", "mem", "grid", "gbase",
-                                                 "gwon", "gwas", "gclear")} for e in edits]
+                                                 "gwon", "gwas", "gclear") if k != "gwas" or k in e} for e in edits]
             bad = set()
             try:
                 res = phone.sync(dir, batch, current, keyed, grid=grid, when=when, at=at)
@@ -1350,8 +1350,11 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                 if not x:
                     cant.add(rel)
                     continue
+                mine = current(rel)
+                if mine is None:  # (not the same as no cues: sent as none, the phone would lose them)
+                    raise ValueError("its cues didn't come through")
                 meta = {k: v for k, v in row.items() if k not in ("f", "ok")}
-                body = {"f": rel, "meta": meta, "cues": current(rel) or {}, "shift": x.get("shift") or 0,
+                body = {"f": rel, "meta": meta, "cues": mine, "shift": x.get("shift") or 0,
                         "grid": x.get("grid"), "smart": x.get("smart") or [], "ok": row.get("ok") or 0}
                 m = media.get(rel) or {}
                 sig = _sig(x["path"])
