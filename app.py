@@ -7178,7 +7178,7 @@ _cloud_now = threading.Event()
 def cloud_once():
     if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import,
                  safe=(safe_op, lambda: safe_state(dj.options(DIR))), came=sc_came, mine=lists_sync,
-                 when=slot_times):  # (Sync history for the phone away from home)
+                 when=slot_times, at=slot_at):  # (Sync history for the phone away from home)
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 

@@ -421,7 +421,7 @@ global.fetch = async (u, o) => {
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(json.loads(r.stdout), ["Mine", True, [{"n": "Mine"}, {"n": "Drop (17.1)"}], False])
-        self.assertIn("D.rev = (D.rev || 0) + 1", js[js.index("  function change(D, f)"):js.index("  function undo(D)")])
+        self.assertIn("D.rev = (D.rev || 0) + 1", js[js.index("  function change(D, f"):js.index("  function undo(D)")])
 
 
 @unittest.skipUnless(NODE, "needs node")

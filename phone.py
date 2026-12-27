@@ -269,11 +269,13 @@ def review(dir, rel, ok=True, t=None):
 
 # ---- merging the phone's edits -----------------------------------------------------------------------------------
 
-def merge(base, mine, cur, mine_t, theirs_t):
+def merge(base, mine, cur, mine_t, theirs_t, sure=None):
     """One song's cues ({key: cue or None}, all in the same clean form) as the phone started from (base), as the
     phone left them (mine) and as the Mac has them now (cur). theirs_t(key): when the Mac last changed that slot (0
-    unknown); mine_t the same for the phone, or one time for all of it. Returns (want, conflicts): want the merged slots; conflicts [{key, kept, lost, mine}] where both sides
-    changed one slot differently (mine: True when the phone's was kept)."""
+    unknown); mine_t the same for the phone, or one time for all of it. Returns (want, conflicts): want the merged
+    slots; conflicts [{key, kept, lost, mine}] where both sides changed one slot differently (mine: True when the
+    phone's was kept). sure(key): whether theirs_t is the change's own time, not just when it was seen here: with no
+    telling which came first the Mac's stays and the conflict is a question ("ask"), as app.pad_onto_newer's."""
     want, out = {}, []
     for k in sorted(set(base) | set(mine) | set(cur)):
         b, m, c = (cues.clean(x.get(k)) for x in (base, mine, cur))
@@ -282,9 +284,12 @@ def merge(base, mine, cur, mine_t, theirs_t):
         elif c == b:
             want[k] = m           # only the phone changed it
         else:
-            win = (mine_t(k) if callable(mine_t) else mine_t) >= (theirs_t(k) or 0)
+            me, t = mine_t(k) if callable(mine_t) else mine_t, theirs_t(k) or 0
+            ask = sure is not None and (not t or t >= me and not sure(k))
+            win = me >= t and not ask
             want[k] = m if win else c
-            out.append({"key": k, "kept": m if win else c, "lost": c if win else m, "mine": win})
+            out.append({"key": k, "kept": m if win else c, "lost": c if win else m, "mine": win,
+                        **({"ask": True} if ask else {})})
     return want, out
 
 
@@ -435,8 +440,10 @@ def _grid(rec, e, t, grid, rel):
     cur, mac_t = grid.now(rel)
     if same_grid(mine, cur):
         return []
-    won = e.get("gwon")
-    if isinstance(won, bool):  # (decided in the cloud, which told the phone: the same winner here, so its notice and Swap hold)
+    won, kept = e.get("gwon"), bool(base and same_grid(cur, base))
+    # Decided in the cloud, which told the phone: the same winner here, so its notice and Swap hold. Not over a grid the
+    # cloud hadn't seen (gwas: the one it replaced), nor one set here nobody knows when: those are decided below.
+    if won is False or won is True and (cur is None or kept or mac_t and same_grid(cur, page_grid(e.get("gwas")) or cur)):
         if won:
             grid.put(rel, mine, "phone", t)
             rec["grid"] = {"before": cur, "after": mine}
@@ -444,11 +451,12 @@ def _grid(rec, e, t, grid, rel):
             grid.lost(rel, mine)
         return []
     out = []
-    if cur is None or (base and same_grid(cur, base)):
+    if cur is None or kept:
         win = True
     else:
-        win = t >= (mac_t or 0)
-        out.append({"key": "grid", "kept": mine if win else cur, "lost": cur if win else mine, "mine": win})
+        win = t >= (mac_t or 0) > 0  # (not set in The Crate: nobody knows when, so it's asked and the Mac's stays)
+        out.append({"key": "grid", "kept": mine if win else cur, "lost": cur if win else mine, "mine": win,
+                    **({} if mac_t else {"ask": True})})
     if win:
         grid.put(rel, mine, "phone", t)
         rec["grid"] = {"before": cur, "after": mine}
@@ -498,13 +506,18 @@ def _sync(dir, edits, current, keyed, now, grid=None, when=None, at=None):
             t = now
         if rel not in times:
             f = when and when(rel, cur)
-            times[rel] = (lambda k, f=f: f(k)[0]) if f else mac_times(dir, rel)
+            times[rel] = f or mac_times(dir, rel)
         got, ats = fresh.setdefault(rel, {}), e.get("ats") if isinstance(e.get("ats"), dict) else {}
 
         def mine_t(k, ats=ats, rel=rel, t=t):  # (each slot by its own change: several made offline are one edit)
             x = ats.get(k) if k == "grid" else at(ats, k, rel) if at else None
             return min(float(x), now) if isinstance(x, (int, float)) and x > 0 else t
-        want, c = merge(base, mine, cur, mine_t, lambda k: max(times[rel](k), got.get(k, 0)))
+        if when:
+            mac = {}  # (each slot looked up once, only where both changed)
+            told = lambda k: mac.setdefault(k, (got[k], True) if k in got else times[rel](k))
+            want, c = merge(base, mine, cur, mine_t, lambda k: told(k)[0], lambda k: told(k)[1])
+        else:
+            want, c = merge(base, mine, cur, mine_t, lambda k: max(times[rel](k), got.get(k, 0)))
         put = {k: mine_t(k) for k in set(want) | set(cur) if cues.clean(want.get(k)) != cues.clean(cur.get(k))}
         got.update(put)
         changed = _put(dir, rel, cur, want, lambda k: put.get(k, t))

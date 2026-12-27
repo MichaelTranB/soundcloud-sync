@@ -207,7 +207,7 @@ retype(cur.pads[0], 'Drop'); console.log(JSON.stringify(cur.pads[0].name));
             self.assertIn('data-a="part" data-k="%s"' % k, PHONE)
 
     def test_every_edit_on_the_mac_goes_through_change(self):
-        body = JS[JS.index("  function change(D, f)"):JS.index("  // the parts an edit touched")]
+        body = JS[JS.index("  function change(D, f"):JS.index("  // the parts an edit touched")]
         self.assertIn("f(); parts(D, was);", body)
         lost = JS[JS.index("  function undoLost("):JS.index("  function giveUndo(")]  # (a change the app dropped: no edit)
         self.assertEqual((JS.count("D.undo.push("), lost.count("D.undo.push(")), (2, 1))  # (no edit pushes its own Undo past

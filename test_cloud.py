@@ -571,6 +571,31 @@ class Cloud(unittest.TestCase):
                             "gbase": {"bpm": 120.0, "t0": 0, "b0": 1}, "gwon": False}]
         cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
         self.assertEqual(got, [("lost", mine)])  # (newer by its own clock, but the cloud kept the Mac's: so does the Mac)
+        got.clear()  # (an Undo there back to no grid comes with the grid it undid, and clears that one)
+        self.fake.edits = [{"seq": 9, "id": "u1", "f": "song.aiff", "source": "undo", "t": time.time() + 60, "gclear": True,
+                            "gwas": g, "base": {"pads": pads(), "mem": []}, "pads": pads(), "mem": []}]
+        cloud.run(self.dir, self.listing, self.current, keyed, self.extra, grid=Grid())
+        self.assertEqual(got, [("clear", None)])
+
+    def test_each_pads_own_time_comes_along_and_one_nobody_can_date_keeps_the_macs_and_is_logged(self):
+        self.connect()
+        self.run_once()
+        now, C = time.time(), {**B, "ms": 3000}
+        self.mac["song.aiff"] = {"hot:A": B}
+        for id, when, ats, want in (("e1", (now - 3600, True), {"hot:A": now - 86400, "hot:C": now}, B),
+                                    ("e2", (now - 3600, True), {"hot:A": now - 60, "hot:C": now}, C),
+                                    ("e3", (0, False), {"hot:A": now, "hot:C": now}, B)):
+            with self.subTest(id):
+                if os.path.exists(os.path.join(self.dir, "cue-edits.json")):
+                    os.replace(os.path.join(self.dir, "cue-edits.json"), os.path.join(self.dir, "was.json"))
+                self.fake.edits = [{"seq": 7 + int(id[1]), "id": id, "f": "song.aiff", "source": "phone", "t": now, "ats": ats,
+                                    "base": {"pads": pads(A=A), "mem": []}, "pads": pads(A=C, C=A), "mem": []}]
+                cloud.run(self.dir, self.listing, self.current, keyed, self.extra, when=lambda rel, cues: lambda k: when,
+                          at=lambda ats, k, rel: ats.get(k))
+                got = self.current("song.aiff")
+                self.assertEqual((got["hot:A"]["ms"], got["hot:C"]["ms"]), (want["ms"], A["ms"]))
+        with open(os.path.join(self.dir, "cloud.log"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("no telling which came first"), 1)
 
     def test_an_odd_edit_never_holds_up_the_rest(self):
         self.connect()

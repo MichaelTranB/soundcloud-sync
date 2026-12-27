@@ -2075,7 +2075,7 @@ async function send(retry = true) {
       }
       const name = f => (songs.find(s => s.f === f) || {t: f}).t;
       const ns = await kv('notices', []);
-      for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, t: name(c.f)});
+      for (const c of r.conflicts) ns.push({id: c.id, key: c.key, f: c.f, mine: c.mine, ask: c.ask, t: name(c.f)});
       for (const e of q) if (r.bad.includes(e.id) && !ns.some(n => n.bad && n.f === e.f)) ns.push({id: e.id, f: e.f, bad: true, t: name(e.f)});
       const held = new Set((await editTx((s, rows) => rows.filter(e => e.held && mine(e)))).map(e => e.f));  // (sent at last: said no more)
       await put('kv', ns.filter(n => !n.bad || held.has(n.f)), 'notices'); notes();
@@ -2106,15 +2106,15 @@ async function notes() {
   const ns = await kv('notices', []), hint = Object.keys(taken).length > 0 && !(await kv('usbHint', false));  // (said once, when the first songs are saved)
   $('#notes').innerHTML = (hint ? `<div class="note"><span class="grow">${USBLINE}</span><button data-hint>OK</button></div>` : '') + ns.map((n, i) => `<div class="note"><span class="grow">${n.bad
       ? `Cues on “${esc(n.t)}” are kept on this phone until the song is back on ${HOME}.`
-      : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too: kept the ${n.mine ? "phone's" : "Mac's"} (newer).`}</span>
-      ${n.bad ? '' : `<button data-swap="${i}">Swap</button>`}<button data-x="${i}" aria-label="Dismiss">✕</button></div>`).join('');
+      : `${n.key === 'grid' ? 'The beat grid' : n.key.startsWith('hot:') ? 'Pad ' + n.key.slice(4) : 'A memory cue'} on “${esc(n.t)}” changed on the Mac too${n.ask ? '' : `: kept the ${n.mine ? "phone's" : "Mac's"} (newer)`}.`}</span>
+      ${n.bad ? '' : `<button data-swap="${i}">${n.ask ? 'Keep mine' : 'Swap'}</button>`}${n.ask ? `<button data-x="${i}">Keep theirs</button>` : `<button data-x="${i}" aria-label="Dismiss">✕</button>`}</div>`).join('');
 }
 $('#notes').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.hint !== undefined) { await put('kv', true, 'usbHint'); return notes(); }
   const ns = await kv('notices', []), i = +(b.dataset.swap ?? b.dataset.x), n = ns[i]; if (!n) return;
   if (b.dataset.swap !== undefined) {
-    try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast('Swapped.'); }
+    try { const u = await api('/m/api/swap', {id: n.id, key: n.key}); await takePacks(u.packs); toast(n.ask ? 'Yours is in.' : 'Swapped.'); }
     catch (err) { return toast(err.status ? err.message : 'Swap needs ' + HOME + ': try again online.'); }
   }
   ns.splice(i, 1); await put('kv', ns, 'notices'); notes();

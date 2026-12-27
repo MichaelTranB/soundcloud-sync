@@ -25,6 +25,21 @@ const slim = c => {
 };
 const slimAll = (pads, mem) => ({pads: Array.isArray(pads) ? pads.slice(0, 8).map(slim) : null,
   mem: Array.isArray(mem) ? mem.slice(0, 64).map(slim).filter(Boolean) : []});
+/** The times a phone gives each slot it changed (ats: "hot:A", "mem:<ms on the player's clock>", "grid"), checked: none
+ * later than now, anything else left out; null when there are none. */
+const slimTimes = (ats, now) => {
+  const ok = Object.entries(ats && typeof ats === 'object' ? ats : {}).slice(0, 512)
+    .filter(([k, v]) => /^(hot:[A-H]|mem:-?\d{1,9}|grid)$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return ok.length ? Object.fromEntries(ok.map(([k, v]) => [k, Math.min(v, now)])) : null;
+};
+/** f(slot): when it was changed on the phone, by its own time, else the edit's (as app.slot_at: a memory cue is found
+ * within a rounding of its place). */
+const slotTime = (ats, shift, t) => k => {
+  if (!ats || !k.startsWith('mem:')) return ats?.[k] || t;
+  const off = x => Math.abs(Number(x.slice(4)) + shift * 1000 - Number(k.slice(4)));
+  const near = Object.keys(ats).filter(x => x.startsWith('mem:') && off(x) <= 2).sort((a, b) => off(a) - off(b))[0];
+  return near ? ats[near] : t;
+};
 /** A beat grid as the phone sends it ({bpm, t0, b0} on the player's clock), checked: else null, never stored. */
 export const slimGrid = g => {
   if (!g || typeof g !== 'object' || typeof g.bpm !== 'number' || typeof g.t0 !== 'number') return null;
@@ -124,7 +139,8 @@ export async function sync(req, env, user) {
     if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !e.id || e.id.length > 64) continue;
     const t0 = now(), t = Math.min(Number.isFinite(Number(e.t)) && Number(e.t) > 0 ? Number(e.t) : t0, t0);
     const grid = slimGrid(e.grid), gbase = grid ? slimGrid(e.gbase) : null;  // (the grid it started from: one slot)
-    const edit = {base: slimAll(e.base?.pads, e.base?.mem), ...slimAll(e.pads, e.mem), ...(grid ? {grid, gbase} : {})};
+    const ats = slimTimes(e.ats, t0);  // (several changes made offline are one edit: each slot keeps its own time, here and on the Mac)
+    const edit = {base: slimAll(e.base?.pads, e.base?.mem), ...slimAll(e.pads, e.mem), ...(grid ? {grid, gbase} : {}), ...(ats ? {ats} : {})};
     let raw = JSON.stringify(edit);
     // (the id is claimed first: a resend while the first is still being merged is answered as done)
     const claim = await env.DB.prepare(`INSERT OR IGNORE INTO edits (user_id, id, f, source, t, edit_t, raw)
@@ -132,7 +148,7 @@ export async function sync(req, env, user) {
     if (!claim) { out.done.push(e.id); continue; }
     let res;
     try {
-      res = await apply(env, user, String(e.f || ''), e.base, {pads: e.pads, mem: e.mem}, t);
+      res = await apply(env, user, String(e.f || ''), e.base, {pads: e.pads, mem: e.mem}, t, ats);
     } catch (err) {
       await env.DB.prepare('DELETE FROM edits WHERE seq = ? AND user_id = ?').bind(claim.seq, user.id).run();
       throw err;
@@ -142,7 +158,7 @@ export async function sync(req, env, user) {
       out.bad.push(e.id);
       continue;
     }
-    const g = grid ? await applyGrid(env, user, res.f, grid, gbase, t) : {conflicts: [], set: false};
+    const g = grid ? await applyGrid(env, user, res.f, grid, gbase, ats?.grid || t) : {conflicts: [], set: false};
     res.conflicts.push(...g.conflicts);
     // (for Undo, and kept on top of the Mac's; gwon: the winner told to the phone, which the Mac takes as is)
     if (g.set) raw = JSON.stringify({...edit, gset: true, gwas: g.was, gwon: true});
@@ -162,19 +178,19 @@ export async function sync(req, env, user) {
 }
 
 /** One edit merged into a song's cues: {f, want, before, conflicts, changed}, or null when it doesn't come through. */
-async function apply(env, user, f, base, mine, t) {
+async function apply(env, user, f, base, mine, t, ats) {
   for (let i = 0; i < 5; i++) {
     const s = await song(env, user, f);
     if (!s) return null;
     const shift = Number(s.shift) || 0;
     const kb = keyed(base?.pads, base?.mem, shift), km = keyed(mine.pads, mine.mem, shift);
     if (!kb || !km) return null;
-    const cur = parse(s.cues, {}), times = parse(s.times, {});
-    const {want, conflicts} = merge(kb, km, cur, t, k => times[k] || 0);
+    const cur = parse(s.cues, {}), times = parse(s.times, {}), at = slotTime(ats, shift, t);
+    const {want, conflicts} = merge(kb, km, cur, at, k => times[k] || 0);
     for (const k of Object.keys(want)) if (want[k] == null) delete want[k];
     const diff = changed(cur, want);
     if (!diff.length) return {f, want, before: cur, conflicts, changed: false};
-    for (const k of diff) times[k] = t;
+    for (const k of diff) times[k] = at(k);
     if (await put(env, user, s, want, times)) return {f, want, before: cur, conflicts, changed: true};
   }
   throw new Error('busy');

@@ -340,3 +340,28 @@ test('cloud edits: no-op edits are not sent to the Mac; taken-back reviews reach
   const id = (await env.db.prepare("SELECT id FROM users WHERE email = 'more@example.com'").first()).id;
   assert.equal((await env.db.prepare('SELECT count(*) n FROM edits WHERE user_id = ?').bind(id).first()).n, 0);
 });
+
+test('cloud edits: each slot of an edit goes by its own time, here and on the Mac', async () => {
+  const {web, mac} = await user('slots@example.com');
+  const now = Date.now() / 1000, shift = 0.05, t = now - 10, day = now - 86400, G = b => ({bpm: 124, t0: b, b0: 1});
+  const mem = (s, name) => ({s, name, color: '#28e214'});
+  const put = (hash, cues, grid, times) => mac('/api/mac/songs', {method: 'POST', json: {songs: [{f: 'O.mp3', hash, cues, grid, shift, times}]}});
+  await put('h', {'hot:A': pad(1000, 'A'), 'mem:5000': pad(5000, 'M'), 'mem:9000': pad(9000, 'N')}, G(0.1));
+  await put('h2', {'hot:A': pad(1500, 'Mac A'), 'mem:5000': pad(5000, 'Mac M'), 'mem:9000': pad(9000, 'Mac N')}, G(0.2),
+    {'hot:A': now - 100, 'mem:5000': now - 100, 'mem:9000': now - 100, grid: now - 100});
+  const base = {pads: pads8(pad(1000, 'A')), mem: [mem(4.95, 'M'), mem(8.95, 'N')]};
+  const sent = (id, name, ats, at = t) => web('/m/api/sync', {method: 'POST', json: {edits: [{id, f: 'O.mp3', t: at, ats, base, grid: G(0.3), gbase: G(0.1),
+    pads: pads8(pad(3000, name + ' A'), pad(4000, name + ' B')), mem: [mem(4.95, name + ' M'), mem(8.95, name + ' N')]}]}});
+  const names = r => { const p = r.data.packs['O.mp3']; return [p.pads[0].name, p.pads[1].name, ...p.mem.map(c => c.name), p.grid.t0]; };
+  // pad A, a memory cue and the grid from yesterday, the rest just now: only the rest is newer than the Mac's
+  const one = await sent('o1', 'One', {'hot:A': day, 'hot:B': t, 'mem:4951': day, 'mem:8950': t, grid: day, 'hot:Z': t, x: 1, 'hot:C': 'soon'});
+  assert.deepEqual(names(one), ['Mac A', 'One B', 'Mac M', 'One N', 0.2]);
+  assert.deepEqual(one.data.conflicts.map(c => [c.key, c.mine]), [['hot:A', false], ['mem:5000', false], ['mem:9000', true], ['grid', false]]);
+  const [got] = (await mac('/api/mac/edits?since=0')).data.edits;
+  assert.deepEqual(got.ats, {'hot:A': day, 'hot:B': t, 'mem:4951': day, 'mem:8950': t, grid: day});
+  // what went in is dated by its own time too: another phone's later change to pad B wins, its older one to N doesn't
+  assert.deepEqual(names(await sent('o2', 'Two', {'hot:A': day, 'hot:B': now + 999, 'mem:4950': day, 'mem:8950': now - 50, grid: day})),
+    ['Mac A', 'Two B', 'Mac M', 'One N', 0.2]);
+  // a page from before the times: one for all of it, as before
+  assert.deepEqual(names(await sent('o3', 'Three', undefined, now + 5)), ['Three A', 'Three B', 'Three M', 'Three N', 0.3]);
+});

@@ -259,6 +259,42 @@ class NewestWins(Server):
         self.assertEqual((self.now()[:2], [(x["key"], x["mine"]) for x in got["conflicts"]]),
                          (["RB new", "New B"], [("hot:A", False)]))
 
+    def test_the_same_when_it_comes_through_the_cloud(self):
+        self.rekordbox(3600)
+        now, base = time.time(), {"pads": [cue(1, "Older"), *[None] * 7], "mem": []}
+        edit = {"id": "p1", "f": "a.aiff", "t": now - 600, "base": base, "mem": [],
+                "pads": [cue(5, "Day-old A"), cue(6, "New B"), *[None] * 6],
+                "ats": {"hot:A": now - 86400, "hot:B": now - 600}}
+        api = lambda dir, how, path, *a, **k: {"edits": [{**edit, "seq": 1}] if path.endswith("since=0") else [],
+                                               "reviews": {}} if "/edits" in path else {}
+        with mock.patch.object(app.cloud, "api", api), mock.patch.object(app.cloud, "token", lambda dir: "x"), \
+                mock.patch.object(app, "phone_songs", mock.Mock(side_effect=OSError("far enough"))):
+            with app.cloud.change(self.tmp) as c:
+                c.update(on=True, url="http://127.0.0.1:1")
+            app.cloud_once()
+        self.assertEqual(self.now()[:2], ["RB new", "New B"])
+        self.assertAlmostEqual(cueedit._read(self.tmp)["a.aiff"]["times"]["hot:B"], now - 600, delta=1)
+
+    def test_a_phones_pad_waits_to_be_asked_when_nobody_knows_when_the_macs_changed(self):
+        """No time at all, or only when an update saw it (after the phone's): the Mac's stays, the phone's is one tap
+        away. Seen before the phone's change: the phone's goes in, as before."""
+        base = {"pads": [cue(1, "Older"), *[None] * 7], "mem": []}
+        for name, ago, changes, want in (("no time", 3600, False, "ask"), ("seen after", 600, True, "ask"),
+                                         ("seen before", 7200, True, "phone")):
+            with self.subTest(name):
+                self.rekordbox(ago, changes=changes)
+                self.own_times({})
+                got = phone.sync(self.tmp, [{"id": name, "f": "a.aiff", "t": time.time() - 3000, "base": base, "mem": [],
+                                             "pads": [cue(5, "Phone A"), cue(6, "Phone B"), *[None] * 6]}],
+                                 app.pad_current, app.pad_keyed_rel, when=app.slot_times, at=app.slot_at)
+                one = got["conflicts"][0]
+                self.assertEqual((self.now()[:2], len(got["conflicts"]), one["mine"], one.get("ask", False)),
+                                 (["RB new" if want == "ask" else "Phone A", "Phone B"], 1, want != "ask", want == "ask"))
+                if want == "ask":
+                    self.assertEqual(phone.swap(self.tmp, name, "hot:A", app.pad_current), "a.aiff")
+                    self.assertEqual(self.now()[:2], ["Phone A", "Phone B"])
+                os.replace(os.path.join(self.tmp, "cue-edits.json"), os.path.join(self.tmp, "was.json"))
+
     def test_changed_nobody_knows_when_is_asked_not_written_over(self):
         self.rekordbox(3600, changes=False)
         self.assertEqual((self.kept(86400)[0], self.now()[0]), (409, "RB new"))
@@ -427,7 +463,7 @@ class Page(unittest.TestCase):
             cut("  const snapshot = D =>", "  // ---- the waveforms")
         grid = cut("  function gnorm(g)", "  function drawGridRow(D)")
         # (the page's own waits, a hundred times shorter)
-        cls.js = (load + edits + "\nreturn { load, refresh, change, save, reload, resend, stale, away, keptEdits, pending, waiting, leave, setGrid };")\
+        cls.js = (load + edits + "\nreturn { load, refresh, change, undo, save, reload, resend, stale, away, keptEdits, pending, waiting, leave, setGrid };")\
             .replace("setTimeout(go, ", "setTimeout(go, .01 * ").replace("rest(3000)", "rest(300)")
         cls.with_grid = (grid + cls.js).replace("leave, setGrid }", "leave, setGrid, sendGrid }")
 
@@ -637,6 +673,81 @@ let shown = []; const press = t => shown.find(b => b.textContent === t).onclick(
 base.mk = (t, o) => o; base.$ = id => id === 'ceSaid' ? { append: (...x) => { shown = x.filter(b => b.onclick); } } : null;
 """
 
+    # A song with a grid (120 BPM: a beat each half second), and the app as it takes a save: a cue sent without its ms
+    # goes on the nearest beat only when the save says Quantize. 'no' / 'old': turned down / made on an older copy.
+    BEAT = r"""
+const GRID = { bpm: 120, t0: 0, b0: 1 }, move = (x, s) => { const m = { ...x, s }; delete m.ms; return m; }, sent = [];
+const put = (x, q) => { if (!x || x.ms != null) return x; const s = q ? Math.round(x.s * 2) / 2 : x.s; return { ...x, s, ms: Math.round(s * 1000) }; };
+const f1 = base.fetch; base.fetch = async (u, o) => { if (!o || !o.method) return f1(u, o);
+  const b = JSON.parse(o.body), same = (x, y) => JSON.stringify(x) === JSON.stringify(y); sent.push(b.quantize);
+  if (mode[0] === 'old') { mode.shift(); return answer(409, { error: 'Changed on another screen.' }); }
+  if (mode[0] === 'later') { mode.shift(); return answer(200, { v: ++db.v, merged: JSON.parse(JSON.stringify({ pads: db.pads, mem: db.mem })) }); }
+  if (!mode.length) db.mem = b.mem.map(x => put(x, b.quantize));
+  return f1(u, { ...o, body: JSON.stringify({ ...b, pads: b.pads.map((x, i) => same(x, b.base[i]) ? x : put(x, b.quantize)) }) }); };
+db.grid = GRID; const open = async s => { const D = deck(); await P.load(D, s); return D; };
+"""
+
+    def test_a_move_under_half_a_beat_with_quantize_off_comes_back(self):
+        """Pad A or a memory cue from 1.0 to 1.2 s, Quantize off when it was moved, whatever the button says since: turned
+        down, or another pad changed elsewhere meanwhile: your move is what's there after the button, and in the app."""
+        for why, button in (("no", "Put them back"), ("old", "Reload")):
+            for later in ("false", "true"):
+                with self.subTest(why=why, quantize_after=later):
+                    got = self.run_js(self.APP + self.BUTTONS + self.BEAT + """
+const asked = []; base.ask = async x => { asked.push(x.title); return true; }; db.mem = [c(1, 'M')];
+const D = await open(A); mode = ['%s'];
+P.change(D, () => { D.pads[0] = move(D.pads[0], 1.2); D.mem = [move(D.mem[0], 1.2)]; }); await nap(30);
+db.pads[1] = c(3, 'Their B'); db.v++; base.quant = %s; await press('%s'); await nap(20); await settle();
+console.log(JSON.stringify([asked, db.pads[0].ms, db.mem.map(x => x.ms), D.pads[0].s, D.mem.map(x => x.s), n(db.pads), sent]));"""
+                                      % (why, later, button))
+                    self.assertEqual(got, [[], 1200, [1200], 1.2, [1.2], ["A", "Their B", None, None], [False, False]])
+
+    def test_a_move_kept_since_before_a_refresh_goes_by_its_own_quantize(self):
+        """Turned down, the page opened again (Quantize is on then): the kept save still says it was off."""
+        got = self.run_js(self.APP + self.BUTTONS + self.BEAT + """
+let D = await open(A); mode = ['no']; P.change(D, () => { D.pads[0] = move(D.pads[0], 1.2); }); await nap(30);
+decks.length = 0; base.quant = true; D = await open(A); await P.resend(); await press('Put them back'); await nap(20); await settle();
+console.log(JSON.stringify([db.pads[0].ms, D.pads[0].s, sent]));""")
+        self.assertEqual(got, [1200, 1.2, [False, False]])
+
+    def test_a_move_with_quantize_on_is_the_cue_on_its_beat(self):
+        """The save got in but its answer was no: 1.2 s went on the beat, so what's there is yours and nothing is asked."""
+        got = self.run_js(self.APP + self.BUTTONS + self.BEAT + """
+const asked = []; base.ask = async x => { asked.push(x.title); return true; }; base.quant = true;
+const D = await open(A); mode = ['old']; P.change(D, () => { D.pads[0] = move({ ...D.pads[0], name: 'Mine' }, 1.2); }); await nap(30);
+db.pads[0] = c(1, 'Mine'); db.v++; base.quant = false; await press('Reload'); await nap(20); await settle();
+console.log(JSON.stringify([asked, db.pads[0].ms, sent.length]));""")
+        self.assertEqual(got, [[], 1000, 1])
+
+    def test_a_small_move_that_gave_way_is_one_undo_away_and_undo_keeps_its_place(self):
+        """Pad A and a memory cue moved 1.0 to 1.2 s with Quantize off, and the app kept what was there: said, and the
+        Undo brings 1.2 s back, also with Quantize on by then. The same when the song was off the deck meanwhile."""
+        for away in ("false", "true"):
+            with self.subTest(away=away):
+                got = self.run_js(self.APP + self.BEAT + """
+db.mem = [c(1, 'M')]; const D = await open(A); mode = ['later'];
+P.change(D, () => { D.pads[0] = move(D.pads[0], 1.2); D.mem = [move(D.mem[0], 1.2)]; });
+if (%s) { await P.load(D, B); await settle(); base.quant = true; D.undo = []; await P.load(D, A); await nap(20); } else await settle();
+const after = [D.pads[0].s, D.mem.map(x => x.s)]; base.quant = true; P.undo(D); await settle();
+console.log(JSON.stringify([after, said.filter(x => x[0] === '!'), db.pads[0].ms, db.mem.map(x => x.ms), sent]));""" % away)
+                self.assertEqual(got, [[1, [1]], ["! Pad A and memory cue at 0:01 changed later somewhere else. "
+                                                  "↶ puts yours back."], 1200, [1200], [False, False]])
+
+    def test_edits_waiting_together_go_on_a_beat_only_if_all_were_made_so(self):
+        got = self.run_js(self.APP + self.BEAT + """
+const D = await open(A); P.change(D, () => { D.pads[1] = c(2, 'B'); }); P.change(D, () => { D.pads[0] = move(D.pads[0], 1.2); });
+base.quant = true; P.change(D, () => { D.pads[2] = c(3, 'C'); }); await settle();
+console.log(JSON.stringify([db.pads[0].ms, n(db.pads), sent]));""")
+        self.assertEqual(got, [1200, ["A", "B", "C", None], [False, False]])
+
+    def test_a_moved_undo_button_never_undoes_the_step_of_a_change_that_gave_way(self):
+        """Two saves queued: the first gives way (its Undo step goes on top) while the second's "Moved… Undo" is showing."""
+        got = self.run_js(self.APP + self.BEAT + """
+const D = await open(A); mode = ['later']; P.change(D, () => { D.pads[0] = move(D.pads[0], 1.2); });
+P.change(D, () => { D.pads[1] = c(2, 'B'); }); D.did = { text: '✓ Moved.', rev: D.rev }; const was = D.undo.length; await settle();
+console.log(JSON.stringify([D.undo.length - was, D.did.rev === D.rev, n(db.pads)]));""")
+        self.assertEqual(got, [1, False, ["A", "B", None, None]])
+
     def test_put_them_back_never_goes_dead_when_another_song_is_loaded_meanwhile(self):
         got = self.run_js(self.APP + self.BUTTONS + """
 base.ask = async () => true; const D = deck(); await P.load(D, A); mode = ['no'];
@@ -739,6 +850,26 @@ const api = async () => { await nap(ms); return {f: 'a', wave: [1], cues: cues('
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-1200:])
         return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_a_pad_nobody_can_date_asks_which_with_two_buttons(self):
+        html = open(os.path.join(HERE, "m.html"), encoding="utf-8").read()
+        i, j = html.index("async function notes("), html.index("let toastTimer = 0;")
+        r = subprocess.run([NODE, "-e", """
+let ns = [{id: 'p', key: 'hot:A', f: 'a', ask: true, t: 'X'}, {id: 'p', key: 'hot:B', f: 'a', mine: false, t: 'X'}];
+const els = {}, $ = k => els[k] = els[k] || {}, esc = x => x, HOME = 'your Mac', USBLINE = '', taken = {}, asked = [];
+const kv = async (k, d) => k === 'notices' ? ns : d, put = async (s, v) => { ns = v; }, takePacks = async () => {}, toast = () => {};
+const api = async (p, b) => { asked.push([p, b.key]); return {packs: {}}; };
+""" + html[i:j] + """
+(async () => { await notes(); const shown = els['#notes'].innerHTML.split('</div>').slice(0, 2).map(x => [x.replace(/<button.*/s, '')
+  .replace(/<[^>]*>/g, '').trim(), [...x.matchAll(/>([^<>]+)<\\/button>/g)].map(m => m[1])]);
+  const tap = d => els['#notes'].onclick({target: {closest: () => ({dataset: d})}}), two = ns;
+  await tap({swap: '0'}); const mine = [asked.length, ns.length]; ns = two.length > 1 ? [...two] : [{id: 'p', key: 'hot:A', ask: true, t: 'X'}];
+  await tap({x: '0'}); console.log(JSON.stringify([shown, mine, asked])); })();"""], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-1200:])
+        self.assertEqual(json.loads(r.stdout), [
+            [["Pad A on \u201cX\u201d changed on the Mac too.", ["Keep mine", "Keep theirs"]],
+             ["Pad B on \u201cX\u201d changed on the Mac too: kept the Mac's (newer).", ["Swap", "\u2715"]]],
+            [1, 1], [["/m/api/swap", "hot:A"]]])
 
     def test_changes_waiting_together_each_keep_their_own_time(self):
         """Pad A and a memory cue changed at 100, pad B and another memory cue at 200, all still unsent: one entry, four times."""
