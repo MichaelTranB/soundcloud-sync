@@ -1211,8 +1211,8 @@ class Redo(unittest.TestCase):
         self.assertEqual(cueedit.pending(self.dir), {})
 
     def test_a_pad_you_took_out_that_lost_to_a_deck_goes_to_undo(self):
-        """A pad taken out on the page that a deck changed later: the deck's stays, and Undo takes it out after all
-        (your edit is never dropped, Codex)."""
+        """A pad taken out on the page that was changed in rekordbox later: rekordbox's stays, and Undo never takes it out
+        there (a deck's: test_yourwork.Undo). The older edit is in the history (never dropped, Codex)."""
         import cueedit, time
         mac, usb = self.placed()
         truth = self.truth("pure.mp3")
@@ -1227,9 +1227,10 @@ class Redo(unittest.TestCase):
         lost = [c for c in cues.load(os.path.join(self.dir, "cues-history.json"), [])[-1]["changes"] if c.get("lost")]
         self.assertEqual([(c["key"], c["old"]) for c in lost], [(a, None)])
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.assertIn("deck", self.by_name(usb, "pure.mp3"))
+        self.sync([mac, usb])
         for p in (mac, usb):
-            self.assertNotIn(a, p.cues("pure.mp3"), p.name)
-        self.assertNotIn(a, self.truth("pure.mp3"))
+            self.assertIn("deck", self.by_name(p, "pure.mp3"), p.name)
 
     def test_a_nameless_usb_cue_on_a_crate_time_is_his_unless_its_pad_says_so(self):
         song = {"points": [{"id": "0", "s": at(13), "label": "Build-up"}], "put": ["0"], "bar": round(BAR, 4),

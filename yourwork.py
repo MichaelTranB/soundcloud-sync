@@ -154,6 +154,8 @@ class Yours:
         self.edits, self.gone, self.grid, self.won, self.both, self.unsure = {}, {}, {}, {}, {}, set()
         self.his, self.new, self.dropped, self.refused = set(), set(), set(), []
         self.agreed, self.sent = {}, {}
+        self.left = set()  # songs no record tells anything of (unnoted): yours from now on
+        self.held = {}  # {rel: {place: {key: cue}}}: your edits as they were read, before anything is written
         self.saved = {}  # {rel: {place: keys}}: what only a player's own save changed (_players_save), no edit of yours
 
     def settle(self, rel):
@@ -200,6 +202,89 @@ def keep_state(dir, state, sure=(), was=None):
     by = _marks(state)
     state["by"] = {n: v for n, v in by.items() if n in sure or n in (was if was is not None else signed(state))}
     cues.save(os.path.join(dir, "cues-state.json"), state)
+
+
+def records(dir):
+    """cues-state.json. Damaged, or gone while The Crate has cued songs before: "lost" says so (the libraries looked at
+    since, unnoted()), kept till each of them was."""
+    import cues
+    path = os.path.join(dir, "cues-state.json")
+    state = cues.load(path, None)
+    if isinstance(state, dict) and isinstance(state.get("tracks"), dict):
+        return state
+    lost = os.path.exists(path) or bool(cues.load(os.path.join(dir, "cues-history.json"), []))
+    return {"tracks": {}, **({"lost": []} if lost else {})}
+
+
+def unnoted(dir, state, places, rels, data, keep=True):
+    """No usable record of what the libraries held (records): nothing tells which of two differing cues is the newer, or
+    whether a missing one was taken out. So each library stays as it is wherever they differ: such a cue gets no shared
+    one, what each holds is what it was last in step with, and the song is yours (state "left", for find()): no
+    step of The Crate's own touches it. A cue you change afterwards goes everywhere as ever. A library with no cue at
+    all is a new one and gets them. Returns how many songs differ. Without the smart cues' notes too, every song here
+    may have cues you took out: none gets any by itself."""
+    import bartag
+    import cues
+    import smartcues
+    main = [p for p in places if p.kind in RB + ("engine",) and not (cues.FOLLOW and p.kind != "mac")]
+    songs = data.get("songs") or {}
+    noted = bool(data.get("yours")) or any(smartcues.cued(s) for s in songs.values() if isinstance(s, dict))
+    left = set()
+    if data.get("lost"):  # (smart-cues.json was damaged: which songs are yours was in it)
+        left |= {r for r in rels if r in state["tracks"] or r in (state.get("met") or ())}
+    if "lost" not in state and not state["tracks"] and not os.path.exists(os.path.join(dir, "cues-state.json")):
+        tpl = bartag.chosen(dir)  # (cues shared for the first time, unless an edit of yours was noted before, or The
+        # Crate's own names are in a library while its notes are gone too)
+        if data.get("hands") or not songs and any(v and bartag.strip(v.get("name") or "", tpl) != (v.get("name") or "")
+                                                  for p in main for r in rels for v in (p.cues(r) or {}).values()):
+            state["lost"] = []
+    if "lost" not in state:
+        state["left"] = sorted(left)
+        return 0
+    if not noted and not state["lost"]:
+        left |= set(rels)
+    new = [p for p in main if p.name not in state["lost"] and any(any((p.cues(r) or {}).values()) for r in rels)]
+    differ = {}  # {rel: keys}
+    for rel in rels if new else ():
+        have = [(p, {k: cues.clean(v) for k, v in p.cues(rel).items() if v}) for p in main
+                if p.cues(rel) is not None and rel not in p.failed and (p in new or p.name in state["lost"])]
+        if not any(h for _, h in have):
+            continue
+        t = state["tracks"].get(rel) or {}
+        truth = dict(t.get("truth") or {})
+        for key in {k for _, h in have for k in h}:
+            if any(_mem_near(key, {k: 1}) for k in truth if k != key):
+                continue  # (the same memory cue, at another library's rounding)
+            ref = next(h[key] for _, h in have if h.get(key))
+            if all(_alike(p, key, rel, h, ref) for p, h in have):
+                truth[key] = truth.get(key) or ref
+            else:
+                truth.pop(key, None)
+                differ.setdefault(rel, set()).add(key)
+        if keep:
+            state["tracks"][rel] = {**t, "truth": truth, **{p.name: h for p, h in have if h and p in new}}
+    if keep:
+        by = _marks(state)
+        state["by"] = {**(state.get("by") or {}), **{p.name: by[p.name] for p in new if p.name in by}}
+        state["lost"] = sorted({*state["lost"], *(p.name for p in new)})
+        for rel, keys in differ.items():  # (rekordbox's isn't the shared one either when you change another cue: take)
+            loose = state.setdefault("loose", {})
+            loose[rel] = sorted(keys | set(loose.get(rel) or ()))
+    state["left"] = sorted(left | set(differ))
+    return len(differ)
+
+
+def _alike(p, key, rel, have, ref):
+    """True when a library holds this cue as another one does (ref), as far as it can: a stick's file with no names in
+    it goes by the time alone."""
+    import cues
+    v = next((have[k] for k in _mem_near(key, have)), None)
+    want = cues.project(p.kind, key, ref, rel)
+    if not v or not want:
+        return not v and not want
+    return cues.same(p.kind, key, rel, v, want) or p.kind == "usbanlz" and not any(
+        c.get("name") or c.get("color") for c in have.values()) and all(
+            cues.near(p.kind, rel, v.get(f), want.get(f)) for f in ("ms", "end"))
 
 
 def signed(state):
@@ -351,12 +436,19 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
         known = set(rels)
         me.grid = {r: w for r, w in _load(os.path.join(dir, GRIDS)).items() if r in known and isinstance(w, list)}
     marks = data.setdefault("yours", {})
+    me.left = {r for r in (state or {}).pop("left", ()) if r not in marks}  # (unnoted)
+    data.pop("lost", None)
+    for rel in me.left:
+        marks[rel] = time.time()
     me.new = (set(me.edits) | set(me.gone) | set(me.grid) | set(before)) - me.unsure
     for rel in me.new:
         marks[rel] = time.time()
         me.settle(rel)
     _hand(me, before, places, data)
     _still_waiting(me, state, main, rels)
+    here = {p.name: p for p in places}
+    me.held = {rel: {n: {k: dict(here[n].cues(rel)[k]) for k in keys if here[n].cues(rel).get(k)} for n, keys in e.items()}
+               for rel, e in me.edits.items()}
     me.his = {r for r in rels if r in marks} | me.unsure
     _own(me, before, places, songs)
     for rel in me.his:
@@ -423,11 +515,12 @@ def hands(dir, src, usb, label, rels, is_open, master=None):
     import cues, smartcues
     was, cues.LABEL = cues.LABEL, label or ""
     try:
-        state = cues.load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        state = records(dir)
         places, closers, _ = cues.gather(src, usb, rels, master, is_open, [], dir=dir, budget=0)
         try:
             cues.resaved(dir, places, state["tracks"], starts=state.get("starts"))
             data = smartcues.load(dir)
+            unnoted(dir, state, places, rels, data)
             find(dir, state, places, rels, data, lambda r: (state["tracks"].get(r) or {}).get("truth") or {},
                  cues.sending(dir), cues.smart_copies(data["songs"]))
             return data["hands"]
@@ -546,6 +639,82 @@ def on_way(state, rel, keys, held):
             state.pop("way")
 
 
+def record(me):
+    """What you did yourself, for this run's history: {rel: {key: {place: [when, the cue, or None: you took it out]}}}.
+    Undo takes back what The Crate did with it, never the cue itself (standing)."""
+    out = {}
+    for rel, e in me.edits.items():
+        for n, keys in e.items():
+            for k, at in keys.items():
+                if k in me.held[rel][n]:
+                    out.setdefault(rel, {}).setdefault(k, {})[n] = [at, me.held[rel][n][k]]
+    for rel, g in me.gone.items():
+        for k, (at, n) in g.items():
+            out.setdefault(rel, {}).setdefault(k, {})[n] = [at, None]
+    return out
+
+
+def undone(last, places, state):
+    """record() of the run Undo takes back. One of a version that didn't keep it: a cue the shared ones have since that
+    run, in a library that run didn't write it to, is one you set there."""
+    import cues
+    if last.get("chain") or isinstance(last.get("yours"), dict):
+        return last.get("yours") or {}
+    out, wrote = {}, {(c["place"], c["rel"], c["key"]) for c in last.get("changes") or [] if not c.get("lost")}
+    for rel, was in (last.get("truth") or {}).items():
+        now = {} if rel in (last.get("redone") or {}) else ((state.get("tracks") or {}).get(rel) or {}).get("truth") or {}
+        for key, v in now.items():
+            for p in places if v != was.get(key) else ():
+                have = (p.cues(rel) or {}).get(key)
+                if p.kind in RB + ("engine",) and have and (p.name, rel, key) not in wrote and \
+                        cues.same(p.kind, key, rel, have, cues.project(p.kind, key, v, rel)):
+                    out.setdefault(rel, {}).setdefault(key, {})[p.name] = [p.time(rel, key), have]
+    return out
+
+
+def last_word(did, rel, key):
+    """The library where you changed a cue last in the run Undo takes back (undone): (place, when, cue), or None."""
+    at = [(t, n, v) for n, (t, v) in ((did.get(rel) or {}).get(key) or {}).items()]
+    if not at:
+        return None
+    t, n, v = max(at, key=lambda a: a[:2])
+    return n, t, v
+
+
+def standing(did, places, state, writes, done, given, *bases):
+    """After Undo: a cue you set that is still where you set it stays your edit, and one you took out there stays out, so
+    the next run takes it everywhere again instead of putting an older cue over it. bases: what each library held,
+    {place: {rel: cues}}, beside the state's own; given: (rel, key) that went back to your edit on the page. Returns the
+    songs."""
+    import cues
+    here, out = {p.name: p for p in places}, set()
+    for rel in did:
+        for key in did[rel]:
+            name, at, was = last_word(did, rel, key)
+            p, t = here.get(name), (state.get("tracks") or {}).get(rel) or {}
+            if p is None or p.cues(rel) is None or (rel, key) in given:
+                continue
+            put = (writes.get(name) or {}).get(rel) or {} if name in done else {}
+            now = put[key] if key in put else p.cues(rel).get(key)
+            truth = (t.get("truth") or {}).get(key)
+            if was is None and not now:
+                if truth:
+                    t["truth"].pop(key)
+                    out.add(rel)
+                if any((q.cues(rel) or {}).get(key) for q in places):
+                    state.setdefault("off", {}).setdefault(rel, {})[key] = at
+                    out.add(rel)
+            elif was and now and cues.same(p.kind, key, rel, now, was):
+                old = cues.project(p.kind, key, truth, rel) if truth else None
+                if old and cues.same(p.kind, key, rel, now, old):
+                    continue
+                for b in (state["tracks"].setdefault(rel, {"truth": {}}).setdefault(name, {}),
+                          *(b.setdefault(name, {}).setdefault(rel, {}) for b in bases)):
+                    b.update({key: old}) if old else b.pop(key, None)
+                out.add(rel)
+    return out
+
+
 def _players_save(p, rel, hit, have, base, shared):
     """Those of the changed cues (hit) that only a player's own save of the stick changed: the colour it gives by itself
     (cues.undeck), or all of the song's cues later or earlier by the file's start. Nor is it a pick of yours when a
@@ -640,8 +809,9 @@ def take(me, rel, places, truth, bases, writes, hist, held, state, song, twins, 
     src = max(have, key=lambda p: (len(edits.get(p.name) or {}), p.kind != "usbdb"))
     have, base = src.cues(rel), bases.setdefault(src.name, {})
     gave = (((state.get("labels") or {}).get(rel) or {}).get("gave")) or {}
+    loose = {k for k in (state.get("loose") or {}).get(rel) or () if not truth.get(k)}
     for key in sorted(set(truth) | set(have)):
-        if key in page or key in serato or key in wait or key in (me.gone.get(rel) or {}) or \
+        if key in loose or key in page or key in serato or key in wait or key in (me.gone.get(rel) or {}) or \
                 any(key in e for e in edits.values()):
             continue  # (what you changed yourself: merge() takes the newest, here and from a deck)
         v, now = have.get(key), truth.get(key)

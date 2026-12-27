@@ -734,7 +734,10 @@ class HeldStart(Synced):
         with open(os.path.join(self.dir, "cues-history.json")) as f:
             last = json.load(f)[-1]
         cues.undo_run(self.dir, self.src, None, last, is_open=lambda: False)
-        self.kept(), self.go()  # (rekordbox's own cue back too: the one stood in for here is no file Undo writes)
+        self.kept(), self.go()  # (yours in rekordbox stands: it goes to Traktor again)
+        self.still([self.ALL[0], ("0", 5000.0, 0.0)] + self.ALL[2:], {**self.RB, "hot:A": (5000, None)})
+        self.rekordbox(self.MINE)
+        self.kept(), self.go()
         self.still(self.ALL, self.RB)
         self.rekordbox(moved)
         with mock.patch.object(otherdj, "_put", side_effect=OSError("No space left on device")):
