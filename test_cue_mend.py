@@ -71,6 +71,8 @@ class Mend(unittest.TestCase):
 
     def seed(self, before):
         """Each song's cues as you set them, in both libraries and the shared cues."""
+        if not os.path.exists(self.path("cues-state.json")):  # (names with bars in them and no record: lost, yourwork)
+            cues.save(self.path("cues-state.json"), {"tracks": {}})
         for rel, truth in before.items():
             for p in self.places:
                 self.put(p, rel, truth)
