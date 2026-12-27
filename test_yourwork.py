@@ -1035,6 +1035,25 @@ class Undo(Base):
         self.assertEqual(self.names(places[0])["hot:B"], "Page")
         self.stays(places, was, line=False)
 
+    def test_a_pad_taken_along_with_one_you_took_out(self):
+        """An older run noted your D of the stick as in step, though the others kept the auto one: taking A out there
+        carries D along, and after Undo the old auto D never goes over yours."""
+        places = self.placed()
+        self.age()
+        path, stick = os.path.join(self.dir, "cues-state.json"), places[1]
+        his = dict(stick.cues(SONG)["hot:D"], ms=stick.cues(SONG)["hot:D"]["ms"] - 6857)
+        stick.have[SONG]["cues"]["hot:D"] = his
+        state = cues.load(path, {})
+        state["tracks"][SONG][stick.name]["hot:D"] = dict(his)
+        state["by"] = yourwork._marks(state)
+        cues.save(path, state)
+        stick.have[SONG]["cues"].pop("hot:A")
+        self.now(stick)
+        self.sync(places, smart="off")
+        want = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+        self.assertEqual([(p["hot:D"]["ms"], "hot:A" in p) for p in want], [(his["ms"], False)] * 2)
+        self.stays(places, want)
+
     def test_after_a_run_of_the_older_version(self):
         """Its history doesn't say what you set."""
         for i in (0, 3):
