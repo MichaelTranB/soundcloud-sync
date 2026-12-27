@@ -1410,6 +1410,13 @@ def one(job, master=None, is_open=running):
             return run(f'INSERT INTO "{table}" ({", ".join(cols)}) VALUES ({", ".join(":" + c for c in cols)})',
                        name=name, **more).lastrowid
         images = {"next": (run("SELECT max(image_id) FROM image").scalar() or 0) + 1}
+        high = []  # (a playlist or song made in the older library alone has its number there: never used twice)
+
+        def number(table):
+            import rekordbox_pdb
+            high[:] = high or rekordbox_pdb.highest(os.path.join(os.path.dirname(db_file), "export.pdb"))
+            here = run(f"SELECT max({table}_id) FROM {table}").scalar() or 0
+            return max(here, high[table == "content"]) + 1
 
         def image(rel):
             small, medium = covers[rel]
@@ -1473,8 +1480,9 @@ def one(job, master=None, is_open=running):
                     samplingRate=k.get("rate") or int(s.get("rate") or 0), isrc="", isHotCueAutoLoadOn=1,
                     kuvoDeliveryComment="", masterDbId=k.get("db", 0), masterContentId=k.get("id", 0),
                     analysisDataFilePath=anlz, analysedBits=41 if anlz else 0, contentLink=k.get("link", 0))
-                i = run(f'INSERT INTO content ({", ".join(COLUMNS)}) VALUES ({", ".join(":" + c for c in COLUMNS)})',
-                        **row).lastrowid
+                i, cols = number("content"), ["content_id"] + COLUMNS
+                run(f'INSERT INTO content ({", ".join(cols)}) VALUES ({", ".join(":" + c for c in cols)})',
+                    content_id=i, **row)
                 own[p] = {"id": i, "genre": (s.get("genres") or [""])[0], "anlz": anlz, "image": row["image_id"]}
                 if not s.get("comment") and s.get("energy_tag"):
                     wrote[s["rel"]] = s["energy_tag"]
@@ -1564,12 +1572,17 @@ def one(job, master=None, is_open=running):
                 else:  # (only taken out: an Undo puts it back, its own cover too, while its file is there)
                     _folded("usb", usb, gone=o["id"], drop=usb + p, files=junk[n_junk:], rows=cover)
                 went += junk[n_junk:]
+            def list_made(seq, name, folder, top):
+                i = number("playlist")
+                run("INSERT INTO playlist (playlist_id, sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                    "VALUES (:i, :s, :n, 0, :f, :t)", i=i, s=seq, n=name, f=folder, t=top)
+                return i
+
             def lay(top, final, kid):  # each list in its place, only the differences written
                 for seq, (n, keys) in enumerate(final):
                     keys, pid = [int(k) for k in keys], kid.get(n)
                     if pid is None:
-                        pid = kid[n] = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, "
-                                           "playlist_id_parent) VALUES (:s, :n, 0, 0, :t)", s=seq, n=n, t=top).lastrowid
+                        pid = kid[n] = list_made(seq, n, 0, top)
                     else:
                         run("UPDATE playlist SET sequenceNo = :s WHERE playlist_id = :p AND sequenceNo IS NOT :s",
                             s=seq, p=pid)
@@ -1589,8 +1602,7 @@ def one(job, master=None, is_open=running):
             # step with what you did there (ledger.py): your additions, removals, order and deleted lists stay.
             if top is None and wanted and "lists" not in rec:
                 seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
-                top = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
-                          "VALUES (:s, :n, 0, 1, 0)", s=seq, n=FOLDER).lastrowid
+                top = list_made(seq, FOLDER, 1, 0)
             lists_now = 0
             if top is not None:
                 fresh_ids = {own[at[s["rel"]]]["id"] for s in new}
@@ -1608,8 +1620,7 @@ def one(job, master=None, is_open=running):
 
             def own_made(name):
                 seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
-                return run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
-                           "VALUES (:s, :n, 0, 1, 0)", s=seq, n=name).lastrowid
+                return list_made(seq, name, 1, 0)
 
             def own_fill(top, final, delete, renames):  # your own playlists: as they are in The Crate
                 kid = {nfc(n): pid for pid, n in own_kids(top)}
@@ -1731,8 +1742,10 @@ def mirror(run, roots, own=()):
             for pid, name in [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent "
                                                     "= :t AND attribute = 0 ORDER BY sequenceNo, playlist_id", t=top[0])]:
                 g["lists"].append((pid, name or "", [r[0] for r in run(
-                    "SELECT content_id FROM playlist_content WHERE playlist_id = :p ORDER BY sequenceNo", p=pid)
-                    if r[0] in mine]))
+                    "SELECT content_id FROM playlist_content WHERE playlist_id = :p ORDER BY sequenceNo", p=pid)]))
+    # (songs of yours that you put in them: only named, and only where the older library has the same one)
+    want["others"] = {i: p or "" for i, p in run("SELECT content_id, path FROM content") if i not in mine} if any(
+        x not in mine for g in [want] + want["more"] for *_, ids in g["lists"] for x in ids) else {}
     return want
 
 
@@ -1759,22 +1772,9 @@ def own_record(job, created):
     return rec.get("mine") or {}
 
 
-def dropped(tree, tops, there):
-    """The folders The Crate made in the older library for your own playlists that are gone from the newer one
-    (`there`: every id it has), as rekordbox_pdb.sync() takes them out. `tops`: what they were when it left them,
-    {id: [name, [the lists in it]]}; one with another name or anything else in it now was changed by hand: it stays."""
-    out = []
-    for i, (name, kids) in (tops or {}).items():
-        i, r = int(i), tree.get(int(i))
-        if i not in there and r and r["folder"] and r["parent"] == 0 and r["name"] == nfc(name) and (
-                {k for k, x in tree.items() if x["parent"] == i} <= set(kids) - there):
-            out.append({"folder": name, "id": i, "top": None, "lists": []})
-    return out
-
-
 def crate_lists(job):
-    """The Crate's part of the USB's newer library as the older one would take it: (want, its lists, the library's
-    made date), or None when the USB hasn't both libraries."""
+    """The Crate's part of the USB's newer library as the older one would take it: (want, the library's made date),
+    or None when the USB hasn't both libraries."""
     import rekordbox_pdb
     from sqlalchemy import text
     usb = job["usb"].rstrip("/")
@@ -1787,80 +1787,65 @@ def crate_lists(job):
         roots = tuple("/" + m + "/" for m in [place.web(usb)] + place.others(usb))
         created = run("SELECT createdDate FROM property").scalar()
         created = created if isinstance(created, str) else ""
-        mine = own_record(job, created)
-        want = rekordbox_pdb.fitted(mirror(run, roots, ledger.own_tops(mine)))
+        want = rekordbox_pdb.fitted(mirror(run, roots, ledger.own_tops(own_record(job, created))))
         want["there"] = {r[0] for r in run("SELECT playlist_id FROM playlist")}
-        want["yours"] = {str(g["id"]): [nfc(g["folder"]), [k for k, *_ in g["lists"]]] for g in want["more"]
-                         if g["id"] in ledger.own_tops({"folders": mine.get("folders")})}
     finally:
         lib.close()
-    path = {t["id"]: nfc(t["path"]) for t in want["tracks"]}
-    lists = [(nfc(n), [path[i] for i in ids]) for _, n, ids in want["lists"]] if want["top"] and want["lists"] else None
-    for g in want["more"]:
-        g["paths"] = [(nfc(n), [path[i] for i in ids]) for _, n, ids in g["lists"]]
-    return want, lists, created
+    return want, created
 
 
 def older(job, is_open=running, before=None):
     """The older library beside it (export.pdb, what the CDJ-3000, CDJ-2000NXS2, XDJ-RX3 and earlier read, and what
     rekordbox 7 checks the newer one against): The Crate's part of the newer library is mirrored into it, row for
     row (rekordbox_pdb.py), and the two are then compared. Only a library rekordbox made itself is written; a USB
-    without one is left as it is. What was said, "" when the two were in step already. `before`: crate_lists()'s lists
-    before this run wrote the newer library (an older library that lists the same is no hand change of its own)."""
+    without one is left as it is. What was said, "" when the two were in step already. `before`: crate_lists()'s
+    `want` before this run wrote the newer library (what the older one shares with it is no hand change of its own).
+
+    The file as it is now is what is built on: every playlist and folder of yours in it stays as it is, and so does
+    a playlist of The Crate's that you changed there (an older rekordbox, a deck): rekordbox_pdb.theirs(). Only a
+    file that can't be read or doesn't add up is left alone, and that is said."""
     import rekordbox_pdb
     usb = job["usb"].rstrip("/")
     file = os.path.join(usb, "PIONEER", "rekordbox", "export.pdb")
     got = crate_lists(job)
     if got is None:
         return ""
-    want, lists, created = got
-
-    def agree(data):  # what a player would list from the older library, against the newer one
-        if rekordbox_pdb.lists(data, FOLDER) != lists or any(
-                rekordbox_pdb.lists(data, g["folder"], g["id"]) != g.get("paths") for g in want["more"]):
-            raise rekordbox_pdb.Bad("the two rekordbox libraries on the USB would not list the same playlists")
-    # What The Crate's folder in the older library listed when The Crate last left it (ledger.py's file): a
-    # difference now that the newer library doesn't share was made by hand there (an older rekordbox, a deck), and
-    # is never written over. (The first time, with no record, the file is the one The Crate itself kept in step.)
+    want, created = got
     app = os.path.dirname(os.path.abspath(job["backups"]))
-    # (this stick's library: another stick of the same name has its own; renamed in Finder, it is the same stick:
-    # usbcopy.ident(); the name it had before, by the stick's name, is read once and moved over)
+    # How The Crate last left the two (ledger.py's file), by this stick's library: another stick of the same name has
+    # its own; renamed in Finder, it is the same stick: usbcopy.ident(); the name it had before, by the stick's name,
+    # is read once and moved over.
     key = f"pdb@{usbcopy.ident(place.folder(usb))}@{created}"
     under = ledger.find(app, key, f"pdb@{os.path.basename(usb)}@{created}")
-    shape = lambda ls: [[n, list(ps)] for n, ps in ls] if ls is not None else None
     is_open = yourwork.Since(is_open, file)
     try:
         with open(file, "rb") as f:
             now = f.read()
-        was, left = rekordbox_pdb.lists(now, FOLDER), ledger.one(app, under)
-        # A difference from the record that the newer library shares (now, or before this run wrote it: rekordbox's
-        # own export, or his edit made in both) is in step, not a hand change of the older one alone.
-        if "lists" in left and shape(was) not in (left["lists"], shape(lists), shape(before)):
-            raise RuntimeError("the older rekordbox library on the USB (export.pdb) has playlist changes made "
-                               "outside The Crate (an older rekordbox or a deck); they are kept, so it was left as "
-                               "it was. Export the USB from rekordbox once to bring the two libraries together")
-        # (a folder of yours taken out of the newer library goes from this one too)
-        tops = {"tops": want["yours"]} if want["yours"] else {}
-        want["more"] += dropped(rekordbox_pdb.tree(rekordbox_pdb.Pdb(now)), left.get("tops"), want["there"])
+        want, held, rec, wait = rekordbox_pdb.theirs(now, want, before, ledger.one(app, under))
         new, did = rekordbox_pdb.sync(now, want)
         if new is None:
-            agree(now)
+            rekordbox_pdb.agree(now, want)
             waits(job, 0, "pdb")
-            ledger.keep(app, key, {"lists": shape(was), **tops}, under)
+            ledger.keep(app, key, rec, under)
             return ""
+        if wait:  # (not written yet: only what the newer library lists by now is noted)
+            ledger.keep(app, key, wait, under)
         if is_open():
             waits(job, sum(did.get(k, 0) for k in ("new", "changed", "gone")) or 1, "pdb")
             return OPEN
-        rekordbox_pdb.update(file, want, lambda f: keep(f, job["backups"], os.path.basename(usb)), agree)
+        rekordbox_pdb.update(file, want, lambda f: keep(f, job["backups"], os.path.basename(usb)),
+                             lambda data: rekordbox_pdb.agree(data, want))
         waits(job, 0, "pdb")
-        ledger.keep(app, key, {"lists": shape(lists), **tops}, under)
-    except rekordbox_pdb.Bad as e:
-        raise RuntimeError(f"the older rekordbox library on the USB (export.pdb) was left as it was: {e}")
+        ledger.keep(app, key, rec, under)
+    except (rekordbox_pdb.Bad, struct.error, IndexError) as e:
+        why = str(e) if isinstance(e, rekordbox_pdb.Bad) else "it can't be read (is it cut off?)"
+        raise RuntimeError(f"the older rekordbox library on the USB (export.pdb) was left as it was: {why}")
     s = lambda n: "" if n == 1 else "s"
     said = [f"{did[k]} {word}" for k, word in (("new", "new"), ("changed", "updated"), ("gone", "taken out")) if did[k]]
     n = len(want["tracks"])
     return (f"the older library (CDJ-3000 and earlier) now matches: {n} track{s(n)}"
-            + (f" ({', '.join(said)})" if said else "") + f", {len(want['lists'])} playlist{s(len(want['lists']))}")
+            + (f" ({', '.join(said)})" if said else "") + f", {len(want['lists'])} playlist{s(len(want['lists']))}"
+            + (f"; kept as you changed {'it' if len(held) == 1 else 'them'} there: {', '.join(held)}" if held else ""))
 
 
 def write(job, master=None, is_open=running):
@@ -1876,7 +1861,7 @@ def write(job, master=None, is_open=running):
     said = one(job, master, is_open)
     if said.startswith(OPEN) or said == OLDER:
         return said
-    more = older(job, is_open, got[1] if got else None)
+    more = older(job, is_open, got[0] if got else None)
     if more == OPEN:
         return said or OPEN
     return "; ".join(x for x in (said, more) if x)

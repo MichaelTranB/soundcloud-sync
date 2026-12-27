@@ -1854,7 +1854,7 @@ def _pdb_lists(dir, path):
     try:
         import rekordbox_usb
         got = rekordbox_usb.crate_lists({"usb": path, "backups": os.path.join(dir, "dj-backups"), "dir": dir})
-        return got[1] if got else None
+        return got[0] if got and got[0]["top"] and got[0]["lists"] else None
     except Exception:
         return None
 

@@ -17,6 +17,8 @@ switched off and the row is added at the end of its table; a full table gets the
 Plain Python, no rekordbox and no extra library needed. The file's layout follows the public notes of the
 Deep Symmetry "DJ Link Ecosystem Analysis" and the rekordcrate project.
 """
+import hashlib
+import json
 import os
 import struct
 import unicodedata
@@ -380,7 +382,7 @@ def entries(p):
 def lists(data, folder, id=None):
     """What a player sees of The Crate in this file: [(playlist, [song paths in order])], or None when its folder
     is not in it. Used to check the two libraries against each other after every copy. `id`: that folder by its id
-    (your own playlists' folder: never another of the same name)."""
+    (your own playlists' folder: never another of the same name). A folder you made inside it is yours: left out."""
     p = Pdb(data)
     t = tree(p)
     top = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (
@@ -389,8 +391,165 @@ def lists(data, folder, id=None):
         return None
     path = {key: where for _, _, _, key, where in tracks(p)}
     e = entries(p)
-    kids = sorted((r["seq"], k) for k, r in t.items() if r["parent"] == top[0])
+    kids = sorted((r["seq"], k) for k, r in t.items() if r["parent"] == top[0] and not r["folder"])
     return [(t[k]["name"], [path.get(tr, "?") for _, tr, *_ in sorted(e.get(k, []))]) for _, k in kids]
+
+
+# ---- what was changed there by hand ----
+
+def highest(file):
+    """The highest number a playlist and a song have in this file: (0, 0) where it can't be read."""
+    try:
+        with open(file, "rb") as f:
+            p = Pdb(f.read())
+        return max(tree(p), default=0), max((r[3] for r in tracks(p)), default=0)
+    except (OSError, Bad, struct.error, IndexError):
+        return 0, 0
+
+
+def digest(v):
+    return hashlib.sha1(json.dumps(v).encode()).hexdigest()[:12] if v else ""
+
+
+def merged(a, b, keep):
+    """a's order, with what is only in b after what it follows there (at the end, if it is last there); only what is
+    in `keep`."""
+    out, prev = [k for k in a if k in keep], None
+    for n, k in enumerate(b):
+        if k in keep and k not in out:
+            end = not set(b[n:]) & set(a)
+            out.insert(len(out) if end else out.index(prev) + 1 if prev is not None else 0, k)
+        prev = k if k in out else prev
+    return out
+
+
+def theirs(data, want, before=None, left=None):
+    """What was changed in the older library alone (an older rekordbox, a deck) stays, list by list, and everything
+    else comes in step with the newer one: (`want` with those lists as they are there, their names, the record for next
+    time, the record when nothing gets written now). `left`: the record of how The Crate last left the two libraries;
+    `before`: `want` before this run wrote the newer one (None: not known).
+    rekordbox writes an edit to both libraries at once, but a new list to the older one only later. So a list here that
+    is as in the record, or as the newer library has it now or had it before this run, is in step. One like none of them
+    was changed here, and stays; unless the newer one was changed by hand since too (that edit is the later one)."""
+    p, left = Pdb(data), left or {}
+    t, e, at = tree(p), entries(p), {i: w for _, _, _, i, w in tracks(p)}
+    roots, path = tuple(nfc(r) for r in want["roots"]), {x["id"]: nfc(x["path"]) for x in want["tracks"]}
+    yours = {i: w for i, w in at.items() if i not in path and not w.startswith(roots)}  # (songs not The Crate's)
+    if not any(w.startswith(roots) for w in at.values()):  # (made new since: nothing of The Crate's is in it yet)
+        left = {}
+    known, told, there = "lists" in left, before is not None, want.get("there") or set()
+    rec = lambda i: (left.get("more") or {}).get(i) or {} if i else left
+    groups = {"": want, **{str(g["id"]): g for g in want.get("more") or []}}
+    olds = {"": before, **{str(g["id"]): g for g in before.get("more") or []}} if told else {}
+    for i, r in (left.get("more") or {}).items():  # (a folder for your playlists that is gone from the newer library)
+        if i not in groups and int(i) not in there:
+            groups[i] = {"folder": r["name"], "id": int(i), "top": None, "lists": []}
+
+    # each version of a list, {id: [its folder, its name, [its songs]]}: here, now, before this run, as last left
+    def listed(w, gs):
+        songs = {i: q for i, q in yours.items() if nfc((w.get("others") or {}).get(i) or "") == q}
+        songs.update((x["id"], nfc(x["path"])) for x in w["tracks"])
+        return {k: [i, nfc(n), [songs[x] for x in ids if x in songs]]
+                for i, g in gs.items() for k, n, ids in g["lists"]}
+    now, then = listed(want, groups), listed(before, olds) if told else {}
+    tops, subs, here, held = {}, {}, {}, {}
+    for i, g in groups.items():
+        id = g["id"] if i else (g["top"] or {}).get("id")
+        found = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (
+            k == id if i else r["name"] == nfc(g["folder"]))]
+        if not found and id is not None and id == rec(i).get("top") and id in t and t[id]["folder"]:
+            found = [id]  # (you gave it another name there)
+        tops[i] = found[0] if found else None
+        kids = sorted((r["seq"], k) for k, r in t.items() if found and r["parent"] == found[0])
+        subs[i] = any(t[k]["folder"] for _, k in kids)  # (a folder you made in it: never touched)
+        for k in (k for _, k in kids if not t[k]["folder"]):
+            held[k] = [x for _, x, *_ in sorted(e.get(k, []))]
+            here[k] = [i, t[k]["name"], [at.get(x, "?") for x in held[k]]]
+    last = {}
+    for i in ("", *(left.get("more") or {})):
+        ls, names = rec(i).get("lists") or [], {v[1]: k for x in (now, here) for k, v in x.items() if v[0] == i}
+        ids = rec(i).get("ids") or [names.get(n) for n, _ in ls]  # (the record had only their names before)
+        last.update((k, [i, n, list(ps)]) for k, (n, ps) in zip(ids, ls) if k is not None)
+
+    def changed_here(k):
+        x, n, was, old = here.get(k), now.get(k), last.get(k), then.get(k)
+        if x in (was, n) or told and x == old:
+            return False
+        if x and n and not was and x[2] and x[1] != n[1] and not set(x[2]) & set(n[2]):
+            return True  # (two lists that only share a number)
+        return not told or digest(old) == (left.get("newer") or {}).get(str(k), digest(was))
+
+    final, hand = {}, set()
+    gone = {i for i in groups if known and tops[i] is None and any(v[0] == i for v in last.values())}
+    for k in {**now, **here}:
+        x, n = here.get(k), now.get(k)
+        if n and (n[0] in gone or k in t and not x and (k in last or k in then)):
+            hand.add(k)  # (you took its folder out there, or moved the list out of it)
+        elif x and not n and k in there:
+            final[k] = x  # (you moved it out of the folder in the newer library)
+        elif known and changed_here(k):
+            hand.add(k)
+            if x:
+                final[k] = x
+        elif n:
+            final[k] = n
+
+    out, full, new = dict(want, more=[], yours=yours, leave={k for k in final if final[k] is here.get(k)}), {}, {}
+    for i, g in groups.items():
+        r, old, top, newtop = rec(i), olds.get(i) or {}, tops[i], g["top"] or {}
+        line = lambda v: [k for k in v if v[k][0] == i]
+        P, N, B, L = line(here), line(now), line(then), line(last)
+        same = lambda a, b: [k for k in a if k in b] == [k for k in b if k in a]
+        moved = known and not any(same(P, v) for v in ([L, N, B] if told else [L, N])) and (
+            not told or same(B, r.get("order") or L))  # (the lists put in another order there)
+        order = merged(*((P, N) if moved else (N, P)), line(final))
+        members = {k: ids for k, _, ids in g["lists"]}
+        fits = lambda x: x in path or x in yours and yours[x] in final_songs
+        ls = []
+        for k in order:
+            final_songs = set(final[k][2])
+            ls.append((k, final[k][1], [x for x in (held if k in out["leave"] else members)[k] if fits(x)]))
+        name, seq, name0, seq0 = nfc(g["folder"]), newtop.get("seq"), nfc(g["folder"]), newtop.get("seq")
+        if top is not None:
+            x, b = t[top], (old.get("top") or {}).get("seq")
+            if not newtop or known and x["name"] not in (r.get("name", name), name, nfc(old.get("folder") or name)):
+                name, name0 = x["name"], r.get("name", name)
+            if not newtop or known and r.get("seq") is not None and x["seq"] not in (r["seq"], seq, b):
+                seq, seq0 = x["seq"], r.get("seq")
+        stay = i not in gone and (newtop or ls or subs[i] or top is not None and name != r.get("name", name))
+        id = top if top is not None and (subs[i] or not newtop) else newtop.get("id")
+        g = dict(g, folder=name, top={"id": id, "seq": seq} if stay else None, lists=ls, subs=subs[i])
+        if top is not None:
+            out["leave"].add(top)
+        if i:
+            out["more"].append(g)
+        else:
+            out.update({k: g[k] for k in ("folder", "top", "lists", "subs")}, at=top if name != name0 else None)
+        # (the record: a list kept as you changed it keeps the entry it had, so it is still told apart next time)
+        mine = {k: [n, [path.get(x) or yours[x] for x in ids]] for k, n, ids in ls if k not in hand}
+        mine.update((k, last[k][1:]) for k in L if k in hand)
+        full.update((k, [i, *v]) for k, v in mine.items())
+        ids = merged(*((L, order) if moved else (order, L)), mine)
+        if stay or mine:
+            new[i] = {"lists": [mine[k] for k in ids] if stay or mine else None, "ids": ids, "name": name0, "seq": seq0,
+                      "top": id, **({"order": N} if moved else {})}
+    apart = lambda was: {str(k): digest(now.get(k)) for k in {**now, **was} if digest(now.get(k)) != digest(was.get(k))}
+    main = new.pop("", None) or {"lists": None}
+    main.update({"more": new} if new else {}, newer=apart(full),
+                kept=sorted({v[1] for k in hand for v in (here.get(k), now.get(k)) if v and not v[0]}))
+    main = {k: v for k, v in main.items() if v or k == "lists"}
+    names = sorted({v[1] for k in hand for v in [now.get(k) or here.get(k)] if v})
+    return out, names, main, dict(left, newer=apart(last)) if known else None
+
+
+def agree(data, want):
+    """Raises Bad unless a player would list The Crate's folders in this file as `want` has them."""
+    song = {**(want.get("yours") or {}), **{x["id"]: nfc(x["path"]) for x in want["tracks"]}}
+    for g in [want] + list(want.get("more") or []):
+        there = g["top"] and (g["lists"] or g is not want or g.get("subs"))
+        if lists(data, g["folder"], want.get("at") if g is want else g["id"]) != (
+                [(nfc(n), [song[x] for x in ids]) for _, n, ids in g["lists"]] if there else None):
+            raise Bad("the two rekordbox libraries on the USB would not list the same playlists")
 
 
 # ---- the mirror ----
@@ -452,14 +611,18 @@ def sync(data, want):
     # (not called `ids`: that name is the reader above, and a local `ids` here broke every write: Dec 21)
     own_tops = {g["id"] for g in groups[1:] if g.get("id") is not None}
     tops = [k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (
-        k in own_tops or r["name"] == nfc(want["folder"]))]
-    mine = set(tops) | {k for k, r in t.items() if r["parent"] in tops}
+        k in own_tops or (k == want["at"] if want.get("at") else r["name"] == nfc(want["folder"])))]
+    # (a folder you made inside one of them is yours, and what is in it: never touched)
+    mine = set(tops) | {k for k, r in t.items() if r["parent"] in tops and not r["folder"]}
+    leave = want.get("leave") or ()  # (theirs(): as they are there, unless what they say differs)
     rows, songs = {}, {}
     for g in groups:
-        if g.get("top") and (g["lists"] or g is not want):
+        if g.get("top") and (g["lists"] or g is not want or g.get("subs")):
+            taken = {r["seq"] for r in t.values() if r["folder"] and r["parent"] == g["top"]["id"]}
+            free = (n for n in range(len(g["lists"]) + len(taken)) if n not in taken)
             rows[g["top"]["id"]] = {"id": g["top"]["id"], "parent": 0, "seq": g["top"]["seq"], "folder": True,
                                     "name": nfc(g["folder"])}
-            for seq, (key, title, members) in enumerate(g["lists"]):
+            for seq, (key, title, members) in zip(free, g["lists"]):
                 rows[key] = {"id": key, "parent": g["top"]["id"], "seq": seq, "folder": False, "name": title}
                 songs[key] = members
     for key in rows:
@@ -467,15 +630,20 @@ def sync(data, want):
             raise Bad(f"playlist {key} is someone else's in the older library ({t[key]['name']!r})")
     for key, r in sorted(rows.items()):
         old = t.get(key)
+        if key in leave and old and [old[k] for k in ("parent", "seq", "folder", "name")] == [
+                r["parent"], r["seq"], r["folder"], nfc(r["name"])]:
+            continue
         if put(TREE, r, (old["page"], old["row"], old["at"]) if old else None):
             did["lists"] += 1
-    for key in sorted(mine - set(rows)):
+    for key in sorted(k for k in mine - set(rows) if not any(r["folder"] and r["parent"] == k for r in t.values())):
         p.drop(t[key]["page"], t[key]["row"])
         did["lists"] += 1
     for key in sorted(mine | set(songs)):
         old, new = e.get(key, []), songs.get(key, [])
-        if any(tr not in wanted for tr in new):
+        if any(tr not in wanted and (tr not in there or there[tr][3].startswith(roots)) for tr in new):
             raise Bad("a playlist names a song that was not handed over")
+        if key in leave and [tr for _, tr, *_ in sorted(old)] == new:
+            continue
         changed = False
         for n, tr in enumerate(new, 1):
             row = {"n": n, "track": tr, "list": key}
@@ -512,7 +680,7 @@ def check_kept(old, new, roots, folder, ids=()):
     def own(p):
         t = tree(p)
         tops = {k for k, r in t.items() if r["folder"] and r["parent"] == 0 and (r["name"] in folders or k in ids)}
-        pl = tops | {k for k, r in t.items() if r["parent"] in tops}
+        pl = tops | {k for k, r in t.items() if r["parent"] in tops and not r["folder"]}
         out = {(TRACKS, pg, i) for pg, i, _, _, path in tracks(p) if path.startswith(roots)}
         out |= {(TREE, r["page"], r["row"]) for k, r in t.items() if k in pl}
         return out | {(ENTRIES, pg, i) for k, rows in entries(p).items() if k in pl for _, _, pg, i, _ in rows}
@@ -537,7 +705,8 @@ def update(file, want, keep, check=None):
     new, did = sync(old, want)
     if new is None:
         return {}
-    check_kept(old, new, want["roots"], [want["folder"]], {g["id"] for g in want.get("more") or [] if g.get("id") is not None})
+    ids = {i for i in [want.get("at")] + [g.get("id") for g in want.get("more") or []] if i is not None}
+    check_kept(old, new, want["roots"], [] if want.get("at") else [want["folder"]], ids)
     if sync(new, want)[0] is not None:
         raise Bad("the result did not come out in step")
     if check:

@@ -156,10 +156,10 @@ class InEngine(Rules, th.EngineHand):
             self.assertNotIn('"folders"', f.read())
 
 
-@alone
-@unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
-class InRekordboxOnTheUsb(Rules, th.RekordboxUsbHand):
-    """Both of the USB's libraries: the newer one (exportLibrary.db) and the older one (export.pdb) beside it."""
+class OnTheUsb:
+    """Both of the USB's rekordbox libraries: the newer one (exportLibrary.db) and the older one (export.pdb)."""
+    told = True  # (a whole run knows what the newer library had before it; a sync of its parts may not)
+
     def setUp(self):
         super().setUp()
         import rekordbox_pdb
@@ -178,35 +178,47 @@ class InRekordboxOnTheUsb(Rules, th.RekordboxUsbHand):
     def run_(self, mine, folders):
         job = json.loads(json.dumps(self.job(mine, folders)))
         with mock.patch.object(self.rb, "mac", lambda job, master=None: {}):
+            got = self.rb.crate_lists(job) if hasattr(self, "file") else None
             self.rb.one(job, is_open=lambda: False)
-            if hasattr(self, "file"):
-                self.rb.older(job, is_open=lambda: False)
+            return self.rb.older(job, is_open=lambda: False, before=got[0] if got and self.told else None)
 
     def state(self):
         with open(self.file, "rb") as f:
             return self.sql("SELECT * FROM playlist"), self.sql("SELECT * FROM playlist_content"), \
                 hashlib.sha256(f.read()).hexdigest()
 
-    def look(self):
+    def newer(self):
         name = {r[0]: r[1] for r in self.sql("SELECT playlist_id, name FROM playlist")}
         kids = lambda p: [r[0] for r in self.sql(
             "SELECT playlist_id FROM playlist WHERE playlist_id_parent = :p ORDER BY sequenceNo", p=p)]
         held = lambda p: [r[0] for r in self.sql(
             "SELECT c.fileName FROM playlist_content pc JOIN content c USING (content_id) WHERE playlist_id = :p "
             "ORDER BY pc.sequenceNo", p=p)]
-        out = {name[t]: {name[p]: held(p) for p in kids(t)} for t in kids(0)}
+        return {name[t]: {name[p]: held(p) for p in kids(t)} for t in kids(0)}
+
+    def read(self):
         with open(self.file, "rb") as f:
-            p = self.pdb.Pdb(f.read())
+            return self.pdb.Pdb(f.read())
+
+    def older(self):
+        p = self.read()
         tree, songs = self.pdb.tree(p), {x[3]: os.path.basename(x[4]) for x in self.pdb.tracks(p)}
         kids = lambda up: sorted((i for i, r in tree.items() if r["parent"] == up), key=lambda i: tree[i]["seq"])
         held = {i: [songs[e[1]] for e in sorted(es)] for i, es in self.pdb.entries(p).items()}
-        old = {tree[t]["name"]: {tree[i]["name"]: held.get(i, []) for i in kids(t)} for t in kids(0)}
+        return {tree[t]["name"]: {tree[i]["name"]: held.get(i, []) for i in kids(t)} for t in kids(0)}
+
+
+@alone
+@unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
+class InRekordboxOnTheUsb(Rules, OnTheUsb, th.RekordboxUsbHand):
+    hands = ()
+
+    def look(self):
+        out, old = self.newer(), self.older()
         for n in self.hands:  # (made by hand in the newer one alone, as a deck does: The Crate never carries it over)
             self.assertNotIn(n, old)
         self.assertEqual(old, {n: x for n, x in out.items() if n not in self.hands and (x or n in old)})
         return out
-
-    hands = ()
 
     def hand(self, folder, name, songs):
         add = ("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
@@ -234,6 +246,278 @@ class InRekordboxOnTheUsb(Rules, th.RekordboxUsbHand):
             self.rb.one(json.loads(json.dumps(self.job([LOOSE], []))), is_open=lambda: False)
         self.run_([LOOSE], [])
         self.assertNotIn(SHOW[1], self.look())  # (look() holds the two against each other)
+
+    def test_a_song_is_in_both_libraries_lists_or_in_neither(self):
+        """rekordbox 7.3 brings the two in step itself, and makes a second list where they differ: the same songs, by
+        the same numbers, in the same order, also after songs came into the newer one alone."""
+        self.g = {r: g for r, g in self.g.items() if r != "c.mp3"}
+        mine = [(WARM[0], WARM[1], ["b.mp3", "gone.mp3", "c.mp3", "a.mp3"])]
+        with mock.patch.dict(globals(), RELS=["a.mp3", "b.mp3"]):  # (c is not on the USB yet)
+            self.run_(mine, [SHOW])
+            self.assertEqual(self.look()[SHOW[1]], {WARM[1]: ["b.mp3", "a.mp3"]})
+        self.g["c.mp3"] = "House"
+        with mock.patch.object(self.rb, "older", lambda *a, **k: self.rb.OPEN):
+            self.run_(mine, [SHOW])
+        self.assertEqual(self.newer()[SHOW[1]], {WARM[1]: ["b.mp3", "c.mp3", "a.mp3"]})
+        self.run_(mine, [SHOW])
+        self.assertEqual(self.look()[SHOW[1]], {WARM[1]: ["b.mp3", "c.mp3", "a.mp3"]})
+        p = self.read()
+        path = {x[3]: x[4] for x in self.pdb.tracks(p)}
+        self.assertEqual(path, dict(self.sql("SELECT content_id, path FROM content")))
+        self.assertEqual({i: [(e[0], e[1]) for e in sorted(es)] for i, es in self.pdb.entries(p).items() if es},
+                         {i: [tuple(r) for r in self.sql("SELECT sequenceNo, content_id FROM playlist_content WHERE "
+                                                         "playlist_id = :p ORDER BY sequenceNo", p=i)]
+                          for i, in self.sql("SELECT DISTINCT playlist_id FROM playlist_content")})
+
+
+@alone
+@unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
+class TheOlderLibraryByHand(OnTheUsb, th.RekordboxUsbHand):
+    """Playlists changed in the older library (an older rekordbox, a deck): it is built on as it is now. What is yours
+    stays, a playlist of The Crate's that you changed there stays as you left it, and all the rest comes in step."""
+    HIS = {"Untitled Folder": {"Untitled Playlist": []}, "Mine": {"Warm": ["b.mp3", "a.mp3"]}}
+    named = staticmethod(lambda *lists: {n: songs for _, n, songs in lists})
+
+    def edit(self, do):
+        """An edit in the older library alone: do(its rows, {name: number} of its playlists, of its songs)."""
+        p = self.read()
+        do(p, {r["name"]: i for i, r in self.pdb.tree(p).items()},
+           {os.path.basename(x[4]): x[3] for x in self.pdb.tracks(p)})
+        with open(self.file, "wb") as f:
+            f.write(p.done())
+
+    def list_(self, p, id, name, parent, seq, songs=(), folder=False):
+        row = {"parent": parent, "seq": seq, "id": id, "folder": folder, "name": name}
+        old = self.pdb.tree(p).get(id)
+        if old:
+            p.drop(old["page"], old["row"])
+        p.add(self.pdb.TREE, lambda shift: self.pdb.tree_row(row, shift))
+        if not folder:
+            self.hold(p, id, songs)
+
+    def hold(self, p, id, songs):
+        for _, _, pg, i, _ in self.pdb.entries(p).get(id, []):
+            p.drop(pg, i)
+        for n, t in enumerate(songs, 1):
+            p.add(self.pdb.ENTRIES, lambda shift: self.pdb.entry_row({"n": n, "track": t, "list": id}, shift))
+
+    def takeout(self, p, id):
+        self.hold(p, id, [])
+        r = self.pdb.tree(p)[id]
+        p.drop(r["page"], r["row"])
+
+    def his(self, at=500):
+        """His own folders and lists, made in the older library alone (numbered from `at`)."""
+        def do(p, lists, songs):
+            for n, (folder, held) in enumerate(self.HIS.items()):
+                self.list_(p, at + 10 * n, folder, 0, 40 + n, folder=True)
+                for m, (name, rels) in enumerate(held.items(), 1):
+                    self.list_(p, at + 10 * n + m, name, at + 10 * n, m, [songs[r] for r in rels])
+        self.edit(do)
+
+    def rows(self, names):
+        """The very bytes of these lists' rows, with where they are."""
+        p = self.read()
+        t, e = self.pdb.tree(p), self.pdb.entries(p)
+        got = [k for k, r in t.items() if r["name"] in names]
+        return {(k, r[2], r[3]): bytes(p.d[r[4]:r[4] + 12]) for k in got for r in e.get(k, [])} | {
+            (k, t[k]["page"], t[k]["row"], "row"): bytes(p.d[t[k]["at"]:t[k]["at"] + 24]) for k in got}
+
+    def settled(self, *run):
+        """A second run writes nothing."""
+        was = self.state()
+        self.assertEqual(self.run_(*run), "")
+        self.assertEqual(self.state(), was)
+
+    def test_your_own_there_stay_to_the_byte(self):
+        self.run_([LOOSE], [])
+        self.his()
+        names = [n for f, held in self.HIS.items() for n in (f, *held)]
+        was = self.rows(names)
+        self.assertGreater(len(was), len(names))
+        self.run_([WARM, PEAK, LOOSE], [SHOW])
+        now = self.older()
+        self.assertEqual({n: now[n] for n in self.HIS}, self.HIS)
+        self.assertEqual(now[SHOW[1]], self.named(WARM, PEAK))
+        self.settled([WARM, PEAK, LOOSE], [SHOW])
+        self.run_([LOOSE], [])
+        self.assertEqual({n: x for n, x in self.older().items() if n not in self.HIS}, self.newer())
+        self.assertEqual(self.rows(names), was)
+
+    def test_a_number_used_there_is_never_used_again(self):
+        self.run_([LOOSE], [])
+        self.his(at=self.sql("SELECT max(playlist_id) FROM playlist")[0][0] + 1)  # (the very next ones)
+        self.run_([WARM, PEAK, LOOSE], [SHOW])
+        now = self.older()
+        self.assertEqual({n: now[n] for n in self.HIS}, self.HIS)
+        self.assertEqual({n: x for n, x in now.items() if n not in self.HIS}, self.newer())
+
+    def test_one_list_changed_there_alone_waits_and_the_rest_goes_on(self):
+        self.run_([WARM, PEAK, LOOSE], [SHOW])
+        self.edit(lambda p, lists, songs: self.hold(p, lists[WARM[1]], [songs["b.mp3"]]))
+        was = self.rows([WARM[1]])
+        more = (PEAK[0], PEAK[1], ["b.mp3", "c.mp3"])
+        said = self.run_([WARM, more, LOOSE], [SHOW])
+        self.assertIn("kept as you changed it there: " + WARM[1], said)
+        self.assertEqual(self.older()[SHOW[1]], {WARM[1]: ["b.mp3"], PEAK[1]: more[2]})
+        self.assertEqual(self.newer()[SHOW[1]], self.named(WARM, more))
+        self.settled([WARM, more, LOOSE], [SHOW])
+        again = (WARM[0], WARM[1], ["c.mp3", "a.mp3", "b.mp3"])  # (The Crate changes that one too: yours stays there)
+        self.run_([again, more, LOOSE], [SHOW])
+        self.assertEqual(self.older()[SHOW[1]][WARM[1]], ["b.mp3"])
+        self.assertEqual(self.rows([WARM[1]]), was)
+        self.settled([again, more, LOOSE], [SHOW])
+
+    def test_an_order_of_yours_in_both_and_an_empty_list_only_the_newer_one_has(self):
+        """The case of Dec 26: he put a list in another order (rekordbox wrote both libraries), then made an empty one
+        in The Crate's own folder, which is in the newer library alone until later."""
+        self.run_([LOOSE], [])
+        house = self.pid("House")
+        for n, r in enumerate(("b.mp3", "a.mp3"), 1):
+            self.sql("UPDATE playlist_content SET sequenceNo = :n WHERE playlist_id = :p AND content_id = :c", n=n,
+                     p=house, c=self.cid(r))
+        self.edit(lambda p, lists, songs: self.hold(p, lists["House"], [songs["b.mp3"], songs["a.mp3"]]))
+        self.sql("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                 "VALUES (90, 'Untitled Playlist', 0, 0, :t)", t=self.top())
+        for _ in range(2):
+            self.assertNotIn("kept as", self.run_([WARM, LOOSE], [SHOW]))
+            now = self.newer()
+            self.assertEqual(now[self.rb.FOLDER], {"House": ["b.mp3", "a.mp3"], "Untitled Playlist": []})
+            self.assertEqual(now[SHOW[1]], self.named(WARM))
+            self.assertEqual(self.older(), now)
+        self.settled([WARM, LOOSE], [SHOW])
+
+    def test_a_folder_and_a_list_of_yours_inside_the_crates_folders_stay(self):
+        self.run_([WARM], [SHOW])
+
+        def do(p, lists, songs):
+            self.list_(p, 600, "Sub", lists[SHOW[1]], 5, folder=True)
+            self.list_(p, 601, "In it", 600, 0, [songs["b.mp3"]])
+            self.list_(p, 602, "By hand", lists[self.rb.FOLDER], 7, [songs["c.mp3"]])
+        self.edit(do)
+        names = ["Sub", "In it", "By hand"]
+        was = self.rows(names)
+        for run in (([WARM, PEAK], [SHOW]), ([WARM, PEAK], [SHOW]), ([], [])):
+            self.run_(*run)
+            self.assertEqual({k[0] for k in self.rows(names)}, {600, 601, 602})
+            t = self.pdb.tree(self.read())
+            self.assertEqual((t[601]["parent"], t[t[600]["parent"]]["name"]), (600, SHOW[1]))
+            self.assertEqual(self.older()[self.rb.FOLDER]["By hand"], ["c.mp3"])
+        self.assertEqual({k: v for k, v in self.rows(names).items() if k[0] == 601},
+                         {k: v for k, v in was.items() if k[0] == 601})
+        self.settled([], [])
+
+    def test_a_list_taken_out_or_moved_out_there_stays_so(self):
+        self.run_([WARM, PEAK, LOOSE], [SHOW])
+
+        def do(p, lists, songs):
+            self.takeout(p, lists[PEAK[1]])
+            self.list_(p, lists[WARM[1]], WARM[1], 0, 30, [songs["a.mp3"]])
+        self.edit(do)
+        more = (LOOSE[0], LOOSE[1], ["a.mp3", "b.mp3"])
+        self.run_([WARM, PEAK, more], [SHOW])
+        p = self.read()
+        t = self.pdb.tree(p)
+        self.assertEqual([r["parent"] for r in t.values() if r["name"] == WARM[1]], [0])
+        self.assertNotIn(PEAK[1], [r["name"] for r in t.values()])
+        self.assertEqual(self.older()[ledger.MINE], self.named(more))
+        self.assertEqual(self.newer()[SHOW[1]], self.named(WARM, PEAK))
+        self.settled([WARM, PEAK, more], [SHOW])
+
+    def test_the_folders_name_and_the_order_you_gave_them_there_stay(self):
+        self.run_([WARM, PEAK], [SHOW])
+
+        def do(p, lists, songs):
+            self.list_(p, lists[SHOW[1]], "My night", 0, 20, folder=True)
+            for name, seq in ((WARM[1], 1), (PEAK[1], 0)):
+                r = self.pdb.tree(p)[lists[name]]
+                p.drop(r["page"], r["row"])
+                p.add(self.pdb.TREE, lambda shift: self.pdb.tree_row(dict(r, id=lists[name], seq=seq), shift))
+        self.edit(do)
+        three = ("p4", "Late", ["c.mp3"])
+        self.run_([WARM, PEAK, three], [("f1", SHOW[1], ["p1", "p2", "p4"])])
+        now = self.older()
+        self.assertNotIn(SHOW[1], now)
+        self.assertEqual(list(now["My night"].items())[:2], [PEAK[1:], WARM[1:]])
+        self.assertEqual(now["My night"], self.named(WARM, PEAK, three))
+        self.settled([WARM, PEAK, three], [("f1", SHOW[1], ["p1", "p2", "p4"])])
+
+    def test_a_song_of_yours_in_the_crates_list_stays_in_both(self):
+        self.run_([LOOSE], [])
+        self.sql("INSERT INTO content (content_id, title, path, fileName) "
+                 "VALUES (900, 'His', '/Other/his.mp3', 'his.mp3')")
+        self.add("House", "his.mp3")
+
+        def do(p, lists, songs):
+            p.add(self.pdb.TRACKS, lambda shift: self.pdb.track_row(
+                {"id": 900, "path": "/Other/his.mp3", "title": "His", "fileName": "his.mp3"}, shift))
+            self.hold(p, lists["House"], [songs["a.mp3"], songs["b.mp3"], 900])
+        self.edit(do)
+        self.assertNotIn("kept as", self.run_([WARM, LOOSE], [SHOW]))
+        self.assertEqual(self.older(), self.newer())
+        self.assertIn("his.mp3", self.older()[self.rb.FOLDER]["House"])
+        self.settled([WARM, LOOSE], [SHOW])
+
+    def test_what_was_noted_before_knew_only_names(self):
+        """A record of the version before this one: {"lists": [[name, [songs]]]}, for The Crate's folder alone."""
+        self.run_([LOOSE], [])
+        self.edit(lambda p, lists, songs: self.hold(p, lists["House"], [songs["b.mp3"]]))
+        with open(os.path.join(self.dir, "dj-lists-written.json")) as f:
+            d = json.load(f)
+        for k in d:
+            if k.startswith("pdb@"):
+                d[k] = {"lists": d[k]["lists"]}
+        with open(os.path.join(self.dir, "dj-lists-written.json"), "w") as f:
+            json.dump(d, f)
+        self.run_([WARM, LOOSE], [SHOW])
+        self.assertEqual(self.older(), {**self.newer(), self.rb.FOLDER: {"House": ["b.mp3"]}})
+        self.settled([WARM, LOOSE], [SHOW])
+
+    def test_a_stick_renamed_in_finder_keeps_its_record(self):
+        self.run_([LOOSE], [])
+        notes = lambda: sorted(k for k in ledger.load(self.dir) if k.startswith("pdb@"))
+        had, was = notes(), self.usb
+        self.usb = os.path.join(self.tmp, "LEXAR 2")
+        os.rename(was, self.usb)
+        self.db, self.file = (f.replace(was, self.usb, 1) for f in (self.db, self.file))
+        self.edit(lambda p, lists, songs: self.hold(p, lists["House"], [songs["b.mp3"]]))
+        self.assertIn("kept as you changed it there: House", self.run_([WARM, LOOSE], [SHOW]))
+        self.assertEqual(self.older(), {**self.newer(), self.rb.FOLDER: {"House": ["b.mp3"]}})
+        self.assertEqual(notes(), had)
+
+    def test_a_file_that_cant_be_read_is_left_and_said(self):
+        self.run_([LOOSE], [])
+        with open(self.file, "rb") as f:
+            whole = f.read()
+        for data in (whole[:len(whole) // 2 + 100], whole[:20], b"", b"\xff" * len(whole)):
+            with open(self.file, "wb") as f:
+                f.write(data)
+            with self.assertRaises(RuntimeError) as e:
+                self.run_([WARM, LOOSE], [SHOW])
+            self.assertIn("was left as it was", str(e.exception))
+            with open(self.file, "rb") as f:
+                self.assertEqual(f.read(), data)
+
+
+class TheOlderLibraryByHandAlone(TheOlderLibraryByHand):
+    """The same where what the newer library had before is not known."""
+    told = False
+
+
+@alone
+@unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
+class ChangedInBoth(OnTheUsb, th.RekordboxUsbHand):
+    edit, hold = TheOlderLibraryByHand.edit, TheOlderLibraryByHand.hold
+
+    def test_the_later_edit_is_the_newer_librarys(self):
+        self.run_([LOOSE], [])
+        self.edit(lambda p, lists, songs: self.hold(p, lists["House"], [songs["b.mp3"]]))
+        self.run_([LOOSE], [])
+        self.assertEqual(self.older()[self.rb.FOLDER]["House"], ["b.mp3"])
+        self.drop("House", "b.mp3")
+        self.run_([LOOSE], [])
+        self.assertEqual(self.newer()[self.rb.FOLDER]["House"], ["a.mp3"])
+        self.assertEqual(self.older(), self.newer())
 
 
 @alone

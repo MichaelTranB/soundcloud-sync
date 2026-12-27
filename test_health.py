@@ -383,6 +383,17 @@ class Health(unittest.TestCase):
                          [("Pop (1)", "fixable", "run"), ("Rock", "fixable", "run")])
         self.assertEqual(out["gig"]["left"], 2)
 
+    def test_a_list_he_changed_in_the_older_rekordbox_library_alone_is_no_fault(self):
+        import ledger, usbcopy
+        old = "rekordbox for older decks"
+        found = lambda: {"rekordbox": {"Pop": 6, "Rock": 2, "Funk": 3}, old: {"Pop": 5, "Rock": 1, "Mine now": 4}}
+        faults = lambda f: sorted(name for _, name in health.list_check(health.kept_there(self.dir, self.crate, f)))
+        self.assertEqual(faults(found()), ["Funk", "Mine now", "Pop", "Rock"])
+        ledger.keep(self.dir, f"pdb@{usbcopy.ident(self.crate)}@2026-12-26", {"lists": [], "kept": ["Pop", "Funk"]})
+        ledger.keep(self.dir, "pdb@another stick@2026-12-26", {"lists": [], "kept": ["Rock"]})
+        self.assertEqual(faults(found()), ["Mine now", "Rock"])  # (only this stick's own notes count)
+        self.assertEqual(health.kept_there(self.dir, self.crate, {"rekordbox": {"Pop": 6}}), {"rekordbox": {"Pop": 6}})
+
     def test_the_crates_lists_are_read_from_each_library_on_a_made_up_usb(self):
         import serato, sqlite3
         from test_handmade import ENGINE
