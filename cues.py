@@ -2515,19 +2515,39 @@ def lost_merged(hist, truth_of):
             h["new"] = truth_of(h["rel"]).get(h["key"], h["new"])
 
 
-def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t, gone=None, wait=()):
+def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t, gone=None, wait=(), loose=None):
     """Your edit of a song's pads on the page goes into the shared cues (truth), from where merge() takes it
     everywhere; a slot a library changed after you made the edit keeps that library's (the newest wins). A cue you
     took out is taken out of each place here (merge never takes one out). t: this song's state in cues-state.json.
     Returns True once the edit has reached every place (else it stays for the next run: a cue taken out that a
     place not here now, or not writable now, still holds). gone: {key: (when, place)}, cues you took out in a library
     since its last run (yourwork.py): one taken out after your edit of the slot stays out. wait: cues
-    changed in two libraries since your edit, which wait for your Go (yourwork.clash): yours is kept for Undo."""
+    changed in two libraries since your edit, which wait for your Go (yourwork.clash): yours is kept for Undo.
+    loose: {key: when} slots found to differ with no record of why (yourwork.unnoted): an edit made before that goes
+    only where the cue is still the one you edited; a library with another one, or none, may be the newer, and stays."""
     import cueedit
     there = [p for p in places if p.cues(rel) is not None]
     whole = True
     for key, want in sorted(cueedit.changed(edit).items()):
         now = truth.get(key)
+        if now is None and (edit.get("times") or {}).get(key, edit.get("t", 0)) < (loose or {}).get(key, 0):
+            was, met = (edit.get("base") or {}).get(key), False
+            for p in there:
+                v = p.cues(rel).get(key)
+                to = project(p.kind, key, want, rel) if want else None
+                if same(p.kind, key, rel, v, to):
+                    met = True
+                elif same(p.kind, key, rel, v, project(p.kind, key, was, rel) if was else None):
+                    met = True
+                    if p.writable:
+                        writes.setdefault(p.name, {}).setdefault(rel, {})[key] = to
+                        hist.append({"rel": rel, "key": key, "place": p.name, "old": v, "new": to})
+                    else:
+                        held.add((rel, key))
+                        whole = False
+            if not met:
+                hist.append({"rel": rel, "key": key, "place": "page", "old": want, "new": None, "lost": True})
+            continue
         if key in wait:
             hist.append({"rel": rel, "key": key, "place": "page", "old": want, "new": now, "lost": True})
             continue
@@ -4190,7 +4210,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if rel in redone else set()
             n0 = len(hist)
             if rel in pads:
-                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t, me.gone.get(rel), wait):
+                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t, me.gone.get(rel), wait,
+                             (state.get("loose") or {}).get(rel)):
                     taken[rel] = pads[rel].get("t")
                 force[rel] = set(cueedit.changed(pads[rel])) - wait
             holds[rel] = {} if his else {k: v for k, v in smart_pending(rel, song, truth).items()

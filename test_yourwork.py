@@ -1071,6 +1071,41 @@ class Lost(Base):
                         self.assertEqual({k: v for k, v in p.cues(SONG).items() if k != "hot:B"},
                                          {k: v for k, v in w.items() if k != "hot:B"})
 
+    def test_a_page_save_that_waited_goes_only_where_its_cue_still_is(self):
+        """(You moved B on the stick after or before it: nothing tells. C, which you took out there, stays out.)"""
+        for open_ in (False, True):
+            with self.subTest(rekordbox_open=open_):
+                self.tearDown()
+                self.setUp()
+                places = self.differ()
+                on = places[0].cues(SONG)
+                for k in ("hot:B", "hot:C"):
+                    cueedit.queue(self.dir, SONG, {k: on[k]}, {k: {"ms": 9100, "name": "Page"}}, time.time() - 5)
+                self.damaged()
+                was = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+                places[0].writable = not open_
+                for i in range(3):
+                    self.sync(places, smart="all")
+                    places[0].writable = True
+                for i, (p, w) in enumerate(zip(places, was)):
+                    for k in ("hot:B", "hot:C"):
+                        self.assertEqual(p.cues(SONG).get(k), cues.project(p.kind, k, {"ms": 9100, "name": "Page"}, SONG)
+                                         if i < 2 else w.get(k), (i, k))
+                self.assertEqual(cueedit.pending(self.dir), {})
+                was = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+                self.sync(places, smart="all")
+                self.assertEqual([p.cues(SONG) for p in places], was)
+
+    def test_a_page_save_made_afterwards_goes_everywhere(self):
+        places = self.differ()
+        self.damaged()
+        self.left(places)
+        cueedit.queue(self.dir, SONG, {"hot:B": places[0].cues(SONG)["hot:B"]}, {"hot:B": {"ms": 9100, "name": "Page"}},
+                      time.time() + 1)
+        for _ in range(2):
+            self.sync(places, smart="all")
+            self.assertEqual([p.cues(SONG)["hot:B"]["name"] for p in places], ["Page"] * 4)
+
     def test_a_stick_that_was_out_then_is_left_too(self):
         places = self.differ()
         self.damaged()
