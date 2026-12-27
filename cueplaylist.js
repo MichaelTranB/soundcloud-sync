@@ -78,9 +78,11 @@
     mk('p', { textContent: 'It only reads: no playlist, song or file is changed here. Sorting is just this view; # puts the playlist order back.' }),
     mk('p', { textContent: '' }));
   q.onclick = () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', !help.hidden); };
-  // the playlist's ⋯: Redo auto cues on its songs (dj.html redoCues; All songs: every song)
+  // the playlist's ⋯: Redo auto cues, or Fill in from my drops, on its songs (dj.html redoCues, dropsAsk; All songs: every song)
+  const its = () => name === ALL ? { scope: 'all' } : { scope: 'list', list: name };
   const more = window.songMenu ? window.songMenu('cue-playlist', 'Playlist', () => [{ label: 'Redo auto cues',
-    run: () => { setTimeout(() => window.crateRedo && window.crateRedo(name === ALL ? { scope: 'all' } : { scope: 'list', list: name })); } }]) : null;
+    run: () => { setTimeout(() => window.crateRedo && window.crateRedo(its())); } },
+  { label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops && window.crateDrops(its())); } }]) : null;
   if (more) more.title = 'Playlist options';
   const top = mk('div', { className: 'cePlTop' }, pick, count, spin, more, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);
   const COLS = [['#', '#', 'pN'], [null, '', 'pCov'], ['title', 'Title', 'pT'], ['artist', 'Artist', 'pA'], ['bpm', 'BPM', 'pB'], ['key', 'Key', 'pK'], ['genre', 'Genre', 'pG'], [null, '', 'pW']];

@@ -924,7 +924,7 @@ class Flow(unittest.TestCase):
                            ("/m/api/a-new-one", {})):
             self.assertEqual(self.post(path, body), {"code": 409, "reply": phone}, path)
         for path, body in (("/api/dj/options", {"helper": "claude"}), ("/api/dj/sync-cancel", {}),
-                           ("/api/dj/redo-count", {}), ("/api/usb/ok", {"yes": False}), ("/api/dj/usb-ok", {}),
+                           ("/api/dj/redo-count", {}), ("/api/dj/drop-count", {}), ("/api/usb/ok", {"yes": False}), ("/api/dj/usb-ok", {}),
                            ("/m/api/safe", {"op": "cancel"}), ("/m/api/review", {}), ("/api/starter", {}),
                            ("/api/tour", {}), ("/api/whatsnew", {})):
             self.assertIsNone(app.starter_holds(path, body), path)

@@ -103,6 +103,9 @@
   .alert.deck .r > span { flex: 1 1 14rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .alert.deck .r + .r { border-top: 1px solid var(--line); padding-top: .5rem; }
   .alert.hot button.ghost { background: none; border: 1px solid var(--line); color: var(--text); }
+  .alert.calm { border-color: var(--line); color: var(--text); background: none; }
+  .alert.calm button.x { background: none; border: 0; color: var(--dim); font-size: 18px; padding: 2px 6px; cursor: pointer; }
+  .alert.calm button.ghost { background: none; border: 1px solid var(--line); color: var(--text); }
   .alert.deck small { color: var(--dim); font-size: .8125rem; }
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
@@ -927,6 +930,7 @@
   <div class="alert hot deck" id="nrgAlert" role="status" hidden></div>
   <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
   <div class="alert hot deck" id="mendAlert" role="status" hidden></div>
+  <div class="alert calm deck" id="dropAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1072,6 +1076,7 @@
       <span id="bulkTags"></span>
       <button class="ghost" id="bulkSmart" title="In their empty pads, even where they have cues of yours">Add smart cues</button>
       <button class="ghost" id="bulkRedo">Redo auto cues</button>
+      <button class="ghost" id="bulkDrops">Fill in from my drops</button>
       <button class="ghost" id="bulkUsb">Remove from USB</button>
       <button class="ghost" id="bulkMac">Remove from Mac</button>
       <button class="ghost" id="bulkAll">Delete everywhere</button>
@@ -1372,6 +1377,47 @@ async function mendAsk() {
       throw new Error(why); } });
   title(); await asking;
 }
+// Fill in from my drops (droplayout.py): on songs with a drop of yours on D or H, the other pads worked out back from
+// it. Its confirm lists each song and what goes on its pads; then how far it is, the done line with Undo, and its X
+const DROPS = 'Fill in from my drops';
+const nSongs = n => num(n) + (n === 1 ? ' song' : ' songs');
+function dropAlert(M) {
+  const a = $('dropAlert'), key = JSON.stringify(M || null);
+  a.hidden = !M;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  a.classList.toggle('hot', 'failed' in M); a.classList.toggle('calm', !('failed' in M));
+  const x = el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => post('/api/dj/drop-fill', { hide: M.at }) }); x.setAttribute('aria-label', 'Hide');
+  a.replaceChildren(el('div', { className: 'r' }, ...('doing' in M
+    ? [el('span', {}, el('span', { className: 'spin' }), M.undo ? 'Undoing' : 'Filling in cues on ' + nSongs(M.doing)), el('small', { textContent: 'Keep The Crate open' })]
+    : M.done ? [el('span', { textContent: M.done }), el('button', { className: 'ghost', textContent: 'Undo', onclick: () => post('/api/dj/drop-fill', { undo: M.at }) }), x]
+    : [el('span', { textContent: M.undone || M.failed }), ...(M.serato ? [el('small', { textContent: 'Serato follows at the next update' })] : []), x])));
+}
+async function dropsAsk(scope, then) {
+  let c = null;
+  try { const r = await fetch('/api/dj/drop-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
+    c = await r.json(); } catch (e) { c = null; }
+  const no = why => { say(why, true); toast(why, true); };
+  if (!c || c.error) return no((c && c.error) || 'The app didn\'t answer. Try again in a moment.');
+  if (!c.n) return no(c.left.length === 1 ? 'Left alone: ' + c.left[0].why + '.' : c.left.length ? 'No new drops of yours there.' : 'Already filled in.');
+  const L = el('div', { className: 'mendList' }), rows = [];
+  const title = () => { const n = rows.filter(r => r.cb.checked).length, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
+    if (h) h.textContent = 'Fill in ' + nSongs(n) + ' from your drops?'; if (ok) ok.disabled = !n; };
+  L.append(...c.songs.map(x => {
+    const cb = el('input', { type: 'checkbox', checked: true, onchange: title }); cb.setAttribute('aria-label', x.name);
+    const r = { x, cb }; rows.push(r);
+    return el('div', { className: 'ms' }, cb, el('details', { open: c.songs.length === 1 }, el('summary', {}, el('span', { textContent: x.name, title: x.name }), el('small', { textContent: num(x.cues.length) + (x.cues.length === 1 ? ' cue' : ' cues') })),
+      el('ul', {}, ...x.cues.map(q => { const dot = el('i'); if (q.color) dot.style.background = q.color;
+        return el('li', {}, dot, q.pad + ' · ' + (q.name || 'empty'), x.yours.includes(q.pad) ? el('span', { textContent: ' · yours, stays put' }) : ''); })))); }));
+  if (c.left.length) L.append(el('details', {}, el('summary', {}, el('span', { textContent: nSongs(c.left.length) + ' left alone' })),
+    el('ul', {}, ...c.left.map(x => el('li', {}, x.name + ' · ', el('span', { textContent: x.why }))))));
+  const asking = askFirst({ title: 'Fill in ' + nSongs(c.n) + ' from your drops?', list: L, note: 'Your own cues don\'t move. Undo puts the old ones back. rekordbox and Engine DJ need to be closed.',
+    yes: 'Fill in', working: 'Starting…', go: async () => {
+      if (!await post('/api/dj/drop-fill', { go: rows.filter(r => r.cb.checked).map(r => r.x.rel) })) throw new Error($('note').textContent || 'That didn\'t work.');
+      if (then) then(); } });
+  title(); await asking;
+}
+window.crateDrops = dropsAsk;
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
   const tag = (S.sticks || []).find(x => x.in && x.name === n && x.badge), name = n ? '"' + n + '"' + (tag ? ' (' + tag.label.split(' · ').slice(1).join(' · ') + ')' : '') : 'your USB';
@@ -2138,7 +2184,8 @@ const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (
 // a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
 const listItem = song => globalThis.myLists && song.only !== 'usb' && myLists.menu([song.file], t => toast(t));  // Add to playlist ▸
 const tagItem = song => globalThis.crateTags && song.only !== 'usb' && crateTags.menu([song.file], t => toast(t));  // Tags ▸ (tags.js)
-const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), badItem(song), ...removeItems(song)];
+const dropsItem = song => ({ label: DROPS, hint: 'Your drops on D and H stay; the other pads are worked out from them', run: () => { setTimeout(() => dropsAsk({ scope: 'files', files: [song.file] })); } });
+const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), dropsItem(song), badItem(song), ...removeItems(song)];
 
 function menu(song) {
   if (song.only === 'usb') return removeItems(song);  // only on the USB now: nothing else to do with it here
@@ -2152,6 +2199,7 @@ function menu(song) {
       run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
         if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
     window.crateCueOpen && { label: 'Open in Cue Editor', hint: 'On a free deck (deck 1 when both hold a song), ready to play', run: () => { crateCueOpen(song); } },
+    dropsItem(song),
     globalThis.crateMix && { label: 'What mixes next', hint: 'Songs that fit its key, tempo and energy', run: () => { mixFor = song.file; draw(); } },
     energyItem(song),
     song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
@@ -2487,6 +2535,7 @@ function draw() {
   deckAlert(S.deckCues);
   drawSafe();
   mendAlert(S.cueMend);
+  dropAlert(S.dropFill);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');
@@ -2900,6 +2949,7 @@ function drawDoit(rows, songs) {
   $('bulkAdd').onclick = bulk('add');
   $('bulkMove').onclick = bulk('move');
   $('bulkRedo').onclick = () => redoCues({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
+  $('bulkDrops').onclick = () => dropsAsk({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
   $('bulkSmart').onclick = async () => {
     const n = on.length;
     if (await post('/api/dj/smart', { op: 'add', files: on.map(s => s.file) })) { picks.clear(); draw(); say('Smart cues go on ' + num(n) + (n === 1 ? ' song' : ' songs') + ' at the next update.'); }

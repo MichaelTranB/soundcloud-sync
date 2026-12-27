@@ -1827,22 +1827,22 @@ def cues_back(dir, src, volumes, only=None, since=None, at=None, mend=False):
             return f"Putting the cues back couldn't start: {e.why}"
 
 
-def drop_layout(dir, src, volumes, do, rels, skip=()):
+def drop_layout(dir, src, volumes, do, rels, skip=(), at=""):
     """Fill in from my drops (droplayout.py) for these songs, on Main and this Mac: do "plan" (reads only, no lock),
-    "go" or "undo" (its last run, whole). {"line": what it did or why it couldn't, "ok", "songs": {rel: what goes on
+    "go" or "undo" (its last run, or the one at that time, whole). {"line": what it did or why it couldn't, "ok", "songs": {rel: what goes on
     it, or why not}}. Waits for a run in flight to finish first."""
     import droplayout
     no = lambda said: {"line": said, "ok": False, "songs": {}}  # noqa: E731
     if not os.path.exists(PY):
         return no("The DJ tools aren't set up on this Mac yet.")
-    if do == "undo":
-        at = droplayout.last(dir)
-        said = cues_back(dir, src, volumes, at=at) if at else "Nothing to undo."
-        return {"line": said or "Undone.", "ok": not said, "songs": {}}
     usb = usbroles.main_name(dir, volumes)
     stick = os.path.join(volumes, usb) if usb and os.path.isdir(os.path.join(volumes, usb)) else ""
     if usb and not stick:
         return no("Plug in your USB first.")
+    if do == "undo":
+        at = at or droplayout.last(dir)
+        said = cues_back(dir, src, volumes, at=at) if at else "Nothing to undo."
+        return {"line": said or "Undone.", "ok": not said, "songs": {}}
     uid = usbroles.which(dir, stick, volumes)[0] if stick else ""
     with usbroles.pin(uid, "main" if uid else ""):  # (Main alone, by its id)
         def job():
@@ -1861,7 +1861,7 @@ def drop_layout(dir, src, volumes, do, rels, skip=()):
             except (ValueError, IndexError):
                 log(dir, "CUES PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
                 got = no("The cues couldn't be read. Nothing was changed.")
-            if do == "go":
+            if do == "go" and got["line"] != droplayout.OPEN:  # (that one is no problem with the cues: the line says it)
                 log(dir, ("cues: " if got["ok"] else "CUES PROBLEM: ") + got["line"][:300])
             return got
         if do == "plan":
@@ -1871,6 +1871,21 @@ def drop_layout(dir, src, volumes, do, rels, skip=()):
                 return job()
         except decklock.Busy as e:
             return no(f"Filling in cues couldn't start: {e.why}")
+
+
+def drop_fill(dir, src, volumes, job):
+    """The button's run (on stdin {"do": "go" or "undo", "rels", "at"}): drop_layout(), and what it came to kept for
+    the page (droplayout.said)."""
+    import droplayout
+    got = drop_layout(dir, src, volumes, job["do"], job.get("rels") or (), at=job.get("at") or "")
+    if not got["ok"]:
+        droplayout.said(dir, failed=got["line"], at=str(time.time()))
+    elif job["do"] == "undo":
+        droplayout.said(dir, **droplayout.undone(dir, job.get("at") or ""))
+    elif any(g["fix"] for g in got["songs"].values()):
+        droplayout.said(dir, done=got["line"], at=droplayout.last(dir))
+    else:
+        droplayout.said(dir, failed=got["line"], at=str(time.time()))
 
 
 def drop_layout_said(dir, src, volumes, do, name, skip=()):
@@ -2113,6 +2128,8 @@ if __name__ == "__main__":
             sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo "<playlist>" [--skip "<file name>"]')
         sys.exit(drop_layout_said(d, s, os.environ.get("VOLUMES") or "/Volumes", a[0], a[1] if len(a) > 1 else "",
                                   [a[i + 1] for i, x in enumerate(a[:-1]) if x == "--skip"]))
+    elif "--drop-fill" in sys.argv:  # (the page's Fill in from my drops, or its Undo)
+        drop_fill(d, s, os.environ.get("VOLUMES") or "/Volumes", json.load(sys.stdin))
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)
         job = json.load(sys.stdin)
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", only=job["files"], since=job.get("since")))

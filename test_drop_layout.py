@@ -2,7 +2,8 @@
 drops never move, to the millisecond, in any library. Libraries are in memory, songs invented.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_drop_layout"""
-import copy, json, os, struct, unittest
+import copy, json, os, re, shutil, struct, subprocess, tempfile, unittest
+from unittest import mock
 
 import cues, droplayout, smartcues, smartedit, test_yourwork
 from droplayout import Grid
@@ -343,6 +344,172 @@ class Four(test_yourwork.Base):
         said, ok, _ = self.go()
         self.assertFalse(ok)
         self.assertIn("moved", said)
+
+
+DEAD = 2 ** 22 + 7  # (no such process)
+RAN = "2020-12-26 21:00:00"
+
+
+class Button(unittest.TestCase):
+    """Its line on the page, and what the page's app does with it."""
+
+    def setUp(self):
+        import app
+        self.app, tmp = app, tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir, self.started, self.sent, self.logged = tmp.name, [], [], []
+        for p in (mock.patch.object(app, "DIR", self.dir), mock.patch.object(app, "apps_open", lambda: self.open),
+                  mock.patch.object(app, "redo_songs", lambda b: list(b.get("files") or ()) or None),
+                  mock.patch.object(app.dj, "log", lambda d, line, *a: self.logged.append(line)),
+                  mock.patch.object(app.subprocess, "Popen", self.popen), mock.patch.object(app.threading, "Thread")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.open = set()
+
+    def popen(self, args, **k):
+        self.started.append(args)
+        p = mock.Mock(pid=os.getpid())
+        p.stdin.write = self.sent.append
+        return p
+
+    def history(self, *places, undone=False, at=RAN, mend=True):
+        runs = cues.load(os.path.join(self.dir, "cues-history.json"), [])
+        cues.save(os.path.join(self.dir, "cues-history.json"), [r for r in runs if r["time"] != at] + [
+            {"time": at, "changes": [{"place": p} for p in places], **({"undone": True} if undone else {}),
+             **({"mend": {"run": at, "cues": {"a.mp3": 1, "b.mp3": 2}, "drops": True}} if mend else {})}])
+
+    def line(self):
+        return droplayout.status(self.dir)
+
+    def test_nothing_to_say(self):
+        self.assertIsNone(self.line())
+        open(os.path.join(self.dir, droplayout.FILE), "w").write("[1")  # (cut off halfway)
+        self.assertIsNone(self.line())
+
+    def test_under_way_only_while_its_run_is_alive(self):
+        droplayout.doing(self.dir, os.getpid(), 3)
+        self.assertEqual(self.line(), {"doing": 3, "undo": False})
+        droplayout.doing(self.dir, DEAD, 3)
+        self.assertIsNone(self.line())
+        droplayout.said(self.dir, pid=1, failed="x", at="1")  # (another run's word)
+        self.assertIsNone(self.line())
+        droplayout.said(self.dir, pid=DEAD, failed="That didn't work.", at="1")
+        self.assertEqual(self.line(), {"failed": "That didn't work.", "at": "1"})
+
+    def test_done_has_its_undo_until_another_run_or_its_x(self):
+        self.history("mac")
+        droplayout.said(self.dir, done="Cues filled in on 2 songs", at=RAN)
+        self.assertEqual(self.line(), {"done": "Cues filled in on 2 songs", "at": RAN})
+        droplayout.hide(self.dir, "another")
+        self.assertIn("done", self.line())
+        self.history("mac", undone=True)  # (undone from Recent changes)
+        self.assertIsNone(self.line())
+        self.history("mac")
+        self.assertIsNone(self.app.drop_fill({"hide": RAN}))
+        self.assertIsNone(self.line())
+
+    def test_undone_says_serato_follows_only_when_it_was_written_there(self):
+        self.history("mac", "usbanlz@X", undone=True)
+        got = droplayout.undone(self.dir, RAN)
+        droplayout.said(self.dir, **got)
+        self.assertEqual(self.line(), {"undone": "Undone on 2 songs", "at": RAN, "serato": False})
+        self.history("mac", "serato@X", undone=True)
+        droplayout.said(self.dir, **droplayout.undone(self.dir, RAN))
+        self.assertTrue(self.line()["serato"])
+        self.history("mac", at="2999-01-01 10:00:00", mend=False)  # (an update that wrote none of Serato's)
+        self.assertTrue(self.line()["serato"])
+        self.history("serato@X", at="2999-01-01 11:00:00", mend=False)
+        self.assertFalse(self.line()["serato"])
+
+    def test_an_undo_that_put_nothing_back_never_says_undone(self):
+        self.history("mac")
+        self.assertEqual(droplayout.undone(self.dir, RAN), {"failed": "Nothing could be put back.", "at": RAN})
+
+    def test_never_with_rekordbox_or_engine_dj_open(self):
+        self.history("mac")
+        droplayout.said(self.dir, done="x", at=RAN)
+        for name in ("rekordbox", "Engine DJ"):
+            self.open = {name}
+            for body in ({"go": ["a.mp3"]}, {"undo": RAN}):
+                self.assertEqual(self.app.drop_fill(body), droplayout.OPEN)
+        self.assertEqual((self.started, self.line()["done"]), ([], "x"))
+
+    def test_go_sends_the_ticked_songs_and_shows_at_once(self):
+        self.assertEqual(self.app.drop_fill({"go": []}), "Pick the songs first.")
+        self.assertIsNone(self.app.drop_fill({"go": ["a.mp3", "b.mp3"]}))
+        self.assertEqual(self.started[0][-1], "--drop-fill")
+        self.assertEqual(json.loads(self.sent[0]), {"do": "go", "rels": ["a.mp3", "b.mp3"]})
+        self.assertEqual(self.app.drop_state(), {"doing": 2, "undo": False})
+        self.assertIsNone(self.app.drop_fill({"go": ["c.mp3"]}))  # (pressed again: one run)
+        self.assertEqual(len(self.started), 1)
+
+    def test_undo_only_of_the_run_the_line_shows(self):
+        self.history("mac")
+        self.assertEqual(self.app.drop_fill({"undo": RAN}), "Nothing to undo.")
+        droplayout.said(self.dir, done="x", at=RAN)
+        self.assertIsNone(self.app.drop_fill({"undo": RAN}))
+        self.assertEqual(json.loads(self.sent[0]), {"do": "undo", "at": RAN})
+
+    def test_the_confirms_list(self):
+        got = {"L/one.mp3": {"fix": {"hot:C": {"ms": 1, "name": "Buildup (17.1)", "color": YELLOW}, "hot:A": None}, "why": "",
+                             "notes": ["A is yours, 24 bars before, not 32"]},
+               "L/two.mp3": {"fix": {}, "why": "no drop of yours on D or H", "notes": []},
+               "L/three.mp3": {"fix": {}, "why": "", "notes": []}}
+        with mock.patch.object(self.app.dj, "drop_layout", lambda *a, **k: {"ok": True, "songs": got, "line": ""}):
+            self.assertEqual(self.app.drop_count({"files": ["x"]}), {
+                "n": 1, "songs": [{"rel": "L/one.mp3", "name": "one", "yours": ["A"], "cues": [
+                    {"pad": "A", "name": "", "color": ""}, {"pad": "C", "name": "Buildup (17.1)", "color": YELLOW}]}],
+                "left": [{"name": "two", "why": "no drop of yours on D or H"}]})
+        self.assertIsNone(self.app.drop_count({}))
+
+    def test_what_a_run_came_to(self):
+        import dj
+        for got, said in ((("Cues filled in on 1 song", True, {"a": {"fix": {"hot:C": 1}}}), "done"),
+                          (("Nothing to fill in.", True, {"a": {"fix": {}}}), "failed"), ((droplayout.OPEN, False, {}), "failed")):
+            self.history("mac")
+            with mock.patch.object(dj, "drop_layout", lambda *a, **k: dict(zip(("line", "ok", "songs"), got))):
+                dj.drop_fill(self.dir, "", "", {"do": "go", "rels": ["a"]})
+            self.assertEqual(self.line()[said], got[0])
+
+    def test_closing_rekordbox_first_is_no_problem_to_report(self):
+        """(It put a second yellow line on the page, "Some cues didn't reach every deck".)"""
+        import dj
+        for line, n in ((droplayout.OPEN, 0), ("The USB couldn't be read.", 1)):
+            self.logged.clear()
+            ran = mock.Mock(stdout=json.dumps({"line": line, "ok": False, "songs": {}}), stderr="", returncode=0)
+            with mock.patch.object(dj, "PY", __file__), mock.patch.object(dj, "cue_job", lambda *a, **k: {}), \
+                 mock.patch.object(dj.usbroles, "main_name", lambda *a: ""), \
+                 mock.patch.object(dj.subprocess, "run", lambda *a, **k: ran):
+                self.assertEqual(dj.drop_layout(self.dir, self.dir, "", "go", ["a"])["line"], line)
+            self.assertEqual(len([x for x in self.logged if "CUES PROBLEM" in x]), n, line)
+
+
+class Pages(unittest.TestCase):
+    HERE = os.path.dirname(os.path.abspath(__file__))
+
+    def read(self, name):
+        with open(os.path.join(self.HERE, name)) as f:
+            return f.read()
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_pages_scripts_parse(self):
+        """(A name used twice in dj.html left the whole page blank.)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for page in ("dj.html", "m.html", "cueplaylist.js"):
+                t = self.read(page)
+                for js in re.findall(r"<script(?![^>]*(?:src|json))[^>]*>(.*?)</script>", t, re.S) if page.endswith("html") else [t]:
+                    with open(os.path.join(tmp, "x.js"), "w") as f:
+                        f.write(js)
+                    r = subprocess.run(["node", "--check", os.path.join(tmp, "x.js")], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, page + r.stderr[:400])
+
+    def test_it_is_on_the_mac_and_the_phone(self):
+        mac, phone, lists = self.read("dj.html"), self.read("m.html"), self.read("cueplaylist.js")
+        for page in (mac, phone, lists):
+            self.assertIn("Fill in from my drops", page)
+        for page in (mac, phone):
+            self.assertIn("Serato follows at the next update", page)
+            self.assertIn("yours, stays put", page)
 
 
 if __name__ == "__main__":

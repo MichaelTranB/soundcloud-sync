@@ -10,7 +10,7 @@ A half whose drop isn't yours is left as it is. songs() works it out and writes 
 cues.sync's own way for asked-for changes ("mend"), the one that is allowed on a song of yours (yourwork.py), and its
 Undo takes back exactly that. name() is the only place a pad of this layout gets its name. No numpy: the page's own
 Python may import this."""
-import json, os, re, shutil, struct, time
+import contextlib, fcntl, json, os, re, shutil, struct, threading, time
 
 import bartag
 
@@ -20,6 +20,8 @@ PARTS = {"A": "Start", "B": "Intro", "C": "Build-up", "D": "Drop", "E": "Start",
 SAID = {"B": "Intro", "C": "Buildup", "D": "Drop 1", "F": "Breakdown", "G": "Buildup", "H": "Drop 2"}
 OFF_MS = 3  # a drop this near a beat is on it (rekordbox and a player round differently)
 OLD = re.compile(r"(?:Intro|Build-up|Breakdown|Drop|Outro)(?: \d+)?(?: Hit)?|1\.1 Bars")
+FILE = "drop-fill.json"  # the button's line on the page: under way, done (with its Undo), undone or why not
+OPEN = "Close rekordbox and Engine DJ first."
 NOTE = "drops"  # smart-cues.json: {rel: {pad: [ms, name]}}, what this put on, so a drop moved later moves them along
 
 
@@ -369,7 +371,7 @@ def run(dir, src, usb, rels, sync=None, keep=True, bars=True, look=None, mac_db=
     import cuemend, cues, smartcues, smartedit, yourwork
     sync, is_open, deck_open = sync or cues.sync, is_open or cues.running, deck_open or cuemend.engine_open
     if is_open() or deck_open():
-        return "Close rekordbox and Engine DJ first.", False, {}
+        return OPEN, False, {}
     if usb and not os.path.isdir(usb):
         return "Plug in your USB first.", False, {}
     if not keep:
@@ -444,11 +446,102 @@ def astray(src, usb, dir, mac_db, state, got):
     return out
 
 
-def last(dir):
-    """The time of the last run of it not undone, "" when there's none."""
+def _runs(dir):
     try:
         with open(os.path.join(dir, "cues-history.json")) as f:
-            runs = json.load(f)
+            got = json.load(f)
     except (OSError, ValueError):
-        return ""
-    return next((r["time"] for r in reversed(runs) if not r.get("undone") and (r.get("mend") or {}).get("drops")), "")
+        return []
+    return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
+
+
+def last(dir):
+    """The time of the last run of it not undone, "" when there's none."""
+    return next((r["time"] for r in reversed(_runs(dir)) if not r.get("undone") and (r.get("mend") or {}).get("drops")), "")
+
+
+def ask(got):
+    """The confirm's list, of plan()'s answer: {"n", "songs": [{"rel", "name", "cues": [{"pad", "name", "color"}],
+    "yours": the pads of yours at another distance}], "left": [{"name", "why"}]}, in the order asked."""
+    nm = lambda rel: os.path.splitext(os.path.basename(rel))[0]  # noqa: E731
+    fill = [{"rel": r, "name": nm(r), "cues": [{"pad": k[4:], "name": (v or {}).get("name") or "", "color": (v or {}).get("color") or ""}
+                                                for k, v in sorted(g["fix"].items())],
+             "yours": [n.partition(" is yours, ")[0] for n in g["notes"] if " is yours, " in n]}
+            for r, g in got.items() if g["fix"]]
+    return {"n": len(fill), "songs": fill, "left": [{"name": nm(r), "why": g["why"]} for r, g in got.items() if g["why"]]}
+
+
+_keep = threading.Lock()
+
+
+@contextlib.contextmanager
+def _noted(dir):
+    """The button's file, changed by the page's app and by the run itself: one at a time."""
+    path = os.path.join(dir, FILE)
+    with _keep, open(os.path.join(dir, ".drop-fill.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = _read(path)
+        yield data
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def doing(dir, pid, n, undo=False):
+    with _noted(dir) as data:
+        data.update(doing={"pid": pid, "n": n, "undo": undo})
+
+
+def said(dir, pid=None, **what):
+    """What a run of the button came to: done, undone or failed, its line, and "at". pid: only while that run is the
+    one under way (one that stopped without a word)."""
+    with _noted(dir) as data:
+        if pid is None or (data.get("doing") or {}).get("pid") == pid:
+            data.pop("doing", None)
+            data["said"] = what
+
+
+def hide(dir, at):
+    """The gray X on its line."""
+    with _noted(dir) as data:
+        if str((data.get("said") or {}).get("at")) == str(at):
+            data.pop("said")
+
+
+def undone(dir, at):
+    """What the line after an Undo says: Serato's cues are in the song files on the USB, which the next update puts
+    back ("serato": while that is still to come, for a run that wrote there)."""
+    run = next((r for r in _runs(dir) if r.get("time") == at and r.get("mend")), {})
+    if not run.get("undone"):
+        return {"failed": "Nothing could be put back.", "at": at}
+    n = len(run["mend"].get("cues") or ())
+    return {"undone": f"Undone on {n} song{'s' * (n != 1)}", "at": at, "t": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "serato": any(str(c.get("place")).startswith("serato@") for c in run.get("changes") or ())}
+
+
+def status(dir):
+    """The page's line: {"doing": n songs, "undo"} while it runs, {"done", "at"} with Undo till another run or its X,
+    {"undone", "at", "serato"}, {"failed", "at"}; None when there's nothing to say."""
+    data = _read(os.path.join(dir, FILE))
+    now, got = data.get("doing") or {}, data.get("said") or {}
+    try:
+        os.kill(int(now["pid"]), 0)
+        return {"doing": now.get("n", 0), "undo": bool(now.get("undo"))}
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+    if got.get("done"):
+        return {"done": got["done"], "at": got["at"]} if got.get("at") and got["at"] == last(dir) else None
+    if got.get("undone"):
+        wait = got.get("serato") and not any(str(c.get("place")).startswith("serato@") for r in _runs(dir)
+                                             if r.get("time", "") > got.get("t", "") for c in r.get("changes") or ())
+        return {"undone": got["undone"], "at": got["at"], "serato": bool(wait)}
+    return {"failed": got["failed"], "at": got.get("at", "")} if got.get("failed") else None

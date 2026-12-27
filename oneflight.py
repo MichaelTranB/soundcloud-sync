@@ -98,6 +98,7 @@ def stale(dir, key):
 # ---- presses ----------------------------------------------------------------------------------------------------
 # Not presses: a page saying it's open, an upload, the cloud's own calls (each has its own), a count before a confirm.
 SKIP = ("/api/alive", "/api/file-convert", "/api/file-convert/show", "/api/cloud/call", "/api/dj/redo-count",
+        "/api/dj/drop-count",
         "/api/whatsnew", "/api/tour")
 # Kinds that are one thing whatever the path: Copy Now and Send to decks both start the copy to the USB.
 KIND = {"/api/copy": "usb", "/api/dj/run": "usb"}

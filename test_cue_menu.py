@@ -82,13 +82,15 @@ class DeckMenu(unittest.TestCase):
             PAGE[PAGE.index("function removeItems(song)"):PAGE.index("function menu(song)")]
         return run("""
 let S = { usb: 'Lexar', rbOpen: false }; const num = n => String(n);
-function throwAway() {} function removeSongs() {} function unremove() {}
+function throwAway() {} function removeSongs() {} function unremove() {} function dropsAsk() {}
+const DROPS = 'Fill in from my drops';
 %s
 console.log(JSON.stringify(deckItems(%s).map(i => [i.label, i.ask || '', i.yes || ''])));
 """ % (part, json.dumps(song)))
 
-    def test_the_same_four_with_the_librarys_confirm_lines(self):
+    def test_the_same_with_the_librarys_confirm_lines(self):
         got = self.items({"file": "a.mp3", "title": "Song"})
+        self.assertEqual(got.pop(0)[0], "Fill in from my drops")
         self.assertEqual([g[0] for g in got], ["Wrong or bad file", "Remove from USB", "Remove from Mac", "Delete everywhere"])
         self.assertIn("Throw it back?", got[0][1])
         self.assertEqual(got[1][1], 'Remove "Song" from your USB? It stays on your Mac and in The Crate.')
