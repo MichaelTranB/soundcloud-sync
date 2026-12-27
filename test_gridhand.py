@@ -346,8 +346,9 @@ class Fits(Grids, Base):
             json.dump({SONG: {"bpm": 140.0, "from": "rekordbox", "size": 5, "mtime": 7, "grid": s["own_grid"]}}, f)
         mac = {SONG: {"anlz": os.path.join(self.dir, "ANLZ0000.DAT"), "bpm": 14000}}
 
-        def run():
-            self.go()
+        def run(n=2):  # (twice: Engine DJ was open the first time, its row still waits)
+            for _ in range(n):
+                self.go()
             with mock.patch.object(rekordbox_usb, "mac", lambda *a, **k: mac):
                 tempo.settle({"dir": self.dir, "src": self.src, "usb": self.usb, "songs": [dict(s)]})
             g = tempo.load(self.dir)[SONG]["grid"]  # (what engine.py writes in The Crate's own row)
