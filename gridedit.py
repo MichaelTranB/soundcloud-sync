@@ -911,7 +911,9 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 continue
             if not may_write(p, rel, main, places):
                 continue
-            if g and not match and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
+            # (moved in the main app just now: newer than whatever Serato held before The Crate kept track; "was" keeps it)
+            newer = app_of(p.name) == "serato" and any(q.name == t[2] for _, q in moved)
+            if g and not match and not newer and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
                 kept[p.name] = kept.get(p.name, 0) + 1  # (maybe moved by hand: never replaced unasked)
                 continue
             writes.setdefault(p.name, {})[rel] = {"bpm": mine[0], "ms": mine[1]}
