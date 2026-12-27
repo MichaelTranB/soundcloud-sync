@@ -943,7 +943,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # analysis files rekordbox left broken are mended, on the USB (any song's, as rekordbox_usb.mend does) and on
     # this Mac (only while rekordbox is closed): only the cue lists made afresh from the cues the files hold, every
     # other part byte for byte, backed up first; a file it can't mend so is left as it was and said
-    to_fix = fixable_here(dir, usb) if usb else {}  # (what Fix on my USB puts right: one item for them all, below)
+    to_fix = fixable_here(dir, usb, read_only) if usb else {}  # (what Fix on my USB puts right: one item for them all, below)
     covered = {nfc(usb + s["anlz"][:-3]).casefold() for s in to_fix.values() if s.get("anlz")}
     if broken_anlz:
         base = {}  # file: (the folder its library paths start from, the song's first analysis file)
@@ -984,9 +984,10 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                         "Can't be mended in place: rekordbox analyses the song again when it loads it.", "")
 
     if usb:  # (looked at again: the mend above may have put some right)
-        left = fixable_here(dir, usb) if covered and broken_anlz else to_fix
+        left = fixable_here(dir, usb, read_only) if covered and broken_anlz else to_fix
         if left:
             rep.bad("Analysis files", f"{len(left):,} song{'' if len(left) == 1 else 's'} to fix", usb, "yours", "", "usbfix")
+            rep.items[-1]["usb"] = usbroles.which(dir, usb)[0]  # (its button is for this very one)
 
     # 5. no song twice on the USB: the same sound, whatever the tags around it say (samesound.py), or an older copy of
     # one of The Crate's under another name or bitrate. Only found and counted here: one item for them all, made one
@@ -1145,20 +1146,21 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     return out
 
 
-def fixable_here(dir, usb):
+def fixable_here(dir, usb, read_only=False):
     """The songs on this USB that Fix on my USB is for (usbfix.py: no song is read through), {} on one The Crate may
-    not write to."""
-    import usbfix, usbsongs
+    not write to (only asked here, nothing noted: its press asks again). read_only: nothing is written at all."""
+    import usb_ask, usbfix, usbroles, usbsongs
     try:
-        if not usbfix.allowed(dir, usb):
+        if not (usbroles.allowed(dir, usb) and usbroles.may_sync(dir, usb) and usb_ask.state(dir, usb) == "ok"
+                and not usb_ask.rebuilding(dir, usb)):
             return {}
         id, seen = usbsongs.ident(usb), usbfix.read(dir, usbfix.SEEN)
-        songs, now = usbfix.find(dir, usb, seen.get(id), usbfix.stick(dir, id).get("songs"))
-        if now != seen.get(id):
+        songs, now = usbfix.find(dir, usb, seen.get(id), usbfix.stick(dir, usbroles.which(dir, usb)[0]).get("songs"))
+        if now != seen.get(id) and not read_only:
             usbfix.write(dir, usbfix.SEEN, {**seen, id: now})
         return songs
     except Exception as e:  # (the rest of the check goes on; the log says why)
-        log(dir, f"HEALTH PROBLEM: looking for broken songs on the USB stopped ({type(e).__name__}: {e})")
+        read_only or log(dir, f"HEALTH PROBLEM: looking for broken songs on the USB stopped ({type(e).__name__}: {e})")
         return {}
 
 

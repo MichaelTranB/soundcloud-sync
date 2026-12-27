@@ -2609,7 +2609,8 @@ def fix_usb(closed=False):
 
 def fix_apps():
     """The open DJ apps that Fix on my USB waits for."""
-    return sorted(apps_open() & {"rekordbox", "Engine DJ"})
+    import usb_tidy
+    return sorted(usb_tidy.decks_open())  # (the very ones a repair stops for)
 
 
 def usb_fix_state():
@@ -2618,7 +2619,7 @@ def usb_fix_state():
 
 def usb_fix_post(body):
     """A press of Fix on my USB, its Undo or its × (either page): None, or why not."""
-    err = usbfix.press(DIR, body)
+    err = usbfix.press(DIR, body, {id for id, _ in usb_mine()})
     if not err:
         fix_usb()
     return err or None

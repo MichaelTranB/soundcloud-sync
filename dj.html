@@ -1194,7 +1194,7 @@ let saidAt = 0;
 // "newusb": New USB opens, for the new stick)
 const newUsb = () => { fixUsb = true; fixPick = ''; fixFrom = S.usb; fixBak = (S.backup && S.backup.mine) || S.usb; $('moreUsb').open = true; draw(); $('backup').scrollIntoView({ block: 'center' }); };
 const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
-  : i.act === 'usbfix' ? usbFixPost((S.usbFix || []).find(s => s.plugged) || {}, 'fix') : i.act === 'newusb' ? newUsb() : i.act === 'twins' ? twinsAsk()
+  : i.act === 'usbfix' ? usbFixPost({ id: i.usb }, 'fix') : i.act === 'newusb' ? newUsb() : i.act === 'twins' ? twinsAsk()
   : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
     post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
     : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.'

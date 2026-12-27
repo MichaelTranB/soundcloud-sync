@@ -182,7 +182,20 @@ def library(usb):
             pass
         finally:
             lib.close()
-    return rows, set_
+    top, real = os.path.realpath(usb), {}
+    return {k: {**r, "anlz": r["anlz"] if usbsongs.anlz_at(usb, r["anlz"]) else ""} for k, r in rows.items()
+            if inside(usb, top, k, real)}, set_
+
+
+def inside(usb, top, key, real):
+    """Is a library's song path a song file on this USB: no way out of it (.., a link). real: folders looked up."""
+    import usb_tidy
+    p, at = os.path.join(usb, key), os.path.dirname(key)
+    if key.startswith("/") or "\0" in key or ".." in key.split("/") or not key.lower().endswith(usb_tidy.AUDIO):
+        return False
+    if at not in real:
+        real[at] = os.path.realpath(os.path.join(usb, at))
+    return (real[at] + "/").startswith(top + "/") and not os.path.islink(p)
 
 
 def left_out(dir, usb):
@@ -458,11 +471,13 @@ def names_song(data, key):
 
 
 def cues_of(run, key, row, dat, ext, bad, olds):
-    """The song's cues as the USB has them now. Both cue lists whole: the .EXT's, as everywhere (cues.anlz_merged).
-    Else every cue any of the .DAT, the .EXT and the USB's library (this file's last backup when that has none) still
-    says, so a damaged list loses none; where they differ, what two of them agree on."""
+    """The song's cues as the USB has them now. A whole .EXT's lists count exactly, as everywhere (cues.anlz_merged),
+    else a whole .DAT's for what it can hold (memory cues, hot cues A to C, no names). What neither says for sure is
+    every cue any of the .DAT, the .EXT and the USB's library (this file's last backup when that has none) still says,
+    so a damaged list loses none; where they differ, what two of them agree on."""
     import cues
-    if not {bad.get("DAT"), bad.get("EXT")} & {"cues", "missing", "broken"}:
+    hurt = ("cues", "missing", "broken")
+    if bad.get("DAT") not in hurt and bad.get("EXT") not in hurt:
         return cues.anlz_merged({"x.DAT": dat, "x.EXT": ext})
 
     def said(d):
@@ -493,7 +508,23 @@ def cues_of(run, key, row, dat, ext, bad, olds):
         same = next(([x] + [y for y in has if y is not x and near(x, y)] for x in has
                      if any(y is not x and near(x, y) for y in has)), has[:1])
         out[k] = {**next((x for x in same if x.get("name") or x.get("color")), same[0]), "ms": same[0]["ms"]}
-    return {**out, **{f"mem:{c['ms']}": c for c in mem}}
+    out.update({f"mem:{c['ms']}": c for c in mem})
+    kinds = set()
+    if bad.get("EXT") not in hurt:
+        b = cues.anlz_cues(ext, kinds)  # (exactly these: one deleted there isn't brought back)
+        return {**{k: c for k, c in out.items() if kind_of(k) not in kinds}, **b}
+    if bad.get("DAT") not in hurt:
+        a = cues.anlz_cues(dat, kinds)
+        return {k: c for k, c in out.items() if kind_of(k) not in kinds or k[:4] == "hot:" and k not in FIRST or
+                any(kind_of(k) == kind_of(x) and near(c, y) and (k == x or k[:4] == "mem:") for x, y in a.items())}
+    return out
+
+
+FIRST = ("hot:A", "hot:B", "hot:C")  # (the hot cues a .DAT holds)
+
+
+def kind_of(key):
+    return "hot" if key.startswith("hot:") else "mem"
 
 
 def grid_of(run, row, dat, ext, set_, others):
@@ -724,22 +755,41 @@ def noted(run):
 
 def mac_song(run, key, row):
     """(the Mac's good copy of a song, its place in the music folder or "", its size and time), or why there is none."""
-    import usb_tidy
+    import usb_tidy, usbcopy
     ext, secs, rel = os.path.splitext(key)[1].lower(), row.get("secs") or 0, run.copies.get(key, {}).get("rel")
-    if rel:
-        p, ok = os.path.join(run.src, rel), usb_tidy.approvals(run.dir, run.src)
-        if os.path.isfile(p) and rel not in ok:
-            return None, "The copy on your Mac hasn't passed the safety check yet."
-        there = [(p, rel, ok[rel])] if rel in ok else []
-    else:
-        there = [(p, "", (st[0], st[1] // 10 ** 9)) for p, _ in run.mac().get(nfc(os.path.basename(key)).casefold(), [])
-                 for st in [stat(p)] if st]
-    for p, r, sig in sorted(there, key=lambda t: t[2][0] != row.get("size")):
+
+    def good(p):
         long = seconds(p)
-        if os.path.splitext(p)[1].lower() == ext and long and (not secs or abs(long - secs) <= 2) and not empty(p) \
-                and sounds(p, long - 3):
-            return (p, r, sig), ""
-    return None, "There's no good copy of it on your Mac."
+        return os.path.splitext(p)[1].lower() == ext and long and (not secs or abs(long - secs) <= 2) and not empty(p) \
+            and sounds(p, long - 3)
+    ok, unsafe = usb_tidy.approvals(run.dir, run.src), (None, "The copy on your Mac hasn't passed the safety check yet.")
+    if rel:
+        p = os.path.join(run.src, rel)
+        if os.path.isfile(p) and rel not in ok:
+            return unsafe
+        return ((p, rel, ok[rel]), "") if rel in ok and good(p) else (None, NONE)
+    # no record of what it was copied from: only the very file rekordbox put there (its name, size and length), and
+    # only when every such file here is the same one
+    there = [(p, (st[0], st[1] // 10 ** 9)) for p in sorted({p for p, _ in run.mac().get(
+        nfc(os.path.basename(key)).casefold(), [])}) for st in [stat(p)] if st and secs and st[0] == row.get("size") and good(p)]
+    if not there or len(there) > 1 and len({usbcopy.sha(p) or p for p, _ in there}) > 1:
+        return None, NONE
+    p, sig = there[0]
+    if p.startswith(run.src + "/"):
+        return ((p, "", sig), "") if ok.get(os.path.relpath(p, run.src)) == sig else unsafe
+    return ((p, "", sig), "") if safe(p) else unsafe
+
+
+NONE = "There's no good copy of it on your Mac."
+
+
+def safe(p):
+    """Does a song outside the music folder pass the safety check (safety.py)? Looked at only, never moved."""
+    import safety
+    if safety.why_not(p):
+        return False
+    found = safety.virus_scan([p])
+    return found is not None and p not in found
 
 
 def put_song(run, key, row):
@@ -758,7 +808,9 @@ def put_song(run, key, row):
         try:
             kept = usb_tidy.put_in(top, src, p, d, rel or None, safe=sig)
         except usb_tidy.Kept:
-            kept = usb_tidy.put_in(top, src, p, d, rel or None, keep=False, safe=sig)
+            if not empty(p):
+                return "It holds Serato cues that can't be moved to a new copy."
+            kept = usb_tidy.put_in(top, src, p, d, rel or None, keep=False, safe=sig)  # (nothing in it to lose)
         except usb_tidy.Open:
             raise Stop("open")
         except usb_tidy.Unchecked:
@@ -886,8 +938,9 @@ def fix(dir, src, usb, keys, step=lambda i, n: None):
 
 
 def undo(dir, usb, folder):
-    """The last fix taken back: {"n": files put back, "left": how many were changed since, "stop"}."""
-    import decklock, rekordbox_usb, usb_tidy, usbcopy, usbsongs
+    """The last fix taken back: {"n": files put back, "left": how many were changed since, "stop"}. Cut short (an app
+    opened, the USB pulled), it goes on where it was: undo.json says what is back already."""
+    import decklock, rekordbox_usb, usb_tidy, usbsongs
     if not allowed(dir, usb):
         return {"n": 0, "left": 0, "stop": "no"}
     top = os.path.join(dir, "dj-backups", os.path.basename(folder))
@@ -898,37 +951,42 @@ def undo(dir, usb, folder):
         lock = decklock.acquire(os.path.join(dir, ".dj.lock"), exclusive=True, wait=0, what="")
     except decklock.Busy:
         return {"n": 0, "left": 0, "stop": "busy"}
-    n = left = 0
-    try:
+    all, stop = note["files"] + note["songs"], ""
+
+    def ready():
         if usb_tidy.decks_open():
-            return {"n": 0, "left": 0, "stop": "open"}
-        for e in note["files"]:
-            p = os.path.join(usb, e["at"])
-            try:
-                with open(p, "rb") as f:
-                    if hashlib.sha256(f.read()).hexdigest() != e["sha"]:
-                        raise OSError("changed since")
-                if e["was"]:
-                    with open(os.path.join(top, e["at"]), "rb") as f:
-                        written(p + ".crate-tmp", f.read())
-                    os.replace(p + ".crate-tmp", p)
-                else:
-                    os.remove(p)
-                n += 1
-            except OSError:
-                left += 1
-        for e in note["songs"]:
-            p, kept = os.path.join(usb, e["at"]), os.path.join(usb, e["kept"]) if e["kept"] else ""
-            try:
-                if usbcopy.sha(p) != e["sha"] or kept and not os.path.isfile(kept):
-                    raise OSError("changed since")
-                if kept:
-                    os.replace(kept, p)
-                else:
-                    os.remove(p)
-                n += 1
-            except OSError:
-                left += 1
+            raise Stop("open")
+        if not os.path.isdir(usb) or usbsongs.ident(usb) != note["usb"]:
+            raise Stop("usb")
+
+    def mark(e, how):
+        e["back"] = how
+        write(top, "undo.json", note)
+    try:
+        for e in all:
+            if e.get("back") in ("done", "left"):
+                continue
+            ready()
+            p, song = os.path.join(usb, e["at"]), "kept" in e
+            old = (os.path.join(usb, e["kept"]) if e["kept"] else "") if song else os.path.join(top, e["at"]) if e["was"] else ""
+            now, was = sha(p), sha(old) if old else ""
+            if e.get("back") == "going" and (now == e.get("old") if old else not now):
+                mark(e, "done")  # (put back just before it was cut short)
+                continue
+            if now != e["sha"] or old and not was:
+                mark(e, "left")
+                continue
+            e["old"] = was
+            mark(e, "going")
+            if old and not song:
+                with open(old, "rb") as f:
+                    written(p + ".crate-tmp", f.read())
+            ready()
+            if old:
+                os.replace(old if song else p + ".crate-tmp", p)
+            else:
+                os.remove(p)
+            mark(e, "done")
         job = {"dir": dir}
         made, seen = rekordbox_usb.copies(job)
         was = [dict(made), dict(seen)]
@@ -936,9 +994,38 @@ def undo(dir, usb, folder):
             if made.get(usb + a) == new:
                 made[usb + a] = old
         rekordbox_usb.keep_copies(job, made, seen, was)
+    except Stop as e:
+        stop = str(e)
+    except OSError as e:  # (a read or write that failed: nothing is taken for changed since)
+        stop = "failed"
+        try:
+            ready()
+        except Stop as s:
+            stop = str(s)
+        except OSError:
+            stop = "usb"
+        print(f"usbfix: undo: {type(e).__name__}: {e}"[:300], file=sys.stderr)
     finally:
+        for e in note["files"]:
+            try:
+                os.remove(os.path.join(usb, e["at"]) + ".crate-tmp")
+            except OSError:
+                pass
         decklock.release(lock)
-    return {"n": n, "left": left, "stop": ""}
+    n = [e.get("back") for e in all]
+    return {"n": n.count("done"), "left": n.count("left"), "stop": stop}
+
+
+def sha(p):
+    """A file's sha256, "" when it isn't there; raises OSError when it can't be read."""
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+    except FileNotFoundError:
+        return ""
+    return h.hexdigest()
 
 
 # ---- the app's side: what is known, what was asked for, and doing it when it can be ----
@@ -967,13 +1054,16 @@ def ask(dir, id, songs):
     write(dir, QUEUE, {k: v for k, v in q.items() if v})
 
 
-def press(dir, body):
-    """A press on either page: {"do": "fix" (with "song": that one), "stop" (no longer asked for), "undo", "hide" (the
-    alert) or "seen" (what came of it), "usb": id}. "" or why not."""
+def press(dir, body, plugged=()):
+    """A press on either page: {"do": "fix" (with "song": that one), "again" (what was asked for last, once more), "stop"
+    (no longer asked for), "undo", "hide" (the alert) or "seen" (what came of it), "usb": id}. "" or why not. plugged: the
+    ids of your USBs that are in (the health check may have found songs on one before the watch did)."""
     do, id, song = body.get("do"), body.get("usb"), body.get("song")
     with _files:
         s = stick(dir, id) if isinstance(id, str) else {}
-        if do not in ("fix", "stop", "undo", "hide", "seen") or not s or song is not None and song not in s.get("songs", {}):
+        new = do == "fix" and song is None and id in plugged
+        if do not in ("fix", "again", "stop", "undo", "hide", "seen") or not (s or new) or \
+                song is not None and song not in s.get("songs", {}):
             return "That isn't there any more."
         if do == "hide":
             keep(dir, id, hid=sorted(s.get("songs") or {}))
@@ -987,12 +1077,15 @@ def press(dir, body):
                 return "There is nothing to undo."
             keep(dir, id, back=True)
         else:
-            had = read(dir, QUEUE).get(id)
-            ask(dir, id, "all" if song is None or had == "all" else sorted({*(had or []), song}))
-            songs = s["songs"]
-            for k in songs if song is None else [song]:
-                songs[k].pop("cant", None)
-            keep(dir, id, songs=songs, room=None, ended=None, **({"hid": None} if song is None else {}))
+            had, songs = read(dir, QUEUE).get(id), s.get("songs") or {}
+            if do == "again":
+                want = had or (s.get("ended") or {}).get("asked") or "all"
+            else:
+                want = "all" if song is None or had == "all" else sorted({*(had or []), song})
+            ask(dir, id, want)
+            for k in songs if want == "all" else want:
+                songs.get(k, {}).pop("cant", None)
+            keep(dir, id, songs=songs, room=None, ended=None, **({"hid": None} if want == "all" else {}))
     return ""
 
 
@@ -1005,7 +1098,8 @@ def says(s, usb):
     [what the button says, its press], "x": the press of the X}, None when there is nothing to say."""
     job, wait, ended = s["job"], s["wait"], s["ended"]
     todo = [x for x in s["songs"] if not x.get("cant")]
-    asked = count(sum(x["asked"] for x in s["songs"]) or 1)
+    asked = sum(x["asked"] for x in s["songs"])
+    asked = count(asked) if asked else "the broken songs"  # (asked for from the health check: not listed yet)
     if job:
         if job["undo"]:
             return {"text": "Undoing the last fix on " + usb, "spin": True, "keep": True}
@@ -1013,7 +1107,7 @@ def says(s, usb):
                 f"Fixing {count(job['of']) if job['of'] else asked} on {usb}", "spin": True, "keep": True}
     if s["room"]:
         where = usb[0].upper() + usb[1:] if s["room"] == "full-usb" else "Your Mac's disk"
-        return {"text": f"{where} is full: make room to fix {asked}", "do": ["Try again", "fix"], "x": "stop"}
+        return {"text": f"{where} is full: make room to fix {asked}", "do": ["Try again", "again"], "x": "stop"}
     if wait:
         what = "undo the last fix" if s["back"] else "fix " + asked
         what += "" if wait == "usb" else " on " + usb  # (Plug in your USB to fix 1 song: named once)
@@ -1034,7 +1128,7 @@ def says(s, usb):
         cant = f"{count(ended['failed'])} on {usb} couldn't be fixed"
         return {"text": (f"{count(ended['n'])} fixed on {usb}" + (f", {ended['failed']:,} couldn't be" if ended["failed"] else ""))
                 if ended["n"] else cant if ended["failed"] else f"{usb[0].upper() + usb[1:]} couldn't be written",
-                "x": "seen", "do": ["Undo", "undo"] if s["undo"] else ["Try again", "fix"],
+                "x": "seen", "do": ["Undo", "undo"] if s["undo"] else ["Try again", "again"],
                 "left": [[x["title"], x["cant"]] for x in s["songs"] if x.get("cant")]}
     return None
 
@@ -1063,7 +1157,7 @@ def state(dir, plugged, apps, busy):
         ended = s.get("ended")
         if ended and time.time() - ended["at"] > 3600:
             ended = None
-        if not songs and not job and not ended:
+        if not songs and not job and not ended and not asked and not s.get("back"):
             continue
         wait = ""
         if (asked or s.get("back")) and not job:
@@ -1113,6 +1207,9 @@ def tick(dir, src, py, sticks, apps, busy, log, closed=False):
             if (asked or s.get("back")) and not apps() and not busy():
                 back = bool(s.get("back"))
                 _job.update(id=id, done=0, of=0, undo=back)
+                if asked == "all" and not back:  # (as they are now: the health check may know of more than the list)
+                    look(dir, src, py, id, usb, log)
+                    s = stick(dir, id)
                 keys = list(s.get("songs") or {}) if asked == "all" else asked  # (all that are listed: mend looks at each)
                 got = ran(py, dir, src, usb, "undo" if back else "fix", s.get("undo") if back else keys, log,
                           lambda g: _job.update(done=g["done"], of=g["of"]), id)
@@ -1139,7 +1236,11 @@ def settle(dir, id, asked, got, back):
     asked for when the run had to stop."""
     s, stop = stick(dir, id), got.get("stop", "failed")
     if back:
-        if stop not in ("open", "busy", "usb"):
+        if stop in ("open", "busy", "usb"):
+            return  # (it goes on where it stopped)
+        if stop:
+            keep(dir, id, back=None, ended={"at": time.time(), "n": 0, "failed": 0, "keys": []})  # (its Undo stays)
+        else:
             keep(dir, id, back=None, undo=None, was=None, songs={**(s.get("was") or {}), **(s.get("songs") or {})},
                  ended={"at": time.time(), "back": got.get("n", 0), "left": got.get("left", 0)})
         return
@@ -1158,10 +1259,10 @@ def settle(dir, id, asked, got, back):
             if k in songs:
                 songs[k].setdefault("cant", "This USB isn't one The Crate may write to." if stop == "no" else
                                     "The USB couldn't be written.")
-    ended = {"at": time.time(), "n": len(fixed), "failed": len(failed), "keys": fixed}
+    ended = {"at": time.time(), "n": len(fixed), "failed": len(failed), "keys": fixed, "asked": asked}
     keep(dir, id, songs=songs, room=stop if stop.startswith("full") else None,
          **({"ended": ended} if fixed or failed or stop and not wait else {}),
-         **({"undo": got["undo"], "was": was} if got.get("undo") else {}))
+         undo=got.get("undo") or None, was=was if got.get("undo") else None)  # (Undo is ever of this run alone)
 
 
 def look(dir, src, py, id, usb, log):
