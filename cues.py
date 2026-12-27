@@ -3741,12 +3741,12 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         smartcues.save(dir, data)
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
-    edits, sat, dats = gridedit.load(dir), False, analyses(next((p for p in places if p.kind == "mac"), None))
+    edits, sat, mac = gridedit.load(dir), False, next((p for p in places if p.kind == "mac"), None)
     for r in want:  # (one worked out before its grid was moved, on any of them: onto the bars shown now)
         song = data["songs"].get(r) or {}
         if song.get("points") and not smartedit.on_deck(song) and not song.get("touched") and \
                 not any(smartedit.his(song, p) for p in song["points"]):
-            now = cuebars.onto(r, song, grid, edits, lambda: cuebars.phrases(dats.get(r) or ""))  # noqa: B023
+            now = cuebars.onto(r, song, grid, edits, lambda: cuebars.phrases(analyses(mac).get(r) or ""))  # noqa: B023
             if now is not song:
                 song.clear(), song.update(now)
                 sat = True
