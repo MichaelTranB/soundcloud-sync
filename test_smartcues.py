@@ -631,8 +631,8 @@ class Aim(unittest.TestCase):
                              ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"], p.name)
 
     def test_bar_switch_renames_only_untouched_cues_and_still_knows_them(self):
-        """"Bar number in cue names" off: The Crate's own cues lose the bar from the next update; one you renamed on
-        the deck keeps your name. The renamed-by-the-switch ones are still The Crate's (placed, smart_ours), so a
+        """"Bar number in cue names" off: The Crate's own cues lose the bar from the next update; a song you renamed one
+        in stays whole as you have it (Dec 26). The renamed-by-the-switch ones are still The Crate's (placed, smart_ours), so a
         later switch, Fill or Replace finds them; nothing is put twice."""
         self.seed()
         mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
@@ -640,7 +640,7 @@ class Aim(unittest.TestCase):
         drop = next(k for k, v in mac.cues("a.mp3").items() if v["name"] == "Drop (25.1)")
         mac.have["a.mp3"]["cues"][drop]["name"] = "Big drop"  # renamed by hand on the deck
         self.run_sync([mac], bars=False)
-        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Big drop", "Build-up", "Intro"])
+        self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Big drop", "Build-up (17.1)", "Intro (1.1)"])
         self.assertEqual(sorted(v["name"] for v in mac.cues("b.mp3").values()), ["Build-up", "Drop", "Intro"])
         data = smartcues.load(self.dir)
         for rel in ("a.mp3", "b.mp3"):
@@ -648,7 +648,7 @@ class Aim(unittest.TestCase):
             self.assertEqual(len(smartedit.placed(song)), 3, rel)
             ours = cues.smart_ours(song, "mac", rel, mac.cues(rel))
             names = {mac.cues(rel)[k]["name"] for k, pid in ours.items() if pid is not None}
-            self.assertEqual(names, {"Build-up", "Intro"} if rel == "a.mp3" else {"Build-up", "Drop", "Intro"}, rel)
+            self.assertEqual(names, {"Build-up (17.1)", "Intro (1.1)"} if rel == "a.mp3" else {"Build-up", "Drop", "Intro"}, rel)
         self.run_sync([mac], bars=True)
         self.assertEqual(sorted(v["name"] for v in mac.cues("a.mp3").values()), ["Big drop", "Build-up (17.1)", "Intro (1.1)"])
         self.assertEqual(sorted(v["name"] for v in mac.cues("b.mp3").values()), ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
@@ -668,7 +668,8 @@ class Aim(unittest.TestCase):
                          ["Build-up (17.1)", "Drop (25.1)", "Intro (1.1)"])
 
     def test_a_colour_you_gave_one_smart_cue_stays(self):
-        """Drop recoloured purple in the Cue Editor: next sync keeps it; Customize's colours still reach the rest."""
+        """Drop recoloured purple in rekordbox: the whole song is yours from then on, so Customize's colours reach only
+        the songs you didn't change (Dec 26)."""
         self.seed()
         mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
         self.run_sync([mac], bars=True)
@@ -678,6 +679,8 @@ class Aim(unittest.TestCase):
         self.run_sync([mac], bars=True, look=smartedit.look({"Intro": {"color": "#ff127b"}}))
         got = {v["name"]: v for v in mac.cues("a.mp3").values()}
         self.assertEqual(cueedit.code(got["Drop (25.1)"]["color"]), cueedit.code("#6473ff"))
+        self.assertNotEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
+        got = {v["name"]: v for v in mac.cues("b.mp3").values()}
         self.assertEqual(cueedit.code(got["Intro (1.1)"]["color"]), cueedit.code("#ff127b"))
 
     def held(self, places, at=45000):
@@ -1454,8 +1457,9 @@ class Aim(unittest.TestCase):
             self.run_sync(at, keep=keep)
             self.assertEqual(got["a.mp3"], [], keep)
         at[2].have["a.mp3"]["cues"]["hot:A"] = {"ms": put + 9000, "name": "", "color": ""}
+        got.clear()
         self.run_sync(at)
-        self.assertEqual(got["a.mp3"], [(put + 9000) / 1000])  # (moved in one: yours there)
+        self.assertNotIn("a.mp3", got)  # (moved in one: the song is yours, and isn't worked out again)
         engine = Fake("engine@X", "engine", {"a.mp3": {"hot:A": {"ms": cues.smart_clock("engine", "a.mp3", 0.5)(
             put / 1000), "name": "", "color": ""}}})  # (on its own clock there)
         for state, n in (({"nameless": {"a.mp3": {"hot:A": put}}}, 0), (None, 1)):
@@ -1483,9 +1487,9 @@ class Aim(unittest.TestCase):
         def run(keep, missing=(), failed=()):
             got.clear()
             self.seed()
-            state = os.path.join(self.dir, "cues-state.json")
-            if os.path.exists(state):  # (each case on its own)
-                os.remove(state)
+            for name in ("cues-state.json", "cues-history.json"):  # (each case on its own)
+                if os.path.exists(os.path.join(self.dir, name)):
+                    os.remove(os.path.join(self.dir, name))
             mac = Fake("mac", "mac", {"a.mp3": {"hot:A": {"ms": 1020, "name": "1.1Bars", "color": ""}}, "b.mp3": {}})
             def gather(src, usb, rels, mac_db, is_open, problems, dir=None, unread=None, **k):
                 unread |= set(missing)
@@ -1528,6 +1532,7 @@ class Aim(unittest.TestCase):
             for keep in (True, False):
                 got.clear()
                 self.seed()
+                cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})  # (the last round's writes went nowhere)
                 cues.sync(self.dir, self.src, usb, rels=["a.mp3", "b.mp3"], smart="all", keep=keep, is_open=lambda: False)
                 self.assertEqual(got, {"a.mp3": None, "b.mp3": []}, keep)
         for bad in (OSError, ValueError):  # (whole, but it can't be read or made out)
@@ -1591,8 +1596,8 @@ class Aim(unittest.TestCase):
         self.assertEqual(cues.smart_vote(self.dir, "a.mp3", {}, at, state, {}, twins=[twin]), [1.0])
 
     def test_undo_brings_back_whose_a_nameless_cue_is(self):
-        """You name it or move it on a deck and take that run back: The Crate's again, no vote (the mark that says so
-        went with the edit). Put them back too, and its own Undo leaves it yours again."""
+        """You name it or move it on a deck and take that run back: The Crate's again in the shared cues, but yours still
+        stands where you set it, so it's a vote and the next run takes it everywhere (yourwork.standing). Put them back too, and its own Undo leaves it yours again."""
         twin, at, put = self.twin_nameless()
         def load(name):
             with open(os.path.join(self.dir, name)) as f:
@@ -1616,7 +1621,7 @@ class Aim(unittest.TestCase):
             cues.undo(self.dir, self.src, "", is_open=lambda: False)
             self.assertEqual(now(), yours)
             cues.undo(self.dir, self.src, "", is_open=lambda: False)
-            self.assertEqual(now(), crates)
+            self.assertEqual(now(), (*crates[:2], [ms / 1000]))
 
     def test_a_nameless_smart_cue_is_no_vote_beside_your_edit(self):
         """Your cue on another pad, set on the page since the last sync, counts; the nameless one still doesn't."""
@@ -1774,7 +1779,9 @@ class Aim(unittest.TestCase):
             with open(os.path.join(self.dir, "cues-state.json")) as f:
                 truth = json.load(f)["tracks"]["a.mp3"]["truth"]
             self.assertEqual({k: v["ms"] for k, v in truth.items()}, {"hot:B": 9000}, list(songs))
-            os.remove(os.path.join(self.dir, "cues-state.json"))
+            for name in ("cues-state.json", "cues-history.json"):
+                if os.path.exists(os.path.join(self.dir, name)):
+                    os.remove(os.path.join(self.dir, name))
 
     def test_a_replace_never_takes_points_known_to_be_from_another_bar_1(self):
         path = os.path.join(self.src, "a.mp3")
@@ -1899,6 +1906,11 @@ class Upgrade(unittest.TestCase):
         for r in ("a.mp3", "b.mp3") if start else ():  # your start cue on bar 1, as rekordbox or you put it
             mac.have[r]["cues"]["hot:H"] = {"ms": 894, "name": "1.1Bars", "color": "#00ff00"}
         mac.have["b.mp3"]["cues"]["hot:G"] = {"ms": 60000, "name": "my drop"}  # and a real cue of yours on b
+        path = os.path.join(self.dir, "cues-state.json")  # (set before the last run, not since: then it's all yours)
+        state = cues.load(path, {})
+        for r in ("a.mp3", "b.mp3"):
+            state["tracks"][r].update({n: {k: dict(v) for k, v in mac.cues(r).items()} for n in ("truth", "mac")})
+        cues.save(path, state)
         data = smartcues.load(self.dir)
         for song in data["songs"].values():
             song["v"] = 2
@@ -2256,6 +2268,7 @@ class Upgrade(unittest.TestCase):
         mac = Fake("mac", "mac", {"a.mp3": {}, "b.mp3": {}})
         mac.file = os.path.join(self.dir, "master.db")
         self.placed(start=False)  # (the old points, now before the fix)
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})  # (this library never had them)
         data = smartcues.load(self.dir)
         for song in data["songs"].values():
             for k in ("put", "placed", "done", "marks"):

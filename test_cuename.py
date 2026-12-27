@@ -5,7 +5,7 @@ stay off. Run with the private Python (numpy):
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_cuename
 
 Made-up sounds and libraries in temp folders: nothing of yours is read or written."""
-import json, os, tempfile, unittest
+import json, os, tempfile, time, unittest
 from unittest import mock
 
 import numpy as np
@@ -315,6 +315,7 @@ class Sync(unittest.TestCase):
                 self.deck.have[TWIN]["cues"]["hot:A"] = {"ms": 4000}  # (one set there since: new)
                 self.assertIn("1 cue named", self.twin()["line"])
                 cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+                cues.save(os.path.join(self.dir, "cues-history.json"), [])  # (else: a name you took off there)
                 cues.CLOCK.clear()
 
     def test_a_song_new_in_the_library_brings_old_cues(self):
@@ -403,14 +404,15 @@ class Sync(unittest.TestCase):
         self.run_sync(names="all")
         self.assertEqual(self.names()["hot:D"], "Drop 1 (20.1)")
 
-    def test_a_cue_added_later_renumbers_only_its_own_names(self):
+    def test_a_cue_added_later_renumbers_nothing(self):
+        """The song is yours (yourwork.py): the new cue gets its name, no name that's there is numbered anew."""
         self.known()
         self.set("hot:G")
         self.run_sync()
         self.assertEqual(self.names()["hot:G"], "Drop 1 (44.1)")
         self.set("hot:D")
         self.run_sync()
-        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop 1 (20.1)", "Drop 2 (44.1)"))
+        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop 1 (20.1)", "Drop 1 (44.1)"))
         self.mac.have[REL]["cues"]["hot:G"]["name"] = "BIG ONE"
         self.run_sync()
         self.set("hot:C")
@@ -453,8 +455,9 @@ class Sync(unittest.TestCase):
             self.assertEqual(self.on(self.deck, "hot:D")["ms"], 46852)
             self.run_sync()
 
-    def test_undo_of_a_renumbering_gives_the_earlier_name_back(self):
-        """"Drop 1" became "Drop 2" as a drop came in front: Undo makes it The Crate's "Drop 1" again, no name of yours."""
+    def test_undo_of_a_later_name_keeps_the_earlier_one_the_crates(self):
+        """A drop set in front of a named one gets its name, "Drop 1" beside it stays as it is; Undo takes the new name
+        off and leaves the first The Crate's, no name of yours."""
         self.smart()
         self.known()
         self.set("hot:G")
@@ -462,7 +465,7 @@ class Sync(unittest.TestCase):
         first = self.state()["labels"][REL]["gave"]
         self.set("hot:D")
         self.run_sync(smart="all")
-        self.assertEqual(self.names()["hot:G"], "Drop 2 (44.1)")
+        self.assertEqual((self.names()["hot:G"], self.names()["hot:D"]), ("Drop 1 (44.1)", "Drop 1 (20.1)"))
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
         note, songs = self.state()["labels"][REL], smartcues.load(self.dir)["songs"]
         self.assertEqual(note["gave"], first)
@@ -473,10 +476,10 @@ class Sync(unittest.TestCase):
             self.assertEqual((self.names()["hot:G"], self.names()["hot:D"]), ("Drop 1 (44.1)", None))
             self.run_sync(smart="all")
         self.assertIsNone({c["pad"]: c.get("name") for c in cuelearn.yours(self.dir, REL)}["hot:G"])
-        self.deck.have[REL]["cues"]["hot:D"].update(name="Drop", color="#e62828")  # (yours now: it counts, so G is 2 again)
+        self.deck.have[REL]["cues"]["hot:D"].update(name="Drop", color="#e62828")  # (yours now)
         self.set("hot:C")
         self.run_sync(smart="all")
-        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop", "Drop 2 (44.1)"))
+        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop", "Drop 1 (44.1)"))
 
     def test_the_sheet_counts_the_names_first(self):
         """"What will change" (preview): the cues the sync then names, with no song listened to and nothing kept."""
@@ -563,6 +566,42 @@ class Sync(unittest.TestCase):
         self.mac.writable = True
         self.run_sync()
         self.assertEqual(self.names()["hot:D"], "Drop 1 (20.1)")
+
+    def test_a_name_you_type_while_the_filled_one_waits_wins_everywhere(self):
+        """rekordbox was open, so the name The Crate gave isn't in it yet, and you type your own there."""
+        self.known()
+        self.set("hot:D")
+        self.run_sync()
+        self.mac.writable = False
+        self.set("hot:G")
+        self.run_sync()
+        self.assertEqual((self.on(self.mac, "hot:G"), self.on(self.deck, "hot:G")["name"]), ({}, "Drop 2 (44.1)"))
+        self.mac.have[REL]["cues"]["hot:G"] = {"ms": 104452, "name": "BIG ONE", "at": time.time()}
+        for open_ in (True, False, False):
+            self.mac.writable = not open_
+            self.run_sync()
+        self.assertEqual({p.name: self.on(p, "hot:G")["name"] for p in self.places if p.kind != "usbanlz"},
+                         {"mac": "BIG ONE", "engine@X": "BIG ONE"})
+        self.assertEqual({self.on(p, "hot:G")["ms"] for p in self.places}, {104452})
+
+    def test_a_filled_name_never_wins_over_what_you_did_since(self):
+        """A name filled in is The Crate's change: in the history as that, the spot, colour and pad left as they were,
+        and a move you made on a library not in at the time (older than the naming) still goes everywhere."""
+        self.known()
+        self.set("hot:D")
+        stick, self.places = self.usb, [self.mac, self.deck]
+        self.run_sync()
+        hist = cues.load(os.path.join(self.dir, "cues-history.json"), [])[-1]
+        self.assertTrue(hist["labels"][REL])
+        self.assertEqual(self.on(self.deck, "hot:D"), {"ms": 46852, "name": "Drop 1 (20.1)"})
+        self.places = [self.mac, self.deck, stick]
+        self.run_sync()
+        stick.have[REL]["cues"]["hot:D"] = {"ms": 47000}
+        for _ in range(2):
+            self.run_sync()
+            self.assertEqual({p.name: self.on(p, "hot:D")["ms"] for p in self.places}, dict.fromkeys(
+                [p.name for p in self.places], 47000))
+        self.assertEqual(self.on(self.mac, "hot:D")["name"], "Drop 1 (20.1)")
 
     def test_a_song_that_cant_be_read_is_left_after_three_tries(self):
         self.known()

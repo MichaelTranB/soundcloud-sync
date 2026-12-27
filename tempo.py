@@ -297,4 +297,4 @@ def settle(job, master=None):
 
 
 if __name__ == "__main__":
-    print(settle(json.load(sys.stdin))[1])
+    print(settle(json.load(sys.stdin), os.environ.get("REKORDBOX_DB") or None)[1])

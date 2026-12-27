@@ -21,11 +21,12 @@ PQTZ is the one grid there.
 Standard library only at import (app.py uses put/undo/reset/page); run() uses the analyser's Python."""
 import fcntl, functools, json, os, sys, time
 
-import oneflight
+import oneflight, yourwork
 
 EDITS = "grid-edits.json"
 HISTORY = "grid-history.json"
 KEEP = 500  # history rows kept
+FIT = 25  # ms: a cue this close to a beat sits on it
 NEAR = 2.0  # ms: two grids whose downbeats are this close (and tempo the same to 0.01) are the same grid
 LATE = 0.031  # beats.LATE (kept here so app.py needn't import numpy's module)
 ENGINE_MP3 = 0.010  # beats.ENGINE_MP3
@@ -440,6 +441,16 @@ def lead_of(song):
     return float(own.get("lead") or 0), own
 
 
+def newer(grids, held, dats):
+    """Leaves out the songs whose analysis file was changed since it was read (your grid or cue there is newer)."""
+    for rel in list(grids):
+        try:
+            if rel in held and os.path.getmtime(dats[rel]) != held[rel][2]:
+                grids.pop(rel)
+        except OSError:
+            grids.pop(rel)
+
+
 def mac_place(job, songs, problems, is_open):
     """rekordbox on this Mac: its analysis file's grid, and master.db's BPM."""
     import cues
@@ -450,6 +461,7 @@ def mac_place(job, songs, problems, is_open):
             problems.append(f"rekordbox on this Mac couldn't be read: {e}")
         return None, None
     file = cues.mac_file(db, job.get("master"))
+    is_open = yourwork.Since(is_open, file)
     have = cues.mac_read(db, job["src"], list(songs))
     mac = type("M", (), {"file": file, "have": have})
     dats = cues.analyses(mac)
@@ -466,8 +478,11 @@ def mac_place(job, songs, problems, is_open):
     def write(grids, backups):
         import rekordbox
         from sqlalchemy import text
-        if is_open():  # (rekordbox opened since the run began: next run)
+        if is_open():  # (rekordbox open since the run began, or its library changed since it was read: next run)
             grids.clear()
+            return
+        newer(grids, held, dats)
+        if not grids:
             return
         run = lambda sql, **p: db.session.execute(text(sql), p)
         run("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -538,6 +553,7 @@ def usb_place(job, songs, problems, is_open):
         return None
     try:
         lib = rekordbox_usb.opened(db_file)
+        is_open = yourwork.Since(is_open, db_file)
         have = cues.usbdb_read(lib, list(songs), layout.places(place.folder(usb), list(songs)), place.web(usb))
     except Exception as e:
         problems.append(f"the USB's rekordbox library couldn't be read: {e}")
@@ -556,7 +572,13 @@ def usb_place(job, songs, problems, is_open):
     def write(grids, backups):
         from sqlalchemy import text
         named = os.path.basename(usb.rstrip("/"))  # (its backup file, by the name it has now)
+        if is_open():  # (as rekordbox on this Mac: mac_place)
+            grids.clear()
+            return
         dats = {rel: usb + have[rel]["anlz"] for rel in grids}
+        newer(grids, held, dats)
+        if not grids:
+            return
         cues.anlz_backup(usb, [f for d in dats.values() for f in _parts(d)], backups, "grid")
         saved = rekordbox_usb.backup(db_file, backups, named)
         made, seen = rekordbox_usb.copies(job)
@@ -830,8 +852,70 @@ def may_write(p, rel, main, places):
     return True
 
 
-def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was):
+def yours(dir, rel, moved):
+    """A grid you moved in rekordbox (this Mac's or the USB's; the newest last): the whole song is yours (yourwork.py),
+    its cues stay exactly where you put them."""
+    for when, p in sorted(moved, key=lambda m: m[0]):
+        if p.name == "mac" or p.name.startswith("usb@"):
+            yourwork.grid_moved(dir, [rel], "mac" if p.name == "mac" else "usb", when)
+
+
+def off(ms, g, beats=1):
+    """How far (ms) the furthest of these cues is from grid g's nearest beat (beats 4: nearest downbeat)."""
+    step = beats * 60000.0 / g[0]
+    return max(abs((m - g[1] + step / 2) % step - step / 2) for m in ms)
+
+
+def fits(ms, a, b):
+    """These cues sit on grid a's beats (or downbeats) and not on grid b's."""
+    return bool(ms) and any(off(ms, a, n) <= FIT and off(ms, b, n) > off(ms, a, n) + FIT for n in (4, 1))
+
+
+def hands(dir, job, every, places, main, problems):
+    """{rel: (when, place, [ms])}: where in rekordbox (this Mac's or the USB's) you set, moved or took out a cue last,
+    when a song's grids differ between the apps (yourwork.hands): the grid there is the one you placed it on."""
+    if "cues" not in job or job.get("follow") or not main or not any(p.name == "mac" for p in places) or \
+            not any(p.name.startswith("usb@") for p in places):
+        return {}
+    try:
+        if not any(len({norm(*p.have[rel][:2]) for p in places if p.have.get(rel)}) > 1 for rel in every) and \
+                not any(p.name.startswith("usb@") and "main" in r and r.get("why") == p.name
+                        for r in history(dir) for p in places):
+            return {}
+        import cues
+        got = yourwork.hands(dir, job["src"], job["usb"], job["cues"], sorted(every),
+                             job.get("is_open") or cues.running, job.get("master"))
+    except Exception as e:  # (the cue run says what's wrong with a library itself)
+        problems.append(f"where you set cues last couldn't be read, so no grid was taken from there: {e}"[:300])
+        return {}
+    at = {"mac" if p.name == "mac" else "usb": p for p in places if p.name == "mac" or p.name.startswith("usb@")}
+    return {rel: (h[0], at[h[1]], h[2]) for rel, h in got.items() if at[h[1]].have.get(rel)}
+
+
+def hand(rel, hands, moved, now, rows=()):
+    """The grid your cues were set on, when it's the song's: (when, place, grid), else None. moved: the grids you moved
+    yourself ([(when, place)]), now: the song's grid and since when. A grid you moved stays, unless you set a cue
+    later on another one that it doesn't fit. rows: the grid history (one The Crate replaced there, before it knew
+    this, comes back when your cues sit on it)."""
+    if rel not in hands:
+        return None
+    when, p, ms = hands[rel]
+    g, last = p.have[rel][:2], max(moved, key=lambda m: m[0]) if moved else None
+    if last:
+        now = (*last[1].have[rel][:2], last[0])
+    if not same(g, now[:2]):
+        if not now[2] or when > now[2] and fits(ms, g, now):
+            return when, p, g
+    elif not now[2] and p.name != "mac":
+        r = next((r for r in reversed(rows) if r.get("rel") == rel and r.get("why") == p.name and r.get("main")), None)
+        if r and not same((r["bpm"], r["ms"]), g) and fits(ms, (r["bpm"], r["ms"]), g):
+            return when, p, (r["bpm"], r["ms"])
+    return None
+
+
+def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was, hand_of=None):
     """Every song you set no grid for: the main app's grid into the other apps (writes, {place: {rel: grid}}).
+    hand_of: where you set each song's cues last (hands): that library's grid is the song's.
     A grid moved by hand in another app since (on a deck, a CDJ, in Serato or rekordbox) is the newest edit: it
     becomes the song's grid as if set in the Cue Editor (adopted, Undo brings the main app's back) and goes
     everywhere; moved in two apps, the newest wins and the song goes on the check list (CHECK "both"). Returns the
@@ -841,7 +925,8 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
     follow = bool(job.get("follow"))
     cdj = usb_moved(job, places, dats) if not follow else None
     match = bool(job.get("match") or _read(dir, CHECK).get("match"))
-    both, kept = [], {}
+    both, kept, hand_of = [], {}, hand_of or {}
+    rows = history(dir) if hand_of else ()
     for rel in sorted(every):
         if rel in edits:
             continue
@@ -866,7 +951,22 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 hit = bool(b) and not same(p.own(rel, g), b) and (p.name == t[2] or not same(g[:2], mine))
             if hit:
                 moved.append((g[2], p))
-        if [m for m in moved if m[1].name != t[2]]:
+        yours(dir, rel, moved)
+        own = hand(rel, hand_of, moved, (*mine, 0), rows) if not h.get("keep") else None
+        set_on = rel in hand_of and same(hand_of[rel][1].have[rel][:2], mine)  # (your cues' grid: goes everywhere)
+        if own and own[1].name != t[2]:
+            when, p, g = own
+            if moved:  # (a grid you moved lost to it: on the check list)
+                both.append({"rel": rel, "places": sorted({p.name, *[m[1].name for m in moved]}), "kept": p.name,
+                             "t": time.time(), "lost": {m[1].name: list(norm(*m[1].have[rel][:2])) for m in moved
+                                                        if m[1] is not p}})
+            e = dict(put(dir, rel, g[0], g[1], was=mine, why="adopted"), by=p.name)
+            e["done"] = dict(seen, **({p.name: p.own(rel, g)} if same(g, p.have[rel][:2]) else {}))
+            edits[rel], songs[rel] = e, every[rel]
+            held.pop(rel, None)
+            lines.append(f"grid: {rel} keeps the grid you set its cues on, in {p.name}")
+            continue
+        if [m for m in moved if m[1].name != t[2]] and not own:
             when, p = max(moved, key=lambda m: m[0])
             if len({norm(*m[1].have[rel][:2]) for m in moved}) > 1 and len(moved) > 1:
                 both.append({"rel": rel, "places": sorted(m[1].name for m in moved), "kept": p.name, "t": time.time(),
@@ -902,7 +1002,7 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was)
                 continue
             if not may_write(p, rel, main, places):
                 continue
-            if g and not match and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
+            if g and not match and not set_on and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
                 kept[p.name] = kept.get(p.name, 0) + 1  # (maybe moved by hand: never replaced unasked)
                 continue
             writes.setdefault(p.name, {})[rel] = {"bpm": mine[0], "ms": mine[1]}
@@ -1078,7 +1178,8 @@ def run(job):
                 places.append(p)
     try:
         rows, writes, was, seen, dropped = [], {}, {}, {}, set()
-        held = carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was) if main else None
+        hand_of = hands(dir, job, every, places, main, problems)
+        held = carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was, hand_of) if main else None
         for rel, e in sorted(edits.items()):
             if rel not in songs or not isinstance(e, dict):
                 continue
@@ -1096,12 +1197,17 @@ def run(job):
                     continue
                 if same(done[p.name], p.own(rel, mine)) or g[2] > e.get("t", 0):
                     moved.append((g[2], p))
+            yours(dir, rel, moved)
+            own = hand(rel, hand_of, moved, (*mine, e.get("t") or 0)) if not e.get("keep") else None
+            if own:
+                moved = [own[:2]]
             if moved:
                 when, p = max(moved, key=lambda m: m[0])
                 rows.append({"rel": rel, "bpm": e["bpm"], "ms": e["ms"], "t": time.time(), "why": "adopted"})
                 e.update(bpm=p.have[rel][0], ms=p.have[rel][1], t=time.time(), by=p.name)
                 mine = (e["bpm"], e["ms"])
-                lines.append(f"grid: {rel} follows the grid moved in {p.name}")
+                lines.append(f"grid: {rel} " + (f"keeps the grid you set its cues on, in {p.name}" if own else
+                                                f"follows the grid moved in {p.name}"))
             if moved and e.pop("keep", None) is not None:  # (a grid moved by hand since: every app plays it)
                 dropped.add(rel)
             keep = e.get("keep") or {}

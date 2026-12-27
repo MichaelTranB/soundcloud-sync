@@ -824,12 +824,28 @@ def holds(s, p, k, v):
     return at is not None and close({x: same(y) for x, y in want.items()}, {at: same(have[at])})
 
 
+_libs = {}  # {rekordbox's library: when it had changed as this run first looked, before anything this run writes}
+
+
+def lib_time(file):
+    """When rekordbox's library on this Mac last changed, its -wal too (as this run found it)."""
+    if file and file not in _libs:
+        _libs[file] = max([os.path.getmtime(f) for f in (file, file + "-wal") if os.path.isfile(f)] or [0])
+    return _libs.get(file, 0)
+
+
 def edit_for(s, p, base, want, loaded, saved):
     """{key: cue or None}: what one place takes. Unchanged since the page read it (its time not after loaded): it is
     made to hold what you saved, so every library agrees. Changed after that but before your Save: only what you
     changed. Changed after your Save (an edit kept while an app was open, then a cue set on a deck): only what you
     changed where it still holds what you started from; its own newer edits stay."""
     t = s.places[p].get("time") or 0
+    if p == "mac" and saved is not None and lib_time(s.places[p].get("file")) > saved:
+        # a cue taken out there leaves no time on the song, only on the library: missing now and rekordbox saved since
+        # your Save, so it may be one you took out after it. It stays out; the rest of what you changed goes in
+        return {k: v for k, v in (diff(base, want) if t > (loaded or 0) or s.agrees(p, base) else
+                                  full(s.places[p], want)).items()
+                if (holds(s, p, k, base.get(k)) if t > saved or base.get(k) else True)}
     if t <= (loaded or 0):
         return diff(base, want) if s.agrees(p, base) else full(s.places[p], want)
     if saved is None or t <= saved:

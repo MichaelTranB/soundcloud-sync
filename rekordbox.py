@@ -26,7 +26,7 @@ Deletes a track only then, or when you threw the song out on the page. Only when
 change waits for the next run. Before any change the library file is copied to dj-backups/ (the last 20 kept)."""
 import copy, json, os, re, shutil, subprocess, sys, time, unicodedata
 
-import energy, gridedit, ledger, naming, tempo, twins
+import energy, gridedit, ledger, naming, tempo, twins, yourwork
 
 FOLDER = "The Crate"
 KINDS = (".mp3", ".m4a", ".mp4", ".flac", ".wav", ".aiff")  # what rekordbox plays and pyrekordbox can add
@@ -185,6 +185,7 @@ def cover(share, uuid, data):
 
 
 def sync(db, job, models, running, db_file):
+    running = yourwork.Since(running, db_file or str(db.engine.url.database))  # (before anything is read)
     src = job["src"]
     songs = [s for s in job["songs"] if s["rel"].lower().endswith(KINDS)]
     skipped = len(job["songs"]) - len(songs)
@@ -496,7 +497,7 @@ def sync(db, job, models, running, db_file):
             ledger.keep(app, key, look)  # (the first look's record)
         note()
         return ""
-    if running():
+    if running():  # (open since the library was read, or changed since: yourwork.Since)
         note()
         return "rekordbox is open, so its library was left alone; it catches up when you close it"
     # Covers for tracks already in the library are made first: a picture that can't be read drops out here, so it
@@ -696,7 +697,7 @@ def sync(db, job, models, running, db_file):
                 db.flush()
             lay(own, final, kid)
         settled = revived(db, models, have, revive, tomb_file(job), grids, {top, own}) if revive else []
-        if running():  # (opened since the look above: it would write over all of this)
+        if running(changed=False):  # (opened since the look above: it would write over all of this)
             db.rollback()
             note()
             return "rekordbox is open, so its library was left alone; it catches up when you close it"

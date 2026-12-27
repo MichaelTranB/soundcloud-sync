@@ -92,6 +92,26 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         self.assertTrue(os.listdir(os.path.join(self.dir, "dj-backups")))  # backed up first
         self.assertEqual(self.write(["a.mp3", "b.mp3"]), "")  # done: nothing left to do
 
+    def order(self, *rels):
+        """You drag the songs of the list into this order in rekordbox."""
+        p = self.db.get_playlist(Name="All songs").first()
+        for j, r in enumerate(rels, 1):
+            sp = next(x for x in p.Songs if os.path.basename(x.Content.FolderPath) == r)
+            self.db.move_song_in_playlist(p, sp, j)
+        self.db.commit()
+
+    def test_an_order_you_make_in_rekordbox_stays_with_new_songs_at_the_end(self):
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.order("c.mp3", "a.mp3", "d.mp3", "b.mp3")
+        self.write(["a.mp3", "b.mp3", "c.mp3", "d.mp3"])
+        self.assertEqual(self.members("All songs"), ["c.mp3", "a.mp3", "d.mp3", "b.mp3"])
+        self.order("d.mp3", "c.mp3", "b.mp3", "a.mp3")  # (again, and two new songs come in with the same run)
+        self.put("x.mp3", 12, where=self.src)
+        self.put("y.mp3", 13, where=self.src)
+        for _ in range(2):
+            self.write(["x.mp3", "a.mp3", "b.mp3", "y.mp3", "c.mp3", "d.mp3"])
+            self.assertEqual(self.members("All songs"), ["d.mp3", "c.mp3", "b.mp3", "a.mp3", "x.mp3", "y.mp3"])
+
     def test_a_list_both_rows_are_in_keeps_the_song_once(self):
         self.write(["a.mp3"])
         dead = self.old_row("a.flac")
@@ -783,7 +803,7 @@ class DeadRows(hand.RekordboxMacHand):  # (its scratch library; only the tests b
         dead = self.old_row("o.flac")
         self.grid(dead, 0.1)
         self.cue(dead, 1, 2000, "Mine")
-        seen = iter([0])  # (closed at the first look, open by the write)
+        seen = iter([0, 0])  # (closed when it was read, open by the write)
         said = self.write(["o.mp3"], {os.path.join(self.src, "o.flac"): os.path.join(self.src, "o.mp3")},
                           running=lambda: next(seen, 1234), dir=self.dir)
         self.assertIn("rekordbox is open", said)

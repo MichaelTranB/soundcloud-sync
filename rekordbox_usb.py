@@ -30,7 +30,7 @@ library was already in step.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
 import copy, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
-import dj_analyze, energy, layout, ledger, naming, place, tempo, usbcopy
+import dj_analyze, energy, layout, ledger, naming, place, tempo, usbcopy, yourwork
 
 FOLDER, RECORD = "The Crate", "dj-rekordbox-usb.json"
 MARKS = "dj-rekordbox-anlz.json"  # fingerprints of the analysis files The Crate put on USBs (ours())
@@ -1215,6 +1215,7 @@ def one(job, master=None, is_open=running):
         made = True
     if known is None:
         known = crate(job, carried(job, mac(job, master)))
+    is_open = yourwork.Since(is_open, db_file)  # (before anything is read)
     lib = opened(db_file)
     run = lambda sql, **p: lib.session.execute(text(sql), p)
 
@@ -1392,8 +1393,8 @@ def one(job, master=None, is_open=running):
         if is_open():  # (the analysis files were mended above; the library itself waits)
             keep_copies(job, cp, seen, cp0)
             ids = {o["id"]: s["rel"] for s in songs for o in [own.get(at[s["rel"]])] if o}
-            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]
-                            + [s for s, _, _ in recomment]}
+            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved]
+                            + [s for s, _ in rename] + [s for s, _, _ in recomment]}
                            | set(old_covers) | {ids[i] for i, _ in retempo if i in ids}) or int(lists_due) or 1)
             return "; ".join([OPEN] + ([mended] if mended else []))
         lib.close()
@@ -1814,6 +1815,7 @@ def older(job, is_open=running, before=None):
     key = f"pdb@{usbcopy.ident(place.folder(usb))}@{created}"
     under = ledger.find(app, key, f"pdb@{os.path.basename(usb)}@{created}")
     shape = lambda ls: [[n, list(ps)] for n, ps in ls] if ls is not None else None
+    is_open = yourwork.Since(is_open, file)
     try:
         with open(file, "rb") as f:
             now = f.read()

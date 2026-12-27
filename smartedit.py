@@ -175,12 +175,20 @@ def gone_names(song, p):
     return out
 
 
+def _cut_at(song, spots):
+    """Notes when you changed or took off The Crate's cue at these spots on the page: later than a change of yours to
+    that cue in a library, the page's goes (yourwork.is_own)."""
+    song["cutat"] = [c for c in song.get("cutat") or [] if all(abs(c[0] - w[0]) > 0.001 for w in spots)] + \
+        [[w[0], time.time()] for w in spots]
+
+
 def _off(song):
     """Every point of the song goes; the cues of them still where they were put are taken off at the next run."""
     gone, mine = song.setdefault("gone", []), placed(song)
     for p in ids(song):
         if p["id"] in mine:  # (a point never put on a deck has no cue to take off: a cue there is yours)
             gone += gone_names(song, p)
+            _cut_at(song, [[p["s"]]])
     song["points"], song["placed"], song["off"], song["put"] = [], 0, True, []
     song["rev"] = song.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
     song.pop("asked", None)
@@ -218,12 +226,15 @@ def apply(data, ops):
                 song["gone"] = song.get("gone", []) + gone_names(song, p)
                 song["cut"] = song.get("cut", []) + [[p["s"], p["label"]]]  # (you took it off: no redo puts it back)
                 song["points"] = [x for x in song["points"] if x is not p]
+            _cut_at(song, was[:1])
             song["rev"] = song.get("rev", 0) + 1
+            song["hand"] = 1  # (your own edit: it goes on, also in a song that's yours, yourwork.py)
             n += 1
         elif kind in ("remove", "takeoff", "removeall"):
             for rel in (songs if kind == "removeall" else files):
                 if songs.get(rel, {}).get("points"):
                     _off(songs[rel])
+                    songs[rel]["hand"] = 1
                     n += 1
             if kind == "takeoff":
                 data["bothAsked"], data["both"] = True, []
@@ -257,6 +268,7 @@ def apply(data, ops):
                 song = songs.get(rel)
                 if song and redo_ok(song, rel in yours) and song.get("again") is not True:
                     song["again"] = True
+                    data.get("yours", {}).pop(rel, None)  # (asked for this song: The Crate's to work out again)
                     if on_deck(song):
                         song["sure"] = True
                     else:
@@ -277,6 +289,7 @@ def apply(data, ops):
                 song.pop("off", None)
                 song.pop("own", None)
                 song.pop("touched", None)  # (asked for this song: auto cues again)
+                data.get("yours", {}).pop(rel, None)
                 if not song.get("points") or song.pop("old", None):  # worked out again at the next run
                     song.pop("v", None)
                 n += 1

@@ -15,7 +15,7 @@ import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
-import autodecks, bartag, energy, engineseen, otherdj, safesync, starter, usbroles
+import autodecks, bartag, energy, engineseen, otherdj, safesync, starter, usbroles, yourwork
 import place as fold  # (place() here marks where each song sits; fold is The Crate's folder on a USB)
 
 AUDIO = (".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".ogg", ".opus")
@@ -674,6 +674,8 @@ def grids(dir, src, songs, stick, usb, follow=False):
         stick = ""
     job = {"dir": dir, "src": src, "usb": stick, "songs": songs, **({"follow": True} if follow else {}),
            **({"label": at, "main": options(dir)["mainApp"]} if stick else {})}
+    if stick and not follow and options(dir)["cues"]:  # (the USB's name in the cue state: where you set cues last)
+        job["cues"] = label(dir, stick) or ""
     where = f'on "{usb}"' if stick else "on this Mac"
     try:
         r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gridedit.py")],
@@ -829,10 +831,10 @@ def run(dir, src, volumes="/Volumes", wait=False):
 
 
 def rb_open():
-    try:
-        return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode == 0
+    try:  # (only pgrep's 1 says it isn't running: any other answer can't tell, so as if open)
+        return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode != 1
     except OSError:
-        return False
+        return True
 
 
 def reading(lock):
@@ -948,8 +950,16 @@ def once(dir, src, volumes, usb=None, keep=None):
     uid, lost = sent or uid, bool(usb) and not stick
     # Every check in this run, and in each program it starts, is for this very stick (usbroles.pin): one swapped in
     # under its name while the songs were converted or analysed is left alone
-    with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
-        got = _once(dir, src, volumes, usb, keep, stick)
+    why = yourwork.safe_copies(dir, stick, rb_open)  # before anything is written: all of rekordbox's library, copied
+    if why:
+        os.environ[yourwork.HOLD] = "1"
+        if why != "open":
+            log(dir, f"REKORDBOX PROBLEM: {why}")
+    try:
+        with usbroles.pin(uid, ("keep" if keep else "main") if uid else ""):
+            got = _once(dir, src, volumes, usb, keep, stick)
+    finally:
+        os.environ.pop(yourwork.HOLD, None)
     if got is not None and lost and not got["why"]:
         got.update(why="Plug your USB back in", fix="")
     return got
@@ -1785,7 +1795,9 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
         log(dir, f"CUES PROBLEM {where}: " + p[8:].strip()[:300])
     for l in (l for l in out if l.startswith("NOTE:")):
         log(dir, "cue check: " + l[5:].strip()[:300])
-    out = [l for l in out if not l.startswith(("PROBLEM:", "NOTE:"))]
+    for l in (l for l in out if l.startswith("YOURS:")):
+        log(dir, "your work: " + l[6:].strip()[:1000])
+    out = [l for l in out if not l.startswith(("PROBLEM:", "NOTE:", "YOURS:"))]
     if out:
         log(dir, ("cues put back: " if undo or mend else "cues: ") + out[-1][:300])
     return bad[-1][8:].strip()[:200] if mend and bad else None
