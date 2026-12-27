@@ -117,11 +117,19 @@
   #macWhy[hidden] { display: none; }
   #macPick { margin: 6px 0 6px auto; }
   .macRow:has(> #macPick:not([hidden])) > #macLine { white-space: normal; }  /* (two lines beside the button, as in the footer) */
-  #notes, #asks, #joins, #safe { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks, #joins, #safe, #usbfix { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
   #safeList { margin: 4px 0; max-height: 50vh; overflow: auto; font-size: 13px; }
   #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
   .note button { min-height: 34px; padding: 4px 10px; }
+  #songFix .note { margin: 0 .75rem .375rem; } #songFix:empty { display: none; }
+  #usbfix .note, #songFix .note { border-color: var(--hot); } #usbfix .note.ok, #songFix .note.ok { border-color: var(--line); }
+  #usbfix button, #songFix button { flex: none; white-space: nowrap; } #usbfix small { display: block; }
+  #usbfix button.x { background: none; border: 0; color: var(--dim); min-width: 34px; font-size: 1.125rem; }
+  i.spin { display: inline-block; width: .6875rem; height: .6875rem; margin-right: .5rem; vertical-align: -1px; border: 2px solid currentColor; border-top-color: transparent;
+    border-radius: 50%; animation: fixspin 1s linear infinite; }
+  @keyframes fixspin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { i.spin { animation: none; } }
   #histList { margin: .25rem 0; } #histList div { display: flex; align-items: center; gap: .5rem; padding: .3125rem .125rem; font-size: .8125rem; border-top: 1px solid var(--line); }
   #histList div:first-child { border-top: 0; } #histList small { font-size: .75rem; } #histSay { margin: .125rem .125rem .375rem; } #histSay button { min-height: 2.125rem; padding: .25rem .625rem; margin-left: .375rem; }
   #toast { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); display: none; gap: 8px; align-items: center;
@@ -246,6 +254,7 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="safe"></div>
+  <div id="usbfix"></div>
   <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Set up</button></div>
   <div id="rows"></div>
   <div id="pl">
@@ -272,6 +281,7 @@
     <button id="addTo" aria-label="Add to playlist" title="Add to playlist">+</button>
     <button id="ok" aria-label="Looks good">✓</button>
   </header>
+  <div id="songFix"></div>
   <div id="now"><span class="dim"><span id="pos"></span><span id="state"></span></span><b id="barNow"></b><span id="left" class="dim"></span></div>
   <canvas id="wave"></canvas>
   <canvas id="over"></canvas>
@@ -608,6 +618,39 @@ function joins(list) {
   $('#joins').innerHTML = (list || []).map(j => `<div class="note"><span class="grow">${esc(j.name)} asked to join · ${esc(j.email)}${j.existing ? ' · existing account' : ''}</span>
     <button data-join="approve" data-id="${esc(j.id)}">Approve</button><button data-join="decline" data-id="${esc(j.id)}">Decline</button></div>`).join('');
 }
+// Songs broken on your USB (usbfix.py on the Mac says each line and its press), at home: one line a USB with one
+// button, and Fix on my USB on the song itself.
+let fixAt = [];
+const fixGo = (s, y, song) => `<button data-fix="${esc(y.do[1])}" data-usb="${esc(s.id)}"${song ? ` data-song="${esc(song)}"` : ''}${
+  ['stop', 'undo'].includes(y.do[1]) ? '' : ' class="go"'}>${esc(y.do[0])}</button>`;
+const fixSpin = y => y.spin ? '<i class="spin"></i>' : '';
+async function fixNote(got) {
+  if (HOME !== 'the Mac' || !isOn) fixAt = [];
+  else try { fixAt = (got || await api('/m/api/usb-fix', null, 8000)).sticks || []; }
+  catch (e) { if (e.status !== 404) return; fixAt = []; }  // (404: a Mac from before it)
+  $('#usbfix').innerHTML = fixAt.filter(s => s.say).map(s => { const y = s.say;
+    return `<div class="note${y.do && y.do[1] === 'undo' && !(y.left || []).length ? ' ok' : ''}"><span class="grow">${fixSpin(y)}${esc(y.text)}${y.keep ? '<small class="dim">Keep The Crate open on your Mac</small>' : ''}</span>${
+      y.do ? fixGo(s, y) : ''}${y.x ? `<button class="x" data-fix="${esc(y.x)}" data-usb="${esc(s.id)}" aria-label="Hide">×</button>` : ''}</div>`; }).join('');
+  fixSong();
+  clearTimeout(fixNote.t); if (fixAt.some(s => s.job || s.asked || s.back)) fixNote.t = setTimeout(fixNote, 3000);
+}
+function fixSong() {  // the opened song's own line
+  const f = cur && cur.s.f, at = $('#songFix'); let h = '';
+  for (const s of f ? fixAt : []) {
+    const x = s.songs.find(x => x.rel === f), y = x && x.say;
+    if (y) { h = `<div class="note"><span class="grow">${fixSpin(y)}${esc(y.text)}</span>${y.do ? fixGo(s, y, x.key) : ''}</div>`; break; }
+    if (s.fixed.includes(f)) { h = `<div class="note ok"><span class="grow">✓ Fixed on your USB</span>${
+      s.undo && s.fixed.length === 1 ? fixGo(s, {do: ['Undo', 'undo']}) : ''}</div>`; break; }
+  }
+  at.innerHTML = h;
+}
+$('#usbfix').onclick = $('#songFix').onclick = async e => {
+  const b = e.target.closest('[data-fix]'); if (!b || b.disabled) return;
+  b.disabled = true;
+  try { await fixNote(await api('/m/api/usb-fix', {usb: b.dataset.usb, do: b.dataset.fix, ...(b.dataset.song ? {song: b.dataset.song} : {})})); }
+  catch (err) { toast(err.status ? err.message : 'That needs your Mac: try again at home.'); }
+  finally { b.disabled = false; }
+};
 // What will change (safesync.py), at home: an automatic sync left cues of yours waiting (two apps changed the same
 // cue; the newer edit would replace the other): one line, Review lists them, Go lets them through and syncs. After
 // an Undo on the Mac, the automatic syncs wait: Sync now. Away from home, the Sync history the Mac last told the
@@ -1520,7 +1563,7 @@ async function openIt(i) {
   A.currentTime = 0;  // (a jump still waiting for the last song's sound isn't this one's)
   $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still on your Mac') : isOn ? '' : 'Not on this phone';  // (short: it shares the clock's row)
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
-  drawMixes(s);
+  drawMixes(s); fixSong();
   $('#ok').classList.toggle('go', !!s.ok);
   $('#prev').disabled = i <= 0; $('#next').disabled = i >= view.length - 1;
   document.body.classList.add('song'); history.replaceState(null, '', '#' + enc(s.f));
@@ -2374,11 +2417,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { fl
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
   if (!isOn) await ping();
-  keepCues(); macCheck(); fill(); safeNote(); }, 30000);
+  keepCues(); macCheck(); fill(); safeNote(); fixNote(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
   skew = await kv('skew', 0);
-  await loadSongs(); putBack(); refreshNet(); notes(); flush(); fill(); safeNote(); askReady = true; askPage();
+  await loadSongs(); putBack(); refreshNet(); notes(); flush(); fill(); safeNote(); fixNote(); askReady = true; askPage();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { if (globalThis.plists) plists.reset(false); $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }

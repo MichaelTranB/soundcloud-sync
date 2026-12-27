@@ -1022,7 +1022,7 @@ class Banner(unittest.TestCase):
     def test_every_health_button_does_its_fix(self):
         import app, health
         # (rebuild and newusb are his own tap on one USB, never in Put it right all: test_selfcheck.Rebuild; nor is twins)
-        self.assertEqual(set(ACTABLE) | {"goahead", "shop", "rebuild", "newusb", "twins"}, set(health.ACTS))
+        self.assertEqual(set(ACTABLE) | {"goahead", "shop", "rebuild", "newusb", "twins", "usbfix"}, set(health.ACTS))
         src = rd(health.__file__)  # (every act health.py gives an item is one of ACTS, or a note, or under way)
         calls, at = [], src.find("rep.bad(")
         while at >= 0:  # (each rep.bad(...) call whole, by its brackets)

@@ -7,6 +7,7 @@ NODE = shutil.which("node")
 
 STUBS = r"""
 let songs = [], view = [], idx = -1, cur = null, imports = null, lists = null, acct = 'A', isOn = true, slow = {}, gone = new Set(), kvs = {};
+const fixSong = () => {};
 const window = globalThis, API = '', AUDIO = 'audio', PACK_WAIT = 1, enc = encodeURIComponent, esc = String, many = String;
 const clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v)), saved = {};
 const localStorage = {getItem: k => k in saved ? saved[k] : null, setItem: (k, v) => { saved[k] = v; }};

@@ -244,6 +244,9 @@ dj-lists-written.json
 swap-ask.json
 usb-songs.json
 usb-twins.json*
+usb-broken.json*
+usb-broken-seen.json*
+usb-fix-queue.json*
 usb-dedupe-saved/
 usb-edits.json
 usb-edits.json.lock

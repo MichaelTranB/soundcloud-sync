@@ -197,7 +197,8 @@ def draw(path, rate, home, gid, near=False):
     folder = os.path.join(home, gid)
     os.makedirs(folder, exist_ok=True)
     files = [(os.path.join(folder, name), data) for name, data in
-             zip(anlz.NAMES + (anlz.ENGINE,), (dat, ext, anlz.engine_overview(W, g["samples"])))]
+             zip(anlz.NAMES + (anlz.EX2, anlz.ENGINE),
+                 (dat, ext, anlz.bands(ext, path), anlz.engine_overview(W, g["samples"])))]
     for at, data in files:  # (each written first, then all put in place: a full disk leaves the ones there whole)
         with open(at + ".tmp", "wb") as f:
             f.write(data)
