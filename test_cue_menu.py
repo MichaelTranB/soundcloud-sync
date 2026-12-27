@@ -77,16 +77,20 @@ console.log(JSON.stringify(out));
 
 @unittest.skipUnless(NODE, "needs node")
 class DeckMenu(unittest.TestCase):
-    def items(self, song):
+    def items(self, song, layout="drops"):
         part = PAGE[PAGE.index("const GONE = {"):PAGE.index("async function removeSongs")] + \
             PAGE[PAGE.index("function removeItems(song)"):PAGE.index("function menu(song)")]
         return run("""
-let S = { usb: 'Lexar', rbOpen: false }; const num = n => String(n);
+let S = { usb: 'Lexar', rbOpen: false, options: { cueLayout: %s } }; const num = n => String(n);
 function throwAway() {} function removeSongs() {} function unremove() {} function dropsAsk() {}
-const DROPS = 'Fill in from my drops';
+const DROPS = 'Fill in from my drops', dropsOn = () => (S.options || {}).cueLayout === 'drops';
 %s
 console.log(JSON.stringify(deckItems(%s).map(i => [i.label, i.ask || '', i.yes || ''])));
-""" % (part, json.dumps(song)))
+""" % (json.dumps(layout), part, json.dumps(song)))
+
+    def test_the_fill_is_there_with_its_cue_layout_only(self):
+        song = {"file": "a.mp3", "title": "Song"}
+        self.assertEqual([len(self.items(song, x)) for x in ("drops", "parts", None)], [5, 4, 4])
 
     def test_the_same_with_the_librarys_confirm_lines(self):
         got = self.items({"file": "a.mp3", "title": "Song"})

@@ -217,7 +217,7 @@
   #plRows .tag.tg { flex: 0 1 auto; min-width: 1.5rem; }  /* (long tags give way: the song's name stays readable) */
   .row.way .cov, .row.way .grow { opacity: .45; } .row.way:active { background: none; }
   .row.was { background: var(--panel); }
-  #plAll[hidden], #plTop button[hidden], #plMenu button[hidden] { display: none; }
+  #plAll[hidden], #plTop button[hidden], #plMenu [hidden] { display: none; }
   #plAll { padding-top: 0; }
   #plTop { gap: 6px; } #plTop > button { padding: 6px 10px; min-width: 40px; }
   .row .x, .row .grip { flex: none; background: none; border: 0; color: var(--dim); min-height: 40px; padding: 0 10px; font-size: 1.125rem; }
@@ -225,6 +225,7 @@
   .row.up { position: relative; z-index: 2; background: var(--panel); box-shadow: 0 4px 14px #000a; }
   #plMenu button[aria-pressed=true]::after { content: ' ✓'; color: var(--hot); }
   #plMenuT { font-weight: 600; }
+  #plLayoutR { display: block; margin: 4px 0 8px; } #plLayoutR span { display: block; font-size: 13px; padding: 0 8px 4px; } #plLayout { width: 100%; }
   dialog.sheet .pick1 { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 4px 2px; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; text-align: left; font-size: 0.9375rem; }
   .pick1 > span:last-child { flex: none; width: 1.5rem; text-align: center; color: var(--dim); font-size: 1.125rem; } .pick1[aria-pressed=true] > span:last-child { color: var(--hot); }
 </style>
@@ -331,7 +332,7 @@
   <form class="arow" id="plAskF"><input id="plAskIn" autocomplete="off" enterkeyhint="done" required><button class="go" id="plAskGo">Make</button></form>
   <div class="dim" id="plAskSay" role="status" aria-live="polite"></div></dialog>
 <dialog id="plMenu" aria-labelledby="plMenuT"><div class="dim one" id="plMenuT" style="padding:6px 8px"></div>
-  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plDrops">Fill in from my drops</button><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
+  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plDrops">Fill in from my drops</button><button id="plCues" aria-pressed="false" hidden>Keep its cues as they are</button><label id="plLayoutR" hidden><span class="dim">Cue layout</span><select id="plLayout"><option value="parts">Song parts</option><option value="drops">Count back from the drops</option></select></label><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
 <dialog id="plTo" class="sheet" aria-label="Add to playlist"><div class="top"><b>Add to playlist</b><button id="plToNew">New playlist</button><button data-close aria-label="Close">✕</button></div><div id="plToRows"></div></dialog>
 <dialog id="plFind" class="sheet" aria-label="Add songs"><div class="top"><b>Add songs</b><button data-close aria-label="Close">✕</button></div>
   <div class="arow"><input id="plFindIn" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search" aria-label="Search your songs"></div><div id="plFindRows"></div></dialog>
@@ -553,6 +554,7 @@ const cap = w => w[0].toUpperCase() + w.slice(1);
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
 let tagNames = {};  // {tag id: "Mood: Dark"}, sent once with the playlists: a song carries only its tags' ids (ti)
 let imports = null;  // the SoundCloud playlists as they are there: [{id, name, url, items: [a song's path, or {t, a} while it's on the way]}]
+let checks = new Map();  // Drops to check: each song's best guess {say, s: where to listen} (droplayout.py to_check)
 let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
@@ -579,6 +581,7 @@ async function takeSongs(d) {
 // the playlists as the server (or this phone, offline) has them; ones kept for another account are never this one's
 function takeLists(d) {
   if (!d || !Array.isArray(d.lists) || (d.who !== undefined && d.who !== acct)) return false;
+  checks = new Map((d.check || []).map(x => [x.f, x]));
   imports = Array.isArray(d.imports) ? d.imports : null; lists = globalThis.ownLists ? ownLists.over(d.lists) : d.lists;
   return true;
 }
@@ -722,16 +725,19 @@ async function safeCancel(b) {  // (the Undo waiting for the Mac: never run; onc
 $('#safeGo').onclick = () => { $('#safeM').close(); safeSend((safeAt.held || []).map(x => x.sig)); };
 // ---- Fill in from my drops (at home; droplayout.py): on songs with only your drops, D and H or D alone, the other
 // pads worked out back from them on the Mac. Its sheet lists each song and its pads; then a line: under way, done with Undo, undone
-let dropsNow = null;
+let dropsNow = null, cueLay = '';  // (cueLay: the Cue layout picked; the fill is there once it counts back from the drops)
 async function dropsNote(got) {
   if (HOME !== 'the Mac' || !isOn) { dropsNow = null; $('#drops').innerHTML = ''; return; }
-  try { dropsNow = got || (await api('/m/api/drops', null, 8000)).now; } catch (e) { return; }
+  try {
+    if (got) dropsNow = got;
+    else { const r = await api('/m/api/drops', null, 8000), was = cueLay; dropsNow = r.now; cueLay = r.layout; if (cur && was !== cueLay) drawPads(); }
+  } catch (e) { return; }
   const M = dropsNow, x = '<button data-drops="hide" aria-label="Hide">✕</button>';
   $('#drops').innerHTML = !M ? '' : '<div class="note"><span class="grow">' + ('doing' in M ? (M.undo ? 'Undoing on your Mac…' : `Filling in cues on ${many(M.doing)} ${M.doing === 1 ? 'song' : 'songs'} on your Mac…`) + '</span>'
     : esc(M.done || M.undone || M.failed) + (M.serato ? '<br><span class="dim">Serato follows at the next update</span>' : '') + '</span>' + (M.done ? '<button data-drops="undo">Undo</button>' : '') + x) + '</div>';
   clearTimeout(dropsNote.t);
   if (M && 'doing' in M) { dropsNote.on = true; dropsNote.t = setTimeout(dropsNote, 2500); }
-  else if (dropsNote.on) { dropsNote.on = false; if (M && !$('#drops').offsetParent) toast(M.done || M.undone || M.failed); }
+  else if (dropsNote.on) { dropsNote.on = false; if (M && !$('#drops').offsetParent) toast(M.done || M.undone || M.failed); loadLists(); }
 }
 async function dropsDo(body, b) {
   if (b) b.disabled = true;
@@ -746,7 +752,7 @@ $('#drops').onclick = e => {
 const dropsTicked = () => [...$('#dropsList').querySelectorAll('input:checked')].map(i => i.value);
 async function dropsAsk(files) {
   let c;
-  toast('Reading your drops…');
+  toast('Reading your drops…'); clearTimeout(toastTimer);  // (stays until it has them)
   try { c = await api('/m/api/drops', {count: {scope: 'files', files}}, 60000); }
   catch (e) { return toast(e.status ? e.message : 'Can\'t reach your Mac. Try again in a moment.'); }
   if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
@@ -1088,7 +1094,7 @@ function fillFilter() {
   const sel = $('#filter'), was = localStorage.getItem('crate-filter') || firstView || 'review';
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
-    sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
+    sel.innerHTML = opt('review', 'Needs review') + (checks.size ? opt('check', `Drops to check (${checks.size})`) : '') + opt('phone', 'On this phone') +
       '<optgroup label="Playlists">' + lists.filter(l => !l.mine).map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>' +
       (lists.some(l => l.mine) ? '<optgroup label="My playlists">' + lists.filter(l => l.mine).map(l => opt('l:' + l.name, l.label)).join('') + '</optgroup>' : '') + tagGroup(opt);
     const old = {all: 'All songs', liked: likedName}[was] || (/^(pl|g):/.test(was) ? was.slice(was.indexOf(':') + 1) : null);
@@ -1117,7 +1123,7 @@ function pick(f) {
   return () => true;
 }
 function inOrder(f) {  // a deck playlist: its songs in its own order (one not on this list any more is left out)
-  const l = lists && f.startsWith('l:') && lists.find(x => x.name === f.slice(2));
+  const l = f === 'check' ? {files: [...checks.keys()]} : lists && f.startsWith('l:') && lists.find(x => x.name === f.slice(2));
   if (!l) return songs.filter(pick(f));
   const by = new Map(songs.map(s => [s.f, s]));
   return l.files.map(x => by.get(x)).filter(Boolean);
@@ -1140,15 +1146,15 @@ function found(list, q, by) {
   const out = list.filter(s => { const h = hay(s); return words.every(w => nrg(w) ? nrg(w)(s.e) : h.includes(w)); });
   return SORTS[by] ? out.sort(SORTS[by]) : out;
 }
-// one song's row, here and in a playlist (no: its number there)
-const songRow = (s, i, no) => `<div class="row" data-i="${i}">${no ? `<span class="no">${no}</span>` : ''}<span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
-      <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
+// one song's row, here and in a playlist (no: its number there; say: a line in place of the artist's)
+const songRow = (s, i, no, say) => `<div class="row" data-i="${i}">${no ? `<span class="no">${no}</span>` : ''}<span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
+      <div class="one">${esc(s.t)}</div><div class="dim one">${say ? esc(say) : esc(s.a) + (s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : '') + (s.k ? ' · ' + esc(s.k) : '')}</div></div>
       <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`;
 function render() {
   if (globalThis.plists && plists.draw()) return;  // (the Playlists screen is up: its list is the one shown)
   const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
   view = found(inOrder(f), q, $('#sort').value);
-  $('#rows').innerHTML = view.length ? view.map((s, i) => songRow(s, i)).join('')
+  $('#rows').innerHTML = view.length ? view.map((s, i) => songRow(s, i, 0, f === 'check' && checks.get(s.f).say)).join('')
     : `<p class="dim" style="padding:16px">${!songs.length ? 'No songs yet.' : f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
@@ -1565,6 +1571,8 @@ async function openIt(i) {
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
+  const spot = $('#filter').value === 'check' && !document.body.classList.contains('pls') && checks.get(s.f);  // (from Drops to check: at its best guess)
+  if (spot) A.addEventListener('loadedmetadata', () => { if (cur && cur.s === s) seek(spot.s); }, {once: true});
   $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still on your Mac') : isOn ? '' : 'Not on this phone';  // (short: it shares the clock's row)
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
   drawMixes(s);
@@ -1746,7 +1754,7 @@ function drawPads() {
     : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">${looping() ? 'Loop' : 'Set'}</span></button>`).join('');
   $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : isLoop(c) ? ' <span class="dim">loop</span>' : ''}</button>`).join('') +
     `<button class="mem add" data-add>${looping() ? '+ Memory loop' : '+ Memory'}</button>` +
-    (HOME === 'the Mac' && (cur.pads[3] && !cur.pads.some((p, i) => p && i !== 3 && i !== 7) || cur.pads.some(p => p && !p.smart && !p.name)) ? '<button class="mem add" data-drops>Fill in from my drops</button>' : '');
+    (HOME === 'the Mac' && cueLay === 'drops' && (cur.pads[3] && !cur.pads.some((p, i) => p && i !== 3 && i !== 7) || cur.pads.some(p => p && !p.smart && !p.name)) ? '<button class="mem add" data-drops>Fill in from my drops</button>' : '');
   $('#undo').disabled = !(cur.undo && cur.undo.list.length);
 }
 // tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete
@@ -2856,7 +2864,11 @@ window.plists = (() => {
   function menu() {
     const p = shown1, yours = p.id && !p.smart; sure = false;
     $('#plMenuT').textContent = p.name; $('#plRename').hidden = $('#plDel').hidden = !yours; $('#plUsb').hidden = !p.id; $('#plDel').textContent = 'Delete';
-    $('#plDrops').hidden = HOME !== 'the Mac';
+    $('#plDrops').hidden = $('#plLayoutR').hidden = $('#plCues').hidden = true;
+    if (HOME === 'the Mac') api('/m/api/drops?keep=1', null, 8000).then(r => {
+      $('#plLayout').value = cueLay = r.layout; $('#plLayoutR').hidden = false; $('#plDrops').hidden = cueLay !== 'drops';
+      $('#plCues').hidden = false; pressed($('#plCues'), (r.keep || []).includes(onDecks(p)));
+    }, () => {});
     $('#plKeep').hidden = choice === undefined || !me; $('#plKeep').disabled = !!(choice && choice.all);
     pressed($('#plUsb'), p.usb); pressed($('#plKeep'), (choice && choice.all) || kept(p));
   }
@@ -2873,6 +2885,19 @@ window.plists = (() => {
       const r = await api('/api/account/songs', {lists: next}); choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
       b.disabled = false; pressed(b, kept(p)); draw(); fill();
     } catch (e) { b.disabled = false; $('#plMenu').close(); toast(e.status ? e.message : 'No signal. Try again later.'); }
+  };
+  const onDecks = p => (p.id ? MINE : '') + p.name;  // (its name in the decks' playlists)
+  $('#plCues').onclick = async () => {  // (no redo or cue layout changes its songs that have cues: dj.py kept_songs)
+    const b = $('#plCues'), on = b.getAttribute('aria-pressed') !== 'true'; b.disabled = true;
+    try { await api('/m/api/drops', {keep: {list: onDecks(shown1), on}}); pressed(b, on); }
+    catch (x) { $('#plMenu').close(); toast(x.status ? x.message : 'Can\'t reach your Mac. Try again in a moment.'); }
+    finally { b.disabled = false; }
+  };
+  $('#plLayout').onchange = async e => {  // (a pick only sets it: droplayout.py)
+    const b = e.target; b.disabled = true;
+    try { b.value = cueLay = (await api('/m/api/drops', {layout: b.value})).layout; $('#plDrops').hidden = cueLay !== 'drops'; loadLists(); }
+    catch (x) { $('#plMenu').close(); toast(x.status ? x.message : 'Can\'t reach your Mac. Try again in a moment.'); }
+    finally { b.disabled = false; }
   };
   $('#plDrops').onclick = () => { $('#plMenu').close(); dropsAsk(view.map(s => s.f)); };
   $('#plCopy').onclick = async () => {

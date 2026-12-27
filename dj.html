@@ -707,6 +707,8 @@
   #cueEditor .cePlNav .ceMini { padding: 3px 9px; }
   #cueEditor .cePlNav .ceSeg button[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #fff; }
   .cePlHead, .cePlRow, .cePlSkel { display: grid; grid-template-columns: 40px 28px minmax(0, 2fr) minmax(0, 1.3fr) 52px 40px minmax(0, 1fr) 120px; gap: 10px; align-items: center; padding: 0 10px; }
+  @media (min-width: 641px) { .cePl.check :is(.cePlHead, .cePlRow) { grid-template-columns: 40px 28px minmax(0, 2fr) minmax(0, 1.1fr) 52px 40px 158px 120px; } }  /* Drops to check: its guess whole */
+  @media (min-width: 641px) and (max-width: 780px) { .cePl.check :is(.cePlHead, .cePlRow) { grid-template-columns: 30px 28px minmax(0, 2.6fr) minmax(0, 1fr) 46px 34px 146px 64px; } }
   .cePlHead { height: 28px; border-bottom: 1px solid var(--line); background: #111118; font-size: 11px; }
   #cueEditor .cePlHead button { all: unset; display: block; min-width: 0; cursor: pointer; color: var(--dim); font-weight: 600; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #cueEditor .cePlHead button:hover, #cueEditor .cePlHead button.on { color: var(--text); }
@@ -1379,7 +1381,7 @@ async function mendAsk() {
 }
 // Fill in from my drops (droplayout.py): on songs with only your drops, D and H or D alone, the other pads worked out back
 // from them; on the others, a name for a pad without one. Its confirm lists each song and what goes on its pads; then how far it is, the done line with Undo, and its X
-const DROPS = 'Fill in from my drops';
+const DROPS = 'Fill in from my drops', dropsOn = () => (S.options || {}).cueLayout === 'drops';  // (there once Cue layout counts back from the drops)
 const nSongs = n => num(n) + (n === 1 ? ' song' : ' songs');
 function dropAlert(M) {
   const a = $('dropAlert'), key = JSON.stringify(M || null);
@@ -1394,11 +1396,12 @@ function dropAlert(M) {
     : [el('span', { textContent: M.undone || M.failed }), ...(M.serato ? [el('small', { textContent: 'Serato follows at the next update' })] : []), x])));
 }
 async function dropsAsk(scope, then) {
-  let c = null;
+  let c = null; toast('Reading your drops…', 'wait');
   try { const r = await fetch('/api/dj/drop-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
     c = await r.json(); } catch (e) { c = null; }
   if (!c || c.error) return toast((c && c.error) || 'The app didn\'t answer. Try again in a moment.', true);
   if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
+  toast('');
   const L = el('div', { className: 'mendList' }), rows = [];
   const title = () => { const n = rows.filter(r => r.cb.checked).length, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
     if (h) h.textContent = 'Fill in ' + nSongs(n) + '?'; if (ok) ok.disabled = !n; };
@@ -1417,7 +1420,7 @@ async function dropsAsk(scope, then) {
       if (then) then(); } });
   title(); await asking;
 }
-window.crateDrops = dropsAsk;
+window.crateDrops = Object.assign(dropsAsk, { on: dropsOn });
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
   const tag = (S.sticks || []).find(x => x.in && x.name === n && x.badge), name = n ? '"' + n + '"' + (tag ? ' (' + tag.label.split(' · ').slice(1).join(' · ') + ')' : '') : 'your USB';
@@ -1472,10 +1475,11 @@ document.addEventListener('click', e => { const b = e.target.closest && e.target
   if (b) pressed = { b: b.tagName === 'BUTTON' ? b : null, t: Date.now() }; }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Enter') pressed = { b: null, t: Date.now() }; }, true);
 document.addEventListener('change', () => { pressed = { b: null, t: Date.now() }; }, true);
-function toast(text, bad, undo) {
+function toast(text, bad, undo) {  // (bad 'wait': under way, stays until the next one)
+  const wait = bad === 'wait'; if (wait) bad = false;
   const t = $('toast'); if (!t) return; clearTimeout(toast.t); clearTimeout(toast.u);
   t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
-  t.append((bad ? '' : '✓ ') + text);
+  t.append(...(wait ? [el('span', { className: 'spin' }), text] : [(bad ? '' : '✓ ') + text])); if (wait) return;
   if (undo && undo.run) t.append(el('button', { className: 'tFix', textContent: undo.label, onclick: () => { toast(''); undo.run(); } }));  // (a refusal's fix)
   else if (undo) t.append(link('Undo', () => { toast(''); undo.click(); }));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : undo ? 8000 : 4000);
@@ -1692,6 +1696,10 @@ const namesItem = o => ({ label: 'Name unlabeled cues: ' + namesOf(o) + ' ▸',
     ['All', { cueNames: true, cueNamesAll: true }, 'Every unlabeled cue gets a name at the next update.'],
     ['Off', { cueNames: false }, 'Unlabeled cues stay as they are.'],
   ].map(([name, body, done]) => ({ label: (name === namesOf(o) ? '✓ ' : '') + name, run: () => name !== namesOf(o) && setOpt(body, done) })) });
+// Cue layout (droplayout.py): the song's parts in order, or 8, 16 and 32 bars back from each drop. A pick only sets it
+const layoutOf = o => o.cueLayout === 'drops' ? 'Count back from the drops' : 'Song parts';
+const layoutItem = o => ({ label: 'Cue layout: ' + layoutOf(o) + ' ▸', sub: () => [['Song parts', 'parts'], ['Count back from the drops', 'drops']]
+  .map(([name, v]) => ({ label: (name === layoutOf(o) ? '✓ ' : '') + name, run: () => name !== layoutOf(o) && setOpt({ cueLayout: v }, 'Cue layout: ' + name + '.') })) });
 // Smart cues' own row under the decks line: which songs, how many are cued, its few options under ⋯
 function drawSmart() {
   const o = S.options || {}, sm = (S.fix || {}).smart || [0, 0], how = o.smartCues || 'new', bars = o.smartBars !== false;
@@ -1714,14 +1722,16 @@ function drawSmart() {
     }
   }
   if (how !== 'off' && !(R && !R.undone && R.left)) {  // The Crate learnt since: one press redoes the songs you haven't touched
-    const old = (S.fix || {}).older || 0;
+    const old = (S.fix || {}).older || 0, check = (S.fix || {}).check || 0;
+    if (check) $('smSay').append(' ', el('button', { className: 'ghost', id: 'smCheck', textContent: num(check) + ' to check', title: 'Drops to check',
+      onclick: () => { crateTab('cues'); cratePlaylist.check(); } }));
     if (old) $('smSay').append(' ', el('button', { className: 'ghost', id: 'smOlder', textContent: 'Redo ' + num(old) + ' untouched' + (old === 1 ? ' song' : ' songs'),
       title: 'The Crate sets cues better now. Songs with your own cues stay as they are.', onclick: () => redoCues({ scope: 'older' }) }));
   }
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: barEg(o, phrase('Drop').name),
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
-    namesItem(o),
+    namesItem(o), layoutItem(o),
     { label: 'Rename and recolour…', run: customize },
     { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
     R && !R.undone ? { label: 'Undo Redo auto cues', run: redoUndo } : null,
@@ -2185,7 +2195,7 @@ const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (
 const listItem = song => globalThis.myLists && song.only !== 'usb' && myLists.menu([song.file], t => toast(t));  // Add to playlist ▸
 const tagItem = song => globalThis.crateTags && song.only !== 'usb' && crateTags.menu([song.file], t => toast(t));  // Tags ▸ (tags.js)
 const dropsItem = song => ({ label: DROPS, hint: 'Counts the other pads back from D and H', run: () => { setTimeout(() => dropsAsk({ scope: 'files', files: [song.file] })); } });
-const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), dropsItem(song), badItem(song), ...removeItems(song)];
+const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), ...(dropsOn() ? [dropsItem(song)] : []), badItem(song), ...removeItems(song)];
 
 function menu(song) {
   if (song.only === 'usb') return removeItems(song);  // only on the USB now: nothing else to do with it here
@@ -2199,7 +2209,7 @@ function menu(song) {
       run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
         if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
     window.crateCueOpen && { label: 'Open in Cue Editor', hint: 'On a free deck (deck 1 when both hold a song), ready to play', run: () => { crateCueOpen(song); } },
-    dropsItem(song),
+    dropsOn() && dropsItem(song),
     globalThis.crateMix && { label: 'What mixes next', hint: 'Songs that fit its key, tempo and energy', run: () => { mixFor = song.file; draw(); } },
     energyItem(song),
     song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
@@ -2949,6 +2959,7 @@ function drawDoit(rows, songs) {
   $('bulkAdd').onclick = bulk('add');
   $('bulkMove').onclick = bulk('move');
   $('bulkRedo').onclick = () => redoCues({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
+  $('bulkDrops').hidden = !dropsOn();
   $('bulkDrops').onclick = () => dropsAsk({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
   $('bulkSmart').onclick = async () => {
     const n = on.length;

@@ -11,7 +11,7 @@ Libraries, each only when it exists on this Mac or the plugged-in USB:
 A genre you change in one of those libraries comes back as your pick on the page (adopt, below).
 Standard library only. Tempo and key need the private Python dj-setup.sh sets up (dj_analyze.py); without it tracks
 still reach the decks, which then analyse them on load."""
-import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
+import fcntl, glob, hashlib, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
@@ -48,7 +48,9 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "vdj": True}         # ...and VirtualDJ's database
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 BAR_STYLES = (*bartag.STYLES, "custom")  # "Bar number in cue names": (25.1), / 25.1, - 25.1, 25.1, your own
-CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
+CHOICES = {"helper": ("claude", "codex"),  # Claude or Codex does the clicking (index.html); "" until picked
+           "cueLayout": ("parts", "drops")}  # auto cues: each part in song order (also until picked), or counted
+#                                              back from the two drops (droplayout.py)
 MAIN_APPS = ("rekordbox", "engine", "serato")  # "Main app": the DJ app whose beat grids every other app plays
 #                                                (gridedit.carry); until picked, the one this Mac has (main_app)
 
@@ -84,6 +86,7 @@ def options(dir):
             "barCustom": bartag.custom(got.get("barCustom")) or "",
             **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
             **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()},
+            "cueKeep": sorted({x for x in got["cueKeep"] if isinstance(x, str)}) if isinstance(got.get("cueKeep"), list) else [],
             "mainApp": main_app(got.get("mainApp"))}
 
 
@@ -112,6 +115,10 @@ def set_options(dir, body):
         elif k in CHOICES:
             if v not in CHOICES[k]:
                 return "That isn't one of the options."
+        elif k == "cueKeep":  # one playlist, on or off: {"list": its name on the decks, "on"} (kept_songs)
+            if not isinstance(v, dict) or not isinstance(v.get("list"), str) or not isinstance(v.get("on"), bool):
+                return "That isn't one of the options."
+            v = sorted(set(new[k]) - {list_id(dir, v["list"])} | ({list_id(dir, v["list"])} if v["on"] else set()))
         elif k == "mainApp":
             if v not in MAIN_APPS:
                 return "That isn't one of the options."
@@ -579,6 +586,30 @@ def came_lists(dir):
     except Exception as e:  # never silent: the page shows the last lines of dj.log
         log(dir, f"LIST PROBLEM: the SoundCloud playlists brought in couldn't be read ({e!r})"[:300])
     return out
+
+
+def list_id(dir, name, came=None):
+    """What a playlist is kept under in the options, the same after a rename: yours (myplaylists.py) by its id, one
+    from SoundCloud by its link (never the link itself: a private one opens it), any other by its name."""
+    import myplaylists
+    if name.startswith(myplaylists.MINE_PREFIX):
+        own = name[len(myplaylists.MINE_PREFIX):]
+        return next(("mine " + str(p["id"]) for p in myplaylists.load(dir)["lists"] if p.get("name") == own), name)
+    url = ((came_lists(dir) if came is None else came).get(name) or {}).get("url")
+    return "came " + hashlib.sha1(url.encode()).hexdigest()[:16] if url else name
+
+
+def kept_songs(dir, src, songs=None):
+    """The songs of the playlists set to "Keep its cues as they are" (cueKeep): no redo and no drop layout goes on one
+    that has cues."""
+    import myplaylists
+    want = set(options(dir)["cueKeep"])
+    if not want:
+        return set()
+    songs, came = library(dir, src) if songs is None else songs, came_lists(dir)
+    lists = playlists(songs, genres.load(dir), came, layout.load(dir)["other"], liked.folder(dir))
+    return {s["rel"] for n, items in lists if list_id(dir, n, came) in want for s in items} | \
+        {r for i, _, rels in myplaylists.deck(dir, songs, remember=False, all=True) if f"mine {i}" in want for r in rels}
 
 
 def spelt_as(songs, mine):
@@ -1761,7 +1792,8 @@ def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars
                if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
                              **(mend if isinstance(mend, dict) else {})}
                if mend else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
-                             "names": o["cueNames"] and ("all" if o["cueNamesAll"] else True)}),
+                             "names": o["cueNames"] and ("all" if o["cueNamesAll"] else True),
+                             **({"kept": sorted(kept_songs(dir, src))} if smart and o["cueKeep"] else {})}),
             # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
             # "Lexar 1" one day is still it)
             **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
@@ -1913,15 +1945,21 @@ def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=(), these=None, 
             return "That file can't be read."
         if not want:
             return "No song is in that file."
-        found = {w: [r for r in order if n(r) == n(w)] for w in want}
+        stem = lambda f: os.path.splitext(n(f))[0]  # noqa: E731
+        found = {w: [r for r in order if n(r) == n(w)] or  # (or another file of it: taken out, then put in again)
+                 [r for r in order if stem(r) == stem(w)] for w in want}
         if bad := next((w for w, r in found.items() if len(r) > 1), None):
             return f'More than one song in that playlist is called "{bad}".'
         for w in [w for w, r in found.items() if not r]:  # (you took it out since)
             print(f"Not in that playlist, left out: {w}")
             gone.add(n(w))
-        order = [r[0] for r in found.values() if r]
+        rest = [r for r in order if [r] not in found.values()]
+        order = list(dict.fromkeys(r[0] for r in found.values() if r))
         if not order:
             return "No song of that file is in that playlist."
+        if rest:  # (put in since that file was made, say)
+            print(f"{len(rest)} song{'s' * (len(rest) != 1)} in that playlist {'isn' if len(rest) == 1 else 'aren'}'t in that "
+                  f"file: {', '.join(os.path.basename(r) for r in rest)}")
     only, ends, full = ({b: [r for r in order if n(r) == n(b)] for b in x} for x in (bars, outro, up))
     if none := next((b for b, r in [*only.items(), *ends.items(), *full.items()] if not r and n(b) not in gone), None):
         return f'No song in that playlist is called "{none}".'

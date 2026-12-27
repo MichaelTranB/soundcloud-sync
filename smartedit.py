@@ -92,8 +92,8 @@ def placed(song):
 
 def name(p, lk=None):
     """The point's own name: the part it marks (by the name you gave that phrase, lk), or what you renamed it to."""
-    if p.get("name"):
-        return p["name"]
+    if p.get("name") or p.get("said"):  # (said: the drop layout's own name, its bar in it, droplayout.py)
+        return p.get("name") or p["said"]
     if p.get("label") == "Start":  # the song's first downbeat, as you mark it (cuelearn.py learns it)
         return START
     head, _, rest = p["label"].partition(" ")
@@ -126,9 +126,24 @@ def down(song):
 def shown(song, p, bars=None):
     """The name a point's cue gets on the decks: with "Bar number in cue names" on (song["bars"], from the run that put it
     there), the bar it starts on after it ("Drop (17.1)"). One you renamed keeps your name as you wrote it."""
-    at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") and p.get("label") != "Start" else ""
+    at = bar(song, p["s"]) if (song.get("bars") if bars is None else bars) and not p.get("name") and not p.get("said") and p.get("label") != "Start" else ""
     nm = name(p, song.get("look"))
     return bartag.tag(nm, at, song.get("barfmt")) if at else nm
+
+
+def layout(dir):
+    """The cue layout picked in the cue settings: "drops" (droplayout.py), which needs cues kept in step, else ""."""
+    try:
+        with open(os.path.join(dir, "dj-settings.json")) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    return "drops" if isinstance(got, dict) and got.get("cueLayout") == "drops" and got.get("cues", True) else ""
+
+
+def laid(song):
+    """True when the song's auto cues are the drop layout's (droplayout.lay): each point has its own pad."""
+    return any(p.get("pad") for p in (song or {}).get("points") or [])
 
 
 def forms(song, s, nm):
@@ -213,6 +228,8 @@ def apply(data, ops):
                 if abs(s - p["s"]) < 0.0005:
                     continue
                 p["s"] = s
+                if p.get("said"):  # (its name says the bar it's on now)
+                    p["said"] = bartag.add(bartag.strip(p["said"]), bar(song, s))
                 p["was"] = was
                 p["you"] = True
                 p.pop("crate", None)

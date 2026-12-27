@@ -344,6 +344,20 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   a phrase (8 or 16 bars) before Drop N (a drop is where the bass is full: `full` dB), Drop N Hit for a fake-out, Breakdown, Outro; at most
   8, kept 1.1 → Drop 1 → Build-up 1 → Drop 2 → Build-up 2 → Outro → Breakdown → Hit (`FIRST`). Lines from
   rekordbox's PSSI phrases, else the song's energy on its downbeats; results in `smart-cues.json`. Only empty hot pads (in time order; when some pads are his, by importance: `cues.IMPORTANCE`), skipped within a bar of his cue; full pads → rekordbox memory cues.
+  **Cue layout (option `cueLayout`: `parts` "Song parts", as above and the default; `drops` "Count back from the drops",
+  `droplayout.py`; Mac: Smart cues ⋯, phone: a playlist's ⋯; a pick only sets it):** D Drop 1 and H Drop 2, the rest
+  counted back in bars: C, G Buildup (8, yellow), B Intro (16), F Breakdown (16, blue), A, E 32 before Drop 1 / 2 (green);
+  drops red; every name ends with its bar (`droplayout.name`). A pad before bar 1, or E to G on or before Drop 1, stays
+  empty; one drop: A to D. With it, `IMPORTANCE` and `FIRST` don't apply. Auto cues: `dropfind.py` finds the drops and
+  `lay()` puts them on after the normal run, only when it's sure of every drop the song has; else the whole song keeps
+  its cues and is under Drops to check (`to_check`: guess, tap opens it there). Never a song with cues of yours, nor one
+  with cues in a playlist set to Keep its cues as they are (`dj.kept_songs`, `cueKeep`: no redo either).
+  **Fill in from my drops** (`run`; its buttons show only with `drops`): a song whose only hot cues are your D and H (or
+  D) gets the rest. H is Drop 2; only on a short song (`SHORT` bars) that surely winds down there is it the Outro
+  (`dropear.py`), never a question. A song with any other pad only gets names on pads without one (`unnamed`): D Drop 1,
+  H Drop 2, the others by their letter with their real bar, A and E with their real count ("30 before Drop 1"); a loop, a
+  pad after the last drop or a song with no drop known stays blank and is listed. No pad of yours ever moves. Tests:
+  `test_drop_layout.py`.
   Serato: only each Serato USB's copy, in its tag's spare room, written on a copy swapped in (`seratoswap.py`: same size, so `usb_tidy` never swaps
   it; its time moved on so backups see it; still The Crate's copy in `usb-copied.json`), noted per USB (`serato@<USB>`); the Mac's file is never changed.
   **His vs The Crate's:** a cue is his unless The Crate put it (`smartedit.placed`) and every library holding the

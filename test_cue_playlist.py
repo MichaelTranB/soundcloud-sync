@@ -187,7 +187,7 @@ class Routes(unittest.TestCase):
             got = self.get("/api/dj/playlists")
         self.assertEqual(got["code"], 200)
         self.assertEqual(got["reply"], {"lists": [{"name": "All songs", "files": ["a.mp3", "b.mp3"]},
-                                                  {"name": "Dubstep", "files": ["b.mp3"]}], "imports": []})
+                                                  {"name": "Dubstep", "files": ["b.mp3"]}], "imports": [], "check": []})
         self.assertIs(pl.call_args[0][0], lib)
         with mock.patch.object(app.dj, "library", return_value=lib), mock.patch.object(app.dj, "playlists", return_value=[]):
             self.assertEqual(self.get("/api/dj/playlists", **{"Sec-Fetch-Site": "cross-site"})["code"], 403)
@@ -217,7 +217,7 @@ class Sort(unittest.TestCase):
         js = text("cueplaylist.js")
         wheel = re.search(r"  const WHEEL = [\s\S]*?};\n", js).group(0)
         part = js[js.index("  // ---- what's in the list"):js.index("  // ---- the box")]
-        code = wheel + part + "\nconsole.log(JSON.stringify(order(%s, %s, %d).map(v => [v.n, v.s.title])));" % (
+        code = "const name = '', CHECK = 'c', guess = new Map();" + wheel + part + "\nconsole.log(JSON.stringify(order(%s, %s, %d).map(v => [v.n, v.s.title])));" % (
             json.dumps(songs), json.dumps(by), dir)
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
@@ -276,19 +276,22 @@ class Choose(unittest.TestCase):
         js = text("cueplaylist.js")
         part = js[js.index("  let soon = 0;"):js.index("  function step(d) {")]
         code = """
-const loads = [], playing = [true, false]; let at = -1;
-const C = { active: 0, song: () => null, load: (n, s) => loads.push([n, s.file]), playing: n => playing[n] };
+const loads = [], went = [], playing = [true, false]; let at = -1, name = '';
+const CHECK = 'c', guess = new Map([['b', { say: 'Drop 1 around bar 25?', s: 34.5 }]]);
+const C = { active: 0, at: (n, s) => went.push([n, s]), song: () => null, load: (n, s) => loads.push([n, s.file]), playing: n => playing[n] };
 const view = [{ s: { file: 'a' } }, { s: { file: 'b' } }], mark = () => {}, into = () => {};
 const setTimeout = f => f(), clearTimeout = () => {};
 """ + part + """
 choose(0, true); const picked = at;
 choose(1, true, true);
 C.active = 1; choose(0, true);
-console.log(JSON.stringify([loads, picked]));
+name = CHECK; choose(1, true); C.song = () => ({ file: 'b' }); choose(1, true); choose(0, true);
+console.log(JSON.stringify([loads, picked, went]));
 """
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
-        self.assertEqual(json.loads(r.stdout), [[[0, "b"], [1, "a"]], 0])
+        self.assertEqual(json.loads(r.stdout), [
+            [[0, "b"], [1, "a"], [1, "b"], [1, "a"]], 0, [[1, 34.5]]])  # (from Drops to check, a song already on: to its guess)
 
 
 class Page(unittest.TestCase):

@@ -3,13 +3,13 @@ drops never move, to the millisecond, in any library; on a song with other cues 
 Libraries are in memory, songs invented.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_drop_layout"""
-import copy, json, os, re, shutil, struct, subprocess, tempfile, time, unittest
+import contextlib, copy, io, json, os, re, shutil, struct, subprocess, tempfile, time, unittest
 from unittest import mock
 
 import numpy as np
 
 import beats as clock
-import cues, dropear, droplayout, smartcues, smartedit, test_yourwork
+import app, cues, dj, dropear, droplayout, myplaylists, smartcues, smartedit, test_yourwork
 from droplayout import Grid
 from test_cue_redo import BAR, DOWN, at
 from test_smartcues import Fake
@@ -54,10 +54,15 @@ class Song(unittest.TestCase):
             "E": None, "F": None, "G": None, "H": "Outro (67.1)"})
         self.assertEqual((fix["H"][0], fix["H"][2], got["look"]), (ms(67), PURPLE, []))
 
-    def test_not_clear_leaves_h_as_it_is_and_says_so(self):
-        got, fix = self.fill({"D": {"ms": ms(35)}, "H": {"ms": ms(67)}}, end="")
-        self.assertEqual(set(fix), set("ABCD"))
-        self.assertEqual((got["look"], got["why"]), (["H at 67.1 can be Drop 2 or the outro"], ""))
+    def test_h_is_the_outro_only_where_a_short_song_surely_winds_down(self):
+        """(Drop 2 otherwise, and never a question about it.)"""
+        long, short = Grid(beats()), Grid(beats(n=370))
+        drops = {PAD % "D": {"ms": ms(35)}, PAD % "H": {"ms": ms(67)}}
+        for grid, heard, end in ((short, "outro", "outro"), (short, "", "drop"), (short, "drop", "drop"), (long, "outro", "drop")):
+            with mock.patch.object(droplayout, "hear", lambda p, g, d, spots, sharp=False: dict.fromkeys(spots, heard)):
+                self.assertEqual(droplayout.end_of("x", drops, grid), end, (heard, len(grid.ms)))
+        named = {**drops, PAD % "H": {"ms": ms(67), "name": "Outro"}}  # (your own word is the word)
+        self.assertEqual(droplayout.end_of("x", named, long), "outro")
 
     def test_no_room_leaves_the_pad_empty_and_an_old_cue_there_goes(self):
         _, fix = self.fill({"D": {"ms": ms(25)}, "H": {"ms": ms(41)}}, "A")
@@ -152,15 +157,58 @@ class Names(unittest.TestCase):
 
     def test_within_a_beat_is_on_the_spot(self):
         got = self.of(B={"ms": ms(18, 108)}, C=(18, "Drop 1"), D={"ms": ms(10, -300)}, E={"ms": ms(10, 1200)})
-        self.assertEqual(got, ({"B": "Drop 1 (18.1)", "D": "Buildup (9.4)"}, ["E"]))
+        self.assertEqual(got, ({"B": "Drop 1 (18.1)", "D": "Buildup (9.4)", "E": "7 before Drop 1 (10.4)"}, []))
 
     def test_the_songs_first_beat(self):
         self.assertEqual(self.of(A=1, B=(9, "vocal")), ({"A": smartedit.START}, []))
 
+    def test_blank_d_is_drop_1(self):
+        self.assertEqual(self.of({}, D=9, E=(65, "Drop 1 Hit (65.1)"), F=(73, "Outro (73.1)")), ({"D": "Drop 1 (9.1)"}, []))
+        self.assertEqual(self.of({}, B=(17, "Drop 1"), D=49), ({}, ["D"]))  # (Drop 1 is another pad's)
+
+    def test_off_the_count_by_its_letter(self):
+        self.assertEqual(self.of({}, A=3, C=(25, "x"), G=30, D=(33, "Drop 1")), (
+            {"A": "30 before Drop 1 (3.1)", "G": "Buildup (30.1)"}, []))
+
     def test_after_the_last_drop(self):
         for heard, want in (("drop", "Drop 2 (65.1)"), ("outro", "Outro (65.1)"), ("", None)):
-            names, blank = self.of({65.1: heard}, D=(33, "Drop 1"), H=65)
-            self.assertEqual((names.get("H"), blank), (want, [] if want else ["H"]), heard)
+            names, blank = self.of({65.1: heard}, D=(33, "Drop 1"), E=65)
+            self.assertEqual((names.get("E"), blank), (want, [] if want else ["E"]), heard)
+
+    def test_a_blank_d_is_drop_1_and_a_blank_h_drop_2(self):
+        for heard in ("drop", "outro", ""):
+            self.assertEqual(self.of({65.1: heard}, B=(17, "vocal"), D=33, H=65)[0], {"D": "Drop 1 (33.1)", "H": "Drop 2 (65.1)"}, heard)
+        for heard, want in (("drop", "Drop 2 (65.1)"), ("outro", "Outro (65.1)"), ("", "Drop 2 (65.1)")):
+            got = self.of({65.1: heard}, Grid(beats(n=370)), B=(17, "vocal"), D=33, H=65)
+            self.assertEqual(got, ({"D": "Drop 1 (33.1)", "H": want}, []), heard)
+        self.assertEqual(self.of(D=33, H=(65, "Drop"), G=57)[0], {"D": "Drop 1 (33.1)", "G": "Buildup (57.1)"})
+        self.assertEqual(self.of(B=9, C=(17, "Drop 1"), D=33, G=(65, "Drop 2"))[0], {
+            "B": "Buildup (9.1)", "D": "32 before Drop 2 (33.1)"})  # (your names say where the drops are)
+
+    def test_any_other_pad_by_its_letter_and_its_real_bar(self):
+        got = self.of(A=5, B=15, C=26, D=33, E=41, F=50, G=61, H=65)
+        self.assertEqual(got, ({"A": "28 before Drop 1 (5.1)", "B": "Intro (15.1)", "C": "Buildup (26.1)", "D": "Drop 1 (33.1)",
+                                "E": "24 before Drop 2 (41.1)", "F": "Breakdown (50.1)", "G": "Buildup (61.1)", "H": "Drop 2 (65.1)"}, []))
+        self.assertEqual(self.of(A=17, B=25, C=17, D=33)[0], {  # (your letter, wherever you put it)
+            "A": "16 before Drop 1 (17.1)", "B": "Intro (25.1)", "C": "Buildup (17.1)", "D": "Drop 1 (33.1)"})
+        self.assertEqual(self.of(A=40, D=33, H=65)[0]["A"], "25 before Drop 2 (40.1)")  # (the drop it comes before)
+        self.assertEqual(self.of(B=70, D=33, H=65), ({"D": "Drop 1 (33.1)", "H": "Drop 2 (65.1)"}, ["B"]))
+        self.assertEqual(self.of(E=50, F=57, D=33), ({"D": "Drop 1 (33.1)", "F": "Breakdown (57.1)"}, ["E"]))
+
+    def test_the_drop_missing_before_the_first_one_named(self):
+        for heard in ({25.1: "drop"}, {}):  # (heard, or A is 16 bars before it)
+            self.assertEqual(self.of(heard, A=9, B=13, C=25, F=(91, "Drop 2")), (
+                {"A": "Intro (9.1)", "B": "12 before Drop 1 (13.1)", "C": "Drop 1 (25.1)"}, []))
+        self.assertEqual(self.of({}, A=(1, "1.1 Bars"), B=4, D=(29, "Drop 2")), ({"B": "Intro (4.1)"}, []))
+
+    def test_h_after_the_last_drop_named(self):
+        for heard, want in (("drop", "Drop 3 (91.1)"), ("outro", "Outro (91.1)"), ("", "Drop 3 (91.1)")):
+            got = self.of({91.1: heard}, C=(17, "Drop 1"), F=(57, "Drop 2"), H=91)
+            self.assertEqual(got, ({"H": want}, []), heard)
+
+    def test_a_part_once_before_a_drop(self):
+        self.assertEqual(self.of({}, A=3, C=(25, "Buildup"), G=30, D=(33, "Drop 1"))[0], {
+            "A": "30 before Drop 1 (3.1)", "G": "3 before Drop 1 (30.1)"})
 
     def test_the_next_drop_counts_for_the_pads_before_it(self):
         self.assertEqual(self.of({65.1: "drop"}, D=(33, "Drop 1"), G=57, H=65)[0], {"G": "Buildup (57.1)", "H": "Drop 2 (65.1)"})
@@ -174,6 +222,7 @@ class Names(unittest.TestCase):
 
     def test_a_loop_and_a_song_with_no_grid_stay_blank(self):
         self.assertEqual(self.of(C={"ms": ms(25), "end": ms(29)}, D=(33, "Drop")), ({}, ["C"]))
+        self.assertEqual(self.of(D={"ms": ms(33), "end": ms(37)}, H=65)[0], {})
         self.assertEqual(self.of(grid=Grid([]), C=25, D=(33, "Drop"))[0], {})
 
     def test_what_a_name_says(self):
@@ -333,7 +382,7 @@ class Four(test_yourwork.Base):
 
     def test_a_short_song_ends_in_its_outro(self):
         self.crates()
-        self.sound = {85.1: "outro"}
+        self.sound, self.grid = {85.1: "outro"}, Grid(beats(n=370))
         self.only(D={"ms": ms(37), "name": "Drop 2 (37.1)"}, H={"ms": ms(85)})
         self.go()
         for p in self.places:
@@ -341,18 +390,13 @@ class Four(test_yourwork.Base):
             self.assertEqual(self.names_on(p), {**{k: self.NAMES[k] for k in "ABCD"}, "H": "Outro (85.1)"})
         self.assertEqual(self.places[0].cues(SONG)["hot:H"]["color"], PURPLE)
 
-    def test_not_clear_fills_only_the_first_half(self):
+    def test_not_clear_is_drop_2_and_nothing_to_look_at(self):
+        self.sound, self.grid = {85.1: ""}, Grid(beats(n=370))
         self.crates()
-        self.sound = {85.1: ""}
         self.only(**self.DH)
-        got = self.go()[2]
-        self.assertEqual(droplayout.told(got), "1 filled, 0 got missing names (0 pads), 0 left alone, 1 to look at")
+        self.assertEqual(droplayout.told(self.go()[2]), "1 filled, 0 got missing names (0 pads), 0 left alone, 0 to look at")
         for p in self.places:
-            self.assertEqual(self.names_on(p), {**{k: self.NAMES[k] for k in "ABCD"}, "H": self.names_on(p)["H"]}, p.name)
-            self.assertFalse(self.names_on(p)["H"])
-        was = self.now_on()
-        self.age()
-        self.assertEqual((self.go()[0], self.now_on()), ("Nothing to fill in.", was))
+            self.assertEqual((self.spots(p), self.names_on(p)), (self.WANT, self.NAMES), p.name)
 
     def test_one_drop_fills_a_to_c(self):
         self.crates()
@@ -416,6 +460,16 @@ class Four(test_yourwork.Base):
         for p in self.places:
             self.assertEqual([self.names_on(p)[k] for k in "EFG"], [self.NAMES[k] for k in "EFG"], p.name)
 
+    def test_a_pad_that_says_it_already_keeps_its_bar(self):
+        """The grid moved a beat since: one pad named by it alone is off from the others."""
+        self.mapped(**{**self.MINE, "E": (53, "E", BLUE), "F": (69, "F", BLUE), "G": (77, "G", BLUE)})
+        self.go()
+        was = self.names_on(self.places[0])
+        self.named_by_an_update(G="Buildup (76.4)")
+        self.go()
+        for p in self.places:
+            self.assertEqual(self.names_on(p), {**was, "G": "Buildup (76.4)"}, p.name)
+
     def test_the_same_name_typed_by_you_stays(self):
         self.mapped(**{**self.MINE, "E": (53, "E", BLUE), "F": (69, "Breakdown 1", BLUE), "G": (77, "Build-up 4", BLUE)})
         self.go()
@@ -430,11 +484,21 @@ class Four(test_yourwork.Base):
         self.undo()
         self.assertEqual(self.now_on(), was)
 
+    def test_a_pad_off_the_counts_gets_its_letters_name_and_never_moves(self):
+        self.mapped(D=(39, "Drop1 (39.1)", RED), E=(50, "", GREEN), F=(60, "", BLUE), H=(85, "", RED))
+        was = self.now_on()
+        self.go()
+        for name, before in was.items():
+            for k, nm in (("E", "35 before Drop 2 (50.1)"), ("F", "Breakdown (60.1)"), ("H", "Drop 2 (85.1)")):
+                before[PAD % k]["name"] = nm
+        self.assertEqual(self.now_on(), was)
+
     def test_a_pad_that_fits_nowhere_stays_blank_and_is_said(self):
-        self.mapped(D=(39, "Drop1 (39.1)", RED), F=(50, "", BLUE), H=(85, "Drop2 (85.1)", RED))
+        self.mapped(D=(39, "Drop1 (39.1)", RED), B=(90, "", BLUE), H=(85, "Drop2 (85.1)", RED))
+        self.sound = {90.1: ""}
         was = self.now_on()
         got = self.go()[2]
-        self.assertEqual((self.now_on(), droplayout.to_see(got[SONG])), (was, ["no name fits F at 50.1"]))
+        self.assertEqual((self.now_on(), droplayout.to_see(got[SONG])), (was, ["no name fits B at 90.1"]))
         self.assertEqual(droplayout.told(got), "0 filled, 0 got missing names (0 pads), 0 left alone, 1 to look at")
 
     def test_beside_an_untouched_song(self):
@@ -809,6 +873,11 @@ class Four(test_yourwork.Base):
             self.assertEqual(seen.pop(), (["x/One.mp3"], []))
             self.assertIsNone(said("One.mp3\nThree.mp3", bars=["Three.mp3"]))  # (nor does its own choice stop the others)
             self.assertEqual(seen.pop(), (["x/One.mp3"], []))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertIsNone(said("one.aiff\nTwo.wav"))  # (taken out, then in again: another file of it)
+            self.assertEqual(seen.pop(), (["x/One.mp3", "Two.mp3"], []))
+            self.assertIn("3 songs in that playlist aren't in that file: Caf\u00e9.mp3, Same.mp3, Same.mp3", out.getvalue())
             self.assertEqual(said("Three.mp3"), "No song of that file is in that playlist.")
             self.assertEqual(said("Same.mp3"), 'More than one song in that playlist is called "Same.mp3".')
             self.assertEqual(said("One.mp3", bars=["Two.mp3"]), 'No song in that playlist is called "Two.mp3".')
@@ -1054,6 +1123,365 @@ DEAD = 2 ** 22 + 7  # (no such process)
 RAN = "2020-12-26 21:00:00"
 
 
+class Auto(Four):
+    """lay(): the layout as auto cues, for a song sure of its drops (smartcues.find's "lay")."""
+
+    def crates(self):  # (from before the layout was picked)
+        for f in ("cues-state.json", "cues-history.json", "smart-cues.json"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.dir, f))
+        self.pick("parts")
+        super().crates()
+        self.pick("drops")
+
+    def pick(self, layout):
+        with open(os.path.join(self.dir, "dj-settings.json"), "w") as f:
+            json.dump({"cueLayout": layout}, f)
+
+    def note(self, sure=True, **found):
+        """What find() left on the song: its drops, as sure as this."""
+        data = smartcues.load(self.dir)
+        song = data["songs"][SONG]
+        song["found"] = {**{k: [v, sure] for k, v in found.items()}, "sure": sure}
+        song["re"], song["rst"] = smartcues.VERSION, "x"
+        if sure:
+            song["lay"] = True
+        smartcues.save(self.dir, data)
+        return copy.deepcopy(song)
+
+    def lay(self, **kw):
+        a = self.ask()
+        return droplayout.lay(a["dir"], a["src"], self.dir, is_open=lambda: False, deck_open=lambda: False,
+                              backups=self.dir, **kw)
+
+    def test_a_song_of_a_playlist_that_keeps_its_cues_stays(self):
+        self.crates()
+        was, runs = self.now_on(), self.runs()
+        self.note(D=at(37), H=at(85))
+        self.assertEqual((self.lay(kept=[SONG]), self.now_on(), self.runs()), ("", was, runs))
+        self.assertNotIn("lay", self.rec())
+        self.note(D=at(37), H=at(85))
+        self.assertEqual(self.lay(kept=["other.mp3"]), "cues from the drops on 1 song")
+
+    def test_a_song_you_chose_only_the_bar_number_for_stays(self):
+        self.crates()
+        was, runs = self.now_on(), self.runs()
+        self.note(D=at(37), H=at(85))
+        droplayout.keep_bars(self.dir, [SONG])
+        data = smartcues.load(self.dir)  # (the choice holds by itself, without its mark as a song of yours)
+        data.pop("yours")
+        smartcues.save(self.dir, data)
+        self.assertEqual((self.lay(), self.now_on(), self.runs()), ("", was, runs))
+        os.remove(os.path.join(self.dir, droplayout.FILE))  # (it was that choice alone)
+        self.assertEqual(self.lay(), "cues from the drops on 1 song")
+
+    def test_undo_of_the_auto_cues_where_the_libraries_differed(self):
+        self.crates()
+        path = os.path.join(self.dir, "cues-state.json")
+        state = cues.load(path, {})
+        self.places[1].have[SONG]["cues"] = {}  # (Engine hasn't had them yet)
+        state["tracks"][SONG].pop("engine@X")
+        cues.save(path, state)
+        data = smartcues.load(self.dir)
+        data["songs"][SONG]["done"] = [n for n in data["songs"][SONG]["done"] if n != "engine@X"]
+        smartcues.save(self.dir, data)
+        self.age()
+        was = self.now_on()
+        self.note(D=at(37), H=at(85))
+        self.assertEqual(self.lay(), "cues from the drops on 1 song")
+        self.assertNotEqual(self.now_on(), was)
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.assertEqual(self.now_on(), was)
+
+    def rec(self):
+        return smartcues.load(self.dir)["songs"][SONG]
+
+    def runs(self):
+        return cues.load(os.path.join(self.dir, "cues-history.json"), [])
+
+    def test_every_library_gets_exactly_the_layout(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        self.assertEqual(self.lay(), "cues from the drops on 1 song")
+        for p in self.places:
+            self.assertEqual(self.spots(p), self.WANT, p.name)
+            self.assertEqual(p.cues(SONG)["hot:H"]["name"], "Drop 2 (85.1)")
+            self.assertEqual([p.cues(SONG)[PAD % x]["color"] for x in "ABCDF"], [GREEN, INTRO, YELLOW, RED, BLUE])
+        self.assertNotIn("lay", self.rec())
+
+    def test_no_room_leaves_the_pad_empty_and_the_old_cue_on_it_goes(self):
+        self.crates()
+        self.note(D=at(9), H=at(33))
+        self.lay()
+        for p in self.places:
+            self.assertEqual(self.spots(p), {"C": ms(1), "D": ms(9), "F": ms(17), "G": ms(25), "H": ms(33)}, p.name)
+
+    def test_one_drop_gets_a_to_d_only(self):
+        self.crates()
+        self.note(D=at(37))
+        self.lay()
+        for p in self.places:
+            self.assertEqual(sorted(self.spots(p)), list("ABCD"), p.name)
+
+    def test_not_sure_changes_nothing(self):
+        self.crates()
+        was, runs = self.now_on(), self.runs()
+        self.note(sure=False, D=at(37), H=at(85))
+        self.assertEqual((self.lay(), self.now_on(), self.runs()), ("", was, runs))
+
+    def test_a_drop_off_the_grid_changes_nothing_and_is_listed(self):
+        self.crates()
+        was = self.now_on()
+        self.note(D=at(37) + .1, H=at(85))
+        self.assertEqual((self.lay(), self.now_on()), ("", was))
+        self.assertEqual([x["f"] for x in droplayout.to_check(self.dir, smartcues.load(self.dir), [SONG])], [SONG])
+
+    def test_the_drops_to_check_in_order_each_with_its_best_guess(self):
+        self.pick("drops")
+        one = {"D": [10.5, True, 25], "H": [70.5, False, 73], "sure": False}
+        data = {"songs": {"sure.mp3": {"found": {**one, "sure": True}}, "h.mp3": {"found": one},
+                          "d.mp3": {"found": {"D": [10.5, False, 25], "H": [70.5, True, 73], "sure": False}},
+                          "none.mp3": {"found": {"sure": False}}, "off.mp3": {"found": one, "off": True},
+                          "unread.mp3": {"found": {}}, "old.mp3": {"points": []}, "filled.mp3": {"found": one},
+                          "four.mp3": {"found": one}, "three.mp3": {"found": one}, "nobar.mp3": {"found": {"D": [3.5, False, 0], "sure": False}}},
+                droplayout.NOTE: {"filled.mp3": 1}}
+        seen = {"four.mp3": [[1, "", ""]] * 4, "three.mp3": [[1, "", ""]] * 3}
+        order = ["three.mp3", "none.mp3", "gone.mp3", "d.mp3", "h.mp3"] + sorted(set(data["songs"]) - {"three.mp3", "none.mp3", "d.mp3", "h.mp3"})
+        got = droplayout.to_check(self.dir, data, order, seen)
+        self.assertEqual([(x["f"], x["say"], x["s"]) for x in got], [
+            ("three.mp3", "Drop 2 around bar 73?", 70.5), ("none.mp3", "Drop 1?", 0), ("d.mp3", "Drop 1 around bar 25?", 10.5),
+            ("h.mp3", "Drop 2 around bar 73?", 70.5), ("nobar.mp3", "Drop 1?", 3.5), ("unread.mp3", "Drop 1?", 0)])
+        with open(os.path.join(self.dir, "cues-history.json"), "w") as f:  # (its fill undone: to check again)
+            json.dump([{"time": "1", "undone": True, "mend": {"run": 1, "drops": True}}], f)
+        self.assertIn("filled.mp3", [x["f"] for x in droplayout.to_check(self.dir, data, order, seen)])
+        self.pick("parts")  # (another layout: nothing to check)
+        self.assertEqual(droplayout.to_check(self.dir, data, order, seen), [])
+
+    def test_a_cue_of_yours_anywhere_keeps_the_song(self):
+        for i in range(4):
+            with self.subTest(place=i):
+                self.crates()
+                self.set(i, H={"ms": ms(41), "name": "Mine"})
+                was = self.now_on()
+                self.note(D=at(37), H=at(85))
+                self.assertEqual((self.lay(), self.now_on()), ("", was))
+                self.assertNotIn("lay", self.rec())
+
+    def test_one_of_the_crates_you_moved_or_took_off_keeps_the_song(self):
+        for pads in ({"C": {"ms": ms(18), "name": "Drop 1"}}, {"C": None}):
+            with self.subTest(pads=pads):
+                self.crates()
+                self.set(1, **pads)
+                was = self.now_on()
+                self.note(D=at(37), H=at(85))
+                self.assertEqual((self.lay(), self.now_on()), ("", was))
+
+    def test_a_second_run_changes_nothing(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        self.lay()
+        was, runs = self.now_on(), self.runs()
+        self.assertEqual(self.lay(), "")
+        for how in ("off", "new"):
+            self.age()
+            self.sync(self.places, smart=how)
+            self.assertEqual((self.now_on(), len(self.runs())), (was, len(runs)))
+        self.note(D=at(37), H=at(85))  # (a redo that finds the same)
+        self.lay()
+        self.assertEqual(self.now_on(), was)
+
+    def test_undo_puts_back_the_cues_and_the_songs_record(self):
+        for how in ("all", "redo"):
+            with self.subTest(how=how):
+                self.crates()
+                was, rec = self.now_on(), self.note(D=at(37), H=at(85))
+                self.lay()
+                self.assertNotEqual(self.now_on(), was)
+                kw = {} if how == "all" else {"only": [SONG], "since": time.time() - 5}
+                said = cues.undo(self.dir, self.src, "", is_open=lambda: False, **kw)
+                self.assertEqual(self.now_on(), was, said)
+                back = self.rec()
+                self.assertEqual([p["s"] for p in back["points"]], [p["s"] for p in rec["points"]])
+                self.assertFalse(back.get("lay") or smartedit.laid(back))
+                self.age()
+                self.sync(self.places, smart="new")
+                self.assertEqual(self.now_on(), was)
+
+    def test_a_stick_away_gets_them_on_its_pads_later(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        stick, self.places = self.places[2:], self.places[:2]
+        self.lay()
+        self.places += stick
+        self.age()
+        self.sync(self.places, smart="new")
+        for p in self.places:
+            self.assertEqual(self.spots(p), self.WANT, p.name)
+
+    def test_a_new_library_gets_them_on_their_pads(self):
+        self.crates()
+        self.note(D=at(9), H=at(33))
+        self.lay()
+        self.places.append(Fake("engine@Y", "engine", {SONG: {}}))
+        self.age()
+        self.sync(self.places, smart="new")
+        self.assertEqual(self.spots(self.places[-1]), self.spots(self.places[0]))
+
+    def test_your_own_drop_on_a_laid_song_moves_the_rest_once_the_other_pads_are_clear(self):
+        self.crates()
+        self.note(D=at(33), H=at(85))
+        self.lay()
+        self.age()
+        self.set(D={"ms": ms(37)})
+        self.go()  # (cues on its other pads: left as they are)
+        for p in self.places:
+            self.assertEqual(self.spots(p)["C"], ms(25), p.name)
+        self.set(**{k: None for k in "ABCEFG"})
+        self.go()
+        for p in self.places:
+            self.assertEqual({k: v for k, v in self.spots(p).items() if k in "ABCD"},
+                             {k: v for k, v in self.WANT.items() if k in "ABCD"}, p.name)
+
+    def test_your_start_cue_stays_and_the_rest_is_set(self):
+        self.crates()
+        for p in self.places:
+            for k in list(p.have[SONG]["cues"]):
+                p.have[SONG]["cues"].pop(k)
+            p.have[SONG]["cues"]["hot:A"] = {"ms": ms(1), "name": "1.1 Bars"}
+            p.have[SONG]["time"] = 0
+        data = smartcues.load(self.dir)
+        for k in ("done", "put", "placed"):
+            data["songs"][SONG].pop(k, None)
+        smartcues.save(self.dir, data)
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+        self.sync(self.places, smart="off")
+        self.age()
+        self.note(D=at(37), H=at(85))
+        self.lay()
+        for p in self.places:
+            self.assertEqual(self.spots(p), {**self.WANT, "A": ms(1)}, p.name)
+            self.assertEqual(p.cues(SONG)["hot:A"]["name"].split(" (")[0], "1.1 Bars")
+
+    def hears(self, sure=True, **found):
+        """What working the song out says of its drops from now on (the parts as ever)."""
+        heard = smartcues.points
+        smartcues.points = lambda *a, **k: {**heard(*a, **k), "found": {
+            **{d: [v, sure] for d, v in found.items()}, "sure": sure}}
+
+    def test_a_redo_leaves_the_cues_to_the_layouts_own_run(self):
+        for sure in (True, False):
+            with self.subTest(sure=sure):
+                self.crates()
+                was = self.now_on()
+                heard = smartcues.points
+                self.hears(sure, D=at(37), H=at(85))
+                data = smartcues.load(self.dir)
+                data["songs"][SONG]["again"] = True
+                smartcues.save(self.dir, data)
+                self.sync(self.places)
+                smartcues.points = heard
+                self.assertEqual(self.now_on(), was)
+                self.assertNotIn("again", self.rec())
+                self.lay()
+                self.assertEqual(self.now_on() == was, not sure)
+                self.assertEqual(self.spots(self.places[3]) == self.WANT, sure)
+
+    def test_a_new_song_gets_the_layout_or_nothing(self):
+        for sure in (True, False):
+            with self.subTest(sure=sure):
+                self.crates()
+                for f in ("cues-state.json", "cues-history.json", "smart-cues.json"):
+                    os.remove(os.path.join(self.dir, f))
+                self.places = [Fake(p.name, p.kind, {SONG: {}}) for p in self.places]
+                self.places[0].file = os.path.join(self.dir, "master.db")
+                heard = smartcues.points
+                self.hears(sure, D=at(37), H=at(85))
+                self.sync(self.places)
+                self.assertEqual([p.cues(SONG) for p in self.places], [{}] * 4)
+                self.lay()
+                self.assertEqual([self.spots(p) for p in self.places], [self.WANT if sure else {}] * 4)
+                self.age()
+                was = self.now_on()
+                self.sync(self.places)
+                self.lay()
+                self.assertEqual(self.now_on(), was)
+                self.assertIs(self.rec().get("found", {}).get("sure", True), sure)
+                if sure:
+                    cues.undo(self.dir, self.src, "", is_open=lambda: False)
+                    self.assertEqual([self.spots(p) for p in self.places], [{}] * 4)
+                smartcues.points = heard
+
+    def test_only_with_the_layout_picked_and_rekordbox_closed(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        was, a = self.now_on(), self.ask()
+        self.assertEqual(droplayout.lay(a["dir"], a["src"], self.dir, is_open=lambda: True,
+                                        deck_open=lambda: False), "")
+        self.pick("parts")
+        self.assertEqual((self.lay(), self.now_on()), ("", was))
+
+
+# (its own tests only, not Four's again)
+for _n in [n for n in dir(Four) if n.startswith("test_") and n not in vars(Auto)]:
+    setattr(Auto, _n, None)
+
+
+class Keep(unittest.TestCase):
+    """Keep its cues as they are, on a playlist (dj.kept_songs)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.came = {"Set": {"url": "https://soundcloud.com/x/sets/set/s-secret", "rels": ["a.mp3"]}, "Two": {"rels": ["b.mp3"]}}
+        self.mine = [("p1", "Set", ["c.mp3"])]
+        song = lambda r: dict(rel=r, playlist="", index=1, mtime=1, genres=[])  # noqa: E731
+        for p in (mock.patch.object(dj, "library", return_value=[song(r) for r in ("a.mp3", "b.mp3", "c.mp3", "d.mp3")]),
+                  mock.patch.object(dj, "came_lists", side_effect=lambda d: self.came),
+                  mock.patch.object(myplaylists, "load", side_effect=lambda d: {"lists": [{"id": i, "name": n} for i, n, _ in self.mine]}),
+                  mock.patch.object(myplaylists, "deck", side_effect=lambda *a, **k: self.mine)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def keep(self, name, on=True):
+        return dj.set_options(self.dir, {"cueKeep": {"list": name, "on": on}})
+
+    def songs(self):
+        return dj.kept_songs(self.dir, "")
+
+    def test_off_until_picked_and_off_again(self):
+        self.assertEqual(self.songs(), set())
+        self.assertNotIn("kept", dj.cue_job(self.dir, "", "", smart="new"))
+        self.assertIsNone(self.keep("Set"))
+        self.assertEqual(self.songs(), {"a.mp3"})
+        self.assertIsNone(self.keep("My playlists / Set"))
+        self.assertEqual(self.songs(), {"a.mp3", "c.mp3"})
+        self.assertEqual(dj.cue_job(self.dir, "", "", smart="new")["kept"], ["a.mp3", "c.mp3"])
+        self.keep("Set", False)
+        self.assertEqual(self.songs(), {"c.mp3"})
+        self.assertTrue(dj.set_options(self.dir, {"cueKeep": ["Set"]}))  # (only one playlist, on or off)
+
+    def test_a_renamed_playlist_stays_kept(self):
+        self.keep("Set"), self.keep("My playlists / Set")
+        self.came = {"Set v2": self.came["Set"]}
+        self.mine = [("p1", "Mine now", ["c.mp3"])]
+        self.assertEqual(self.songs(), {"a.mp3", "c.mp3"})
+
+    def test_a_private_link_is_not_kept(self):
+        self.keep("Set")
+        with open(os.path.join(self.dir, "dj-settings.json")) as f:
+            self.assertNotIn("secret", f.read())
+
+    def test_no_redo_takes_its_songs(self):
+        self.keep("Set")
+        song = {"points": [{"s": 1, "label": "Drop", "id": "1"}], "v": smartcues.VERSION}
+        smartcues.save(self.dir, {"songs": {"a.mp3": dict(song), "b.mp3": dict(song)}})
+        with mock.patch.object(app, "DIR", self.dir):
+            got = app.redo_count({"scope": "all"})
+            self.assertEqual((got["files"], got["kept_files"]), (["b.mp3"], ["a.mp3"]))
+            with mock.patch.object(smartedit, "older", return_value=True):
+                self.assertEqual(app.redo_untouched(smartedit.view(self.dir), ["a.mp3", "b.mp3"]), ["b.mp3"])
+
+
 class Button(unittest.TestCase):
     """Its line on the page, and what the page's app does with it."""
 
@@ -1169,6 +1597,19 @@ class Button(unittest.TestCase):
                 "look": [{"name": "two", "why": "no Drop 1 on D"}, {"name": "four", "why": "no name fits B at 3.1"}]})
         self.assertIsNone(self.app.drop_count({}))
 
+    def test_a_layout_picked_starts_no_run(self):
+        self.assertLessEqual({"cueLayout"}, self.app.NOT_DECKS)
+
+    def test_drops_to_check_go_in_the_playlists_order_on_the_players_clock(self):
+        found = lambda s: {"found": {"D": [s, False, 25], "sure": False}}
+        with mock.patch.object(self.app.smartedit, "view", lambda d: {"songs": {f: found(s) for f, s in (("lib", 5), ("own", 6), ("two", 7), ("one", 0.01))}}), \
+             mock.patch.object(self.app.smartedit, "layout", lambda d: "drops"), \
+             mock.patch.object(self.app.dj, "library", lambda *a: [{"rel": f} for f in ("lib", "one", "own", "two")]), \
+             mock.patch.object(self.app, "pad_shift", lambda f: 0.026), mock.patch.object(self.app, "jload", lambda *a: {}):
+            got = self.app.drops_to_check([{"name": "All songs", "files": ["lib"]}, {"name": "x", "mine": "m1", "files": ["own"]}],
+                                          [{"items": [{"t": "to come"}, "one", "two"]}])
+        self.assertEqual([(r["f"], r["s"]) for r in got], [("one", 0), ("two", 6.974), ("own", 5.974), ("lib", 4.974)])
+
     def test_what_a_run_came_to(self):
         import dj
         for got, said in ((("Cues filled in on 1 song", True, {"a": {"fix": {"hot:C": 1}}}), "done"),
@@ -1202,7 +1643,7 @@ class Pages(unittest.TestCase):
     def test_the_pages_scripts_parse(self):
         """(A name used twice in dj.html left the whole page blank.)"""
         with tempfile.TemporaryDirectory() as tmp:
-            for page in ("dj.html", "m.html", "cueplaylist.js"):
+            for page in ("dj.html", "m.html", "cueplaylist.js", "cueeditor.js"):
                 t = self.read(page)
                 for js in re.findall(r"<script(?![^>]*(?:src|json))[^>]*>(.*?)</script>", t, re.S) if page.endswith("html") else [t]:
                     with open(os.path.join(tmp, "x.js"), "w") as f:
@@ -1219,6 +1660,36 @@ class Pages(unittest.TestCase):
             self.assertIn("Your own cues don", page)
             self.assertIn("to look at", page)
             self.assertNotRegex(page, r"c\.left\.(length|map)")
+        for page in (phone, lists):
+            self.assertIn("Drops to check", page)
+        for page in (mac, phone):
+            for word in ("Cue layout", "Song parts", "Count back from the drops"):
+                self.assertIn(word, page)
+
+    def test_the_fill_shows_only_with_count_back_from_the_drops(self):
+        """(test_cue_menu.py runs a song's own menu.)"""
+        mac, phone, lists = self.read("dj.html"), self.read("m.html"), self.read("cueplaylist.js")
+        self.assertIn("$('bulkDrops').hidden = !dropsOn();", mac)
+        self.assertIn("...(window.crateDrops && window.crateDrops.on() ? [{ label: 'Fill in from my drops'", lists)
+        self.assertIn("$('#plDrops').hidden = cueLay !== 'drops';", phone)
+        self.assertIn("HOME === 'the Mac' && cueLay === 'drops' && (", phone)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_phones_list_in_its_order_each_with_its_guess(self):
+        t = self.read("m.html")
+        def cut(a, b):
+            return t[t.index(a):t.index(b, t.index(a))]
+        js = """
+const esc = x => x, enc = x => x, API = '', taken = {}, tagChips = () => '', needs = () => false;
+const songs = ['a', 'b', 'c'].map(f => ({f, t: 'T' + f, a: 'Artist'}));
+let lists = null, checks = new Map([['c', {say: 'Drop 1 around bar 25?', s: 9}], ['gone', {say: '', s: 0}], ['a', {say: 'Drop 2 around bar 73?', s: 99}]]);
+""" + cut("const songRow =", "function render()") + cut("function inOrder(", "\n}\n") + """
+}
+const v = inOrder('check'); console.log(JSON.stringify([v.map(s => s.f), v.map(s => songRow(s, 0, 0, checks.get(s.f).say)).map(h => [h.includes('Drop'), h.includes('Artist')]), songRow(songs[1], 0).includes('Artist')]));
+"""
+        r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [["c", "a"], [[True, False], [True, False]], True])
 
 
 if __name__ == "__main__":

@@ -4,14 +4,15 @@ the song's own beat grid, 8, 16 and 32 bars, each named after its part and its b
     A 32 before Drop 1   B Intro       C Buildup   D Drop 1
     E 32 before Drop 2   F Breakdown   G Buildup   H Drop 2
 
-It is for the songs whose only hot cues are your drops: D and H, or D alone (then A to C; E to H stay empty). On a
-short song H is where it winds down instead: the music says which (dropear.py), and then H is "Outro (67.1)", purple,
-and E to G stay empty. Not clear: A to C only, H stays as it is, and the song is on the list to look at.
+It is for the songs whose only hot cues are your drops: D and H, or D alone (then A to C; E to H stay empty). H is
+Drop 2. Only on a short song (SHORT) where the music surely winds down there (dropear.py), or where you named it so, is
+it "Outro (67.1)", purple, with E to G empty. Not sure is Drop 2: it never asks.
 
 A song with any other hot cue is one you mapped yourself: no pad on it is put, moved, coloured or taken off, and no word
 of a name changed: a name of yours without a bar number gets it at its end (barred()), and a pad with no name gets one from
-where it is (unnamed()): a drop's, or how many bars before the next drop it is. One that fits nowhere stays blank and is on
-the list. A song you chose as one that ends on pad E (outro) keeps its D and E, named "Drop 1" and "Outro", and gets a Buildup
+where it is (unnamed()): D is Drop 1 and H Drop 2, the others are the part of
+their letter, with the bar they are really on; with your drops on other pads, the part they are by the bars they count back. One that fits nowhere (an intro after the last drop) stays blank and
+is on the list. A song you chose as one that ends on pad E (outro) keeps its D and E, named "Drop 1" and "Outro", and gets a Buildup
 on C, nothing else. A song you chose "only the bar number" for (bars_only) goes no further than that, now or on a later run: there a
 pad with no name gets the number alone. A song with a name and a bar on every pad isn't touched at all.
 
@@ -42,6 +43,7 @@ FULL, NONE = "has its own full cues", "no hot cues on it"  # (left alone, and no
 SKIP = "left out, as asked"
 BAR = re.compile(r"\d+\.\d")  # (a name with a bar number in it, however you write it)
 NOT_A_DROP = re.compile(r"before|after|build|pre[ -]?drop|fake|hit|no drop", re.I)
+SHORT = 96  # (bars: a song no longer than this can end on H)
 APART = 16  # (bars: a pad this far on from a drop, or further, can be the next one)
 
 
@@ -106,6 +108,10 @@ class Grid:
         n = i - self.one
         return f"{n // 4 + 1}.{n % 4 + 1}"
 
+    def short(self):
+        """True for a song that can end where another has its second drop."""
+        return (len(self.ms) - self.one) // 4 <= SHORT
+
     def on_bar(self, ms):
         i, off = self.near(ms)
         return (i - self.one) % 4 == 0 and self.beat[i] == 1 and abs(off) <= OFF_MS
@@ -153,8 +159,8 @@ def is_drop(nm):
 
 def song(drops, had, grid, ours=(), tpl=None, look=None, end="drop"):
     """What the layout puts on one song. drops: your drops, {"hot:D": cue, "hot:H": cue} (H can be missing); had: its
-    hot cues in the libraries now, the ones to go too; ours: the names The Crate gave it; end: what H is, "drop", "outro"
-    or "" (not clear). Returns {"fix": {key: cue or None}, "why": why it can't be filled in or "", "notes": [...],
+    hot cues in the libraries now, the ones to go too; ours: the names The Crate gave it; end: what H is, "drop" or
+    "outro". Returns {"fix": {key: cue or None}, "why": why it can't be filled in or "", "notes": [...],
     "look": [what to look at on it yourself]}."""
     out = {"fix": {}, "why": "", "notes": [], "look": []}
     no = lambda why: {**out, "why": why}  # noqa: E731
@@ -190,10 +196,6 @@ def song(drops, had, grid, ours=(), tpl=None, look=None, end="drop"):
         off = 0 if abs(off) <= OFF_MS else off
         if not grid.on_bar(ms):
             out["notes"].append(f"{d} at {grid.at(i)}" + (f" {off:+d} ms" if off else "") + ", not on a bar line")
-        if d == "H" and not end:
-            want["hot:H"] = drops["hot:H"]
-            out["look"].append(f"H at {grid.at(i)} can be Drop 2 or the outro")
-            continue
         want["hot:" + d] = {"ms": ms, "name": said(d, grid.at(i)),
                             "color": color("O" if d == "H" and end == "outro" else d, look)}
         for p, n in HALVES[d] if d == "D" or end == "drop" else ():
@@ -247,10 +249,12 @@ def filled_up(now, grid, ours=(), tpl=None, look=None):
 
 def unnamed(hot, grid, hear, tpl=None, look=None):
     """The names of a song's hot cues that have none, from where they are: ({key: name}, [the pads that fit nowhere]).
-    hot: {key: cue}, all of them; hear(drop, [beats]): dropear.hear() on its file. The drops are the ones a pad names;
-    after the last of them a pad where the music surely drops again is the next one, where it winds down the outro. A
-    song where no pad names one: the pad where its first drop comes in, when another counts back from it. Any other pad
-    is named by its bars before the next drop, or as the song's first beat; within a beat is on the spot."""
+    hot: {key: cue}, all of them; hear(drop, [beats]): dropear.hear() on its file. The drops are the ones a pad names; no
+    other one named, D is Drop 1 and H after it Drop 2 (the outro where a short song surely winds down there). After the
+    last of them H, and a pad where the music surely drops again, is the next one, where it winds down the outro. A song
+    where none is Drop 1, nor on D: the pad where its first drop comes in, or one another counts back from. Any other pad
+    is the part of its letter when the next drop is on D or H (A and E, and a part that drop has already: the whole bars
+    before it), else the part 8, 16 or 32 bars before it (within a beat is on the spot), or the song's first beat."""
     import smartedit
     beat = (grid.ms[-1] - grid.ms[0]) / (len(grid.ms) - 1) if grid else 0
     at = {k: grid.near(v["ms"])[0] for k, v in hot.items()} if grid else {}
@@ -264,6 +268,14 @@ def unnamed(hot, grid, hear, tpl=None, look=None):
             m = re.search(r"drop\D{0,2}(\d+)", base, re.I)
             n = int(m.group(1)) if m else n + 1
             drops[at[k]] = n
+    d, h = "hot:D", "hot:H"
+    if d in open_ and not any(i <= at[d] or n == 1 and i != at.get(h) for i, n in drops.items()):
+        drops = {at[d]: 1, **{i: max(n, 2) for i, n in drops.items()}}
+    if h in open_ and set(drops) == {at.get(d)} and at[h] > at[d]:
+        if grid.short() and hear(at[d], [at[h]]).get(at[h]) == "outro":
+            names[h] = name("O", grid.at(at[h]), None, tpl, look)
+        else:
+            drops[at[h]] = drops[at[d]] + 1
 
     def back(k, i):
         """How many bars before the drop on beat i the pad is: 0, 8, 16, 32, or None"""
@@ -274,23 +286,42 @@ def unnamed(hot, grid, hear, tpl=None, look=None):
         got = [k for k in open_ if heard.get(at[k]) == "drop" and any(back(o, at[k]) for o in open_)]
         if len(got) == 1:
             drops[at[got[0]]] = 1
+    elif drops and drops[min(drops)] == 2:  # (Drop 1 is a blank one before it: heard, or another counts back from it)
+        early = [k for k in open_ if at[k] < min(drops) and k not in names]
+        heard = hear(None, [at[k] for k in early]) if early else {}
+        got = [k for k in early if heard.get(at[k]) == "drop"] or [k for k in early if any(back(o, at[k]) for o in early)]
+        if len(got) == 1:
+            drops[at[got[0]]] = 1
     if drops:
         end = max(drops)
-        late = [k for k in open_ if at[k] > end + 1]
+        late = [k for k in open_ if at[k] > end + 1 and k not in names]
         heard = hear(min(drops), [at[k] for k in late]) if late else {}
-        got = [k for k in late if heard.get(at[k]) == "drop" and at[k] - end >= 4 * APART]
+        got = [k for k in late if at[k] - end >= 4 * APART
+               and (heard.get(at[k]) == "drop" or k == h and heard.get(at[k]) != "outro")]
         if all(at[b] - at[a] >= 4 * APART for a, b in zip(got, got[1:])):
             for k in got:
                 drops[at[k]] = max(drops.values()) + 1
         names.update({k: name("O", grid.at(at[k]), None, tpl, look) for k in late if heard.get(at[k]) == "outro"})
+    ahead = lambda k: next((i for i in sorted(drops) if i >= at[k] - 1), None)
+    said = {(bartag.split(v.get("name"), tpl)[0], ahead(k)) for k, v in hot.items() if k in at and v.get("name")}
     for k in open_:
-        i = next((i for i in sorted(drops) if i >= at[k] - 1), None)
-        g = None if i is None or k in names else back(k, i)
+        i = ahead(k)
+        letter = i is not None and at[k] not in drops and i in (at.get(d), at.get(h)) and k not in (d, h)
+        g = None if i is None or k in names or letter else back(k, i)
         if g is not None:
             pad = {0: "D", 8: "C", 16: "B" if drops[i] == 1 else "F", 32: "A"}[g]
             names[k] = name(pad, grid.at(at[k]), g, tpl, look, drops[i])
-        elif k not in names and grid.ms[0] - beat <= hot[k]["ms"] <= grid.ms[grid.one] + beat:
+        elif k not in names and not letter and grid.ms[0] - beat <= hot[k]["ms"] <= grid.ms[grid.one] + beat:
             names[k] = smartedit.START
+        elif k not in names and i is not None:
+            pad = {"B": "BF", "F": "BF", "C": "CG", "G": "CG"}.get(k[4:], "AE")[any(o < at[k] for o in drops)]
+            gap = max(1, round((i - at[k]) / 4))
+            names[k] = name(pad, grid.at(at[k]), gap, tpl, look, drops[i])
+            if (bartag.split(names[k], tpl)[0], i) in said:  # (a part once before a drop)
+                names[k] = name("A", grid.at(at[k]), gap, tpl, look, drops[i])
+        elif k not in names and k[4:] in "FG" and len(drops) == 1:  # (on the way to a second drop no pad has)
+            names[k] = name(k[4:], grid.at(at[k]), None, tpl, look)
+        said.add((bartag.split(names.get(k), tpl)[0], i))
     return names, [k for k in blank if k not in names]
 
 
@@ -426,7 +457,9 @@ def sort(dir, src, usb, rels, mac_db=None, skip=(), look=None, only=(), bars=Tru
                 grid = pick(grids(places, rel), by)
                 names, blank = unnamed(bare, grid, lambda drop, at: hear(
                     os.path.join(src, rel), grid, drop, at, True), tpl, own)
-                names = {k: v for k, v in names.items() if v != hot[k].get("name")}
+                part = lambda nm: bartag.split(nm, tpl)[0]
+                names = {k: v for k, v in names.items() if v != hot[k].get("name") and not (  # (said already, with a bar)
+                    part(v) == part(hot[k].get("name")) != (hot[k].get("name") or ""))}
                 see = ["no name fits " + k[4:] + (f" at {grid.at(grid.near(hot[k]['ms'])[0])}" if grid else "")
                        for k in blank if not (hot[k].get("name") or "").strip()] + ["no beat grid"] * bool(typed and not grid)
                 names.update(barred(typed, grid, tpl))
@@ -565,18 +598,20 @@ def songs(dir, src, usb, due, state, data, mac_db=None, look=None, asked=(), tak
 
 
 def end_of(path, drops, grid, ours=(), tpl=None):
-    """What H is on a song with only D and H: "drop", "outro" or "" (not clear). Your own word on it, unless its bar is
-    another one's; else the music."""
+    """What H is on a song with only D and H: "drop", or "outro". Your own word on it, unless its bar is another one's;
+    else the outro only where a short song surely winds down (dropear.py)."""
     d, h = drops.get("hot:D"), drops.get("hot:H")
     if not d or not h or not grid:
         return "drop"
     i, bar = grid.near(h["ms"])[0], bartag.split(h.get("name"), tpl)[1]
     word = said_so(h.get("name") or "", ours, tpl) if not bar or bar == grid.at(i) else ""
-    return word or hear(path, grid, grid.near(d["ms"])[0], [i]).get(i, "")
+    if not word and grid.short() and hear(path, grid, grid.near(d["ms"])[0], [i]).get(i) == "outro":
+        word = "outro"
+    return word or "drop"
 
 
 def to_see(g):
-    """What to look at on a song yourself: why it can't be filled in, or what isn't clear on it."""
+    """What to look at on a song yourself: why it can't be filled in, or a pad no name fits."""
     return ([g["why"]] if g["why"] not in ("", FULL, NONE, SKIP) else []) + list(g.get("look") or ())
 
 
@@ -709,8 +744,154 @@ def run(dir, src, usb, rels, sync=None, keep=True, bars=True, look=None, mac_db=
         data = smartedit.load(dir)
         for r in (r for r in fix if r in carry or not got[r].get("named")):  # (yours from now on: no redo of The Crate's touches it)
             data.setdefault("yours", {}).setdefault(r, time.time())
+            data.setdefault(NOTE, {})[r] = stamp
         smartcues.save(dir, data)
     return done(got), True, got
+
+
+NOTE = "drops"  # smart-cues.json's songs filled in from your drops: {rel: its run}, none to check (to_check)
+OWN = 4  # with this many cues of your own a song is yours: nothing to check
+GRID_MS = 15  # how far a drop the auto cues found may be off a bar line of rekordbox's grid and still be that bar
+
+
+def lays(rec, here, crates, own, grid, tpl=None, look=None):
+    """A song's cues by the layout from the two drops the auto cues found (dropfind.py): {pad: cue or None} for every
+    pad and memory cue that changes, or why not. here: its shared cues; crates: the keys that are The Crate's; own: your
+    cues in it anywhere (seconds)."""
+    import smartedit
+    found, drops = rec.get("found") or {}, {}
+    if not found.get("sure"):
+        return "not sure of its drops"
+    if not smartedit.none_own(own, rec.get("points") or [], rec.get("down"), rec.get("bar")):
+        return "cues of yours"
+    if not grid:
+        return "no beat grid in rekordbox"
+    for d in "DH":
+        if found.get(d):
+            i, off = grid.near(found[d][0] * 1000)
+            if abs(off) > GRID_MS or not grid.on_bar(grid.ms[i]):
+                return "its drop isn't on a bar line of rekordbox's grid"
+            drops["hot:" + d] = {"ms": int(grid.ms[i])}
+    got = song(drops, {}, grid, (), tpl, look)
+    if got["why"]:
+        return got["why"]
+    yours_ = {k for k, v in here.items() if v and k not in crates}  # (one cue at most, on the song's start: it stays)
+    if yours_ & {"hot:D", "hot:H"} & set(drops):
+        return "a cue of yours on the drop's pad"
+    want = {**{"hot:" + p: None for p in "ABCDEFGH"}, **{k: None for k in here if k in crates}, **got["fix"]}
+    return {k: v for k, v in want.items() if k not in yours_ and (v or here.get(k))}
+
+
+def to_check(dir, data, order, seen=None):
+    """The songs that keep their old cues because the auto cues weren't sure of every drop, in order's order: [{"f",
+    "say": the best guess ("Drop 1 around bar 25?"), "s": where to listen}]. One leaves it once its pads were filled
+    in, or with 4 cues of yours. A song it couldn't hear has no guess ("Drop 1?"). data: the smart cues; order: the songs' paths; seen: your cues (cues-seen.json)."""
+    import smartedit
+    out, put = [], data.get(NOTE) or {}
+    if smartedit.layout(dir) != "drops":
+        return out
+    back = {(r.get("mend") or {}).get("run") for r in _runs(dir) if r.get("undone")} if put else ()
+    for r in order:
+        rec = (data.get("songs") or {}).get(r)
+        found = rec.get("found") if isinstance(rec, dict) else None
+        if not isinstance(found, dict) or found.get("sure") or rec.get("off") or r in put and put[r] not in back or \
+                len((seen or {}).get(r) or ()) >= OWN:
+            continue
+        d, h = found.get("D"), found.get("H")
+        n, at = (2, h) if d and d[1] else (1, d)  # (the first one it isn't sure of)
+        bar = at[2] if at and len(at) > 2 else 0
+        out.append({"f": r, "say": f"Drop {n}" + (f" around bar {bar}?" if bar else "?"), "s": (at or d or [0])[0]})
+    return out
+
+
+def laid(rec, cues, places=()):
+    """The song's record with the layout's cues ({pad: cue}) as its auto cues, and the one before it for Undo."""
+    import smartcues, smartedit
+    was = json.loads(json.dumps({k: v for k, v in rec.items() if k not in ("redid", "again", "lay", "found")
+                                 and k not in smartcues.LATE}))
+    new = json.loads(json.dumps({k: v for k, v in was.items() if k not in ("fill", "filled", "pst", "pgs", "noroom")}))
+    n = max([int(p["id"]) for p in smartedit.ids(new) if str(p["id"]).isdigit()] + [-1]) + 1
+    mine = smartedit.placed(new)
+    new["gone"] = (new.get("gone") or []) + [w for p in new.get("points") or [] if p["id"] in mine
+                                             for w in smartedit.gone_names(new, p)]
+    new["points"] = [{"s": v["ms"] / 1000, "label": PARTS[k[4:]], "id": str(n + i), "pad": k[4:], "said": v["name"]}
+                     for i, (k, v) in enumerate(sorted((k, v) for k, v in cues.items() if v and k.startswith("hot:")))]
+    new["put"] = sorted(p["id"] for p in new["points"])
+    new["placed"] = len(new["put"])
+    new["done"] = sorted(set(new.get("done") or []) | {"truth"})
+    new.setdefault("deck_at", int(time.time()))
+    new["rev"] = new.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
+    new["redid"] = was if smartcues.cued(rec) else rec.get("redid") or was
+    return new
+
+
+def lay(dir, src, usb, rels=None, sync=None, keep=True, bars=True, look=None, mac_db=None, is_open=None,
+        deck_open=None, backups=None, kept=()):
+    """The layout as auto cues: the songs whose drops the auto cues are sure of (smartcues.find: "lay") get it, in a
+    run of their own its Undo takes back whole; a song with cues of yours, or whose grid says another bar, keeps what
+    it has, as does one of kept (dj.kept_songs) with any cue on a pad and one you chose "only the bar number" for
+    (bars_only()). Returns one line, "" for nothing done."""
+    import cueedit, cuemend, cues, smartcues, smartedit
+    data = smartedit.load(dir)
+    due = [r for r, s in (data.get("songs") or {}).items() if isinstance(s, dict) and s.get("lay") and not s.get("off")
+           and (rels is None or r in set(rels))]
+    due = sorted(set(due) - bars_only(dir, src)) if due else due
+    if not due or not keep or cues.FOLLOW or smartedit.layout(dir) != "drops" or (is_open or cues.running)() or \
+            (deck_open or cuemend.engine_open)():
+        return ""
+    state, tpl, pads = cues.load(os.path.join(dir, "cues-state.json"), {}), bartag.chosen(dir), set(cueedit.pending(dir))
+    ready = bool(usb) and os.path.isdir(usb)
+    twins, more = cues.smart_copies(data["songs"]), cues.serato_reader(dir, usb, due)
+    unread, fix, new, no = set(), {}, {}, []
+    places, closers, _ = cues.gather(src, usb, due, mac_db, lambda: True, [], dir=dir, budget=0, unread=unread)
+    try:
+        for r in due:
+            rec = data["songs"][r]
+            if r in pads or unread or any(r in p.failed for p in places) or smartcues.cued(rec) and not ready or \
+                    all(p.cues(r) is None for p in places):  # (not now: cues of yours may be where it can't look)
+                continue
+            truth = {k: v for k, v in (((state.get("tracks") or {}).get(r) or {}).get("truth") or {}).items() if v}
+            own = cues.smart_own(r, rec, places, truth, more(r), twins=twins(r), state=state)
+            if r in more.failed:
+                continue
+            crates = cues.smart_crates(r, rec, twins(r), "mac", truth, state)
+            mine = r in kept and any(k.startswith("hot:") for k in truth) or r in (data.get("yours") or {}) or rec.get("touched") or smartcues.cued(rec) and (
+                any(smartedit.his(rec, p) for p in smartedit.ids(rec)) or rec.get("cut") or
+                cues.smart_lock(r, rec, places, truth, more(r)))  # (one of The Crate's you changed)
+            got = "cues of yours" if mine else lays(rec, truth, crates, own, pick(grids(places, r), "usb"), tpl,
+                                                    look or data.get("look"))
+            if isinstance(got, str):
+                no.append((r, got))
+                continue
+            cues_ = {k: got.get(k, truth.get(k)) for k in {*got, *truth} if k in got or k in crates}
+            fix[r], new[r] = got, laid({k: v for k, v in rec.items()}, cues_)
+    finally:
+        for c in closers:
+            try:
+                c()
+            except Exception:
+                pass
+    if no:
+        for r, why in no:  # (it keeps its cues; one with none of yours is on the list of songs to check)
+            data["songs"][r].pop("lay", None)
+            if why == "cues of yours":
+                data["songs"][r].pop("found", None)
+            else:
+                found = data["songs"][r].setdefault("found", {})
+                for d in "DH":
+                    if found.get(d):
+                        found[d][1] = False
+                found["sure"] = False
+        smartcues.save(dir, data)
+    if not fix:
+        return ""
+    got = (sync or cues.sync)(dir, src, usb, mac_db=mac_db, rels=list(fix), is_open=is_open or cues.running,
+                              backups=backups, smart=False, keep=True, bars=bars, look=look,
+                              mend={"run": "auto drops " + time.strftime("%Y-%m-%d %H:%M:%S"), "drops": True,
+                                    "auto": True, "fix": fix, "songs": new})
+    bad = next((x[:200] for x in got.get("problems") or () if any(w in x for w in cues.FAILS)), "")
+    n = len(fix)
+    return f"PROBLEM: {bad}" if bad else f"cues from the drops on {n} song{'s' * (n != 1)}"
 
 
 def on(p, rel):

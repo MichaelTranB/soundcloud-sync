@@ -12,7 +12,7 @@
   const mk = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); kids.forEach(k => k != null && e.append(k)); return e; };
   const root = $('cueEditor'), C = window.crateCue;
   if (!root || !C) return;
-  const KEEP = 'crate.cuePlaylist', ALL = 'All songs';
+  const KEEP = 'crate.cuePlaylist', ALL = 'All songs', CHECK = 'Drops to check';
   const WHEEL = { C: '8B', G: '9B', D: '10B', A: '11B', E: '12B', B: '1B', 'F#': '2B', 'C#': '3B', Ab: '4B', Eb: '5B', Bb: '6B', F: '7B',
     Am: '8A', Em: '9A', Bm: '10A', 'F#m': '11A', 'C#m': '12A', Abm: '1A', Ebm: '2A', Bbm: '3A', Fm: '4A', Cm: '5A', Gm: '6A', Dm: '7A' };
   const phone = matchMedia('(max-width: 640px)');
@@ -23,6 +23,7 @@
   try { kept = JSON.parse(localStorage.getItem(KEEP)) || {}; } catch (e) { kept = {}; }
   let lists = null, got = 0, asking = null, failed = false, name = kept.list || ALL, by = kept.sort || '#', dir = kept.dir === -1 ? -1 : 1;
   let view = null, shownKey = null, at = -1, shown = new Map(), was = null, files = new Map(), settle = 0, going = 0;
+  let guess = new Map();  // Drops to check: each song's best guess {say, s: where to listen} (droplayout.py to_check)
   const save = () => { if (list.offsetHeight) kept.h = list.offsetHeight;  // (hidden on the Library tab: the height kept stays)
     try { localStorage.setItem(KEEP, JSON.stringify({ list: name, sort: by, dir, h: kept.h, bold: [...bold] })); } catch (e) { /* private window */ } };
   const bold = new Set(Array.isArray(kept.bold) ? kept.bold : []);  // songs shown in bold (rekordbox's ⌘B: marked to come back to)
@@ -31,7 +32,7 @@
   const songs = () => (typeof S !== 'undefined' && S && S.songs) || null;
   const text = (a, b) => (a || '').localeCompare(b || '', undefined, { sensitivity: 'base', numeric: true });
   const cam = t => { const w = WHEEL[t]; return w ? parseInt(w, 10) * 2 + (w.endsWith('B') ? 1 : 0) : 0; };
-  const genre = s => (s.genres || [])[0] || '';
+  const genre = s => (name === CHECK ? (guess.get(s.file) || {}).say : (s.genres || [])[0]) || '';  // (Drops to check: its guess in that column)
   // by: how two songs compare going up; a song without the value goes last either way
   const SORTS = {
     '#': null,
@@ -78,11 +79,17 @@
     mk('p', { textContent: 'It only reads: no playlist, song or file is changed here. Sorting is just this view; # puts the playlist order back.' }),
     mk('p', { textContent: '' }));
   q.onclick = () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', !help.hidden); };
-  // the playlist's ⋯: Redo auto cues, or Fill in from my drops, on its songs (dj.html redoCues, dropsAsk; All songs: every song)
-  const its = () => name === ALL ? { scope: 'all' } : { scope: 'list', list: name };
+  // the playlist's ⋯: Redo auto cues or Fill in from my drops on its songs, or keep their cues (dj.html redoCues, dropsAsk; All songs: every song)
+  const its = () => name === ALL ? { scope: 'all' } : name === CHECK ? { scope: 'files', files: [...guess.keys()] } : { scope: 'list', list: name };
+  const one = () => name !== ALL && name !== CHECK && lists && lists.find(l => l.name === name);
+  const keepCues = async () => {  // (no Redo auto cues or cue layout changes its songs that have cues: dj.py kept_songs)
+    const l = one(), on = !l.keep;
+    if (await post('/api/dj/options', { cueKeep: { list: l.name, on } })) { l.keep = on; say(on ? 'Its cues stay as they are.' : 'Its auto cues can be redone.'); }
+  };
   const more = window.songMenu ? window.songMenu('cue-playlist', 'Playlist', () => [{ label: 'Redo auto cues',
     run: () => { setTimeout(() => window.crateRedo && window.crateRedo(its())); } },
-  { label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops && window.crateDrops(its())); } }]) : null;
+  ...(window.crateDrops && window.crateDrops.on() ? [{ label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops(its())); } }] : []),
+  ...(one() ? [{ label: (one().keep ? '✓ ' : '') + 'Keep its cues as they are', run: keepCues }] : [])]) : null;
   if (more) more.title = 'Playlist options';
   const top = mk('div', { className: 'cePlTop' }, pick, count, spin, more, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);
   const COLS = [['#', '#', 'pN'], [null, '', 'pCov'], ['title', 'Title', 'pT'], ['artist', 'Artist', 'pA'], ['bpm', 'BPM', 'pB'], ['key', 'Key', 'pK'], ['genre', 'Genre', 'pG'], [null, '', 'pW']];
@@ -133,7 +140,9 @@
     asking = fetch('/api/dj/playlists').then(r => r.ok ? r.json() : null).then(j => {
       if (!j || !Array.isArray(j.lists)) throw new Error('no lists');
       if (failed && document.activeElement === pick) pick.blur();  // (its menu showed All songs only: the real one now)
-      lists = j.lists; got = Date.now(); failed = false; help.lastChild.textContent = ''; names(); fill(false);
+      lists = j.lists; got = Date.now(); guess = new Map((j.check || []).map(x => [x.f, x]));
+      if (guess.size) lists.splice(1, 0, { name: CHECK, files: [...guess.keys()] });  // (under All songs)
+      failed = false; help.lastChild.textContent = ''; names(); fill(false);
     }).catch(() => {  // (All songs still shows; asked again on the next hover)
       failed = true; help.lastChild.textContent = lists ? "The playlists didn't refresh just now, so the last ones show. They're asked for again when you point at this bar."
         : "The playlists didn't load just now, so All songs shows. They're asked for again when you point at this bar.";
@@ -145,10 +154,10 @@
   // ---- drawing the rows ------------------------------------------------------------------------------------------
   function fill(fresh) {  // the list again: another playlist, another sort, or the songs changed
     names();
-    const l = items();
+    const l = items(); box.classList.toggle('check', name === CHECK);
     head.querySelectorAll('button').forEach(b => { const on = b.dataset.k === by;
       b.classList.toggle('on', on); b.setAttribute('aria-sort', on ? (dir > 0 ? 'ascending' : 'descending') : 'none');
-      b.dataset.arrow = on ? (dir > 0 ? '▲' : '▼') : ''; });
+      b.dataset.arrow = on ? (dir > 0 ? '▲' : '▼') : ''; if (b.dataset.k === 'genre') b.textContent = name === CHECK ? 'Drop' : 'Genre'; });
     const next = l && order(l, by, dir), key = next && next.map(v => v.s.file).join('\n');
     if (!fresh && next && view && key === shownKey) {  // the same rows (a poll, a tag read): a click on one still lands
       const old = view; view = next; let swapped = false;
@@ -171,7 +180,7 @@
     draw();
     if (fresh && at >= 0) into(at);
   }
-  const look = s => [s.title, s.artist, s.bpm, s.tone, (s.genres || []).join()].join('\t');
+  const look = s => [s.title, s.artist, s.bpm, s.tone, genre(s), (s.genres || []).join()].join('\t');
   const where = s => s && view ? view.findIndex(v => v.s.file === s.file) : -1;
   function draw() {
     if (!view) return;
@@ -187,10 +196,10 @@
     const cov = mk('span', { className: 'pCov' });
     if (covered.has(s.file)) cov.append(img(s.file, f));
     const w = mk('span', { className: 'pW' });
-    const g = s.genres || [];
+    const g = name === CHECK ? [genre(s)] : s.genres || [];
     const el = mk('div', { className: 'cePlRow' },
       mk('span', { className: 'pN', textContent: n + 1 }), cov,
-      mk('span', { className: 'pT', title: s.title }, mk('b', { textContent: s.title }), mk('small', { textContent: s.artist || '' })),
+      mk('span', { className: 'pT', title: s.title }, mk('b', { textContent: s.title }), mk('small', { textContent: name === CHECK ? genre(s) : s.artist || '' })),
       mk('span', { className: 'pA', textContent: s.artist || '', title: s.artist || '' }),
       mk('span', { className: 'pB', textContent: s.bpm ? String(Math.round(s.bpm * 10) / 10) : '' }),
       mk('span', { className: 'pK', textContent: WHEEL[s.tone] || '', title: s.tone || '' }),
@@ -290,8 +299,10 @@
     const s = view[i].s, n = C.active;
     clearTimeout(soon);
     if (!force && C.playing && C.playing(n)) return;  // (the deck is playing: picked only, as rekordbox's browser; a double-click, ⇧← ⇧→ or a drag puts it on)
-    soon = setTimeout(() => { const d = C.song(n); if (!d || d.file !== s.file) C.load(n, s); }, now ? 0 : 160);
+    soon = setTimeout(() => { const d = C.song(n); if (!d || d.file !== s.file) C.load(n, s); else if (spot(s.file) != null) C.at(n, spot(s.file)); }, now ? 0 : 160);
   }
+  const spot = file => name === CHECK && guess.has(file) ? guess.get(file).s : null;  // (a song put on a deck from Drops to check starts there)
+  async function check() { box.scrollIntoView({ block: 'nearest' }); await ask(true); name = CHECK; by = '#'; dir = 1; fill(true); save(); }  // (the Library's "N to check")
   function step(d) {
     if (!view || !view.length) return;
     const from = at >= 0 ? at : where(C.song(C.active));
@@ -336,10 +347,12 @@
   new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) { ask(); draw(); } }).observe(box);
   if (typeof window.draw === 'function') { const prev = window.draw; window.draw = function () { const r = prev.apply(this, arguments);
     const all = songs(); if (all && all !== was) { const k = all.map(s => s.file).sort().join('\n');
-      if (k !== known) { if (known !== null && lists) ask(true); known = k; } fill(false); } return r; }; }
-  let known = null;
+      if (k !== known) { if (known !== null && lists) ask(true); known = k; } fill(false); }
+    const n = typeof S !== 'undefined' && S && (S.fix || {}).check || 0; if (n !== toCheck) { if (toCheck !== null && lists) ask(true); toCheck = n; }  // (a song checked: off the list)
+    return r; }; }
+  let known = null, toCheck = null;
   fill(false);
   // ⌘B: the song under the cursor in bold, or back to plain
   function toBold() { const s = cursor(); if (!s) return null; const on = !bold.has(s.file); on ? bold.add(s.file) : bold.delete(s.file); save(); mark(); return on; }
-  window.cratePlaylist = { fill, step, view: () => view, ask, order, cursor, near, locate, bold: toBold };  // (tests; the iPhone page)
+  window.cratePlaylist = { fill, step, view: () => view, ask, order, cursor, near, locate, bold: toBold, spot, check };  // (tests; the iPhone page)
 })();
