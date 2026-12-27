@@ -104,6 +104,21 @@ test('only what changed comes back: taken in its place, a new one first, a delet
   assert.deepEqual([p.own.look().length, p.store.mylists.v], [4, 'v2']);
 });
 
+test('folders: as the Mac says them, and none from an account, which keeps none', async () => {
+  let answer = {v: 'h1', who: '', lists: [], folders: [{id: 'f1', name: 'Show', lists: ['l1']}]};
+  const p = phone(async () => answer, {}, '');
+  await p.own.load();
+  assert.deepEqual(p.own.folders(), answer.folders);
+  answer = {v: 'h1', who: '', same: true};
+  await p.own.load();
+  assert.equal(p.own.folders().length, 1);
+  p.g.switch('b');
+  assert.deepEqual(p.own.folders(), []);
+  answer = {v: 'c1', who: 'b', lists: []};
+  await p.own.load();
+  assert.deepEqual(p.own.folders(), []);
+});
+
 test("the decks' lists carry yours as they are now: renamed, off the USB too, a renamed file in its place", async () => {
   const p = phone(async () => gone(), {mylists: {who: 'a', v: 'v1', lists: [{id: 'aaaaaa', name: 'New name', usb: false, t: 1, items: [{rel: 'A/2.mp3', was: 'A/2.wav'}, {url: 'u', title: 'T'}, 'A/9.mp3', 'A/1.mp3']}]}});
   await p.own.send();
@@ -116,7 +131,7 @@ const screen = ({imports = null, lists = [], songs = [], yours = null, own = {}}
   const src = cut("  // (a USB list's name beside the playlist's:", '  const kept = p =>') + cut('  let byOf = null, by = null;', '  const cover = f =>');
   const rows = songs.map(s => typeof s === 'string' ? {f: s} : s);
   return new Function('imports', 'lists', 'songs', 'ownLists', 'many', `const MINE = 'My playlists / ';\n${src}\nreturn {all, count};`)(imports, lists, rows,
-    {can: () => !!yours, look: () => yours || [], songOf: x => rows.find(s => s.f === (typeof x === 'string' ? x : x && x.rel)), ...own}, String);
+    {can: () => !!yours, folders: () => [], look: () => yours || [], songOf: x => rows.find(s => s.f === (typeof x === 'string' ? x : x && x.rel)), ...own}, String);
 };
 const row = p => [p.name, p.kind, p.usb];
 

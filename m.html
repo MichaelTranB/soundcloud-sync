@@ -212,7 +212,10 @@
   #plRows .tag.tg { flex: 0 1 auto; min-width: 1.5rem; }  /* (long tags give way: the song's name stays readable) */
   .row.way .cov, .row.way .grow { opacity: .45; } .row.way:active { background: none; }
   .row.was { background: var(--panel); }
-  #plAll[hidden], #plTop button[hidden], #plMenu button[hidden] { display: none; }
+  #plAll[hidden], #plTop button[hidden], #plMenu button[hidden], .plFold button[hidden] { display: none; }
+  .plFold { display: flex; align-items: center; gap: 8px; padding: 14px 8px 4px 12px; font-weight: 600; }
+  .plFold .one { flex: 1; min-width: 0; }
+  #plRows .row.in { padding-left: 28px; }
   #plAll { padding-top: 0; }
   #plTop { gap: 6px; } #plTop > button { padding: 6px 10px; min-width: 40px; }
   .row .x, .row .grip { flex: none; background: none; border: 0; color: var(--dim); min-height: 40px; padding: 0 10px; font-size: 1.125rem; }
@@ -322,8 +325,11 @@
   <form class="arow" id="plAskF"><input id="plAskIn" autocomplete="off" enterkeyhint="done" required><button class="go" id="plAskGo">Make</button></form>
   <div class="dim" id="plAskSay" role="status" aria-live="polite"></div></dialog>
 <dialog id="plMenu" aria-labelledby="plMenuT"><div class="dim one" id="plMenuT" style="padding:6px 8px"></div>
-  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
+  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plFold">Folder</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
 <dialog id="plTo" class="sheet" aria-label="Add to playlist"><div class="top"><b>Add to playlist</b><button id="plToNew">New playlist</button><button data-close aria-label="Close">✕</button></div><div id="plToRows"></div></dialog>
+<dialog id="plFolds" class="sheet" aria-label="Folder"><div class="top"><b>Folder</b><button id="plFoldNew">New folder</button><button data-close aria-label="Close">✕</button></div><div id="plFoldRows"></div></dialog>
+<dialog id="plFoldMenu" class="sheet" aria-labelledby="plFoldT"><div class="top"><b id="plFoldT"></b><button data-close aria-label="Close">✕</button></div>
+  <div class="arow"><button id="plFoldName">Rename</button><button id="plFoldGone" class="danger">Remove folder</button></div></dialog>
 <dialog id="plFind" class="sheet" aria-label="Add songs"><div class="top"><b>Add songs</b><button data-close aria-label="Close">✕</button></div>
   <div class="arow"><input id="plFindIn" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search" aria-label="Search your songs"></div><div id="plFindRows"></div></dialog>
 <dialog id="pick" class="sheet" aria-label="Songs on this phone"><div class="top"><b>Which songs on this phone?</b><button data-close aria-label="Close">✕</button></div>
@@ -2569,7 +2575,8 @@ window.ownLists = (() => {
       const kept = (base ? base.lists : []).filter(p => !drop.has(p.id)).map(p => { const q = by.get(p.id); by.delete(p.id); return q || p; });
       l = [...[...by.values()].reverse(), ...kept];
     }
-    base = {who: acct, v: r.v, lists: l}; seen = null; await put('kv', base, 'mylists').catch(() => {});
+    base = {who: acct, v: r.v, lists: l, folders: r.folders || []};  // (the folders: the Mac says them, the account keeps none)
+    seen = null; await put('kv', base, 'mylists').catch(() => {});
     if (r.choice) { choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {}); fill(); }  // (renamed or deleted there: so are the songs kept here)
   }
   function send() {
@@ -2609,7 +2616,7 @@ window.ownLists = (() => {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) fresh(5000); });
   setInterval(() => { if (document.hidden) return; if (ops.some(mine)) send(); else if (document.body.classList.contains('pls')) fresh(110e3); }, 30000);
   // (known: read, and whose they are, which comes with the songs)
-  return {has, can: () => !off, look, over, change, send, load, fresh, songOf, known: () => known && !!songs.length, busy: () => busy || !!queued, waiting: () => busy ? 0 : ops.filter(mine).length,
+  return {has, can: () => !off, folders: () => base && base.who === acct && base.folders || [], look, over, change, send, load, fresh, songOf, known: () => known && !!songs.length, busy: () => busy || !!queued, waiting: () => busy ? 0 : ops.filter(mine).length,
     reset: () => { base = seen = raw = null; off = false; },
     newId: () => [...crypto.getRandomValues(new Uint8Array(6))].map(x => x.toString(16).padStart(2, '0')).join('')};
 })();
@@ -2648,8 +2655,9 @@ window.plists = (() => {
       const fit = sc.filter(p => near(l.name, p.name) && ![...is.values()].includes(p) && ok(l, has.get(p), p)), p = fit.find(p => p.name === l.name) || fit[0];
       if (p) is.set(l, p);
     }
+    const at = new Map(ownLists.folders().flatMap(f => f.lists.map(id => [id, f.id])));  // (the folder each of yours is in)
     const yours = ownLists.can() ? ownLists.look() : [], ids = new Set(yours.map(p => p.id)), names = new Set(yours.map(p => MINE + p.name));
-    for (const p of yours) own.push({key: 'm:' + p.id, id: p.id, smart: !!p.smart, pick: [MINE + p.name], name: p.name, kind: p.smart ? 'Smart' : 'Mine', items: p.items, usb: p.usb !== false});
+    for (const p of yours) own.push({key: 'm:' + p.id, id: p.id, smart: !!p.smart, pick: [MINE + p.name], name: p.name, kind: p.smart ? 'Smart' : 'Mine', items: p.items, usb: p.usb !== false, folder: at.get(p.id) || ''});
     for (const l of deck) {
       if (mine(l)) {  // (yours as the decks have it, when the account doesn't say)
         if (!ids.has(l.mine) && (l.mine || !names.has(l.name))) own.push({key: 'n:' + l.name, name: l.label || l.name.slice(MINE.length), pick: [l.name], kind: 'Mine', items: l.files, usb: true});
@@ -2674,11 +2682,15 @@ window.plists = (() => {
   const none = t => `<p class="dim" style="padding:16px">${t}</p>`;
   const words = x => typeof x === 'string' || x.rel ? [(x.rel || x).split('/').pop().replace(/\.[^.]+$/, ''), '', 'Missing']
     : [x.t || x.title || x.url || x.link || '', x.a || x.artist || '', 'On the way'];
+  const home = () => HOME === 'the Mac';  // (folders are changed where the Mac answers)
   function drawAll(ps) {
     $('#plTop').hidden = true; $('#plAll').hidden = !ownLists.can(); view = []; shown1 = null;
     const first = p => { const x = p.items.find(x => songIn(p, x)); return x ? songIn(p, x).f : ''; };
-    box.innerHTML = ps.map(p => `<div class="row" role="button" tabindex="0" data-pl="${esc(p.key)}">${cover(first(p))}<div class="grow"><div class="one">${esc(p.name)}</div>
-      <div class="dim one">${p.kind} · ${count(p)}</div></div><div class="tags">${kept(p) ? '<span class="tag" title="On this phone">⤓</span>' : ''}${p.usb && p.kind !== 'USB' ? '<span class="tag">USB</span>' : ''}</div></div>`).join('') || none('No playlists yet.');
+    const row = p => `<div class="row${p.folder ? ' in' : ''}" role="button" tabindex="0" data-pl="${esc(p.key)}">${cover(first(p))}<div class="grow"><div class="one">${esc(p.name)}</div>
+      <div class="dim one">${p.kind} · ${count(p)}</div></div><div class="tags">${kept(p) ? '<span class="tag" title="On this phone">⤓</span>' : ''}${p.usb && p.kind !== 'USB' ? '<span class="tag">USB</span>' : ''}</div></div>`;
+    const own = ps.filter(p => p.id && !p.folder), folds = ownLists.can() ? ownLists.folders() : [];  // (yours in no folder, then each folder's, then the others)
+    box.innerHTML = [...own.map(row), ...folds.flatMap(f => [`<div class="plFold"><span class="one">${esc(f.name)}</span><button type="button" class="x" data-fold="${esc(f.id)}" aria-label="${esc(f.name)}: folder options"${home() ? '' : ' hidden'}>⋯</button></div>`,
+      ...ps.filter(p => p.folder === f.id).map(row)]), ...ps.filter(p => !p.id).map(row)].join('') || none('No playlists yet.');
   }
   function drawOne(p) {
     const v = [], rows = [], yours = p.id && !p.smart;
@@ -2723,6 +2735,7 @@ window.plists = (() => {
   $('#plEdit').onclick = () => { edit = !edit; draw(); };
   box.onclick = e => {
     if (e.target.closest('[data-more]')) return find();
+    const fold = e.target.closest('[data-fold]'); if (fold) return foldMenu(fold.dataset.fold);
     const x = e.target.closest('[data-out]'); if (x) return out(+x.dataset.out);
     const r = e.target.closest('.row'); if (!r || edit) return;
     if (r.dataset.pl) return go(true, r.dataset.pl);
@@ -2769,11 +2782,11 @@ window.plists = (() => {
   });
 
   // ---- a new one (named, or from a link), or another name ----
-  let askFor = null;  // {rename: id} or {items}
+  let askFor = null;  // {rename: id} or {items}; fold: a folder's name, not a playlist's
   function ask(o) {
-    askFor = o; const n = !o.rename, i = $('#plAskIn');
-    $('#plAskT').textContent = n ? 'New playlist' : 'Rename'; $('#plAskGo').textContent = n ? 'Make' : 'Save'; $('#plAskGo').disabled = false; $('#plAskSay').textContent = '';
-    i.maxLength = n && !o.items ? 500 : LIST_NAME; i.placeholder = n && !o.items ? 'Name, or paste a link' : 'Name'; i.setAttribute('aria-label', i.placeholder); i.value = o.name || '';
+    askFor = o; const n = !o.rename, i = $('#plAskIn'), link = n && !o.items && !o.fold;
+    $('#plAskT').textContent = !n ? 'Rename' : o.fold ? 'New folder' : 'New playlist'; $('#plAskGo').textContent = n ? 'Make' : 'Save'; $('#plAskGo').disabled = false; $('#plAskSay').textContent = '';
+    i.maxLength = link ? 500 : LIST_NAME; i.placeholder = link ? 'Name, or paste a link' : 'Name'; i.setAttribute('aria-label', i.placeholder); i.value = o.name || '';
     $('#plAsk').showModal(); i.focus(); i.select();
   }
   $('#plNew').onclick = () => ask({});
@@ -2782,6 +2795,7 @@ window.plists = (() => {
     const o = askFor, v = $('#plAskIn').value.trim(), b = $('#plAskGo'), say = $('#plAskSay'); if (!v || b.disabled) return;
     b.disabled = true;
     try {
+      if (o.fold) { say.textContent = await foldDo(o.rename ? {op: 'folderName', id: o.rename, name: v} : {op: 'folder', name: v, ids: [o.fold]}); if (!say.textContent) $('#plAsk').close(); return; }
       if (o.rename) { const r = await ownLists.change({op: 'rename', list: o.rename, name: v}); if (r.no) say.textContent = r.say; else $('#plAsk').close(); return; }
       if (!o.items && /^https?:\/\/\S+$/i.test(v)) return await fromLink(v, say);
       const id = ownLists.newId(), r = await ownLists.change({op: 'create', list: id, name: v, items: o.items || []}); if (r.no) { say.textContent = r.say; return; }
@@ -2806,7 +2820,7 @@ window.plists = (() => {
   const pressed = (b, is) => b.setAttribute('aria-pressed', String(!!is));
   function menu() {
     const p = shown1, yours = p.id && !p.smart; sure = false;
-    $('#plMenuT').textContent = p.name; $('#plRename').hidden = $('#plDel').hidden = !yours; $('#plUsb').hidden = !p.id; $('#plDel').textContent = 'Delete';
+    $('#plMenuT').textContent = p.name; $('#plRename').hidden = $('#plDel').hidden = !yours; $('#plUsb').hidden = !p.id; $('#plFold').hidden = !p.id || !home(); $('#plDel').textContent = 'Delete';
     $('#plKeep').hidden = choice === undefined || !me; $('#plKeep').disabled = !!(choice && choice.all);
     pressed($('#plUsb'), p.usb); pressed($('#plKeep'), (choice && choice.all) || kept(p));
   }
@@ -2834,6 +2848,28 @@ window.plists = (() => {
     const p = shown1; $('#plMenu').close();
     if (!(await ownLists.change({op: 'delete', list: p.id})).no) { delete top[open]; go(true, ''); toast('Deleted ' + p.name + '.'); }
   };
+
+  // ---- folders of yours: each one a folder of its own on the decks (made and changed on the Mac: myplaylists.py) ----
+  async function foldDo(body) {  // why it didn't go through, or ''
+    try { if (ownLists.waiting()) await ownLists.send(); await api('/m/api/my-playlists', body); await ownLists.load(); return ''; }
+    catch (e) { return e.status ? e.message : 'No signal. Try again later.'; }
+  }
+  const drawFolds = () => { $('#plFoldRows').innerHTML = ownLists.folders().map(f => line1(`data-in="${esc(f.id)}"`, f.name, '', f.lists.includes(shown1.id))).join('') || none('No folders yet.'); };
+  $('#plFold').onclick = () => { $('#plMenu').close(); drawFolds(); $('#plFolds').showModal(); };
+  $('#plFoldNew').onclick = () => { $('#plFolds').close(); ask({fold: shown1.id}); };
+  $('#plFoldRows').onclick = async e => {
+    const b = e.target.closest('[data-in]'); if (!b) return;
+    const err = await foldDo({op: 'putIn', id: shown1.id, folder: b.getAttribute('aria-pressed') === 'true' ? '' : b.dataset.in});
+    if (err) { $('#plFolds').close(); toast(err); } else drawFolds(); };
+  let foldOf = null, sureGone = false;
+  function foldMenu(id) {
+    foldOf = ownLists.folders().find(f => f.id === id); if (!foldOf) return;
+    sureGone = false; $('#plFoldT').textContent = foldOf.name; $('#plFoldGone').textContent = 'Remove folder'; $('#plFoldMenu').showModal();
+  }
+  $('#plFoldName').onclick = () => { $('#plFoldMenu').close(); ask({fold: true, rename: foldOf.id, name: foldOf.name}); };
+  $('#plFoldGone').onclick = async () => {
+    if (!sureGone) { sureGone = true; $('#plFoldGone').textContent = 'Remove it? Its playlists stay'; return; }
+    $('#plFoldMenu').close(); const err = await foldDo({op: 'folderGone', id: foldOf.id}); if (err) toast(err); };
 
   // ---- songs into a playlist: from the open song (+), or searched for from the playlist ----
   const inIt = (p, f) => p.items.some(i => { const s = ownLists.songOf(i); return s && s.f === f; });

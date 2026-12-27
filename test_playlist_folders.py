@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import test_handmade as th, test_otherdj as to  # noqa: E402  (first: it names a scratch rekordbox library)
-import engine, ledger, myplaylists as mp, otherdj, safesync  # noqa: E402
+import engine, ledger, listsync, myplaylists as mp, otherdj, safesync  # noqa: E402
 
 try:
     import pyrekordbox  # noqa: F401
@@ -400,6 +400,59 @@ class Store(unittest.TestCase):
         self.assertEqual(safesync.lists_changed(self.dir, lists, mine, folders=[("f1", "Show", ["p1"])]), 1)
         safesync.lists_sent(self.dir, lists, mine, [("f1", "Show", ["p1"])])
         self.assertEqual(safesync.lists_changed(self.dir, lists, mine, folders=[("f1", "Show", ["p1"])]), 0)
+
+
+class Pages(unittest.TestCase):
+    """The Mac page and the phone: the changes to folders, and what each is told."""
+    def setUp(self):
+        th.Base.setUp(self)
+        self.addCleanup(th.Base.tearDown, self)
+        import app
+        self.app, self.told = app, []
+        for p in (mock.patch.object(app, "DIR", self.dir), mock.patch.object(app.dj, "library", lambda d, o: []),
+                  mock.patch.object(app, "dj_change", lambda *a: self.told.append(a))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def do(self, **body):
+        return self.app.my_lists_do(body)
+
+    def test_each_change(self):
+        a, b = (self.do(op="create", name=n)[0]["made"] for n in ("Warm up", "Peak"))
+        self.told.clear()
+        got = self.do(op="folder", name="Show", ids=[a])[0]
+        f = got["folder"]
+        self.assertEqual(got["folders"], [{"id": f, "name": "Show"}])
+        self.assertEqual({p["name"]: p["folder"] for p in got["lists"]}, {"Warm up": f, "Peak": ""})
+        self.assertEqual({p["folder"] for p in self.do(op="putIn", id=b, folder=f)[0]["lists"]}, {f})
+        self.assertEqual(self.do(op="putIn", id=b, folder="")[0]["lists"][0]["folder"], "")
+        self.assertEqual(self.do(op="folderName", id=f, name="Main")[0]["folders"], [{"id": f, "name": "Main"}])
+        self.assertEqual(len(self.told), 4)  # (each one goes on to the decks)
+        self.assertEqual(self.do(op="folderName", id=f, name=" ")[1], "Type a name.")
+        self.assertEqual(self.do(op="folderName", id="nope", name="X")[1], "That folder is gone.")
+        self.assertEqual(self.do(op="putIn", id="nope", folder=f)[1], "That playlist is gone.")
+        gone = self.do(op="folderGone", id=f)[0]
+        self.assertEqual((gone["folders"], len(gone["lists"])), ([], 2))  # (its playlists stay)
+        self.assertEqual(self.do(op="folderGone", id=f)[1], "That folder is gone.")
+
+    def test_the_phone_is_told_at_home(self):
+        a = self.do(op="create", name="Warm up")[0]["made"]
+        plain = listsync.look(self.dir)
+        self.assertEqual(plain["folders"], [])
+        f = self.do(op="folder", name="Show", ids=[a])[0]["folder"]
+        got = listsync.look(self.dir)
+        self.assertEqual(got["folders"], [{"id": f, "name": "Show", "lists": [a]}])
+        self.assertNotEqual(got["v"], plain["v"])  # (else a phone that has the lists would never hear of it)
+        self.assertEqual(got["lists"], plain["lists"])  # (what the account is sent stays as it was)
+
+    def test_both_pages_have_each_change(self):
+        with open(os.path.join(HERE, "mylists.js")) as a, open(os.path.join(HERE, "dj.html")) as b:
+            mac = a.read() + b.read()
+        with open(os.path.join(HERE, "m.html")) as c:
+            phone = c.read()
+        for page in (mac, phone):
+            for op in ("folder", "folderName", "folderGone", "putIn"):
+                self.assertIn(f"'{op}'", page)
 
 
 del Others  # (only the two it is for)

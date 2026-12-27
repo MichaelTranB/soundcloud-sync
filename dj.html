@@ -273,6 +273,9 @@
   .mineList button.x { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; cursor: pointer; }
   .mineList button.x:hover { color: var(--text); }
   .mineList .none { color: var(--dim); font-size: 0.85rem; padding: 0.3rem 0; }
+  .mineList .mlFold { margin-top: 0.7rem; }
+  .mineList .mlFold b { flex: 1; min-width: 0; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mineList > li.in { margin-left: 1.4rem; }
   #mineSay { color: var(--dim); font-size: 0.88rem; margin-top: 0.4rem; }
   #mineSay[hidden] { display: none; }
   #mineSay.bad { color: var(--bad); }
@@ -1026,12 +1029,13 @@
   <div class="hd gap"><b>My playlists</b>
     <button class="q" data-help="hMine" aria-expanded="false" aria-label="How your playlists work">?</button></div>
   <div class="help" id="hMine" hidden>
-    <p>Your own playlists go to your decks and USB in a folder of their own, <b>My playlists</b>. Add songs from a song's &#8943;, from the ticked songs, or from a deck in the Cue Editor. Drag to reorder.</p>
+    <p>Your own playlists go to your decks and USB in a folder of their own, <b>My playlists</b>, or in a folder you name (a playlist's &#8943;). Add songs from a song's &#8943;, from the ticked songs, or from a deck in the Cue Editor. Drag to reorder.</p>
     <p>Paste a SoundCloud, Spotify or Apple Music playlist link and press <b>Make playlist</b>: it is made in the same order. Songs you don't have yet are got the usual way and join it when they land.</p>
   </div>
   <div class="mineTop">
     <button class="ghost" id="mineNew">New playlist</button>
     <button class="ghost" id="smartNew">New smartlist</button>
+    <button class="ghost" id="foldNew">New folder</button>
     <input id="mineLink" type="url" placeholder="Paste a SoundCloud, Spotify or Apple Music playlist link" aria-label="Playlist link" autocomplete="off">
     <button class="ghost go" id="mineMake">Make playlist</button>
   </div>
@@ -3733,12 +3737,12 @@ function mineChip(p) {  // one chip: how far it is, or how many songs
 }
 function mineDraw(all) {
   if (!all) return;
-  const key = JSON.stringify([all, [...mine.open]]);
+  const folds = myLists.folders, key = JSON.stringify([all, folds, [...mine.open]]);
   if (key === mine.shown && !mine.drag) return; mine.shown = key;
   const byFile = new Map(((S && S.songs) || []).map(s => [s.file, s]));
   const ul = $('mineList');
-  if (!all.length) { ul.replaceChildren(el('li', { className: 'none', textContent: myLists.problem || 'No playlists yet.' })); return; }
-  ul.replaceChildren(...all.map(p => {
+  if (!all.length && !folds.length) { ul.replaceChildren(el('li', { className: 'none', textContent: myLists.problem || 'No playlists yet.' })); return; }
+  const row1 = p => {
     const [chip, cls] = mineChip(p), isOpen = mine.open.has(p.id);
     const name = el('button', { className: 'mlName', textContent: p.name, title: p.name });
     name.setAttribute('aria-expanded', isOpen);
@@ -3747,6 +3751,7 @@ function mineDraw(all) {
       p.smart && window.crateSmart && { label: 'Edit rules', run: () => mineSmart(p) },
       { label: 'Rename', yes: 'Rename', form: [{ name: 'name', label: 'Name', value: p.name }],
         run: v => myLists.change({ op: 'rename', id: p.id, name: v.name }).catch(mineHeld) },
+      myLists.folder(p),
       { label: 'Delete playlist', yes: 'Delete', ask: 'Delete "' + p.name + '"? Its songs stay in your library and on your USB.',
         run: () => myLists.change({ op: 'delete', id: p.id }).then(() => toast('Deleted ' + p.name + '.'), e => { throw smartFix(e); }) },
     ]);
@@ -3759,9 +3764,9 @@ function mineDraw(all) {
     usb.onclick = () => myLists.change({ op: 'usb', id: p.id, on: p.usb === false })
       .then(() => toast(p.usb === false ? p.name + ' goes on your USB at the next sync.' : p.name + ' comes off your USB at the next sync. Its songs stay.'), e => toast(e.message, true));
     const row = el('div', { className: 'mlRow' }, grip, name, el('span', { className: 'mlChip' + (cls ? ' ' + cls : ''), textContent: chip, title: tip || chip }), ...(fix ? [fix] : []), usb, dots);
-    const li = el('li', {}, row);
+    const li = el('li', { className: p.folder ? 'in' : '' }, row);
     li.dataset.id = p.id; li.draggable = true;
-    mineDragging(li, 'list', p.id, ids => myLists.change({ op: 'order', ids }).catch(mineHeld));
+    mineDragging(li, 'list', p.id, (ids, from) => mineInto(from, p.folder).then(() => myLists.change({ op: 'order', ids })).catch(mineHeld));
     if (isOpen) {
       const ol = el('ol');
       p.items.forEach(it => {
@@ -3781,7 +3786,25 @@ function mineDraw(all) {
       li.append(ol);
     }
     return li;
+  };
+  ul.replaceChildren(...all.filter(p => !p.folder).map(row1), ...folds.flatMap(f => {  // (then each folder, with its own)
+    const its = all.filter(p => p.folder === f.id);
+    const dots = songMenu('fold:' + f.id, f.name, () => [
+      { label: 'Rename', yes: 'Rename', form: [{ name: 'name', label: 'Name', value: f.name }], run: v => myLists.change({ op: 'folderName', id: f.id, name: v.name }) },
+      { label: 'Remove folder', yes: 'Remove', ask: 'Remove "' + f.name + '"? Its playlists stay.', run: () => myLists.change({ op: 'folderGone', id: f.id }) },
+    ]);
+    dots.title = 'Folder options';
+    const li = el('li', { className: 'mlFold' }, el('div', { className: 'mlRow' }, el('b', { textContent: f.name, title: f.name }),
+      el('span', { className: 'mlChip', textContent: its.length === 1 ? '1 playlist' : num(its.length) + ' playlists' }), dots));
+    mineDragging(li, 'list', '', (_, from) => mineInto(from, f.id));
+    li.ondragstart = null;
+    return [li, ...its.map(row1)];
   }));
+}
+// a playlist dropped on a folder, or among the playlists of one, goes in it
+function mineInto(id, folder) {
+  const p = (myLists.now || []).find(p => p.id === id);
+  return p && (p.folder || '') !== (folder || '') ? myLists.change({ op: 'putIn', id, folder: folder || '' }) : Promise.resolve();
 }
 // drag a playlist (or a song inside one) onto another's place: it goes there
 function mineDragging(node, kind, id, save) {
@@ -3796,7 +3819,7 @@ function mineDragging(node, kind, id, save) {
     if (from === id) return;
     const sibs = [...node.parentNode.children].map(n => n.dataset.id || n.dataset.key).filter(Boolean);
     const out = sibs.filter(k => k !== from); out.splice(out.indexOf(id), 0, from);
-    save(out).catch(err => toast(err.message, true));
+    save(out, from).catch(err => toast(err.message, true));
   };
 }
 // a rename or drag another screen's change turned away: kept, and said once on the line below with its Reload
@@ -3827,14 +3850,19 @@ function smartFix(e) {
 if (window.crateSmart) $('smartNew').onclick = () => mineSmart(null); else $('smartNew').hidden = true;
 addEventListener('cratetags', e => { if (S) S.tags = e.detail; draw(); if ((myLists.now || []).some(p => p.smart)) myLists.get(true).catch(() => {}); });
 if (window.crateTags) crateTags.hook({ songs: () => (S && S.songs) || [], fix: smartFix });
-$('mineNew').onclick = () => { $('smartEd').hidden = true; $('mineNameRow').hidden = false; $('mineName').focus(); };
+function mineAsk(what) {  // the name box: for a new playlist, or a new folder
+  mine.making = what; $('mineName').placeholder = what === 'folder' ? 'Folder name' : 'Playlist name';
+  $('mineName').setAttribute('aria-label', 'New ' + what + ' name'); $('smartEd').hidden = true; $('mineNameRow').hidden = false; $('mineName').focus();
+}
+$('mineNew').onclick = () => mineAsk('playlist');
+$('foldNew').onclick = () => mineAsk('folder');
 $('mineNameNo').onclick = () => { $('mineNameRow').hidden = true; };
 $('mineName').onkeydown = e => { if (e.key === 'Enter') $('mineNameGo').click(); if (e.key === 'Escape') $('mineNameNo').click(); };
 $('mineNameGo').onclick = async () => {
   const b = $('mineNameGo'), v = $('mineName').value.trim();
   if (!v) { $('mineName').focus(); return; }
   b.disabled = true;
-  try { const j = await myLists.change({ op: 'create', name: v }); $('mineName').value = ''; $('mineNameRow').hidden = true; mine.open.add(j.made); mineDraw(myLists.now); toast('Made ' + j.name + '.'); }
+  try { const j = await myLists.change({ op: mine.making === 'folder' ? 'folder' : 'create', name: v }); $('mineName').value = ''; $('mineNameRow').hidden = true; if (j.made) mine.open.add(j.made); mineDraw(myLists.now); toast('Made ' + j.name + '.'); }
   catch (e) { toast(e.message, true); }  // (what you typed stays in the box)
   b.disabled = false;
 };

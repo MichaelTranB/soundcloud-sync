@@ -365,11 +365,15 @@ def _load(d):
 
 
 def look(d, songs=None):
-    """The playlists as the cloud answers the phone (GET /m/api/lists): {v, who, lists}. Damaged when they can't be read."""
+    """The playlists as the cloud answers the phone (GET /m/api/lists): {v, who, lists}, and here at home the folders
+    they are in too. Damaged when they can't be read."""
     v = _load(d)
     fill = _smart(d, songs, v, [])
     lists = [wire(p, fill) for p in v["lists"]]
-    return {"v": hashlib.sha1(json.dumps(lists, sort_keys=True).encode()).hexdigest()[:12], "who": "", "lists": lists}
+    folders = [{**f, "lists": [p["id"] for p in v["lists"] if p.get("folder") == f["id"]]} for f in v.get("folders", [])]
+    said = [lists, folders] if folders else lists
+    return {"v": hashlib.sha1(json.dumps(said, sort_keys=True).encode()).hexdigest()[:12], "who": "", "lists": lists,
+            "folders": folders}
 
 
 def apply(d, ops, songs=None, phone=""):
