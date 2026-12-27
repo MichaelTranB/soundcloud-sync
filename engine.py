@@ -384,6 +384,37 @@ def genres_there(usb, songs):
     return out
 
 
+def orders_there(usb, songs, app):
+    """The order of each playlist of The Crate's folder in the USB's Engine library now (listorder.read), read only.
+    None when the USB has no Engine library."""
+    import listorder
+    db = db_path(usb)
+    if not os.path.isfile(db):
+        return None
+    con = sqlite3.connect(db, timeout=20)
+    try:
+        uuid = (con.execute("SELECT uuid FROM Information").fetchone() or [""])[0]
+        have = {nfc(p): i for i, p in con.execute("SELECT id, path FROM Track") if p}
+        rel_of, roots = {}, [place.web(usb)] + place.others(usb)
+        for s in songs:
+            n = s.get("at") or s["rel"]
+            p = next((p for p in (nfc(f"../{m}/{n}") for m in roots) if p in have), "")
+            if p:
+                rel_of[str(have[p])] = s["rel"]
+        top = con.execute("SELECT id FROM Playlist WHERE title=? AND parentListId=0", (FOLDER,)).fetchone()
+        rows = con.execute("SELECT id, nextListId, title, lastEditTime FROM Playlist WHERE parentListId=?",
+                           top).fetchall() if top else []
+        current, when = [], {}
+        for lid, _, title, t in rows:
+            ents = con.execute("SELECT id, nextEntityId, trackId FROM PlaylistEntity WHERE listId=?", (lid,)).fetchall()
+            tid = {e: k for e, _, k in ents}
+            current.append((nfc(title), [str(tid[e]) for e in chain([(e, n) for e, n, _ in ents])]))
+            when[nfc(title)] = t if isinstance(t, (int, float)) else 0
+        return listorder.read(ledger.one(app, f"engine@{uuid}"), current, rel_of, when)
+    finally:
+        con.close()
+
+
 def names_there(usb, songs):
     """The artist and title the USB's Engine library shows for each Crate track now: {rel: [artist, title]}. None
     when the USB has no Engine library. Reads only (rownames.py)."""
@@ -1017,7 +1048,7 @@ def unmerge(usb, backups, undo, only=None):
     return _edit(usb, backups, "Putting Engine DJ's copies back", out, change)
 
 
-def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
+def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None, orders=None):
     """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
     written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds.
     `plan`: another planner, current -> (final, delete, renames): your own playlists' folder (ledger.mine)."""
@@ -1034,7 +1065,7 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, p
     if plan:
         final, delete, renames = plan(current)
     else:
-        (final, delete), renames = ledger.plan(lib, current, wanted, fresh, hold, forget, swap), []
+        (final, delete), renames = ledger.plan(lib, current, wanted, fresh, hold, forget, swap, orders), []
     for old, name in renames:  # (a playlist of yours renamed in The Crate: the same list, its new name)
         con.execute("UPDATE Playlist SET title=?, lastEditTime=? WHERE id=?", (name, now, by_name[old]))
         by_name[name] = by_name.pop(old)
@@ -1075,10 +1106,11 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, p
 OPEN = "open on this Mac, so this USB's library was left alone; it catches up when you close it"
 
 
-def write(usb, songs, lists, backups, mine=()):
+def write(usb, songs, lists, backups, mine=(), order=None):
     """Brings the USB's Engine library in step. Returns a short line for the log, or "" when nothing changed or
     the USB has no Engine library (a deck makes one the first time the USB is plugged into it). While Engine DJ is
-    open on this Mac nothing is written (as rekordbox's: the app's next run when it closes, app.rekordbox_closes)."""
+    open on this Mac nothing is written (as rekordbox's: the app's next run when it closes, app.rekordbox_closes).
+    `order`: {list: [rels]}, the order he gave a list in any library (listorder.py)."""
     db = db_path(usb)
     if not os.path.isfile(db):
         return ""
@@ -1410,7 +1442,8 @@ def write(usb, songs, lists, backups, mine=()):
         elif "lists" not in lib:
             top = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
                               "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (FOLDER, now)).lastrowid
-        lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap) if top else 0
+        lists_now = lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap,
+                             orders={nfc(n): [ids[r] for r in rels if r in ids] for n, rels in (order or {}).items()}) if top else 0
         # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
         # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
         rec = lib.setdefault("mine", {}) if mine is not None else {}

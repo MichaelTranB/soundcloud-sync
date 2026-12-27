@@ -656,6 +656,37 @@ def genres_there(job):
         lib.close()
 
 
+def orders_there(job):
+    """The order of each playlist of The Crate's folder in the USB's library now (listorder.read), read only. None
+    without that library."""
+    from sqlalchemy import text
+    import listorder
+    usb = job["usb"].rstrip("/")
+    db_file = os.path.join(usb, "PIONEER", "rekordbox", "exportLibrary.db")
+    if not os.path.isfile(db_file):
+        return None
+    lib = opened(db_file)
+    try:
+        run = lambda sql, **p: lib.session.execute(text(sql), p).fetchall()
+        music, folder = place.web(usb), place.folder(usb)
+        have = {nfc(p): str(i) for i, p in run("SELECT content_id, path FROM content") if p}
+        rel_of = {have[at]: s["rel"] for s in job["songs"] for at in [device(s.get("at") or s["rel"], music)]
+                  if at in have}
+        created = (run("SELECT createdDate FROM property") or [[""]])[0][0] or ""
+        rec = ledger.one(job["dir"], ledger.find(job["dir"], f"rbusb@{usbcopy.ident(folder)}@{created}",
+                                                 f"rbusb@{os.path.basename(usb)}@{created}"))
+        top = run("SELECT playlist_id FROM playlist WHERE name = :n AND attribute = 1 AND playlist_id_parent = 0",
+                  n=FOLDER)
+        current = [(nfc(n), [str(r[0]) for r in run("SELECT content_id FROM playlist_content WHERE playlist_id = :p "
+                                                    "ORDER BY sequenceNo", p=i)])
+                   for i, n in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent = :t "
+                                   "ORDER BY sequenceNo", t=top[0][0])] if top else []
+        when = max(os.path.getmtime(f) for f in (db_file, db_file + "-wal") if os.path.isfile(f))
+        return listorder.read(rec, current, rel_of, {n: when for n, _ in current})  # (it keeps no time per list)
+    finally:
+        lib.close()
+
+
 def waits(job, n, part="usb"):
     """How many songs wait on this USB's library for rekordbox to close (waiting.py: the notice and the page's banner)."""
     if job.get("dir"):
@@ -1358,10 +1389,13 @@ def one(job, master=None, is_open=running):
                                       "ORDER BY sequenceNo", t=top)] if top else []
         current = [(nfc(n), members(pid)) for pid, n in kids]
         ids = lambda w: [(n, [own[at[r]]["id"] for r in rels if at[r] in own]) for n, rels in w]
+        # (the order he gave a list in any library: listorder.py)
+        orders = lambda: dict(ids([(nfc(n), [r for r in rels if r in at])
+                                   for n, rels in (job.get("order") or {}).items()]))
         # (whether the lists need anything, before the songs new to the library have their rows)
         lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (top is not None and (
             lambda plan: plan[1] or [(n, [str(k) for k in ks]) for n, ks in current] != plan[0])(
-            ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, ())))
+            ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, (), orders=orders())))
         # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
         # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
         skip_mine = job.get("mine") is None
@@ -1599,7 +1633,7 @@ def one(job, master=None, is_open=running):
                 forget = {own0["id"] for own0 in gone_rows}
                 if passed:  # (the lists as they are now: a copy that stays holds the places just handed to it)
                     current = [(nfc(n), members(pid)) for pid, n in kids]
-                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed)
+                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed, orders())
                 kid = {nfc(n): pid for pid, n in kids}
                 for n in delete:  # a list The Crate made that holds nothing of yours any more
                     run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
@@ -1871,6 +1905,8 @@ if __name__ == "__main__":
         here = job.get("dir") or os.path.dirname(os.path.abspath(__file__))
         said = mend_now(job) if usbroles.guard(here, job.get("usb") or "", "The analysis mend", role="main") else ""
         print(json.dumps({"said": said, "later": len(job.get("later") or [])}))
+    elif sys.argv[1:] == ["--orders"]:
+        json.dump(orders_there(json.load(sys.stdin)), sys.stdout, ensure_ascii=False)
     elif sys.argv[1:] == ["--genres"]:
         json.dump(genres_there(json.load(sys.stdin)), sys.stdout, ensure_ascii=False)
     else:

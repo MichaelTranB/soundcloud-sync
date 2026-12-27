@@ -85,18 +85,30 @@ def keep(d, key, lib, was=None, also=()):
             save(d, data)
 
 
-def merge(entry, now, want, fresh=(), hold=()):
+def arrange(ks, order):
+    """A list in the order he gave it in another library (listorder.py): its own songs only, each as often as it is
+    there now; one the order doesn't name stays where it is, or, when the others have to move, goes after them."""
+    at = {k: i for i, k in enumerate(order)}
+    known = [k for k in ks if k in at]
+    if [at[k] for k in known] == sorted(at[k] for k in known):
+        return ks
+    return sorted(known, key=at.get) + [k for k in ks if k not in at]
+
+
+def merge(entry, now, want, fresh=(), hold=(), order=()):
     """One list: (its songs from now on, in order, and its new record). `now`: what the list holds now; `want`:
     what The Crate would put in it; `fresh`: songs new to the library this run (surely not taken out by him);
-    `hold`: songs to leave in although not wanted (a row kept while its file is missing)."""
+    `hold`: songs to leave in although not wanted (a row kept while its file is missing); `order`: the order he gave
+    this list, here or in another library (listorder.py)."""
     now, want = [str(k) for k in now], [str(k) for k in want]
     fresh, hold = {str(k) for k in fresh}, {str(k) for k in hold}
     have, wanted = set(now), set(want)
+    order = [str(k) for k in order]
     if entry is None:  # first time: what is there stays; only songs new to the library go in
         ours = have & wanted
         dropped = wanted - have - fresh
         add = [k for k in want if k not in have and k in fresh]
-        out = now + add
+        out = arrange(now + add, order)
         return out, {"ours": sorted(ours | set(add)), "dropped": sorted(dropped), "last": out}
     ours = set(entry.get("ours", []))
     dropped = (set(entry.get("dropped", [])) | (ours - have)) - have  # he took it out (or put it back)
@@ -110,6 +122,8 @@ def merge(entry, now, want, fresh=(), hold=()):
         out = [k for k in want if k not in dropped] + [k for k in now if k not in wanted and k not in gone]
     else:  # his order: The Crate's new songs at the end
         out = [k for k in now if k not in gone] + add
+    placed = arrange(out, order)
+    his, out = his or placed != out, placed
     ours = (ours - gone) | set(add)
     rec = {"ours": sorted(ours), "dropped": sorted(dropped & wanted), "last": out}
     if his:
@@ -127,12 +141,14 @@ def copy_of(name):
     return m.group(1) if m else ""
 
 
-def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
+def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None, orders=None):
     """The whole folder: (the lists it should hold, in order: [(name, [keys])], the names to delete). `lib` is this
     library's record (updated in place); `current` the lists in The Crate's folder now [(name, [keys])], in their
     order; `wanted` what The Crate would make [(name, [keys])]. `forget`: songs whose rows left the library.
     `swap`: {row that left: row that took its places} (the same song twice, twins.py): the record and the lists
-    read it as the same song, at the same spot, so the handover is neither his edit nor taken back."""
+    read it as the same song, at the same spot, so the handover is neither his edit nor taken back.
+    `orders`: {name: [keys]}, the order he gave a list in any library (listorder.py)."""
+    orders = orders or {}
     forget = {str(k) for k in forget}
     first = "lists" not in lib
     swap = {str(a): str(b) for a, b in (swap or {}).items()}
@@ -162,12 +178,14 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
     for name, want in wanted:
         if name in now:
             if first or name in made:
-                out[name], rec[name] = merge(rec.get(name) if not first else None, now[name], want, fresh, hold)
+                out[name], rec[name] = merge(rec.get(name) if not first else None, now[name], want, fresh, hold,
+                                              orders.get(name, ()))
                 made.add(name)
             else:  # a list of his own with this name: his
                 out[name] = now[name]
         elif first or name not in made:  # new: The Crate makes it
-            out[name], rec[name] = merge({"ours": [], "dropped": [], "last": []}, [], want, fresh, hold)
+            out[name], rec[name] = merge({"ours": [], "dropped": [], "last": []}, [], want, fresh, hold,
+                                          orders.get(name, ()))
             made.add(name)
         # else: The Crate made it and he deleted it: not made again
     strays = {} if first else {n: base for n, base in ((n, copy_of(n)) for n, _ in current)
