@@ -104,10 +104,25 @@ class Song(unittest.TestCase):
         self.assertEqual(droplayout.beats_of(path), rows)
         self.assertEqual(droplayout.beats_of(path + "x"), [])
 
-    def test_the_grid_your_drops_are_on_is_the_one_counted_on(self):
+    def test_the_grid_of_the_library_you_set_them_in_is_the_one_counted_on(self):
         usb, mac = Grid(beats(0.2)), Grid(beats())
-        self.assertEqual(droplayout.pick({"usb": usb, "mac": mac}, [ms(33)]), (mac, True))
-        self.assertEqual(droplayout.pick({"usb": mac, "mac": mac}, [ms(33)]), (mac, False))
+        both = {"usb": usb, "mac": mac}
+        self.assertEqual([droplayout.pick(both, by) for by in ("usb", "mac", "")], [usb, mac, usb])
+        self.assertEqual(droplayout.pick({"usb": Grid([]), "mac": mac}, "usb"), mac)
+        self.assertTrue(droplayout.apart(both))
+        self.assertFalse(droplayout.apart({"usb": usb, "mac": Grid(beats(0.2))}))
+        self.assertTrue(droplayout.apart({"usb": Grid(beats(bpm=128.2)), "mac": mac}))  # (it drifts along the song)
+        self.assertTrue(droplayout.apart({"usb": Grid(beats(down=2)), "mac": mac}))  # (the same beats, another bar 1)
+
+    def test_a_layout_of_your_own_is_left_alone_whatever_its_name(self):
+        two = {"B": {"ms": ms(21)}, "C": {"ms": ms(29)}, "D": {"ms": ms(33)}}  # (12 and 4 bars before)
+        self.assertIn("B, C", self.fill(two)[0]["why"])
+        two["A"] = {"ms": ms(1)}  # (two of three)
+        self.assertIn("B, C", self.fill(two)[0]["why"])
+        half = {"D": {"ms": ms(33)}, "E": {"ms": ms(41)}, "F": {"ms": ms(45)}, "G": {"ms": ms(61)}, "H": {"ms": ms(67)}}
+        self.assertIn("E, F, G", self.fill(half)[0]["why"])
+        three = {"A": {"ms": ms(9)}, "B": {"ms": ms(17)}, "C": {"ms": ms(25)}, "D": {"ms": ms(33)}}
+        self.assertEqual(self.fill(three)[0]["why"], "")  # (one of three: the layout, with a 24)
 
 
 class Four(test_yourwork.Base):
@@ -115,10 +130,10 @@ class Four(test_yourwork.Base):
 
     def setUp(self):
         super().setUp()
-        self.grid, write = Grid(beats()), cues.apply
+        self.grid, self.mac_grid, write = Grid(beats()), None, cues.apply
         cues.apply = lambda places, usb, writes, *a: ({p.name for p in places if writes.get(p.name)} if cues.DRY
                                                       else write(places, usb, writes, *a))
-        for name, to in (("grids", lambda places, rel: {"usb": self.grid, "mac": self.grid}),):
+        for name, to in (("grids", lambda places, rel: {"usb": self.grid, "mac": self.mac_grid or self.grid}),):
             self.addCleanup(setattr, droplayout, name, getattr(droplayout, name))
             setattr(droplayout, name, to)
 
@@ -212,6 +227,43 @@ class Four(test_yourwork.Base):
             self.assertEqual(got["D"], late)
             for k, bar in (("A", 5), ("B", 21), ("C", 29)):
                 self.assertLessEqual(abs(got[k] - ms(bar, 100)), 1, (p.name, k))
+
+    def two_grids(self, i):
+        """The Crate analysed it with bar 1 elsewhere on the Mac; the drops set in library i. Runs twice, an ordinary
+        update between, returns the plan's answer."""
+        self.crates()
+        self.grid, self.mac_grid = Grid(beats(0.6284)), Grid(beats())
+        self.set(i, D={"ms": self.grid.ms[36 * 4] if i else ms(37)}, H={"ms": self.grid.ms[84 * 4] if i else ms(85)})
+        plan = droplayout.plan(**self.ask())[SONG]
+        self.assertEqual(self.go()[2][SONG]["fix"], plan["fix"])
+        was = self.now_on()
+        self.age()
+        self.sync(self.places, smart="off")
+        self.go()
+        self.assertEqual(self.now_on(), was)
+        self.assertTrue(plan["apart"])
+        self.assertEqual(plan["notes"], [])
+        return plan
+
+    def test_another_grid_on_the_stick_counts_for_drops_set_there(self):
+        self.two_grids(3)
+        for p in self.places:
+            self.assertEqual(self.spots(p), {k: self.grid.ms[(b - 1) * 4] for k, b in zip(
+                "ABCDEFGH", (5, 21, 29, 37, 53, 69, 77, 85))}, p.name)
+            self.assertEqual(p.cues(SONG)["hot:C"]["name"], "Buildup (29.1)")
+
+    def test_the_sticks_grid_even_when_the_drops_sit_on_the_macs_bars(self):
+        self.crates()
+        self.grid, self.mac_grid = Grid(beats(0.6284)), Grid(beats())
+        self.set(D={"ms": ms(37)})  # (off the stick's beat: said, never counted on the Mac's)
+        got = self.go()[2][SONG]
+        self.assertIn("not on a bar line", got["notes"][0])
+        i, _ = self.grid.near(ms(37))
+        self.assertEqual(self.places[0].cues(SONG)["hot:D"]["name"], f"Drop 1 ({self.grid.at(i)})")
+
+    def test_the_macs_grid_for_drops_set_on_the_mac(self):
+        self.two_grids(0)
+        self.assertEqual([self.spots(p) for p in self.places], [self.WANT] * 4)
 
     def test_a_drop_already_taken_in_before_your_changes_were_kept(self):
         """Dec 26: your D had reached every library with an older version, no mark said it was yours, and the update

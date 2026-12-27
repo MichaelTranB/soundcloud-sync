@@ -1887,6 +1887,9 @@ def drop_layout_said(dir, src, volumes, do, name, skip=()):
         print("\n".join(droplayout.lines(got["songs"], order)))
         print(f"{n['songs']} songs: {n['fill']} to fill in or name ({n['cues']} cues), {n['same']} already right, "
               f"{n['left']} left alone" if do == "plan" else got["line"])
+        if n["apart"]:
+            print(f"{n['apart']} with another beat grid on the USB than on this Mac: " + ", ".join(
+                str(i) for i, r in enumerate(order, 1) if (got["songs"].get(r) or {}).get("apart")))
     elif got["ok"]:
         print(got["line"])
     return None if got["ok"] else got["line"]

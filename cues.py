@@ -4898,6 +4898,7 @@ def dry(dir, src, usb, rels, mac_db=None, is_open=lambda: False, keep=True, bars
         found = preview(dir, src, usb, rels, mac_db, is_open, keep=keep, bars=bars, look=look, claim=claim)["yours"]
         return {"state": KEPT.get("cues-state.json") or load(os.path.join(dir, "cues-state.json"), {}),
                 "data": KEPT.get("smart-cues.json") or smartedit.load(dir), "unsure": set(YOURS.unsure), "yours": found,
+                "runs": KEPT.get("cues-history.json"),
                 "taken": KEPT.get("taken") or set()}  # (the Cue Editor's edits it would put everywhere)
     finally:
         KEPT.clear()

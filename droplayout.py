@@ -88,15 +88,24 @@ class Grid:
         return (i - self.one) % 4 == 0 and self.beat[i] == 1 and abs(off) <= OFF_MS
 
 
-def pick(grids, drops):
-    """The grid to count on, of the ones rekordbox has for the song ({"usb": Grid, "mac": Grid}; the stick's first):
-    the one your drops are on a bar line of. Returns (Grid or None, True when they count its bars differently)."""
-    have = [g for g in (grids.get("usb"), grids.get("mac")) if g]
-    if not have:
-        return None, False
-    apart = len(have) > 1 and any(have[0].at(have[0].near(ms)[0]) != have[1].at(have[1].near(ms)[0])
-                                  or abs(have[0].near(ms)[1] - have[1].near(ms)[1]) > OFF_MS for ms in drops)
-    return max(have, key=lambda g: sum(g.on_bar(ms) for ms in drops)), apart  # (as good: the stick's)
+def pick(grids, by=""):
+    """The grid to count on, of the ones rekordbox has for the song ({"usb": Grid, "mac": Grid}): the one of the
+    library you set the drops in (by: "usb", "mac", "" when it can't be told), else the stick's, else the one there is."""
+    have = {k: g for k, g in grids.items() if g}
+    return have.get(by) or have.get("usb") or have.get("mac")
+
+
+def apart(grids):
+    """True when the Mac's and the stick's grid don't give the same bars at the same times, anywhere in the song."""
+    a, b = grids.get("usb"), grids.get("mac")
+    if not a or not b:
+        return False
+    end = min(a.ms[-1], b.ms[-1])
+    for part in (0, .25, .5, .75, 1):
+        ms = a.ms[a.near(end * part)[0]]
+        if a.at(a.near(ms)[0]) != b.at(b.near(ms)[0]) or abs(b.near(ms)[1]) > OFF_MS:
+            return True
+    return False
 
 
 def fresh(pad, nm, ours, tpl):
@@ -128,8 +137,11 @@ def song(truth, crates, grid, ours=(), tpl=None, look=None, drops="DH"):
         if base and not re.search("drop", base, re.I) and not fresh(d, hot[d]["name"], ours, tpl):
             return {**out, "why": f"your own layout ({d} is \"{base}\")"}
     own = [(p, n, d) for d in mine for p, n in HALVES[d] if p in his]
-    if len(own) > 1 and not any(where[d][0] - where[p][0] == 4 * n for p, n, d in own):
-        return {**out, "why": "your own layout (" + ", ".join(p for p, _, _ in own) + " aren't 32, 16 or 8 bars before)"}
+    for d in mine:  # (two or more pads of yours before a drop, more than half of them elsewhere: a layout of your own)
+        set_ = [(p, where[d][0] - where[p][0] == 4 * n) for p, n, x in own if x == d]
+        off = [p for p, right in set_ if not right]
+        if len(set_) > 1 and 2 * len(off) > len(set_):
+            return {**out, "why": "your own layout (" + ", ".join(off) + " aren't 32, 16 or 8 bars before)"}
 
     def put(p, cue):
         cue = {k: v for k, v in cue.items() if v is not None}
@@ -258,6 +270,18 @@ def first(runs, rel, k, ms):
     return out
 
 
+def source(runs, rel, k, ms):
+    """The library you set a pad's cue at ms in, by which ones the history says it was brought to since: "mac" when the
+    stick got it from there, else "usb" (rekordbox on the stick, or not to be told)."""
+    got = set()
+    for run in reversed(runs):
+        rows = [c for c in run.get("changes") or () if c.get("rel") == rel and c.get("key") == k and not run.get("undone")]
+        got |= {str(c.get("place")).split("@")[0] for c in rows if moved(c, ms)}
+        if any(abs((c.get("new") or {}).get("ms", ms) - ms) > OFF_MS or not c.get("new") for c in rows):
+            break
+    return "mac" if "usbanlz" in got and "mac" not in got else "usb"
+
+
 def moved(c, ms):
     """True for a change in the history that put its cue at ms, where it wasn't."""
     new, was = c.get("new") or {}, c.get("old") or {}
@@ -265,12 +289,13 @@ def moved(c, ms):
 
 
 def songs(dir, src, usb, rels, state, data, mac_db=None, look=None, skip=(), unsure=(), asked=(),
-          taken=()):
-    """{rel: song()'s answer, with "apart" when the Mac and the stick count its bars differently}, from the shared
+          taken=(), runs=None):
+    """{rel: song()'s answer, with "apart": True when the Mac's grid isn't the stick's}, from the shared
     cues in state and each song's grid as rekordbox has it now. Reads only."""
     import cueedit, cues, smartcues, smartedit
     tpl, pads, out = bartag.chosen(dir), set(cueedit.pending(dir)) - set(taken), {}
-    twins, runs = cues.smart_copies(data.get("songs") or {}), cues.load(os.path.join(dir, "cues-history.json"), [])
+    twins = cues.smart_copies(data.get("songs") or {})
+    runs = cues.load(os.path.join(dir, "cues-history.json"), []) if runs is None else runs
     places, closers, _ = cues.gather(src, usb, rels, mac_db, lambda: True, [], dir=dir, budget=0)
     try:
         look = look or data.get("look")
@@ -279,21 +304,20 @@ def songs(dir, src, usb, rels, state, data, mac_db=None, look=None, skip=(), uns
             rec = (data.get("songs") or {}).get(rel) or {}
             low = os.path.basename(rel).lower()
             if any(s and s.lower() in low for s in skip):
-                out[rel] = {"fix": {}, "why": "left out, as asked", "notes": [], "halves": [], "his": []}
+                out[rel] = {"fix": {}, "why": "left out, as asked", "notes": [], "halves": [], "his": [],
+                            "apart": apart(grids(places, rel))}
                 continue
             if rel in pads or rel in unsure or rel in asked:
                 out[rel] = {"fix": {}, "notes": [], "halves": [], "his": [], "why": "an edit in the Cue Editor is still on its way"
                             if rel in pads else "it can't be told which library is newer" if rel in unsure else
-                            "a cue changed in two apps waits for your Go"}
+                            "a cue changed in two apps waits for your Go", "apart": apart(grids(places, rel))}
                 continue
             here = {k: v for k, v in truth.items() if v}
             crates, set_, ours = owned(rel, here, state, data, twins(rel), runs)
             have = grids(places, rel)
-            drops = [here["hot:" + d]["ms"] for d in "DH" if here.get("hot:" + d) and "hot:" + d not in crates]
-            grid, apart = pick(have, drops)
-            out[rel] = song(here, crates, grid, ours, tpl, look, set_)
-            if apart and not out[rel]["why"]:
-                out[rel]["notes"].append("the Mac and the USB have different grids")
+            by = {source(runs, rel, "hot:" + d, here["hot:" + d]["ms"]) for d in "DH" if d in set_}
+            grid = pick(have, "mac" if by == {"mac"} else "usb")  # (never the Mac's for a drop set on the stick)
+            out[rel] = {**song(here, crates, grid, ours, tpl, look, set_), "apart": apart(have)}
     finally:
         for c in closers:
             try:
@@ -313,14 +337,16 @@ def lines(got, order):
         nm = os.path.splitext(os.path.basename(rel))[0]
         said = [f"{k[4:]} {v.get('name') if v else 'off'}" for k, v in sorted(g["fix"].items())]
         out.append(f"{n}. {nm}: " + ("left alone, " + g["why"] if g["why"] else "; ".join(
-            ([", ".join(said)] if said else ["nothing to change"]) + g["notes"])))
+            ([", ".join(said)] if said else ["nothing to change"]) + g["notes"]))
+                   + ("; its grid on the USB isn't the Mac's" if g.get("apart") else ""))
     return out
 
 
 def count(got):
     done = [g for g in got.values() if not g["why"]]
     return {"songs": len(got), "fill": sum(bool(g["fix"]) for g in done), "same": sum(not g["fix"] for g in done),
-            "left": sum(bool(g["why"]) for g in got.values()), "cues": sum(len(g["fix"]) for g in done)}
+            "left": sum(bool(g["why"]) for g in got.values()), "cues": sum(len(g["fix"]) for g in done),
+            "apart": sum(bool(g.get("apart")) for g in got.values())}
 
 
 def asking(guard, found):
@@ -332,7 +358,8 @@ def plan(dir, src, usb, rels, keep=True, bars=True, look=None, mac_db=None, skip
     """What run() would do now, {rel: song()'s answer}: the same first step, dry, then songs(). Writes nothing."""
     import cues
     seen = cues.dry(dir, src, usb, rels, mac_db=mac_db, keep=keep, bars=bars, look=look, claim=claim(dir, rels))
-    return songs(dir, src, usb, rels, seen["state"], seen["data"], mac_db, look, skip, seen["unsure"], asking(guard, seen["yours"]), seen["taken"])
+    return songs(dir, src, usb, rels, seen["state"], seen["data"], mac_db, look, skip, seen["unsure"], asking(guard, seen["yours"]), seen["taken"],
+                 seen["runs"])
 
 
 def run(dir, src, usb, rels, sync=None, keep=True, bars=True, look=None, mac_db=None, skip=(), is_open=None,
