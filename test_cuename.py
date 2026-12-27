@@ -315,6 +315,7 @@ class Sync(unittest.TestCase):
                 self.deck.have[TWIN]["cues"]["hot:A"] = {"ms": 4000}  # (one set there since: new)
                 self.assertIn("1 cue named", self.twin()["line"])
                 cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+                cues.save(os.path.join(self.dir, "cues-history.json"), [])  # (else: a name you took off there)
                 cues.CLOCK.clear()
 
     def test_a_song_new_in_the_library_brings_old_cues(self):
@@ -403,14 +404,15 @@ class Sync(unittest.TestCase):
         self.run_sync(names="all")
         self.assertEqual(self.names()["hot:D"], "Drop 1 (20.1)")
 
-    def test_a_cue_added_later_renumbers_only_its_own_names(self):
+    def test_a_cue_added_later_renumbers_nothing(self):
+        """The song is yours (yourwork.py): the new cue gets its name, no name that's there is numbered anew."""
         self.known()
         self.set("hot:G")
         self.run_sync()
         self.assertEqual(self.names()["hot:G"], "Drop 1 (44.1)")
         self.set("hot:D")
         self.run_sync()
-        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop 1 (20.1)", "Drop 2 (44.1)"))
+        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop 1 (20.1)", "Drop 1 (44.1)"))
         self.mac.have[REL]["cues"]["hot:G"]["name"] = "BIG ONE"
         self.run_sync()
         self.set("hot:C")
@@ -453,8 +455,9 @@ class Sync(unittest.TestCase):
             self.assertEqual(self.on(self.deck, "hot:D")["ms"], 46852)
             self.run_sync()
 
-    def test_undo_of_a_renumbering_gives_the_earlier_name_back(self):
-        """"Drop 1" became "Drop 2" as a drop came in front: Undo makes it The Crate's "Drop 1" again, no name of yours."""
+    def test_undo_of_a_later_name_keeps_the_earlier_one_the_crates(self):
+        """A drop set in front of a named one gets its name, "Drop 1" beside it stays as it is; Undo takes the new name
+        off and leaves the first The Crate's, no name of yours."""
         self.smart()
         self.known()
         self.set("hot:G")
@@ -462,7 +465,7 @@ class Sync(unittest.TestCase):
         first = self.state()["labels"][REL]["gave"]
         self.set("hot:D")
         self.run_sync(smart="all")
-        self.assertEqual(self.names()["hot:G"], "Drop 2 (44.1)")
+        self.assertEqual((self.names()["hot:G"], self.names()["hot:D"]), ("Drop 1 (44.1)", "Drop 1 (20.1)"))
         cues.undo(self.dir, self.src, "", is_open=lambda: False)
         note, songs = self.state()["labels"][REL], smartcues.load(self.dir)["songs"]
         self.assertEqual(note["gave"], first)
@@ -473,10 +476,10 @@ class Sync(unittest.TestCase):
             self.assertEqual((self.names()["hot:G"], self.names()["hot:D"]), ("Drop 1 (44.1)", None))
             self.run_sync(smart="all")
         self.assertIsNone({c["pad"]: c.get("name") for c in cuelearn.yours(self.dir, REL)}["hot:G"])
-        self.deck.have[REL]["cues"]["hot:D"].update(name="Drop", color="#e62828")  # (yours now: it counts, so G is 2 again)
+        self.deck.have[REL]["cues"]["hot:D"].update(name="Drop", color="#e62828")  # (yours now)
         self.set("hot:C")
         self.run_sync(smart="all")
-        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop", "Drop 2 (44.1)"))
+        self.assertEqual((self.names()["hot:D"], self.names()["hot:G"]), ("Drop", "Drop 1 (44.1)"))
 
     def test_the_sheet_counts_the_names_first(self):
         """"What will change" (preview): the cues the sync then names, with no song listened to and nothing kept."""
@@ -672,10 +675,10 @@ class OnlyTheName(unittest.TestCase):
         run("CREATE TABLE contentCue (ID, ContentID, Cues, rb_cue_count, UUID, rb_data_status, rb_local_data_status, "
             "rb_local_deleted, rb_local_synced, rb_local_usn, created_at, updated_at)")
         run("CREATE TABLE djmdContent (ID, FolderPath, UUID, AnalysisDataPath, CueUpdated, rb_local_usn, updated_at, "
-            "rb_local_deleted)")
+            "rb_local_deleted, created_at)")
         run("CREATE TABLE djmdCue (ID, ContentID, Kind, InMsec, InFrame, OutMsec, OutFrame, Color, ColorTableIndex, "
             "Comment, updated_at, created_at, rb_local_usn, rb_local_deleted)")
-        run("INSERT INTO djmdContent VALUES ('1', :p, 'u', '', '0', 1, '', 0)", p="/m/" + REL)
+        run("INSERT INTO djmdContent VALUES ('1', :p, 'u', '', '0', 1, '', 0, '')", p="/m/" + REL)
         run("INSERT INTO djmdCue VALUES ('7', '1', 1, 1000, 151, -1, 0, -1, 43, '', '', '', 1, 0)")
         have = cues.mac_read(lib, "/m", [REL])
         cues.mac_write(lib, have, {REL: {k: cues.project("mac", k, dict(v, name="N"), REL)

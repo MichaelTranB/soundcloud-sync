@@ -3,6 +3,7 @@ itself (yourwork.py). Libraries are in memory (test_smartcues.Fake), songs inven
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_yourwork"""
 import json, os, time, unittest
+from unittest import mock
 
 import cueedit, cues, safesync, smartcues, smartedit, yourwork
 import test_cue_redo
@@ -27,6 +28,7 @@ class Base(unittest.TestCase):
         pads = {"hot:A": A, "hot:B": B, "hot:C": C} if pads is None else pads
         out = [Fake(n, k, {SONG: {q: cues.project(k, q, v, SONG) for q, v in pads.items()}})
                for n, k in (("mac", "mac"), ("engine@X", "engine"), ("usbdb@X", "usbdb"), ("usbanlz@X", "usbanlz"))]
+        out[0].file = os.path.join(self.dir, "master.db")
         self.sync(out, smart="off")
         self.age()
         return out
@@ -385,6 +387,27 @@ class Page(Base):
                     self.sync(places, smart="off")
                     self.assertEqual([self.names(p) for p in places], [{"hot:A": "Later", "hot:C": "Mine"}] * 4)
 
+    def test_a_name_colour_or_spot_set_on_the_page_stays_with_another_pad_changed_in_rekordbox(self):
+        """Saved before the sync that brings the other pad in, or after it: the same."""
+        for i in (0, 3):
+            for new in ({"name": "Page"}, {"color": "#28e214"}, {"ms": 9100}):
+                for first in (True, False):
+                    with self.subTest(place=i, new=new, before_the_sync=first):
+                        self.tearDown()
+                        self.setUp()
+                        places = self.four()
+                        places[i].have[SONG]["cues"]["hot:C"]["name"] = "Mine"
+                        places[i].have[SONG].update(time=time.time() - 30, changed=time.time() - 30)
+                        if not first:
+                            self.sync(places, smart="off")
+                            self.age(5)
+                        cueedit.queue(self.dir, SONG, {"hot:B": B}, {"hot:B": {**B, **new}}, time.time() - 2)
+                        for _ in range(2):
+                            self.sync(places, smart="off")
+                            for p in places:
+                                got = p.cues(SONG)
+                                self.assertEqual({k: got["hot:B"].get(k) for k in new}, new, p.name)
+                                self.assertEqual((got["hot:B"]["ms"], got["hot:C"]["name"]), (new.get("ms", 9000), "Mine"))
 
 
 class Clash(Base):
@@ -571,6 +594,143 @@ class OnTheWay(Base):
                     self.assertEqual([(p.cues(SONG)["hot:A"]["name"], p.cues(SONG)["hot:B"]["ms"]) for p in places],
                                      [("Mine", want)] * 3)
                 self.assertNotIn("way", cues.load(os.path.join(self.dir, "cues-state.json"), {}))
+
+
+class Before(Base):
+    """What you set before this version was in: an older one took your cue in as its own, so what it noted of the last
+    run (cues-state.json) no longer says that it's yours."""
+    D, H = 41200, 109772
+    OURS = {"D": "Drop 1 (25.1)", "H": "Drop 2 (65.1)"}
+
+    def older(self, pads=("D", "H"), names=OURS):
+        """The Crate's cues on every pad, its first drops at D and H since given up ("gone"). You set those spots on
+        the stick yourself, and a run of the older version carried them to Engine only."""
+        crate = {f"hot:{k}": {"ms": 1000 + 13714 * i, "name": f"Part {k}", "color": "#305aff"}
+                 for i, k in enumerate("ABCDEFG")}
+        his = {f"hot:{k}": {"ms": getattr(self, k), **({"name": names[k], "color": "#e62828"} if names else {})} for k in pads}
+        places = self.four(crate)
+        for p in places[1::2]:  # (Engine, the stick's files)
+            p.have[SONG]["cues"].update({k: cues.project(p.kind, k, v, SONG) for k, v in his.items()})
+        self.now(places[3])
+        data = smartcues.load(self.dir)
+        pts = [{"s": v["ms"] / 1000, "label": v["name"], "id": i + 1, "pad": k[4:]} for i, (k, v) in enumerate(crate.items())]
+        data.setdefault("songs", {})[SONG] = {
+            "points": pts, "bar": 1.714, "lead": 0, "v": smartcues.VERSION, "size": 0, "rb": False, "hand": 1,
+            "placed": [p["id"] for p in pts], "gone": [[getattr(self, k) / 1000, self.OURS[k]] for k in "DH"]}
+        data.pop("yours", None)
+        smartcues.save(self.dir, data)
+        state = cues.load(self.file("cues-state.json"), {})
+        for k in ("by", "readAt", "rbCount"):
+            state.pop(k, None)
+        t = state["tracks"][SONG]
+        for p in places:
+            t[p.name] = json.loads(json.dumps(p.have[SONG]["cues"]))
+        t["truth"] = {**t["truth"], **his}
+        cues.save(self.file("cues-state.json"), state)
+        rows = [{"rel": SONG, "key": k, "place": p.name, "old": None, "new": cues.project(p.kind, k, v, SONG)}
+                for p in places for k, v in crate.items()]
+        rows += [{"rel": SONG, "key": k, "place": "engine@X", "old": None, "new": cues.project("engine", k, v, SONG)}
+                 for k, v in his.items()]
+        cues.save(self.file("cues-history.json"), [{"time": 1, "usb": "", "changes": rows}])
+        return places, {**crate, **his}
+
+    def file(self, name):
+        return os.path.join(self.dir, name)
+
+    def stays(self, places, want, smart="all"):
+        for i in range(3):
+            was = [json.dumps(p.have, sort_keys=True) for p in places]
+            self.sync(places, smart=smart)
+            for p in places:
+                self.assertEqual({k: v["ms"] for k, v in p.cues(SONG).items()}, {k: v["ms"] for k, v in want.items()},
+                                 (p.name, i))
+            if i:
+                self.assertEqual([json.dumps(p.have, sort_keys=True) for p in places], was)
+            self.age()
+
+    def test_a_drop_you_set_where_the_crate_once_had_one_stays(self):
+        for pads in ("D", "H", "DH"):
+            for names in (self.OURS, None):
+                with self.subTest(pads=pads, named=bool(names)):
+                    self.tearDown()
+                    self.setUp()
+                    self.stays(*self.older(pads, names))
+
+    def test_a_cue_the_older_run_took_out_everywhere_else_comes_back_from_the_stick(self):
+        """It never had it in the shared cues: only the stick's files have yours."""
+        places, want = self.older("D")
+        runs = cues.load(self.file("cues-history.json"), [])
+        runs[0]["changes"] = [h for h in runs[0]["changes"] if not (h["key"] == "hot:D" and h["new"]["ms"] == self.D)]
+        cues.save(self.file("cues-history.json"), runs)
+        state = cues.load(self.file("cues-state.json"), {})
+        old = {"ms": 1000 + 13714 * 3, "name": "Part D", "color": "#305aff"}
+        state["tracks"][SONG]["truth"]["hot:D"] = old
+        places[1].have[SONG]["cues"]["hot:D"] = cues.project("engine", "hot:D", old, SONG)
+        state["tracks"][SONG]["engine@X"]["hot:D"] = dict(places[1].have[SONG]["cues"]["hot:D"])
+        cues.save(self.file("cues-state.json"), state)
+        self.stays(places, want)
+
+    def test_the_crates_own_cues_are_no_change_of_yours(self):
+        places, _ = self.older("")
+        self.sync(places)
+        self.assertNotIn(SONG, smartcues.load(self.dir).get("yours", {}))
+
+    def test_a_library_that_only_lags_behind_is_no_change_of_yours(self):
+        """The stick's files have what The Crate itself wrote there last, the other libraries what came after."""
+        places, want = self.older("")
+        new = {"ms": 60000, "name": "Later", "color": "#305aff"}
+        runs = cues.load(self.file("cues-history.json"), [])
+        runs.append({"time": 2, "usb": "", "changes": [
+            {"rel": SONG, "key": "hot:C", "place": p.name, "old": None, "new": cues.project(p.kind, "hot:C", new, SONG)}
+            for p in places[:3]]})
+        cues.save(self.file("cues-history.json"), runs)
+        state = cues.load(self.file("cues-state.json"), {})
+        t = state["tracks"][SONG]
+        for p in places[:3]:
+            p.have[SONG]["cues"]["hot:C"] = cues.project(p.kind, "hot:C", new, SONG)
+            t[p.name]["hot:C"] = dict(p.have[SONG]["cues"]["hot:C"])
+        t["truth"]["hot:C"] = new
+        cues.save(self.file("cues-state.json"), state)
+        self.stays(places, {**want, "hot:C": new}, smart="off")
+        self.assertNotIn(SONG, smartcues.load(self.dir).get("yours", {}))
+
+    def test_a_run_of_the_older_version_in_between_is_noticed(self):
+        places, _ = self.older("D")
+        with mock.patch.object(cues, "crate", lambda src, every=self.rels: every):  # (a run over every song)
+            self.rels = None
+            self.sync(places)
+        state, names = cues.load(self.file("cues-state.json"), {}), {p.name for p in places}
+        self.assertEqual(yourwork.signed(state), names)
+        state["tracks"][SONG]["mac"]["hot:A"]["ms"] += 1
+        self.assertEqual(yourwork.signed(state), names - {"mac"})
+
+    def test_what_you_change_on_the_page_later_is_no_longer_held(self):
+        places, _ = self.older("D")
+        self.sync(places)
+        song, v = smartcues.load(self.dir)["songs"][SONG], places[0].cues(SONG)["hot:D"]
+        self.assertTrue(yourwork.is_own(song, "mac", "hot:D", SONG, v))
+        smartedit._cut_at(song, [[self.D / 1000]])
+        self.assertFalse(yourwork.is_own(song, "mac", "hot:D", SONG, v))
+
+
+class Pads(Base):
+    """Only D and H set by you, with no name, somewhere among The Crate's: every pad stays where it is."""
+
+    def test_new_drops_earlier_or_later_than_the_cues_around_them(self):
+        base = {f"hot:{k}": {"ms": 10000 * (i + 1), "name": f"Part {i}", "color": "#305aff"} for i, k in enumerate("ABCDEFGH")}
+        for d, h in ((25000, 64000), (52500, 75500), (5000, 95000), (30010, 70020)):
+            for i in (0, 3):
+                with self.subTest(d=d, h=h, place=i):
+                    self.tearDown()
+                    self.setUp()
+                    places = self.four(base)
+                    self.now(places[i])
+                    places[i].have[SONG]["cues"].update({"hot:D": {"ms": d}, "hot:H": {"ms": h}})
+                    want = {k: v["ms"] for k, v in base.items()} | {"hot:D": d, "hot:H": h}
+                    for smart in ("all", "new", "all"):
+                        self.sync(places, smart=smart)
+                        self.assertEqual([{k: v["ms"] for k, v in p.cues(SONG).items()} for p in places], [want] * 4)
+                        self.age()
 
 
 if __name__ == "__main__":

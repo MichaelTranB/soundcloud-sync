@@ -630,8 +630,9 @@ def cue_list(rows):
     return json.dumps(items, ensure_ascii=False, separators=(",", ":")), len(items)
 
 
-def mac_write(db, have, writes):
-    """Puts the cues in ({rel: {key: cue}}): djmdCue rows, their copy in contentCue, the song's cue counter."""
+def mac_write(db, have, writes, gave=None):
+    """Puts the cues in ({rel: {key: cue}}): djmdCue rows, their copy in contentCue, the song's cue counter. gave: {rel:
+    pads} The Crate named (crate_named): with only the name put on it, your cue keeps the time you last changed it."""
     from sqlalchemy import text
     run = lambda sql, **p: db.session.execute(text(sql), p)
     db.session.flush()  # (the change counter as pyrekordbox last left it: its numbers and these never the same)
@@ -661,6 +662,9 @@ def mac_write(db, have, writes):
                 row = run("SELECT Kind, InMsec, OutMsec, Comment, Color, ColorTableIndex FROM djmdCue WHERE ID = :id",
                           id=h["rows"][key]).first()
                 cols = rb_change("mac", key, row, v, cols)
+                if key in ((gave or {}).get(rel) or ()) and not row[3] and not {
+                        "InMsec", "OutMsec", "Color", "ColorTableIndex"} & set(cols):
+                    cols.pop("updated_at")
                 run("UPDATE djmdCue SET " + ", ".join(f"{c} = :{c}" for c in cols) + " WHERE ID = :id",
                     id=h["rows"][key], **cols)
                 continue
@@ -1552,9 +1556,10 @@ def smart_want(song, p, place, key, rel, lead):
 
 def smart_fix(song, place, rel, cues, named=None):
     """What a place must get so The Crate's smart cues on it are as on the page: {key: cue, or None to take off}."""
-    import smartedit
+    import smartedit, yourwork
     pts = {p["id"]: p for p in smartedit.ids(song)}
-    out, ours = {}, smart_ours(song, place, rel, cues, named)
+    out, ours = {}, {k: i for k, i in smart_ours(song, place, rel, cues, named).items()
+                     if not yourwork.is_own(song, place, k, rel, cues[k])}  # (one you set there yourself stays)
     held = set(ours) - set(smart_ours(song, place, rel, cues, named, resave=False)) if rel in CLOCK else set()
     for key, pid in ours.items():
         v, p = cues[key], pts.get(pid)
@@ -1596,21 +1601,21 @@ def smart_recolored(song, p, place, key, rel, v, want=None):
                                         for label in smartedit.labels(song, p)))  # (and a part's it marked before)
 
 
-def smart_edit(rel, song, places, truth, bases, writes, keep, held):
+def smart_edit(rel, song, places, truth, bases, writes, keep, held, out=()):
     """Your edits on the page (renamed, moved, taken off) reach every place that has the song. keep: the shared
     cues (truth) change, and merge() takes the change everywhere; a cue taken off is taken off each place here
-    (merge never takes one off). Places that can't be written now (rekordbox open): held, for next run. Returns the
+    (merge never takes one off). out: cues you took out, still in a library that lags behind. Places that can't be written now (rekordbox open): held, for next run. Returns the
     times (ms) of its cues whose colour you took off on a deck, for tint() to leave."""
     if not song.get("points") and not song.get("gone"):
         return []
-    import cuemend, smartedit
+    import cuemend, smartedit, yourwork
     pts, bared = {q["id"]: q for q in smartedit.ids(song)}, []
     was = dict(truth)  # (the pads' names before this run takes any off: a USB's nameless cue goes by them)
     if keep:
         for p in places:  # (placed before cues were kept in step: the shared cues get them first)
             have = p.cues(rel) if p.kind in ("mac", "usbdb") else None
             for key in smart_ours(song, p.kind, rel, have or {}):
-                if key not in truth:
+                if key not in truth and key not in out:
                     truth[key] = clean(have[key])
         for key, v in smart_fix(song, "mac", rel, truth).items():
             if v is None:
@@ -1631,8 +1636,9 @@ def smart_edit(rel, song, places, truth, bases, writes, keep, held):
         if keep and not apart:
             were = smart_ours(song, p.kind, rel, {k: v for k, v in (bases.get(p.name) or {}).items() if v}, named)
             for key, pid in smart_ours(song, p.kind, rel, cues, named).items():  # merge() mustn't take the old one
-                if were.get(key, pid) != pid:  # (another of its cues on the pad since the last run: you swapped
-                    continue  # them there, and merge() takes that everywhere)
+                if were.get(key, pid) != pid or yourwork.is_own(song, p.kind, key, rel, cues[key]):  # (another of its
+                    continue  # cues on the pad since the last run: you swapped them there, or it's one you set:
+                    # merge() takes that everywhere)
                 v, base = cues[key], bases.setdefault(p.name, {})  # for your edit
                 last = base.get(key)  # (None: a stick not seen before, which can't tell an edit from an old copy)
                 had = (last or {}).get("color")
@@ -1891,7 +1897,7 @@ def read_now(state, places, rels, full):
 
 
 def name_cues(namer, rel, records, places, truth, before, state, known, writes, bases, hist, n, held, skip, wait=False,
-              look=None):
+              look=None, his=False):
     """Gives a song's new cues without a name their names (cuename.py), right after merge() worked out what each place
     gets (writes, its history from n on): the name goes along with the cue, or alone where the cue is already, and
     with it the part's colour where the cue has none of yours (tint; look: your phrase names and colours). Undo
@@ -1899,21 +1905,38 @@ def name_cues(namer, rel, records, places, truth, before, state, known, writes, 
     waits for your Go gets none: it would go over both edits. Returns the cues named, {pad: ms}, and which of them had
     a name of The Crate's before, {pad: its "gave" entry}. records: the song's smart cue record and its copies'; known:
     the places read on an earlier run, as read_before() tells them (known(place, song)); wait: only note which are new,
-    named on a later run."""
-    import cuename
+    named on a later run. his: a song you changed yourself (yourwork.py): a cue without a name gets one and that is all,
+    no colour and no new number; one that had a name stays without, but set again on a deck it keeps the name it had."""
+    import cuename, smartedit
     notes = state.setdefault("labels", {})
     note = notes.get(rel) or {}
 
     def bare_at(key, ms, deck):
         return any(known(p, rel) and (p.kind == "engine" or not deck) and (v := (p.cues(rel) or {}).get(key))
                    and not v.get("name") and near(p.kind, rel, v["ms"], ms) for p in places)
+    was_given = dict(note.get("gave") or {})
     cuename.settle(note, truth, before, bare_at)
     gave = dict(note["gave"])
     asked = {k for r, k in (GUARD.held if GUARD is not None else ()) if r == rel}
-    got = {} if wait else namer.song(rel, truth, note, skip, asked)
+    again = {}
+    for k, v in truth.items() if his else ():
+        if k.startswith("hot:") and cuename.open_to(v) and k not in asked and k not in skip:
+            b = before.get(k) or {}
+            if b.get("name") and abs(b["ms"] - v["ms"]) <= smartedit.NEAR_MS and cuename.at_spot(note.get("todo"), v["ms"]):
+                again[k] = b["name"]  # (the deck writes a cue over without its name)
+                if k in was_given and was_given[k][1] == b["name"]:
+                    note["gave"][k] = was_given[k]
+            elif cuename.at_spot(namer.named(rel).get(k), v["ms"]):
+                note["leave"] = sorted({*(note.get("leave") or ()), v["ms"]})
+            else:
+                continue
+            note["todo"] = [m for m in note.get("todo") or () if not cuename.at_spot([v["ms"]], m)]
+    got = {} if wait else namer.song(rel, {**truth, **{k: {**truth[k], "name": x} for k, x in again.items()}}, note, skip,
+                                     asked, his)
+    got = {**again, **got}
     for key, name in got.items():
         was, truth[key] = truth[key], clean({**truth[key], "name": name})
-        part = part_color(truth[key], {}, look, (), namer.tpl)
+        part = not his and part_color(truth[key], {}, look, (), namer.tpl)
         if part and was.get("color") != part and undeck(key, was.get("color")) in (None, part):
             truth[key]["color"] = part
             tinted_note(state, rel, "gave", [was["ms"]])
@@ -3489,6 +3512,12 @@ def engine_running():
     return usbsongs.running("engine")
 
 
+def crate_named(state, labels):
+    """{rel: pads} whose name is one The Crate gave, this run (labels) or before (it may still be on its way)."""
+    notes = state.get("labels") or {}
+    return {r: {*(labels.get(r) or ()), *((notes.get(r) or {}).get("gave") or ())} for r in {*labels, *notes}}
+
+
 def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
     """Writes each place's changes ({place name: {rel: {key: cue}}}); returns the names whose write went through.
     deck_open: Engine DJ open now (engine_running), asked again just before Engine's own write."""
@@ -3536,7 +3565,7 @@ def apply(places, usb, writes, backups, problems, is_open, deck_open=None):
                 p.db.session.execute(__import__("sqlalchemy").text("PRAGMA wal_checkpoint(TRUNCATE)"))
                 rekordbox.backup(p.file, backups)
                 try:
-                    mac_write(p.db, p.have, w)
+                    mac_write(p.db, p.have, w, getattr(p, "named", None))
                     p.db.session.commit()
                 except Exception:
                     p.db.session.rollback()
@@ -4025,7 +4054,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if hs:
                     _hold(state, here, r, {**smart_base(state, r, here), **{
                         str(LETTERS.index(h["key"][4:])): h["new"] for h in hs}})
-            save(os.path.join(dir, "cues-state.json"), state)
+            yourwork.keep_state(dir, state, yourwork.looked(me, places, full))
             sending_done(dir, places, rels, writes, done, here, sfailed | sfail | serato_of.failed)
             hist = [h for h in hist if h["place"] in done and h["key"] in writes[h["place"]].get(h["rel"], {})]
             hist += [dict(h, redo=True) for r in rels if r in sseen for h in sseen[r]
@@ -4133,7 +4162,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             sure = rel in mfix and not _set_since(rel, places, bases, truth)  # (a cue set after its plan: his,
             snap = _mend_snap(truth, writes, rel) if rel in mfix else None  # so its own fill looks again)
             if not his or song.get("hand"):  # (hand: your own edit of one of The Crate's cues on the page)
-                tinted_note(state, rel, "leave", smart_edit(rel, song, places, truth, bases, writes, True, edits))
+                tinted_note(state, rel, "leave", smart_edit(rel, song, places, truth, bases, writes, True, edits,
+                                                             {*(state.get("off") or {}).get(rel, ()), *(me.gone.get(rel) or ())}))
                 if his and rel not in edits and all(p.writable for p in places):
                     song.pop("hand")
             refilled = refill and song.get("fill") and rel not in pads and not his \
@@ -4196,10 +4226,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                            and project(kinds.get(h["place"]), h["key"], h["old"], rel) != h["new"]}
                 old_truth[rel] = {**before, **{k: v for k, v in truth.items()
                                                if before.get(k) is None and v is not None and k not in swapped}}
-            if namer and not his:
-                given, was = name_cues(namer, rel, [s for s in [songs.get(rel), *twins_of(rel)] if s], places, truth, before, state, seen_there, w, bases, hist, n,
-                                  held, {*holds[rel], *nameless_kept(state, rel, truth)}, rel in redone,
-                                  data.get("look"))
+            if namer:
+                given, was = name_cues(namer, rel, [s for s in [songs.get(rel), *twins_of(rel)] if s], places, truth,
+                                       before, state, seen_there, w, bases, hist, n, held,
+                                       {*holds[rel], *nameless_kept(state, rel, truth), *wait}, rel in redone,
+                                       data.get("look"), his)
                 if given:
                     labels[rel] = given
                     renamed.update({rel: was} if was else {})
@@ -4275,7 +4306,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             form = serato_form(dir, rel, t.get("truth") or {}, songs)
             if form != {f"hot:{LETTERS[int(i)]}": v for i, v in (t.get(here) or {}).items() if v}:
                 due[rel] = form  # (pad_serato's)
-        yourwork.refuse(me, places, writes, force, mfix, problems)
+        yourwork.refuse(me, places, writes, force, mfix, problems, named := crate_named(state, labels))
+        for p in places:
+            p.named = named
         sending_note(dir, writes, here, [*redone, *late], due, yours)
         done = apply(places, usb, writes, backups, problems, is_open)
         smart_serato(dir, src, usb, rels, data, marks, problems,
@@ -4374,7 +4407,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         held_note(state, rels, places, songs, writes, done)
         if not DRY:
             yourwork.note(dir, me, state, places, done)
-        save(os.path.join(dir, "cues-state.json"), state)
+        yourwork.keep_state(dir, state, yourwork.looked(me, places, full))
         sending_done(dir, places, rels, writes, done, here, sfail | sunread)
         if pads:
             pad_take(dir, taken, writes, done, sfail, {r: pads[r].get("t") for r in force}, hist)
@@ -4774,6 +4807,8 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                                       not (c["old"] is None and not c.get("redo")) and not c.get("lost") and
                                       (mend is None or c.get("mend"))], left, pads)
         state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        import yourwork
+        fits = yourwork.signed(state)
         had = {p.name: {rel: dict(smart_base(state, rel, p.name)) for rel in rels} for p in places}
         for rel, back in pads.items():
             _hold(state, here, rel, {**smart_base(state, rel, here), **back})
@@ -4829,7 +4864,7 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                           back=(last.get("nameless") or {}).get(rel))
         import smartcues
         held_note(state, rels, places, smartcues.load(dir)["songs"], writes, done, had)
-        save(os.path.join(dir, "cues-state.json"), state)
+        yourwork.keep_state(dir, state, was=fits)
         sending_done(dir, places, rels, writes, done, here, was=noted)
         if not left and len(done) == len(writes):
             if redone:  # (the songs as they were before the redo, which isn't done again, nor offered till something

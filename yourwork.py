@@ -14,12 +14,13 @@ be told, rekordbox's song stays exactly as it is and is named in the log.
 
 safe_copy() is the whole of rekordbox's library, copied once before a run writes it; without a good copy (hold()) the
 run writes nothing there. stamp() tells whether the library changed since it was read. Standard library only."""
-import json, os, shutil, time
+import json, os, shutil, time, zlib
 
 HOLD = "CRATE_RB_HOLD"  # (set for a run whose safety copy couldn't be made: rekordbox counts as open, nothing goes in)
 GRIDS = "grids-yours.json"  # {rel: when a grid moved in rekordbox was seen} (gridedit.carry, taken by find)
 COPIES, KEEP = "rekordbox-start", 20
 RB = ("mac", "usbdb", "usbanlz")  # (rekordbox's: this Mac's library, and the USB's own, its database and its files)
+OWN_MS = 60  # (a cue of yours is still that one where a library or a deck keeps it a little apart)
 START = (40, 60)  # (ms: an MP3's start, by which a player moves every cue it saves again: cues.resaved)
 WAITING = ("fill", "redid", "redkeys", "redtruth", "redhist", "rednames", "redserato", "redsince", "redsticks", "sure")
 
@@ -180,12 +181,97 @@ def _mem_near(key, cues):
     return [k for k, v in cues.items() if v and k.startswith("mem:") and abs(int(k[4:]) - ms) <= c.SAME_MS]
 
 
+def _marks(state):
+    """A short sign of what the state says each library held (state "by"): one that doesn't fit was written by an older
+    version of The Crate, which didn't know which songs are yours."""
+    by = {}
+    for rel, t in sorted((state.get("tracks") or {}).items()):
+        for name, v in (t or {}).items():
+            if name != "truth" and v:
+                line = json.dumps([rel, v, t.get("truth")], sort_keys=True).encode()
+                by[name] = zlib.crc32(line, by.get(name, 0))
+    return by
+
+
+def keep_state(dir, state, sure=(), was=None):
+    """Saves cues-state.json, signed (_marks) for the places it's known of: those looked at just now (sure), and those
+    whose sign fitted before (was: signed())."""
+    import cues
+    by = _marks(state)
+    state["by"] = {n: v for n, v in by.items() if n in sure or n in (was if was is not None else signed(state))}
+    cues.save(os.path.join(dir, "cues-state.json"), state)
+
+
+def signed(state):
+    """The places whose record in the state is this version's own."""
+    had = state.get("by") or {}
+    return {n for n, v in _marks(state).items() if had.get(n) == v}
+
+
+def recall(dir, state, places, rels):
+    """What you changed before this version looked: an older one took a cue of yours in as if it were its own, so the
+    state alone no longer tells. A cue that isn't what The Crate itself last wrote in that library (cues-history.json)
+    is yours; one on the stick it never wrote, when rekordbox's other libraries have it otherwise. Where the shared cues
+    lost it, the state gets what The Crate wrote, so find() sees your change. Returns {rel: {key: (cue, when)}}."""
+    import cues
+    fits, out = signed(state), {}
+    old = [p for p in places if p.kind in RB + ("engine",) and p.name not in fits and not (cues.FOLLOW and p.kind != "mac")
+           and any((t or {}).get(p.name) for t in (state.get("tracks") or {}).values())]
+    if not old:
+        return out
+    last, ever = {}, {}
+    for run in cues.load(os.path.join(dir, "cues-history.json"), []):
+        for h in run.get("changes") or []:
+            if not h.get("lost"):
+                last[h["place"], h["rel"], h["key"]] = h["new"]
+                if h["new"]:
+                    ever.setdefault((h["rel"], h["key"]), []).append(h["new"])
+    for p in old:
+        bare = {}
+        for rel in rels:
+            have, t = p.cues(rel), (state["tracks"].get(rel) or {})
+            if not have or rel in p.failed or not t.get(p.name) or rel in ((state.get("held") or {}).get(p.name) or {}):
+                continue
+            nameless = p.kind == "usbanlz" and not any(v.get("name") or v.get("color") for v in have.values() if v)
+
+            def alike(key, a, b):
+                return bool(a) == bool(b) and (not a or cues.same(p.kind, key, rel, a, b) or nameless and all(
+                    cues.near(p.kind, rel, a.get(f), b.get(f)) for f in ("ms", "end")))
+            truth = t.get("truth") or {}
+            for key, v in have.items():
+                if not v or not alike(key, v, t[p.name].get(key)):
+                    continue  # (changed since the last run: find)
+                was = last.get((p.name, rel, key))
+                if was is None:
+                    libs = [t[n] for n in t if n != p.name and side(n) and t[n] and
+                            (n == "mac" or n.partition("@")[2] == p.name.partition("@")[2])]
+                    if (p.name, rel, key) in last or p.kind != "usbanlz" or not libs or any(alike(
+                            key, v, cues.project(p.kind, key, b[key], rel) if b.get(key) else None) for b in libs):
+                        continue
+                    was = libs[0].get(key)
+                if alike(key, v, was) or was and _players_save(p, rel, {key}, have, {**t[p.name], key: was}, truth):
+                    continue
+                at = p.time(rel, key)
+                out.setdefault(rel, {})[key] = (v, at)
+                now = cues.project(p.kind, key, truth[key], rel) if truth.get(key) else None
+                if alike(key, v, now) or any(alike(key, v, e) for e in ever.get((rel, key), ())):
+                    continue  # (the shared cues have it, or had it and it was changed since)
+                if (p.name, rel, key) not in last and any(q.kind == "mac" and q.cues(rel) is not None and
+                                                          q.time(rel, key) >= at for q in places):
+                    continue  # (later on the Mac: only not on the stick yet)
+                bare.setdefault(rel, {})[key] = was
+        for rel, keys in bare.items():
+            state["tracks"][rel][p.name] = {k: v for k, v in {**state["tracks"][rel][p.name], **keys}.items() if v}
+    return out
+
+
 def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
     """What you did since the last run (Yours); the songs are marked in data (smart-cues.json, saved by the caller).
     truth(rel): the shared cues; sent: what a stopped run may have put in (cues.sending)."""
     import cues
     me, songs = Yours(), data.setdefault("songs", {})
-    me.sent = sent
+    me.sent, me.fits = sent, signed(state)
+    before = recall(dir, state, places, rels)
     try:
         last = os.path.getmtime(os.path.join(dir, "cues-state.json"))
     except OSError:
@@ -244,12 +330,13 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
         known = set(rels)
         me.grid = {r: w for r, w in _load(os.path.join(dir, GRIDS)).items() if r in known and isinstance(w, list)}
     marks = data.setdefault("yours", {})
-    me.new = (set(me.edits) | set(me.gone) | set(me.grid)) - me.unsure
+    me.new = (set(me.edits) | set(me.gone) | set(me.grid) | set(before)) - me.unsure
     for rel in me.new:
         marks[rel] = time.time()
         me.settle(rel)
     _still_waiting(me, state, main, rels)
     me.his = {r for r in rels if r in marks} | me.unsure
+    _own(me, before, places, songs)
     for rel in me.his:
         song = songs.get(rel)
         if not isinstance(song, dict):
@@ -262,6 +349,42 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
             for k in WAITING:
                 song.pop(k, None)
     return me
+
+
+def _own(me, before, places, songs):
+    """Notes on a song's smart cue record which cues you set yourself (song "mine": {key: [ms, when]}): one of these is
+    never The Crate's, even at a spot and with a name it once used (cues.smart_fix)."""
+    here = {p.name: p for p in places}
+    both = {"mac", "usbanlz"} <= {p.kind for p in places}
+    for rel in me.his if both else ():  # (gone everywhere since: no longer noted)
+        note, have = (songs.get(rel) or {}).get("mine"), [p.cues(rel) or {} for p in places]
+        for key in [k for k in note or () if not any(_mem_near(k, h) for h in have)]:
+            note.pop(key)
+    for rel in set(me.edits) | set(before):
+        song = songs.get(rel)
+        if not isinstance(song, dict):
+            continue
+        note = song.setdefault("mine", {})
+        for key, (v, at) in (before.get(rel) or {}).items():
+            note[key] = [v["ms"], at]
+        for name, keys in (me.edits.get(rel) or {}).items():
+            for key, at in keys.items():
+                v = here[name].cues(rel).get(key)
+                if v and at >= (note.get(key) or (0, 0))[1]:
+                    note[key] = [v["ms"], at]
+
+
+def is_own(song, place, key, rel, v):
+    """True for a cue you set yourself (_own), unless you took The Crate's off at that spot on the page since."""
+    import cues
+    note = song.get("mine") or {}
+    for k in _mem_near(key, dict.fromkeys(note, True)):
+        ms, at = note[k]
+        want = cues.project(place, key, {"ms": ms}, rel) if place != "serato" else {"ms": ms}
+        if want and abs(v["ms"] - want["ms"]) <= OWN_MS and not any(
+                t > at and abs(s * 1000 - ms) <= OWN_MS for s, t in song.get("cutat") or ()):
+            return True
+    return False
 
 
 def _still_waiting(me, state, places, rels):
@@ -506,10 +629,11 @@ def _off(rel, key, places, truth, bases, writes, hist, held):
                 held.add((rel, k))
 
 
-def refuse(me, places, writes, force, fixed, problems):
+def refuse(me, places, writes, force, fixed, problems, named=None):
     """The last look before anything is written: a cue you set, changed or took out in rekordbox or Engine since the
     last run is never changed there, unless what wins is newer and yours too (the Cue Editor's: force; another
-    library's), or you pressed Put them back (fixed). A song it can't be told of is left as it is in rekordbox."""
+    library's), or you pressed Put them back (fixed). A song it can't be told of is left as it is in rekordbox.
+    named: {rel: pads} The Crate named this run (cuename.py): the name alone may go on your cue that has none."""
     import cues
     over = set()
     for p in places:
@@ -523,6 +647,8 @@ def refuse(me, places, writes, force, fixed, problems):
                     mine = key in (edits.get(p.name) or {}) or (gone.get(key) or (0, ""))[1] == p.name
                     if not mine or key in force.get(rel, ()) or v == new or \
                             v and new and cues.same(p.kind, key, rel, v, new) or \
+                            v and new and not v.get("name") and key in ((named or {}).get(rel) or ()) and \
+                            {**new, "name": None} == {**v, "name": None} or \
                             any(key in e for n, e in edits.items() if n != p.name) or \
                             key in gone and gone[key][1] != p.name:
                         continue
@@ -554,6 +680,11 @@ def said(me):
     out += [f"a waiting auto cue step dropped on {s(len(me.dropped))}"] if me.dropped else []
     out += [f"refused over your work: {', '.join(sorted({f'{r} {k}' for r, k, _ in me.refused})[:5])}"] if me.refused else []
     return "; ".join(out)
+
+
+def looked(me, places, full):
+    """The places every song's cues were looked at in just now (keep_state)."""
+    return {p.name for p in places if full and not getattr(p, "failed", None)} | me.fits
 
 
 def note(dir, me, state, places, done):

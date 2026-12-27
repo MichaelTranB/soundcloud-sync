@@ -12,7 +12,7 @@ import os, time
 
 import numpy as np
 
-import bartag, beats, cuelearn, smartcues, smartedit
+import bartag, beats, cuelearn, cues, smartcues, smartedit
 
 TRIES = 3  # runs on a song whose sound can't be read, before its cues stay as they are
 RISE = 0.6  # dB: how much louder (or how much more bass) the bars after a build-up are
@@ -131,12 +131,24 @@ class Namer:
         self.dir, self.src, self.rels, self.look, self.every, self.secs = dir, src, rels, look, every, secs
         self.dry = dry
         self.tpl = bartag.chosen(dir) if bars else None
-        self.until = self.grids = self.pssi = None
+        self.until = self.grids = self.pssi = self.runs = None
         self.count, self.failed = 0, []
 
-    def song(self, rel, truth, note, skip=(), asked=()):
+    def named(self, rel):
+        """{pad: [ms, ...]}: where a cue of the song had a name in an earlier run (cues-history.json)."""
+        if self.runs is None:
+            self.runs = {}
+            for run in cues.load(os.path.join(self.dir, "cues-history.json"), []):
+                for h in run.get("changes") or ():
+                    for v in (h.get("old"), h.get("new")):
+                        if v and v.get("name") and h["key"].startswith("hot:"):
+                            self.runs.setdefault(h["rel"], {}).setdefault(h["key"], []).append(v["ms"])
+        return self.runs.get(rel) or {}
+
+    def song(self, rel, truth, note, skip=(), asked=(), his=False):
         """{pad: name} to give in this song (skip: pads to leave as they are; asked: ones waiting for your Go, which
-        keep the name they have and count as it)."""
+        keep the name they have and count as it; his: a song you changed yourself, yourwork.py: only a cue without a
+        name gets one, a name that is there is never numbered anew)."""
         new = [k for k, v in truth.items() if k.startswith("hot:") and open_to(v) and k not in skip and k not in asked
                and (self.every or at_spot(note.get("todo"), v["ms"])) and not at_spot(note.get("leave"), v["ms"])]
         path = os.path.join(self.src, rel)
@@ -154,7 +166,7 @@ class Namer:
         elif time.time() > self.until:
             return {}
         gave = note.get("gave") or {}
-        cues = {k: (v["ms"] / 1000, v.get("name"), v.get("color"), k not in asked and (k in new or k in gave))
+        cues = {k: (v["ms"] / 1000, v.get("name"), v.get("color"), k not in asked and (k in new or k in gave and not his))
                 for k, v in truth.items() if v and k.startswith("hot:") and "end" not in v and k not in skip}
         try:
             heard = smartcues.analyse(path, self.pssi.get(rel), grid, **smartedit.start(self.grids.get(rel), path))
