@@ -346,3 +346,5 @@ starter.json.*.tmp
 .starter-ran
 .starter-ran.tmp
 .starter-ran.*.tmp
+folder-lists.json
+folder-lists.json.tmp
