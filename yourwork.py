@@ -263,7 +263,9 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
         song = songs.get(rel)
         if not isinstance(song, dict):
             continue
-        song["touched"] = 1
+        cue, was = rel in me.edits or rel in me.gone or rel in me.unsure, song.get("touched")
+        song["touched"] = "grid" if not cue and (was == "grid" or not was and rel in me.grid) else 1  # ("grid": only
+        # its beat grid is yours, no cue of it: The Crate's own go onto the new bars, cuelines.py)
         if any(song.get(k) for k in WAITING) or song.get("again") is True:
             me.dropped.add(rel)
             if song.get("again") is True:
