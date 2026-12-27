@@ -3,7 +3,7 @@ drops never move, to the millisecond, in any library; on a song with other cues 
 Libraries are in memory, songs invented.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_drop_layout"""
-import contextlib, copy, json, os, re, shutil, struct, subprocess, tempfile, time, unittest
+import contextlib, copy, io, json, os, re, shutil, struct, subprocess, tempfile, time, unittest
 from unittest import mock
 
 import numpy as np
@@ -54,10 +54,15 @@ class Song(unittest.TestCase):
             "E": None, "F": None, "G": None, "H": "Outro (67.1)"})
         self.assertEqual((fix["H"][0], fix["H"][2], got["look"]), (ms(67), PURPLE, []))
 
-    def test_not_clear_leaves_h_as_it_is_and_says_so(self):
-        got, fix = self.fill({"D": {"ms": ms(35)}, "H": {"ms": ms(67)}}, end="")
-        self.assertEqual(set(fix), set("ABCD"))
-        self.assertEqual((got["look"], got["why"]), (["H at 67.1 can be Drop 2 or the outro"], ""))
+    def test_h_is_the_outro_only_where_a_short_song_surely_winds_down(self):
+        """(Drop 2 otherwise, and never a question about it.)"""
+        long, short = Grid(beats()), Grid(beats(n=370))
+        drops = {PAD % "D": {"ms": ms(35)}, PAD % "H": {"ms": ms(67)}}
+        for grid, heard, end in ((short, "outro", "outro"), (short, "", "drop"), (short, "drop", "drop"), (long, "outro", "drop")):
+            with mock.patch.object(droplayout, "hear", lambda p, g, d, spots, sharp=False: dict.fromkeys(spots, heard)):
+                self.assertEqual(droplayout.end_of("x", drops, grid), end, (heard, len(grid.ms)))
+        named = {**drops, PAD % "H": {"ms": ms(67), "name": "Outro"}}  # (your own word is the word)
+        self.assertEqual(droplayout.end_of("x", named, long), "outro")
 
     def test_no_room_leaves_the_pad_empty_and_an_old_cue_there_goes(self):
         _, fix = self.fill({"D": {"ms": ms(25)}, "H": {"ms": ms(41)}}, "A")
@@ -152,15 +157,58 @@ class Names(unittest.TestCase):
 
     def test_within_a_beat_is_on_the_spot(self):
         got = self.of(B={"ms": ms(18, 108)}, C=(18, "Drop 1"), D={"ms": ms(10, -300)}, E={"ms": ms(10, 1200)})
-        self.assertEqual(got, ({"B": "Drop 1 (18.1)", "D": "Buildup (9.4)"}, ["E"]))
+        self.assertEqual(got, ({"B": "Drop 1 (18.1)", "D": "Buildup (9.4)", "E": "7 before Drop 1 (10.4)"}, []))
 
     def test_the_songs_first_beat(self):
         self.assertEqual(self.of(A=1, B=(9, "vocal")), ({"A": smartedit.START}, []))
 
+    def test_blank_d_is_drop_1(self):
+        self.assertEqual(self.of({}, D=9, E=(65, "Drop 1 Hit (65.1)"), F=(73, "Outro (73.1)")), ({"D": "Drop 1 (9.1)"}, []))
+        self.assertEqual(self.of({}, B=(17, "Drop 1"), D=49), ({}, ["D"]))  # (Drop 1 is another pad's)
+
+    def test_off_the_count_by_its_letter(self):
+        self.assertEqual(self.of({}, A=3, C=(25, "x"), G=30, D=(33, "Drop 1")), (
+            {"A": "30 before Drop 1 (3.1)", "G": "Buildup (30.1)"}, []))
+
     def test_after_the_last_drop(self):
         for heard, want in (("drop", "Drop 2 (65.1)"), ("outro", "Outro (65.1)"), ("", None)):
-            names, blank = self.of({65.1: heard}, D=(33, "Drop 1"), H=65)
-            self.assertEqual((names.get("H"), blank), (want, [] if want else ["H"]), heard)
+            names, blank = self.of({65.1: heard}, D=(33, "Drop 1"), E=65)
+            self.assertEqual((names.get("E"), blank), (want, [] if want else ["E"]), heard)
+
+    def test_a_blank_d_is_drop_1_and_a_blank_h_drop_2(self):
+        for heard in ("drop", "outro", ""):
+            self.assertEqual(self.of({65.1: heard}, B=(17, "vocal"), D=33, H=65)[0], {"D": "Drop 1 (33.1)", "H": "Drop 2 (65.1)"}, heard)
+        for heard, want in (("drop", "Drop 2 (65.1)"), ("outro", "Outro (65.1)"), ("", "Drop 2 (65.1)")):
+            got = self.of({65.1: heard}, Grid(beats(n=370)), B=(17, "vocal"), D=33, H=65)
+            self.assertEqual(got, ({"D": "Drop 1 (33.1)", "H": want}, []), heard)
+        self.assertEqual(self.of(D=33, H=(65, "Drop"), G=57)[0], {"D": "Drop 1 (33.1)", "G": "Buildup (57.1)"})
+        self.assertEqual(self.of(B=9, C=(17, "Drop 1"), D=33, G=(65, "Drop 2"))[0], {
+            "B": "Buildup (9.1)", "D": "32 before Drop 2 (33.1)"})  # (your names say where the drops are)
+
+    def test_any_other_pad_by_its_letter_and_its_real_bar(self):
+        got = self.of(A=5, B=15, C=26, D=33, E=41, F=50, G=61, H=65)
+        self.assertEqual(got, ({"A": "28 before Drop 1 (5.1)", "B": "Intro (15.1)", "C": "Buildup (26.1)", "D": "Drop 1 (33.1)",
+                                "E": "24 before Drop 2 (41.1)", "F": "Breakdown (50.1)", "G": "Buildup (61.1)", "H": "Drop 2 (65.1)"}, []))
+        self.assertEqual(self.of(A=17, B=25, C=17, D=33)[0], {  # (your letter, wherever you put it)
+            "A": "16 before Drop 1 (17.1)", "B": "Intro (25.1)", "C": "Buildup (17.1)", "D": "Drop 1 (33.1)"})
+        self.assertEqual(self.of(A=40, D=33, H=65)[0]["A"], "25 before Drop 2 (40.1)")  # (the drop it comes before)
+        self.assertEqual(self.of(B=70, D=33, H=65), ({"D": "Drop 1 (33.1)", "H": "Drop 2 (65.1)"}, ["B"]))
+        self.assertEqual(self.of(E=50, F=57, D=33), ({"D": "Drop 1 (33.1)", "F": "Breakdown (57.1)"}, ["E"]))
+
+    def test_the_drop_missing_before_the_first_one_named(self):
+        for heard in ({25.1: "drop"}, {}):  # (heard, or A is 16 bars before it)
+            self.assertEqual(self.of(heard, A=9, B=13, C=25, F=(91, "Drop 2")), (
+                {"A": "Intro (9.1)", "B": "12 before Drop 1 (13.1)", "C": "Drop 1 (25.1)"}, []))
+        self.assertEqual(self.of({}, A=(1, "1.1 Bars"), B=4, D=(29, "Drop 2")), ({"B": "Intro (4.1)"}, []))
+
+    def test_h_after_the_last_drop_named(self):
+        for heard, want in (("drop", "Drop 3 (91.1)"), ("outro", "Outro (91.1)"), ("", "Drop 3 (91.1)")):
+            got = self.of({91.1: heard}, C=(17, "Drop 1"), F=(57, "Drop 2"), H=91)
+            self.assertEqual(got, ({"H": want}, []), heard)
+
+    def test_a_part_once_before_a_drop(self):
+        self.assertEqual(self.of({}, A=3, C=(25, "Buildup"), G=30, D=(33, "Drop 1"))[0], {
+            "A": "30 before Drop 1 (3.1)", "G": "3 before Drop 1 (30.1)"})
 
     def test_the_next_drop_counts_for_the_pads_before_it(self):
         self.assertEqual(self.of({65.1: "drop"}, D=(33, "Drop 1"), G=57, H=65)[0], {"G": "Buildup (57.1)", "H": "Drop 2 (65.1)"})
@@ -174,6 +222,7 @@ class Names(unittest.TestCase):
 
     def test_a_loop_and_a_song_with_no_grid_stay_blank(self):
         self.assertEqual(self.of(C={"ms": ms(25), "end": ms(29)}, D=(33, "Drop")), ({}, ["C"]))
+        self.assertEqual(self.of(D={"ms": ms(33), "end": ms(37)}, H=65)[0], {})
         self.assertEqual(self.of(grid=Grid([]), C=25, D=(33, "Drop"))[0], {})
 
     def test_what_a_name_says(self):
@@ -333,7 +382,7 @@ class Four(test_yourwork.Base):
 
     def test_a_short_song_ends_in_its_outro(self):
         self.crates()
-        self.sound = {85.1: "outro"}
+        self.sound, self.grid = {85.1: "outro"}, Grid(beats(n=370))
         self.only(D={"ms": ms(37), "name": "Drop 2 (37.1)"}, H={"ms": ms(85)})
         self.go()
         for p in self.places:
@@ -341,18 +390,13 @@ class Four(test_yourwork.Base):
             self.assertEqual(self.names_on(p), {**{k: self.NAMES[k] for k in "ABCD"}, "H": "Outro (85.1)"})
         self.assertEqual(self.places[0].cues(SONG)["hot:H"]["color"], PURPLE)
 
-    def test_not_clear_fills_only_the_first_half(self):
+    def test_not_clear_is_drop_2_and_nothing_to_look_at(self):
+        self.sound, self.grid = {85.1: ""}, Grid(beats(n=370))
         self.crates()
-        self.sound = {85.1: ""}
         self.only(**self.DH)
-        got = self.go()[2]
-        self.assertEqual(droplayout.told(got), "1 filled, 0 got missing names (0 pads), 0 left alone, 1 to look at")
+        self.assertEqual(droplayout.told(self.go()[2]), "1 filled, 0 got missing names (0 pads), 0 left alone, 0 to look at")
         for p in self.places:
-            self.assertEqual(self.names_on(p), {**{k: self.NAMES[k] for k in "ABCD"}, "H": self.names_on(p)["H"]}, p.name)
-            self.assertFalse(self.names_on(p)["H"])
-        was = self.now_on()
-        self.age()
-        self.assertEqual((self.go()[0], self.now_on()), ("Nothing to fill in.", was))
+            self.assertEqual((self.spots(p), self.names_on(p)), (self.WANT, self.NAMES), p.name)
 
     def test_one_drop_fills_a_to_c(self):
         self.crates()
@@ -416,6 +460,16 @@ class Four(test_yourwork.Base):
         for p in self.places:
             self.assertEqual([self.names_on(p)[k] for k in "EFG"], [self.NAMES[k] for k in "EFG"], p.name)
 
+    def test_a_pad_that_says_it_already_keeps_its_bar(self):
+        """The grid moved a beat since: one pad named by it alone is off from the others."""
+        self.mapped(**{**self.MINE, "E": (53, "E", BLUE), "F": (69, "F", BLUE), "G": (77, "G", BLUE)})
+        self.go()
+        was = self.names_on(self.places[0])
+        self.named_by_an_update(G="Buildup (76.4)")
+        self.go()
+        for p in self.places:
+            self.assertEqual(self.names_on(p), {**was, "G": "Buildup (76.4)"}, p.name)
+
     def test_the_same_name_typed_by_you_stays(self):
         self.mapped(**{**self.MINE, "E": (53, "E", BLUE), "F": (69, "Breakdown 1", BLUE), "G": (77, "Build-up 4", BLUE)})
         self.go()
@@ -430,11 +484,21 @@ class Four(test_yourwork.Base):
         self.undo()
         self.assertEqual(self.now_on(), was)
 
+    def test_a_pad_off_the_counts_gets_its_letters_name_and_never_moves(self):
+        self.mapped(D=(39, "Drop1 (39.1)", RED), E=(50, "", GREEN), F=(60, "", BLUE), H=(85, "", RED))
+        was = self.now_on()
+        self.go()
+        for name, before in was.items():
+            for k, nm in (("E", "35 before Drop 2 (50.1)"), ("F", "Breakdown (60.1)"), ("H", "Drop 2 (85.1)")):
+                before[PAD % k]["name"] = nm
+        self.assertEqual(self.now_on(), was)
+
     def test_a_pad_that_fits_nowhere_stays_blank_and_is_said(self):
-        self.mapped(D=(39, "Drop1 (39.1)", RED), F=(50, "", BLUE), H=(85, "Drop2 (85.1)", RED))
+        self.mapped(D=(39, "Drop1 (39.1)", RED), B=(90, "", BLUE), H=(85, "Drop2 (85.1)", RED))
+        self.sound = {90.1: ""}
         was = self.now_on()
         got = self.go()[2]
-        self.assertEqual((self.now_on(), droplayout.to_see(got[SONG])), (was, ["no name fits F at 50.1"]))
+        self.assertEqual((self.now_on(), droplayout.to_see(got[SONG])), (was, ["no name fits B at 90.1"]))
         self.assertEqual(droplayout.told(got), "0 filled, 0 got missing names (0 pads), 0 left alone, 1 to look at")
 
     def test_beside_an_untouched_song(self):
@@ -809,6 +873,11 @@ class Four(test_yourwork.Base):
             self.assertEqual(seen.pop(), (["x/One.mp3"], []))
             self.assertIsNone(said("One.mp3\nThree.mp3", bars=["Three.mp3"]))  # (nor does its own choice stop the others)
             self.assertEqual(seen.pop(), (["x/One.mp3"], []))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertIsNone(said("one.aiff\nTwo.wav"))  # (taken out, then in again: another file of it)
+            self.assertEqual(seen.pop(), (["x/One.mp3", "Two.mp3"], []))
+            self.assertIn("3 songs in that playlist aren't in that file: Caf\u00e9.mp3, Same.mp3, Same.mp3", out.getvalue())
             self.assertEqual(said("Three.mp3"), "No song of that file is in that playlist.")
             self.assertEqual(said("Same.mp3"), 'More than one song in that playlist is called "Same.mp3".')
             self.assertEqual(said("One.mp3", bars=["Two.mp3"]), 'No song in that playlist is called "Two.mp3".')
@@ -1594,8 +1663,16 @@ class Pages(unittest.TestCase):
         for page in (phone, lists):
             self.assertIn("Drops to check", page)
         for page in (mac, phone):
-            for word in ("Cue layout", "Parts in order", "From the drops"):
+            for word in ("Cue layout", "Song parts", "Count back from the drops"):
                 self.assertIn(word, page)
+
+    def test_the_fill_shows_only_with_count_back_from_the_drops(self):
+        """(test_cue_menu.py runs a song's own menu.)"""
+        mac, phone, lists = self.read("dj.html"), self.read("m.html"), self.read("cueplaylist.js")
+        self.assertIn("$('bulkDrops').hidden = !dropsOn();", mac)
+        self.assertIn("...(window.crateDrops && window.crateDrops.on() ? [{ label: 'Fill in from my drops'", lists)
+        self.assertIn("$('#plDrops').hidden = cueLay !== 'drops';", phone)
+        self.assertIn("HOME === 'the Mac' && cueLay === 'drops' && (", phone)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_phones_list_in_its_order_each_with_its_guess(self):

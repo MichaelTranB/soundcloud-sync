@@ -1381,7 +1381,7 @@ async function mendAsk() {
 }
 // Fill in from my drops (droplayout.py): on songs with only your drops, D and H or D alone, the other pads worked out back
 // from them; on the others, a name for a pad without one. Its confirm lists each song and what goes on its pads; then how far it is, the done line with Undo, and its X
-const DROPS = 'Fill in from my drops';
+const DROPS = 'Fill in from my drops', dropsOn = () => (S.options || {}).cueLayout === 'drops';  // (there once Cue layout counts back from the drops)
 const nSongs = n => num(n) + (n === 1 ? ' song' : ' songs');
 function dropAlert(M) {
   const a = $('dropAlert'), key = JSON.stringify(M || null);
@@ -1420,7 +1420,7 @@ async function dropsAsk(scope, then) {
       if (then) then(); } });
   title(); await asking;
 }
-window.crateDrops = dropsAsk;
+window.crateDrops = Object.assign(dropsAsk, { on: dropsOn });
 function usbAlert(H) {
   const a = $('usbAlert'), R = H && H.rebuild, P = H && H.prompt, n = (R && R.usb) || S.usb;
   const tag = (S.sticks || []).find(x => x.in && x.name === n && x.badge), name = n ? '"' + n + '"' + (tag ? ' (' + tag.label.split(' · ').slice(1).join(' · ') + ')' : '') : 'your USB';
@@ -1697,8 +1697,8 @@ const namesItem = o => ({ label: 'Name unlabeled cues: ' + namesOf(o) + ' ▸',
     ['Off', { cueNames: false }, 'Unlabeled cues stay as they are.'],
   ].map(([name, body, done]) => ({ label: (name === namesOf(o) ? '✓ ' : '') + name, run: () => name !== namesOf(o) && setOpt(body, done) })) });
 // Cue layout (droplayout.py): the song's parts in order, or 8, 16 and 32 bars back from each drop. A pick only sets it
-const layoutOf = o => o.cueLayout === 'drops' ? 'From the drops' : 'Parts in order';
-const layoutItem = o => ({ label: 'Cue layout: ' + layoutOf(o) + ' ▸', sub: () => [['Parts in order', 'parts'], ['From the drops', 'drops']]
+const layoutOf = o => o.cueLayout === 'drops' ? 'Count back from the drops' : 'Song parts';
+const layoutItem = o => ({ label: 'Cue layout: ' + layoutOf(o) + ' ▸', sub: () => [['Song parts', 'parts'], ['Count back from the drops', 'drops']]
   .map(([name, v]) => ({ label: (name === layoutOf(o) ? '✓ ' : '') + name, run: () => name !== layoutOf(o) && setOpt({ cueLayout: v }, 'Cue layout: ' + name + '.') })) });
 // Smart cues' own row under the decks line: which songs, how many are cued, its few options under ⋯
 function drawSmart() {
@@ -2195,7 +2195,7 @@ const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (
 const listItem = song => globalThis.myLists && song.only !== 'usb' && myLists.menu([song.file], t => toast(t));  // Add to playlist ▸
 const tagItem = song => globalThis.crateTags && song.only !== 'usb' && crateTags.menu([song.file], t => toast(t));  // Tags ▸ (tags.js)
 const dropsItem = song => ({ label: DROPS, hint: 'Counts the other pads back from D and H', run: () => { setTimeout(() => dropsAsk({ scope: 'files', files: [song.file] })); } });
-const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), dropsItem(song), badItem(song), ...removeItems(song)];
+const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), ...(dropsOn() ? [dropsItem(song)] : []), badItem(song), ...removeItems(song)];
 
 function menu(song) {
   if (song.only === 'usb') return removeItems(song);  // only on the USB now: nothing else to do with it here
@@ -2209,7 +2209,7 @@ function menu(song) {
       run: async () => { if (playing === song.file) $('pAudio').pause(); try { await navigator.clipboard.writeText(song.title); } catch (e) { /* still handed over */ }
         if (await post('/api/dj/rekordbox', { file: song.file })) say('rekordbox is opening. If the song isn\'t loaded there, paste its name into rekordbox\'s search: it\'s copied.'); } },
     window.crateCueOpen && { label: 'Open in Cue Editor', hint: 'On a free deck (deck 1 when both hold a song), ready to play', run: () => { crateCueOpen(song); } },
-    dropsItem(song),
+    dropsOn() && dropsItem(song),
     globalThis.crateMix && { label: 'What mixes next', hint: 'Songs that fit its key, tempo and energy', run: () => { mixFor = song.file; draw(); } },
     energyItem(song),
     song.ok ? { label: 'Marked OK · Undo', hint: 'Its warnings come back, as before you marked it', run: () => post('/api/dj/song', { file: song.file, do: 'unok' }) }
@@ -2959,6 +2959,7 @@ function drawDoit(rows, songs) {
   $('bulkAdd').onclick = bulk('add');
   $('bulkMove').onclick = bulk('move');
   $('bulkRedo').onclick = () => redoCues({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
+  $('bulkDrops').hidden = !dropsOn();
   $('bulkDrops').onclick = () => dropsAsk({ scope: 'files', files: on.map(s => s.file) }, () => { picks.clear(); draw(); });
   $('bulkSmart').onclick = async () => {
     const n = on.length;

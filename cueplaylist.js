@@ -88,7 +88,7 @@
   };
   const more = window.songMenu ? window.songMenu('cue-playlist', 'Playlist', () => [{ label: 'Redo auto cues',
     run: () => { setTimeout(() => window.crateRedo && window.crateRedo(its())); } },
-  { label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops && window.crateDrops(its())); } },
+  ...(window.crateDrops && window.crateDrops.on() ? [{ label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops(its())); } }] : []),
   ...(one() ? [{ label: (one().keep ? '✓ ' : '') + 'Keep its cues as they are', run: keepCues }] : [])]) : null;
   if (more) more.title = 'Playlist options';
   const top = mk('div', { className: 'cePlTop' }, pick, count, spin, more, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);

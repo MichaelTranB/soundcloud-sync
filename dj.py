@@ -1945,15 +1945,21 @@ def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=(), these=None, 
             return "That file can't be read."
         if not want:
             return "No song is in that file."
-        found = {w: [r for r in order if n(r) == n(w)] for w in want}
+        stem = lambda f: os.path.splitext(n(f))[0]  # noqa: E731
+        found = {w: [r for r in order if n(r) == n(w)] or  # (or another file of it: taken out, then put in again)
+                 [r for r in order if stem(r) == stem(w)] for w in want}
         if bad := next((w for w, r in found.items() if len(r) > 1), None):
             return f'More than one song in that playlist is called "{bad}".'
         for w in [w for w, r in found.items() if not r]:  # (you took it out since)
             print(f"Not in that playlist, left out: {w}")
             gone.add(n(w))
-        order = [r[0] for r in found.values() if r]
+        rest = [r for r in order if [r] not in found.values()]
+        order = list(dict.fromkeys(r[0] for r in found.values() if r))
         if not order:
             return "No song of that file is in that playlist."
+        if rest:  # (put in since that file was made, say)
+            print(f"{len(rest)} song{'s' * (len(rest) != 1)} in that playlist {'isn' if len(rest) == 1 else 'aren'}'t in that "
+                  f"file: {', '.join(os.path.basename(r) for r in rest)}")
     only, ends, full = ({b: [r for r in order if n(r) == n(b)] for b in x} for x in (bars, outro, up))
     if none := next((b for b, r in [*only.items(), *ends.items(), *full.items()] if not r and n(b) not in gone), None):
         return f'No song in that playlist is called "{none}".'
