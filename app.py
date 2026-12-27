@@ -942,7 +942,7 @@ SLSK_SERVICE = "soundcloud-sync-soulseek"  # the Keychain item soulseek.sh reads
 SOCKSEEK = os.path.expanduser("~/.local/bin/sockseek")
 
 
-_tools = threading.Lock()
+_downloaders = threading.Lock()  # (one at a time: tools())
 
 
 def tools(which=("ytdlp.sh", "sockseek.sh")):
@@ -952,7 +952,7 @@ def tools(which=("ytdlp.sh", "sockseek.sh")):
     (tests) leaves them off."""
     if os.environ.get("CRATE_NO_TOOLS"):
         return
-    with _tools, open(os.path.join(DIR, "update.log"), "a") as log:
+    with _downloaders, open(os.path.join(DIR, "update.log"), "a") as log:
         for t in which:
             try:
                 subprocess.run(["/bin/zsh", os.path.join(DIR, t)], stdout=log, stderr=subprocess.STDOUT,
