@@ -2490,18 +2490,22 @@ def lost_merged(hist, truth_of):
             h["new"] = truth_of(h["rel"]).get(h["key"], h["new"])
 
 
-def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t, gone=None):
+def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t, gone=None, late=()):
     """Your edit of a song's pads on the page goes into the shared cues (truth), from where merge() takes it
     everywhere; a slot a library changed after you made the edit keeps that library's (the newest wins). A cue you
     took out is taken out of each place here (merge never takes one out). t: this song's state in cues-state.json.
     Returns True once the edit has reached every place (else it stays for the next run: a cue taken out that a
     place not here now, or not writable now, still holds). gone: {key: (when, place)}, cues you took out in a library
-    since its last run (yourwork.py): one taken out after your edit of the slot stays out."""
+    since its last run (yourwork.py): one taken out after your edit of the slot stays out. late: the pads you
+    set here before you changed the song in rekordbox (yourwork.older): as they are there, yours kept for Undo."""
     import cueedit
     there = [p for p in places if p.cues(rel) is not None]
     whole = True
     for key, want in sorted(cueedit.changed(edit).items()):
         now = truth.get(key)
+        if key in late:
+            hist.append({"rel": rel, "key": key, "place": "page", "old": want, "new": now, "lost": True})
+            continue
         # (a kept stick's run only follows (FOLLOW): its libraries are never where a newer edit comes from, as in
         # merge(), so your edit is never set aside for one of its cues and then dropped as done)
         later = [p for p in there if p.cues(rel).get(key) is not None
@@ -4100,11 +4104,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if p.kind == "engine" and rel in CLOCK and p.name not in t:  # old one kept for Undo; one only on
                     bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})  # Engine comes in)
             his = rel in me.his and (rel not in mfix or rel in me.new)
-            page = cueedit.changed(pads[rel]) if rel in pads else ()
+            late = yourwork.older(me, rel, pads[rel]) if rel in pads else set()
+            page = set(cueedit.changed(pads[rel])) - late if rel in pads else ()
             yourwork.take(me, rel, places, truth, bases, writes, hist, held, state, song, twins_of(rel),
                           {**{k: (pads[rel].get("times") or {}).get(k, pads[rel].get("t", 0)) for k in page},
                            **{k: float("inf") for k in mfix.get(rel) or ()}},
-                          {f"hot:{LETTERS[int(i)]}" for i in (sin[rel][1] if rel in sin else ())})
+                          {f"hot:{LETTERS[int(i)]}" for i in (sin[rel][1] if rel in sin else ())}, late)
             sure = rel in mfix and not _set_since(rel, places, bases, truth)  # (a cue set after its plan: his,
             snap = _mend_snap(truth, writes, rel) if rel in mfix else None  # so its own fill looks again)
             if not his or song.get("hand"):  # (hand: your own edit of one of The Crate's cues on the page)
@@ -4129,9 +4134,9 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if rel in redone else set()
             n0 = len(hist)
             if rel in pads:
-                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t, me.gone.get(rel)):
+                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t, me.gone.get(rel), late):
                     taken[rel] = pads[rel].get("t")
-                force[rel] = set(cueedit.changed(pads[rel]))
+                force[rel] = set(cueedit.changed(pads[rel])) - late
             holds[rel] = {} if his else {k: v for k, v in smart_pending(rel, song, truth).items()
                                          if k not in force.get(rel, ())}
             n = len(hist)
@@ -4381,7 +4386,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         said = ", ".join([f"{namer.count} cue{'s' * (namer.count != 1)} named"] + ([said] if said else []))
     return {"line": said, "in": brought, "out": sent, "unmapped": unmapped, "waiting": len(waiting),
             "held": len(held), "heldSongs": len({h[0] if isinstance(h, tuple) else h for h in held}),
-            "problems": problems, "smart": smartcues.counts(data), "note": noted}
+            "problems": problems, "smart": smartcues.counts(data), "note": noted, "yours": yourwork.said(me)}
 
 
 def _drift_log(dir, off):
@@ -4927,6 +4932,8 @@ if __name__ == "__main__":
                 print("PROBLEM: " + p.replace("\n", " ")[:300])
         if got.get("note"):  # (for the log alone: cuecheck.py)
             print("NOTE: " + got["note"])
+        if got.get("yours"):  # (what you changed yourself and was kept: yourwork.said)
+            print("YOURS: " + got["yours"])
         if got["line"]:
             print(got["line"])
         for u in got["unmapped"][:20]:

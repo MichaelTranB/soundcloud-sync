@@ -76,6 +76,7 @@ class RedoAuto(Songs):
         marked = smartedit.view(self.dir)["songs"]
         self.assertNotIn("again", marked["his.mp3"])  # (a cue of his on the page: never marked)
         self.assertNotIn("again", marked["off.mp3"])
+        self.assertNotIn("again", marked["pad.mp3"])
         self.sync([mac, usb])
         after = self.decks([mac, usb])
         for p in (mac, usb):
@@ -86,7 +87,7 @@ class RedoAuto(Songs):
                 self.assertNotIn("Build-up (13.1)", self.by_name(p, r))
         data = smartcues.load(self.dir)["songs"]
         self.assertEqual(json.dumps(data["his.mp3"], sort_keys=True), his_song)
-        self.assertEqual(data["pad.mp3"].get("again"), "mine")  # (his pad, seen on the deck as it ran)
+        self.assertNotIn("again", data["pad.mp3"])
         self.assertNotIn("again", data["mix.mp3"])
         self.assertNotIn("again", data["pure.mp3"])
         for _ in range(2):  # the next runs leave every song as it is now
@@ -828,13 +829,24 @@ class RedoAuto(Songs):
     def nameless(had):
         had["hot:G"] = {"ms": 60000, "name": "", "color": None}
 
+    def nameless_before(self, places, rel):
+        """A cue of yours without a name, in step since before the last run (one set since makes the song yours whole,
+        its names too: yourwork.py)."""
+        path = os.path.join(self.dir, "cues-state.json")
+        state = cues.load(path, {})
+        for p in places:
+            self.nameless(p.have[rel]["cues"])
+            state["tracks"][rel][p.name]["hot:G"] = dict(p.have[rel]["cues"]["hot:G"])
+        state["tracks"][rel]["truth"]["hot:G"] = dict(places[0].have[rel]["cues"]["hot:G"])
+        cues.save(path, state)
+
     def test_a_named_cue_and_an_undo_after_a_stopped_redo_are_no_change_of_yours(self):
         """The Undo takes back the run that named a cue of yours; what the redo stopped after it left stays noted."""
         rel = "his.mp3"
         for at in (1, 2, 3):
             with self.subTest(at=at), self.named(), mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
                 places = self.crate_with_engine()
-                self.change(places[0], rel, self.nameless)
+                self.nameless_before(places, rel)
                 self.run_on(places, names=True, bars=False)
                 self.assertEqual(self.held(places[1], rel)["hot:G"][1], "Drop 3")
                 before = self.marked()
@@ -859,7 +871,7 @@ class RedoAuto(Songs):
             with self.subTest(between=between), self.named(), \
                     mock.patch.dict(cues.CLOCK, {r: 0.05 for r in self.rels}):
                 places, usb, folder = self.with_serato()
-                self.change(places[0], rel, self.nameless)
+                self.nameless_before(places, rel)
                 self.run_on(places, usb)
                 path = os.path.join(self.dir, "cues-state.json")
                 state = cues.load(path, {})
@@ -872,10 +884,11 @@ class RedoAuto(Songs):
                 if between:
                     with mock.patch.object(serato, "cues", locked):
                         self.run_on(places, usb, names=True, keep=False)
+                self.assertEqual(self.marked(), [])
                 self.change(places[0], rel, lambda had: had["hot:G"].update(ms=62000))
                 self.run_on(places, usb, names=True)
                 self.assertEqual(self.in_serato(folder, rel)[6], (62000, "Drop 3"))
-                self.assertEqual((self.marked(), self.noted()), ([], {}))
+                self.assertEqual((self.marked(), self.noted()), ([rel], {}))  # (moved by you: yours whole)
 
     def test_what_a_stopped_run_took_off_is_no_change_of_yours_in_a_library_read_later(self):
         """A cue you took off on the page: a library that can't be read in the next run is seen in the one after."""

@@ -20,6 +20,7 @@ HOLD = "CRATE_RB_HOLD"  # (set for a run whose safety copy couldn't be made: rek
 GRIDS = "grids-yours.json"  # {rel: when a grid moved in rekordbox was seen} (gridedit.carry, taken by find)
 COPIES, KEEP = "rekordbox-start", 20
 RB = ("mac", "usbdb", "usbanlz")  # (rekordbox's: this Mac's library, and the USB's own, its database and its files)
+START = (40, 60)  # (ms: an MP3's start, by which a player moves every cue it saves again: cues.resaved)
 WAITING = ("fill", "redid", "redkeys", "redtruth", "redhist", "rednames", "redserato", "redsince", "redsticks", "sure")
 
 
@@ -144,6 +145,7 @@ class Yours:
     def __init__(self):
         self.edits, self.gone, self.grid, self.won, self.both, self.unsure = {}, {}, {}, {}, {}, set()
         self.his, self.new, self.dropped, self.refused = set(), set(), set(), []
+        self.saved = {}  # {rel: {place: keys}}: what only a player's own save changed (_players_save), no edit of yours
 
     def settle(self, rel):
         """Which of rekordbox's two libraries you changed the song in last: that one has the whole song."""
@@ -159,6 +161,17 @@ class Yours:
             self.won[rel] = max(at, key=lambda k: (at[k], k == "mac"))
             if len(at) > 1:
                 self.both[rel] = (self.won[rel], next(k for k in at if k != self.won[rel]))
+
+
+def older(me, rel, edit):
+    """The pads of a waiting Cue Editor edit you made before you changed the song in rekordbox: there you had the whole
+    song in front of you, so it stays as you left it there. (A grid moved there says nothing of a cue.)"""
+    import cueedit
+    at = [t for n, keys in (me.edits.get(rel) or {}).items() if side(n) for t in keys.values()] + \
+         [t for t, n in (me.gone.get(rel) or {}).values() if side(n)]
+    if not at or rel in me.unsure:
+        return set()
+    return {k for k in cueedit.changed(edit) if (edit.get("times") or {}).get(k, edit.get("t", 0)) < max(at)}
 
 
 def _mem_near(key, cues):
@@ -183,6 +196,9 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
     main = [p for p in places if p.kind in RB + ("engine",) and not (cues.FOLLOW and p.kind != "mac")]
     files = next((p for p in places if p.kind == "usbanlz"), None)
     for rel in rels:
+        t = (state.get("tracks") or {}).get(rel) or {}
+        if rel not in (state.get("rows") or {}) and t.get("mac") and t.get("alone") and t["alone"] != t["mac"]:
+            continue  # (an older version's state, cues not kept in step then: what they held isn't noted, smart_touched)
         for p in main:
             have = p.cues(rel)
             if have is None or rel in p.failed:
@@ -194,6 +210,10 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
             if p.kind == "usbanlz" and hit and not any(v.get("name") or v.get("color") for v in have.values() if v):
                 hit = {k for k in hit if not base.get(k) or any(  # (a file that holds no names: none was taken off)
                     not cues.near(p.kind, rel, have[k].get(f), base[k].get(f)) for f in ("ms", "end"))}
+            saved = _players_save(p, rel, hit, have, base, shared)
+            if saved:
+                me.saved.setdefault(rel, {})[p.name] = saved
+                hit -= saved
             if p.kind == "mac" and not base:  # (never in step: yours if set since)
                 fresh = {k for k, v in have.items() if v and p.time(rel, k) > since
                          and not cues.same(p.kind, k, rel, v,
@@ -207,13 +227,16 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
                 continue
             held = ((state.get("held") or {}).get(p.name) or {}).get(rel)
             row, was = cues.row_of(p, rel, places), ((state.get("rows") or {}).get(rel) or {}).get(p.name)
-            if was and was != row or was is None and (p.have[rel].get("created") or 0) > since:
+            if was is not None and was != row or was is None and (p.have[rel].get("created") or 0) > since:
                 continue  # (another row than then: it never had the cue)
-            for key in sorted(base):
+            old = {k for k, v in (t.get(p.name) or {}).items() if v} - set(base) if held is not None and p.kind in RB \
+                else set()  # (gone from rekordbox when an earlier run read it, and never taken in: a version before
+            # this one, or rekordbox was open then. A cue that never got there isn't in what it was in step with)
+            for key in sorted(set(base) | old):
                 if _mem_near(key, have) or None in put.get(key, ()) or \
                         not (_mem_near(key, shared) or (held or {}).get(key)):  # (a cue the shared ones let go before)
                     continue
-                at = _took_out(me, p, rel, key, since, state, files)
+                at = _took_out(me, p, rel, key, since, state, files, seen=key in old)
                 if at and at >= (me.gone.get(rel, {}).get(key) or (0,))[0]:
                     me.gone.setdefault(rel, {})[key] = (at, p.name)
     for rel, gone in list(me.gone.items()):  # (set again somewhere later: that one stays)
@@ -244,40 +267,74 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
         if any(song.get(k) for k in WAITING) or song.get("again") is True:
             me.dropped.add(rel)
             if song.get("again") is True:
-                song.pop("again")
+                song["again"] = "mine"  # (what the page says of it: left as you have it)
             for k in WAITING:
                 song.pop(k, None)
     return me
 
 
-def _took_out(me, p, rel, key, since, state, files):
+def _players_save(p, rel, hit, have, base, shared):
+    """Those of the changed cues (hit) that only a player's own save of the stick changed: the colour it gives by itself
+    (cues.undeck), or all of the song's cues later or earlier by the file's start. Nor is it a pick of yours when a
+    library that held no colour has the part's own one now, and the others hold another."""
+    import cuemend
+    import cues
+    if not hit or p.kind not in ("usbdb", "engine"):
+        return set()
+    moved = {k: have[k]["ms"] - v["ms"] for k, v in base.items() if have.get(k)}
+    by = max(moved.values(), key=abs, default=0)
+    edge = cues.first(rel) + 1 if p.kind == "engine" else -1  # (no cue goes earlier than the song's start there)
+    if len(moved) < 2 or not START[0] <= abs(by) <= START[1] or any(
+            abs(m - by) > 1 and not (by < 0 and have[k]["ms"] <= edge) for k, m in moved.items()):
+        by = 0
+    out = set()
+    for k in hit:
+        v, was = have[k], base.get(k)
+        if not was or (v.get("name") or "") != (was.get("name") or "") or not cues.near(
+                p.kind, rel, v["ms"] - by, was["ms"]) and not (by < 0 and v["ms"] <= edge) or (v.get("end") or was.get("end")) and not cues.near(
+                p.kind, rel, v["end"] - by if v.get("end") else None, was.get("end")):
+            continue
+        had, now, other = was.get("color"), v.get("color"), (shared.get(k) or {}).get("color")
+        if now and cues.undeck(k, now) is None or cues.undeck(k, now) == cues.undeck(k, had) or cues.code(v) == cues.code(was) or \
+                p.kind == "usbdb" and now in cuemend._forms(k, {"color": had}) or \
+                not had and other and now and cues.code(v) == cues.code({"color": cues.part_color(v, {})}):
+            out.add(k)
+    return out
+
+
+def _took_out(me, p, rel, key, since, state, files, seen=False):
     """When you took a cue out of a library that had it after the last run; 0 when that isn't so. A song it can't be
-    told of is noted (me.unsure)."""
+    told of is noted (me.unsure). seen: it was gone already when the last run read it, so the library may be older."""
     if p.kind == "engine":  # (no deck ever changed its cues: The Crate's own row)
         return p.have[rel].get("time") or 0
     if p.kind == "mac":
         count, noted = getattr(p, "count", None), state.get("rbCount")
-        if count is not None and noted is not None and count <= noted:
+        if not seen and count is not None and noted is not None and count <= noted:
             me.unsure.add(rel)  # (rekordbox changed nothing since, yet it's gone: an older library?)
             return 0
         at = p.have[rel].get("changed") or 0
         return at if at > since else getattr(p, "touched", 0) or time.time()
     touched = getattr(p, "touched", None)
     if p.kind == "usbdb" and files is not None and files.cues(rel) is not None:
-        if _mem_near(key, files.cues(rel)) and (touched is None or touched > since):
+        if _mem_near(key, files.cues(rel)) and not seen and (touched is None or touched > since):
             me.unsure.add(rel)  # (rekordbox writes a stick's files at once, its database later: they disagree)
         return 0
-    if touched is not None and touched <= since:
+    seen = seen or p.name not in (state.get("readAt") or {})  # (a state from before runs noted when they read it)
+    if touched is not None and touched <= since and not seen:
         me.unsure.add(rel)
         return 0
     return p.have[rel].get("time") or touched or time.time()
 
 
-def take(me, rel, places, truth, bases, writes, hist, held, state, song, twins, page, brought, serato=()):
+def take(me, rel, places, truth, bases, writes, hist, held, state, song, twins, page, serato=(), late=()):
     """A song you changed: what you took out comes out everywhere, and (changed in rekordbox) its cues as they are
     there become the shared ones, whole. page: {key: when} of the Cue Editor's waiting edits, which stay slot by slot
-    (the newest wins, cues.pad_apply). serato: pads just taken from there."""
+    (the newest wins, cues.pad_apply). serato: pads just taken from there. late: pads of an edit older than what you did
+    in rekordbox (older): as they are there."""
     import cues
+    for p in places if rel in me.his else ():
+        for key in (me.saved.get(rel) or {}).get(p.name, ()):
+            bases.setdefault(p.name, {})[key] = p.cues(rel)[key]
     offs = {k: v for k, v in ((state.get("off") or {}).get(rel) or {}).items()}
     for key, (at, _) in (me.gone.get(rel) or {}).items():
         offs[key] = at
@@ -321,11 +378,11 @@ def take(me, rel, places, truth, bases, writes, hist, held, state, song, twins, 
             continue  # (what you changed yourself: merge() takes the newest, here and from a deck)
         v, now = have.get(key), truth.get(key)
         if not v:
-            if now and key in ours and not any(_mem_near(key, p.cues(rel)) for p in there):
+            if now and (key in ours or key in late) and not any(_mem_near(key, p.cues(rel)) for p in there):
                 _off(rel, key, places, truth, bases, writes, hist, held)  # (an auto cue rekordbox never got)
             continue
         want = cues.project(src.kind, key, now, rel) if now else None
-        if v == want or not (key in ours or key in gave or not now):
+        if v == want or not (key in ours or key in gave or key in late or not now):
             continue  # (else your own edit from another place, still on its way to rekordbox)
         for q in places:  # (what the others hold of it from us is no edit of theirs)
             w = (q.cues(rel) or {}).get(key)
@@ -414,7 +471,7 @@ def said(me):
             f"{', '.join(f'{r} ({w})' for r, (w, _) in sorted(me.both.items()))}"] if me.both else []
     out += [f"a waiting auto cue step dropped on {s(len(me.dropped))}"] if me.dropped else []
     out += [f"refused over your work: {', '.join(sorted({f'{r} {k}' for r, k, _ in me.refused})[:5])}"] if me.refused else []
-    return "cues: " + "; ".join(out)
+    return "; ".join(out)
 
 
 def note(dir, me, state, places, done):

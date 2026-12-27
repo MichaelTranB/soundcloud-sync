@@ -4,7 +4,7 @@ itself (yourwork.py). Libraries are in memory (test_smartcues.Fake), songs inven
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_yourwork"""
 import json, os, time, unittest
 
-import cueedit, cues, smartcues, smartedit
+import cueedit, cues, smartcues, smartedit, yourwork
 import test_cue_redo
 from test_cue_redo import OLD, at
 from test_smartcues import Fake
@@ -193,6 +193,76 @@ class Whole(Base):
                 self.assertEqual([self.names(p) for p in places], [{k: v["name"] for k, v in want.items()}] * 2)
                 self.assertEqual(cues.YOURS.both, {SONG: (("mac", "usb")[last], ("mac", "usb")[first])})
 
+    def test_every_cue_taken_out_the_song_stays_empty(self):
+        """Emptied by you is no song without cues: no auto cue fills it, now or on a later run."""
+        for i in (0, 1):
+            for smart in ("all", "new"):
+                with self.subTest(place=("mac", "stick")[i], smart=smart):
+                    self.tearDown()
+                    self.setUp()
+                    places = self.placed()
+                    self.due()
+                    self.age()
+                    places[i].have[SONG]["cues"].clear()
+                    self.now(places[i])
+                    for _ in range(3):
+                        got = self.sync(places, smart=smart)
+                        self.assertEqual([p.cues(SONG) for p in places], [{}, {}])
+                        self.age()
+                    self.assertTrue(places[0].cues("pure.mp3"))
+                    self.assertEqual(got["yours"], "")  # (said once, on the run that took it in)
+
+    def test_a_cue_out_that_an_earlier_run_saw_but_never_took_in(self):
+        """A version before this one read the stick while rekordbox was open: a cue you had taken out of its file was
+        noted ("held"), but stayed in the shared cues and the other libraries, where another cue had its old name again.
+        The file has the whole song, names too. And an emptied one stays empty."""
+        for i, kind in ((1, "usbanlz"), (0, "mac")):
+            for emptied in (False, True):
+                with self.subTest(place=kind, emptied=emptied):
+                    self.tearDown()
+                    self.setUp()
+                    mac, usb = self.placed()
+                    places = [mac, usb]
+                    engine = Fake("engine@X", "engine", {SONG: {k: cues.project("engine", k, v, SONG)
+                                                               for k, v in mac.cues(SONG).items()}})
+                    self.due()
+                    self.sync(places + [engine], smart="off")
+                    src, path = places[i], os.path.join(self.dir, "cues-state.json")
+                    have = src.have[SONG]["cues"]
+                    have.clear() if emptied else have.pop("hot:B")
+                    src.have[SONG]["time"] = time.time() - 50
+                    state = cues.load(path, {})
+                    for k, v in have.items():  # (named in the file, as it was in step; the shared one has another)
+                        v["name"] = "Drop 1 (25.1)" if k == "hot:C" else v["name"]
+                        state["tracks"][SONG][src.name][k]["name"] = v["name"]
+                    state.setdefault("held", {}).setdefault(src.name, {})[SONG] = json.loads(json.dumps(have))
+                    state.pop("readAt", None)
+                    cues.save(path, state)
+                    want = {k: (v["ms"], v["name"]) for k, v in have.items()}
+                    for _ in range(3):
+                        self.sync([mac, usb, engine])
+                        for p in (mac, usb, engine):
+                            self.assertEqual({k: (v["ms"], v["name"]) for k, v in p.cues(SONG).items() if v}, want, p.name)
+
+    def test_the_log_says_what_was_kept(self):
+        places = self.placed()
+        self.age()
+        self.assertEqual(self.sync(places)["yours"], "")
+        self.age()
+        places[0].have[SONG]["cues"]["hot:C"]["name"] = "Mine"
+        self.assertIn("1 song you changed kept as you left it", self.sync(places)["yours"])
+
+    def test_a_decks_own_save_of_the_stick_isnt_yours(self):
+        """Every cue later by the file's start, or in the deck's own colour, and nothing else: one cue off by itself,
+        or by more, is yours."""
+        base = {"hot:A": A, "hot:B": B, "hot:C": C}
+        base = {k: dict(v, color="#10b176") for k, v in base.items()}
+        for want, by in ((False, dict.fromkeys(base, 51)), (True, {"hot:B": 51}), (True, dict.fromkeys(base, 400))):
+            with self.subTest(by=by):
+                have = {k: dict(v, ms=v["ms"] + by.get(k, 0)) for k, v in base.items()}
+                got = yourwork._players_save(Fake("usbdb@X", "usbdb", {}), SONG, set(by), have, base, base)
+                self.assertEqual(got, set() if want else set(by))
+
     def test_add_auto_cues_hands_it_back(self):
         mac, usb = self.placed()
         self.age()
@@ -228,6 +298,39 @@ class Page(Base):
 
     def test_a_newer_edit_goes_in(self):
         self.assertEqual(self.run_it(time.time()), ["Page"] * 4)
+
+    def whole(self, age, b):
+        """The page's edit of B, then another cue of the song renamed in rekordbox 30 s ago: B comes out as b."""
+        for i, half in ((0, False), (0, True), (3, False), (3, True)):  # (on this Mac, on the stick)
+            with self.subTest(place=i, half=half):
+                self.tearDown()
+                self.setUp()
+                places = self.four()
+                cueedit.queue(self.dir, SONG, {"hot:B": A}, {"hot:B": {"ms": 9100, "name": "Page"}}, time.time() - age)
+                if half:  # (rekordbox was open: the page's edit reached Engine alone, and waits for the rest)
+                    for p in (places[0], *places[2:]):
+                        p.writable = False
+                    self.sync(places, smart="off")
+                    self.assertEqual(self.names(places[1])["hot:B"], "Page")
+                    for p in places:
+                        p.writable = True
+                    self.age()
+                places[i].have[SONG]["cues"]["hot:C"]["name"] = "Mine"
+                places[i].have[SONG]["time"] = time.time() - 30
+                for _ in range(2):
+                    self.sync(places, smart="off")
+                    self.assertEqual([self.names(p) for p in places],
+                                     [{"hot:A": "One", "hot:B": b, "hot:C": "Mine"}] * 4)
+                self.assertEqual(cueedit.pending(self.dir), {})
+                lost = [c for r in cues.load(os.path.join(self.dir, "cues-history.json"), []) for c in r["changes"]
+                          if c.get("lost") and c["key"] == "hot:B" and c["old"]["name"] == "Page"]
+                self.assertEqual(bool(lost), b != "Page")  # (kept, for Undo)
+
+    def test_an_edit_older_than_your_change_of_the_song_in_rekordbox_gives_way(self):
+        self.whole(60, "Two")
+
+    def test_an_edit_made_after_it_goes_in_for_its_own_pads(self):
+        self.whole(10, "Page")
 
 
 if __name__ == "__main__":
