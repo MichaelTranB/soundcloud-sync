@@ -235,12 +235,14 @@ def settle(job, master=None):
     mine = gridedit.load(dir)  # (a beat grid you set in the Cue Editor: it's the one every library plays)
     main = gridedit.carried(dir)  # (the main app's, when it isn't rekordbox: Options, Main app)
     back = gridedit.back(dir)  # (its cues sit worse on rekordbox's new analysis: it stays as it was)
+    stick, undone = gridedit.deck(dir, (job.get("usb") or "").rstrip("/"))  # (and the decks get the USB's)
     out, starts = {}, {}
     for s in songs:
         rel, now, rb = s["rel"], (0, ""), ""
         m = mac.get(rel)
-        if grid(moved.get(rel, "")):
-            now, rb = (grid(moved[rel]) / 100, "rekordbox"), moved[rel]
+        if grid(moved.get(rel) or stick.get(rel) or ""):
+            rb = moved.get(rel) or stick[rel]
+            now = (grid(rb) / 100, "rekordbox")
         elif m and m.get("bpm"):
             now, rb = (m["bpm"] / 100, "rekordbox"), m.get("anlz") or ""
         if not now[0]:
@@ -258,7 +260,7 @@ def settle(job, master=None):
         if you:
             now = (float(you["bpm"]), "you")
         had = said(old, s)
-        if rel in back and not you and rb and m and rb == m.get("anlz") and grid_said(old, s) and \
+        if rel in back and rel not in undone and not you and rb and m and rb == m.get("anlz") and grid_said(old, s) and \
                 any(gridedit.reads(rb, g) for g in back[rel].values()):
             out[rel] = old[rel]
             continue

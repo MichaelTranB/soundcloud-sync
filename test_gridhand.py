@@ -214,8 +214,13 @@ class Fits(Grids, Base):
         self.auto = True
         self.grids(None)
 
+    ours, moved = (), ()
+
     def place(self, name):
         p = super().place(name)
+        if name == "engine@X":
+            p.ours, p.moved = set(self.ours), set(self.moved)
+        p.file = lambda rel: "/ANLZ0000.DAT"
         p.auto, p.cues = (lambda rel: self.auto), (lambda rel: list(self.at))
         return p
 
@@ -241,13 +246,31 @@ class Fits(Grids, Base):
                 self.tearDown()
                 self.setUp()
                 self.have["engine@X"] = (*engine, 5)
-                was = json.dumps(self.have)
+                was = None
                 for i in range(3):
                     said = self.go()
-                    self.assertEqual(json.dumps(self.have), was, (i, said))
+                    for name, g in self.have.items():
+                        self.assertTrue(gridedit.same(g[:2], MAC if name == "mac" else STICK), (name, i, said))
+                    self.assertIn(json.dumps(self.have), (was or json.dumps(self.have),), (i, said))
+                    was = json.dumps(self.have)
                     self.assertTrue(any(SONG in l and "cues sit on" in l for l in said), said)
                     self.assertEqual(self.differ(), [SONG])
-                    self.assertEqual(set(self.held()["back"]), {"usb@X"} | ({"engine@X"} if engine == STICK else set()))
+                    self.assertEqual(set(self.held()["back"]), {"usb@X"} | ({"engine@X"} if engine == STICK or i else set()) |
+                                     ({"serato@X"} if i else set()))
+
+    def test_undo_gives_the_decks_the_analysis_back_and_it_stays(self):
+        self.go()
+        self.assertTrue(gridedit.can_undo(self.dir, SONG))
+        gridedit.undo(self.dir, SONG)
+        for i in range(3):
+            self.go()
+            self.assertEqual([self.have[n][:2] for n in ("mac", "usb@X", "engine@X", "serato@X")], [MAC, STICK, MAC, MAC])
+
+    def test_a_grid_moved_on_a_deck_after_that_goes_everywhere(self):
+        self.go()
+        self.have["engine@X"], self.moved = (140.0, 300.0, time.time()), {SONG}
+        self.go()
+        self.all_at((140.0, 300.0))
 
     def test_one_stray_cue_makes_no_difference(self):
         self.at.append(on(STICK, 40) + 130)
@@ -309,6 +332,34 @@ class Fits(Grids, Base):
         self.assertAlmostEqual(settled(), old["first"], places=3)
         os.remove(os.path.join(self.dir, gridedit.CARRY))
         self.assertNotAlmostEqual(settled(), old["first"], places=1)
+
+    def test_a_row_the_crate_wrote_on_the_decks_gets_it_from_the_settled_grid(self):
+        """The Mac's analysis reached Engine in an earlier run: The Crate's own row plays the stick's grid again."""
+        self.ours = {SONG}
+        s = {"rel": SONG, "size": 5, "mtime": 7}
+        for path, g in ((os.path.join(self.dir, "ANLZ0000.DAT"), MAC), (os.path.join(self.usb, "ANLZ0000.DAT"), STICK)):
+            new = {"bpm": g[0], "first": g[1] / 1000 - beats.LATE, "bar": 0, "lead": 0.0, "secs": 200}
+            with open(path, "wb") as f:
+                f.write(anlz.files(new, np.zeros((3000, 5), np.float32), "/x/a.wav")[0])
+            s["own_grid"] = new if g == MAC else s["own_grid"]
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({SONG: {"bpm": 140.0, "from": "rekordbox", "size": 5, "mtime": 7, "grid": s["own_grid"]}}, f)
+        mac = {SONG: {"anlz": os.path.join(self.dir, "ANLZ0000.DAT"), "bpm": 14000}}
+
+        def run():
+            self.go()
+            with mock.patch.object(rekordbox_usb, "mac", lambda *a, **k: mac):
+                tempo.settle({"dir": self.dir, "src": self.src, "usb": self.usb, "songs": [dict(s)]})
+            g = tempo.load(self.dir)[SONG]["grid"]  # (what engine.py writes in The Crate's own row)
+            self.have["engine@X"] = (g["bpm"], round((g["first"] + beats.LATE) * 1000 + (-g["bar"] % 4) * BEAT, 1), 5)
+            return self.have["engine@X"][:2]
+        for i in range(3):
+            self.assertTrue(gridedit.same(run(), STICK), i)
+        self.assertEqual(len([r for r in gridedit.history(self.dir) if r["why"] == "engine@X"]), 1)
+        gridedit.undo(self.dir, SONG)
+        for i in range(3):
+            self.assertTrue(gridedit.same(run(), MAC), i)
+        self.assertEqual((self.have["mac"][:2], self.have["usb@X"][:2]), (MAC, STICK))
 
 
 class Analysed(unittest.TestCase):

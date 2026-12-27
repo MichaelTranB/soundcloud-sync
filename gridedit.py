@@ -643,6 +643,7 @@ def usb_place(job, songs, problems, is_open):
             rekordbox_usb.keep_copies(job, made, seen, was_c)
     p = Place("usb@" + label(job, usb), held, write, not is_open())
     p.auto = lambda rel: analysed(usb + have[rel]["anlz"])
+    p.file = lambda rel: have[rel]["anlz"]
 
     def at(rel):  # (its analysis files have the cues the decks play)
         got = cues.anlz_read(usb, {rel: have[rel]}).get(rel) if rel in have else None
@@ -784,7 +785,8 @@ MAIN_APPS = ("rekordbox", "engine", "serato")
 CARRY = "grid-carry.json"  # {rel: {"from": the place its grid came from, "grid": [bpm, ms], "seen": {place: the grid
 #                           last seen or written there, on its own clock}, "was": {place: the grid it held before The
 #                           Crate first wrote one there}, "back": {place: the main app's grid that stayed out there
-#                           (back())}}}: songs you set no grid for
+#                           (back()), "deck": the USB's grid The Crate's own
+#                           Engine DJ row gets then (deck())}}}: songs you set no grid for
 CHECK = "grid-check.json"  # {"at", "usb", "differ": [rel], "both": [{"rel", "places", "kept", "t"}], "match": the
 #                           next run puts the main app's grid over every other app's, asked or not (Match them)}
 
@@ -931,6 +933,21 @@ def back(dir):
     return {rel: h["back"] for rel, h in _read(dir, CARRY).items() if isinstance(h, dict) and h.get("back")}
 
 
+def deck(dir, usb):
+    """({rel: the USB's analysis file}, {rel}): the songs whose Engine DJ row The Crate wrote plays the grid their cues
+    sit on, the USB's (carry), for tempo.settle; and those you took that back on (Undo: it plays the main app's)."""
+    out, undone = {}, set()
+    for rel, h in _read(dir, CARRY).items():
+        d = h.get("deck") if isinstance(h, dict) else None
+        if not isinstance(d, dict):
+            continue
+        if d.get("place") in (h.get("keep") or {}):
+            undone.add(rel)
+        elif usb and h.get("back") and reads(usb + d["file"], d["grid"]):
+            out[rel] = usb + d["file"]
+    return out, undone
+
+
 def hands(dir, job, every, places, main, problems):
     """{rel: (when, place, [ms])}: where in rekordbox (this Mac's or the USB's) you set, moved or took out a cue last,
     when a song's grids differ between the apps (yourwork.hands): the grid there is the one you placed it on."""
@@ -986,7 +1003,7 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
     follow = bool(job.get("follow"))
     cdj = usb_moved(job, places, dats) if not follow else None
     match = bool(job.get("match") or _read(dir, CHECK).get("match"))
-    both, kept, stay, hand_of = [], {}, set(), hand_of or {}
+    both, kept, stay, fixed, hand_of = [], {}, set(), set(), hand_of or {}
     rows = history(dir) if hand_of else ()
     for rel in sorted(every):
         if rel in edits:
@@ -1062,6 +1079,9 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
                      **{n: list(mine) for n in sorted(better)}}
         if not h["back"]:
             h.pop("back")
+        home = next((p for p in places if p.name in better and p.name.startswith("usb@")), None)  # (its cues' grid)
+        if not home and any(p.name.startswith("usb@") for p in places):
+            h.pop("deck", None)
         at = h.get("kept_at")
         if h.get("keep") and not (at and len(at) == 2 and same(mine, at)):  # (the main app's grid moved since Undo)
             h.pop("keep", None), h.pop("kept_at", None)
@@ -1079,19 +1099,29 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
                 elif may_write(p, rel, main, places):
                     writes.setdefault(p.name, {})[rel] = {"bpm": kg[0], "ms": kg[1]}
                 continue
-            if p.name == t[2] or (g and same(g[:2], mine)):
+            give = home.have[rel][:2] if home and app_of(p.name) != "rekordbox" and p.name not in better else mine
+            if p.name == t[2] or (g and same(g[:2], give)):
                 if not (follow and p.name != "mac"):
-                    seen[p.name] = p.own(rel, g[:2] if p.name == t[2] else mine)
+                    seen[p.name] = p.own(rel, g[:2] if p.name == t[2] else give)
                 continue
             if p.name in better:
                 stay.add(rel)
+                continue
+            if give is not mine and g and rel in (getattr(p, "ours", None) or ()) and p.open:
+                fixed.add(rel)  # (The Crate's own row: engine.py writes the settled grid, tempo.settle)
+                if not h.get("deck"):
+                    was[(p.name, rel)] = {"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name,
+                                          "main": True, "settled": True}
+                h["deck"] = {"file": home.file(rel), "grid": list(give), "place": p.name}
                 continue
             if not may_write(p, rel, main, places):
                 continue
             if g and not match and not set_on and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
                 kept[p.name] = kept.get(p.name, 0) + 1  # (maybe moved by hand: never replaced unasked)
                 continue
-            writes.setdefault(p.name, {})[rel] = {"bpm": mine[0], "ms": mine[1]}
+            writes.setdefault(p.name, {})[rel] = {"bpm": give[0], "ms": give[1]}
+            if give is not mine:
+                fixed.add(rel)
             if g:
                 h.setdefault("was", {}).setdefault(p.name, list(g[:2]))
                 was[(p.name, rel)] = {"rel": rel, "bpm": g[0], "ms": g[1], "t": time.time(), "why": p.name,
@@ -1102,6 +1132,9 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
     if stay:
         lines.append(f"grid: {len(stay)} song{'s' if len(stay) != 1 else ''} kept the grid {'their' if len(stay) != 1 else 'its'} "
                      f"cues sit on: the new analysis in {main} doesn't fit them: " + "; ".join(sorted(stay)))
+    if fixed:
+        lines.append(f"grid: {len(fixed)} song{'s' if len(fixed) != 1 else ''} on the decks {'get' if len(fixed) != 1 else 'gets'} "
+                     "the USB's grid, which the cues sit on")
     if both:
         with _lock(dir):
             c = _read(dir, CHECK)
@@ -1339,6 +1372,7 @@ def run(job):
                 lines.append(f"grid: {len(w)} song{'s' if len(w) != 1 else ''} set in {p.name}")
             except Exception as ex:
                 problems.append(f"{p.name} couldn't take the beat grid: {ex}"[:300])
+        rows += [r for r in was.values() if r.pop("settled", None)]
         if held is not None:
             with _lock(dir):  # (an Undo saved meanwhile: its "keep" stays)
                 for rel, c in _read(dir, CARRY).items():  # (only a keep made against the main app's grid now)
