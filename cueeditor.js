@@ -455,8 +455,9 @@
     document.dispatchEvent(new CustomEvent('crate:deckload', { detail: { n: D.n, file: s.file } }));  // (the playlist box marks it)
     waveOf(D, s);
     while (mine() && pending(s.file).length) await rest(100);  // (its own save still going in: its cues are read after it)
-    await refresh(D, mine);
+    const came = await refresh(D, mine);
     if (!mine()) return;
+    if (came) giveUndo(D);
     resend();
     for (const k of ['stale', 'gridStale']) if (D[k] && D[k].s !== s && D[k].s.file === s.file) D[k].s = s;  // (yours, kept: Reload)
     if (D.stale && D.stale.s === s || D.gridStale && D.gridStale.s === s) stale(D);
@@ -479,7 +480,7 @@
       D.saved = D.base.map(x => x && { ...x }); D.savedMem = D.baseMem.map(x => ({ ...x }));
       D.loaded = c.loaded || 0;  // (a USB song: when it was read, so a cue set on a deck since then is kept)
       seen(D, 'cue', s.file, c.v);
-      if (!D.gridT && !D.gridBusy) { D.grid = c.grid; D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; seen(D, 'grid', s.file, c.gv); }
+      if (!D.gridT && !D.gridBusy) { D.grid = c.grid; gridWas(D, s.file, c.grid); D.gridEdited = !!c.gridEdited; D.gridUndo = !!c.gridUndo; seen(D, 'grid', s.file, c.gv); }
       D.shift = c.shift; D.notes = c.notes || [];
       D.ready = true; D.dirty = true; drawHead(D); drawPads(D); drawTools(D);
       return true;
@@ -956,24 +957,25 @@
   function sendGrid(D) {  // (also when Undo needs what's waiting sent first); one at a time, in order
     const waiting = D.gridT; clearTimeout(D.gridT); D.gridT = 0;
     const s = D.song, g = D.grid, rev = D.gridRev; if (!waiting || !s || !g) return D.gridP || Promise.resolve();
-    const body = { file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0, slim: 1 };
+    const body = { file: s.file, bpm: g.bpm, t0: g.t0, b0: g.b0, slim: 1, was: (D.gridOf || {})[s.file] };
     D.gridBusy = (D.gridBusy || 0) + 1;
     return D.gridP = (D.gridP || Promise.resolve()).then(() => postGrid(D, s, body, rev)).finally(() => { D.gridBusy--; });
   }
   async function postGrid(D, s, body, rev) {
-    if (D.gridStale && D.gridStale.s === s) { D.gridStale.g = body; return keep(D.gridStale, 'grid', body, true); }  // (held until Reload)
-    const job = { s, id: newId(), at: Date.now() / 1000 }; body = { ...body, at: job.at };
+    if (D.gridStale && D.gridStale.s === s) { D.gridStale.g = { ...body, was: D.gridStale.g.was }; return keep(D.gridStale, 'grid', D.gridStale.g, true); }  // (held until Reload)
+    const job = { s, id: newId(), at: Date.now() / 1000 }; body = { ...body, was: D.gridOf && s.file in D.gridOf ? D.gridOf[s.file] : body.was, at: job.at };
     keep(job, 'grid', withV(D, 'grid', s.file, body));
     D.gridJob = job;
     let [r, j] = await post(D, job, '/api/dj/grid', () => withV(D, 'grid', s.file, body));
     for (let n = 0; n < 3 && r && r.status === 409 && j.stale; n++) {  // (changed meanwhile, or this very one went in and its answer got lost)
       const c = await fetch('/api/dj/grid?f=' + encodeURIComponent(s.file), { signal: AbortSignal.timeout(20000) }).then(x => x.ok ? x.json() : null).catch(() => null);
-      seen(D, 'grid', s.file, c ? c.gv : j.v);
-      if (c && sameGrid(c.grid, body)) { r = { ok: true }; j = { v: c.gv }; } else [r, j] = await post(D, job, '/api/dj/grid', () => withV(D, 'grid', s.file, body));
+      if (c && sameGrid(c.grid, body)) { r = { ok: true }; j = { v: c.gv }; break; }
+      if (!c || !oneGrid(c.grid, body.was)) break;  // (another grid was set since: asked, never written over)
+      seen(D, 'grid', s.file, c.gv); [r, j] = await post(D, job, '/api/dj/grid', () => withV(D, 'grid', s.file, body));
     }
     D.gridJob = null;
     if (!r) return;  // (kept: resend() takes it)
-    if (r.ok) { seen(D, 'grid', s.file, j.v); forget(job.id); }
+    if (r.ok) { seen(D, 'grid', s.file, j.v); forget(job.id); gridWas(D, s.file, body); }
     if (r.status === 409 || r.status >= 500) { D.gridStale = { s, g: body, id: job.id, at: job.at, no: r.status !== 409 }; keep(D.gridStale, 'grid', body, true); if (D.song === s) stale(D); else away(D, s); return; }
     if (!r.ok) forget(job.id);  // (a tempo it doesn't take: said below, nothing to send again)
     if (D.song !== s) return;
@@ -982,6 +984,7 @@
     say(D, isUsb(s.file) ? 'Grid saved on the USB.' : 'Grid kept: the next update puts it on your decks.');
   }
   const sameGrid = (a, b) => !!a && Math.abs(a.bpm - b.bpm) < 0.006 && Math.abs(a.t0 - b.t0) < 0.0006 && a.b0 === b.b0;
+  const oneGrid = (a, b) => a && b ? sameGrid(a, b) : a === null && b === null;  // (undefined: nobody noted which)
   async function gridAsk(D, what) {  // Undo or Reset, then the grid as it stands
     const s = D.song; if (!s) return;
     await sendGrid(D);  // (what's waiting, and any save still on its way, first)
@@ -996,8 +999,9 @@
     const s = D.song, rev = D.gridRev;
     const c = await fetch('/api/dj/grid?f=' + encodeURIComponent(s.file), { signal: AbortSignal.timeout(20000) }).then(r => r.ok ? r.json() : null).catch(() => null);
     if (!c || D.song !== s || D.gridRev !== rev) return;
-    seen(D, 'grid', s.file, c.gv);
+    seen(D, 'grid', s.file, c.gv); gridWas(D, s.file, c.grid);
     D.grid = c.grid; D.gridEdited = c.gridEdited; D.gridUndo = c.gridUndo; D.dirty = true; drawHead(D); drawGridRow(D);
+    return true;
   }
   const nudge = (D, ms) => D.grid && setGrid(D, { ...D.grid, t0: D.grid.t0 + ms / 1000 });
   const widen = (D, by) => D.grid && setGrid(D, retempo(D.grid, D.grid.bpm + by));
@@ -1252,12 +1256,13 @@
     keep(job, 'cue', cueBody(D, job)); if (over) forget(last.id);
     if (!D.sending) run(D);
   }
-  // When each pad was last changed here (the memory cues: together). A save carries pads changed at other times (one
+  // When each pad and each memory cue (by its place in the song) was last changed here. A save carries pads changed at other times (one
   // still not in, a few edits in one save), and the app lets the newest change of each pad win, rekordbox's too.
   function whenEdited(D, job) {
     const m = D.mark && D.mark.s === D.song ? D.mark : { pads: D.saved, mem: D.savedMem, ats: {} }, ats = { ...m.ats }, now = job.sent;
     now.pads.forEach((c, i) => { if (cueKey(c) !== cueKey(m.pads[i])) ats['hot:' + 'ABCDEFGH'[i]] = job.at; });
-    if (cueKey(now.mem) !== cueKey(m.mem)) ats.mem = job.at;
+    const had = new Set(m.mem.map(cueKey)), has = new Set(now.mem.map(cueKey));
+    for (const c of [...now.mem.filter(c => !had.has(cueKey(c))), ...m.mem.filter(c => !has.has(cueKey(c)))]) ats['mem:' + Math.round(c.s * 1000)] = job.at;
     D.mark = { s: D.song, pads: now.pads, mem: now.mem, ats }; return ats;
   }
   async function run(D) {
@@ -1271,6 +1276,8 @@
     if (typeof v !== 'number') return;
     const m = D.vers = D.vers || {}, k = kind + ':' + file; m[k] = Math.max(m[k] == null ? -1 : m[k], v);
   }
+  // The grid a song had before what you do here (a save's "was"): what reload() goes by to tell your change from another's
+  function gridWas(D, file, g) { (D.gridOf = D.gridOf || {})[file] = g ? { bpm: g.bpm, t0: g.t0, b0: g.b0 } : null; }
   function withV(D, kind, file, body) {
     const v = D.vers && D.vers[kind + ':' + file]; return typeof v === 'number' ? { ...body, v } : body;
   }
@@ -1302,31 +1309,65 @@
       theirs.some((c, i) => c && !b.includes(id(c)) && !g.includes(id(c)) && got[i] && b.includes(id(got[i])));
   }
   const cueKey = c => c ? JSON.stringify(Object.keys(c).sort().map(k => [k, c[k]])) : '';
+  // One cue, whoever wrote it down: its name, colour and place (as it is, or on the beat the app put it on: a cue set
+  // here comes back from the app with its ms, on the nearest beat with Quantize on)
+  const onSpot = (D, a, b) => Math.abs(a.s - b.s) < 0.003 || [[a, b], [b, a]].some(([x, y]) => x.ms == null && y.ms != null && Math.abs(snap(x.s, D.grid) - y.s) < 0.003);
+  const oneCue = (D, a, b) => a && b ? onSpot(D, a, b) && (a.name || '') === (b.name || '') && (a.end == null) === (b.end == null)
+    && String(a.color || '').toLowerCase() === String(b.color || '').toLowerCase() : !a && !b;
+  // Memory cues have no letter: each one's place in the song is its slot. [as it was, yours, theirs], one per place
+  function memSlots(D, base, mine, theirs) {
+    const m = [...mine], t = [...theirs], take = (l, c) => { const i = l.findIndex(x => cueKey(x) === cueKey(c)), j = i < 0 ? l.findIndex(x => onSpot(D, x, c)) : i; return j < 0 ? null : l.splice(j, 1)[0]; };
+    const out = base.map(b => [b, take(m, b), take(t, b)]);
+    for (const c of m) out.push([null, c, take(t, c)]);
+    return [...out, ...t.map(c => [null, null, c])];
+  }
+  // One slot of the two copies: yours where only you changed it, theirs where you didn't; 'ask' when both did, each its own way
+  const whose = (D, b, m, t) => cueKey(m) === cueKey(b) || oneCue(D, m, t) ? 'theirs' : oneCue(D, b, t) ? 'mine' : 'ask';
+  const listed = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0];
+  const padNames = l => l.length ? [(l.length > 1 ? 'pads ' : 'pad ') + listed(l.map(i => 'ABCDEFGH'[i]))] : [];
+  const memNames = l => l.length ? [(l.length > 1 ? 'memory cues' : 'memory cue') + ' at ' + listed(l.map(c => clock(c.s)))] : [];
   async function reload(D) {
     const st = D.stale && D.stale.s === D.song ? D.stale : null, gs = D.gridStale && D.gridStale.s === D.song ? D.gridStale : null;
     if (!st && !gs) return;
+    D.putting = [st, gs].filter(Boolean).map(x => x.id);  // (resend() leaves them alone while you're asked)
+    try { return await putBack(D, st, gs); } finally { D.putting = null; }
+  }
+  async function putBack(D, st, gs) {
     const mine = (st && st.sent) || snapshot(D), s = D.song, no = [st, gs].some(x => x && x.no);
     if (st) D.stale = null; if (gs) D.gridStale = null; D.lastOk = null; D.q = (D.q || []).filter(j => j.s !== s);
     say(D, no ? 'Putting them back…' : 'Reloading…', false, true);
     if (st) { D.ready = false; if (D.busy) D.busy.hidden = false; }  // (Loading…: no edits on the copy about to go)
     const back = () => { if (st && !D.stale) D.stale = st; if (gs && !D.gridStale) D.gridStale = gs;  // (still not in: asked again)
       if (D.song === s) { D.ready = true; stale(D); } else away(D, s); return false; };
-    if (gs) { await gridLoad(D); if (D.song !== s) return back(); }
+    if (gs && !await gridLoad(D)) return back();
     if (st && !await refresh(D)) return back();
-    if (st) {  // your slots that you changed, onto the newer copy; the rest is the other screen's
-      let pads = D.pads.map((c, i) => cueKey(mine.pads[i]) !== cueKey(st.base[i]) ? mine.pads[i] : c);
-      if (padsClash(st.base, mine.pads, D.pads, pads)) {
-        const y = await ask({ title: 'Which pads for ' + (s.title || 'this song') + '?', text: 'Its cues moved to other pads here and on another screen.', yes: 'Keep mine', other: 'Keep theirs' });
-        if (!y || D.song !== s) { if (D.song === s) { Object.assign(D, { pads: mine.pads, mem: mine.mem, dirty: true }); drawPads(D); drawTools(D); } back(); return null; }
-        pads = y === 'other' ? D.pads : mine.pads;
-      }
-      const had = new Set((st.baseMem || []).map(cueKey)), keep = new Set(mine.mem.map(cueKey)), mem = [], got = new Set();
-      for (const c of [...D.mem.filter(c => !had.has(cueKey(c)) || keep.has(cueKey(c))), ...mine.mem.filter(c => !had.has(cueKey(c)))])
-        if (!got.has(cueKey(c))) { got.add(cueKey(c)); mem.push(c); }
-      mem.sort((a, b) => a.s - b.s);
-      if (pads.some((c, i) => cueKey(c) !== cueKey(D.pads[i])) || cueKey(mem) !== cueKey(D.mem)) change(D, () => { D.pads = pads; D.mem = mem; });
+    // your changes onto the newer copy, the rest as it is there; what both changed is asked, by name, and only that
+    const pads = st ? D.pads.map((t, i) => whose(D, st.base[i], mine.pads[i], t)) : [], mem = st ? memSlots(D, st.baseMem || [], mine.mem, D.mem) : [];
+    const memBy = mem.map(x => whose(D, ...x)), g = gs && { bpm: gs.g.bpm, t0: gs.g.t0, b0: gs.g.b0 };
+    const gridBy = !g || sameGrid(D.grid, g) ? 'theirs' : oneGrid(D.grid || null, gs.g.was) ? 'mine' : 'ask';
+    let put = y => pads.map((w, i) => (w === 'ask' ? y : w) === 'mine' ? mine.pads[i] : D.pads[i]);
+    let both = pads.map((w, i) => w === 'ask' ? i : -1).filter(i => i >= 0);
+    if (st && ['mine', 'theirs'].some(y => padsClash(st.base, mine.pads, D.pads, put(y)))) {  // (cues moved to other pads on both: slot by slot would lose one)
+      both = D.pads.map((t, i) => oneCue(D, mine.pads[i], t) ? -1 : i).filter(i => i >= 0);
+      put = y => { let got = y === 'mine' ? mine.pads : D.pads;  // (one side's pads, and the other's own changes that fit in)
+        pads.forEach((w, i) => { const x = got.slice(); x[i] = w === 'mine' ? mine.pads[i] : D.pads[i];
+          if (w !== 'ask' && !padsClash(st.base, mine.pads, D.pads, x)) got = x; }); return got; };
     }
-    if (gs) setGrid(D, { bpm: gs.g.bpm, t0: gs.g.t0, b0: gs.g.b0 });  // (yours again, on top: Undo brings back theirs)
+    const names = [...padNames(both), ...memNames(mem.filter((x, i) => memBy[i] === 'ask').map(x => x[0] || x[1])), ...(gridBy === 'ask' ? ['beat grid'] : [])];
+    let y = 'mine';
+    if (names.length) {
+      const a = await ask({ title: 'Which ' + listed(names) + ' for ' + (s.title || 'this song') + '?', text: 'Changed here, and somewhere else too.', yes: 'Keep mine', other: 'Keep theirs' });
+      if (!a || D.song !== s) {
+        if (D.song === s) { if (st) Object.assign(D, { pads: mine.pads, mem: mine.mem }); if (g) D.grid = g; D.dirty = true; drawPads(D); drawTools(D); drawHead(D); }
+        back(); return null;
+      }
+      y = a === 'other' ? 'theirs' : 'mine';
+    }
+    if (st) {
+      const p = put(y), m = mem.map((x, i) => (memBy[i] === 'ask' ? y : memBy[i]) === 'mine' ? x[1] : x[2]).filter(Boolean).sort((a, b) => a.s - b.s);
+      if (p.some((c, i) => cueKey(c) !== cueKey(D.pads[i])) || cueKey(m) !== cueKey(D.mem)) change(D, () => { D.pads = p; D.mem = m; });
+    }
+    if (g && (gridBy === 'ask' ? y : gridBy) === 'mine') setGrid(D, g);  // (on top: Undo brings back theirs)
     for (const x of [st, gs]) if (x) forget(x.id);  // (they are in a save of their own now)
     say(D, no ? '✓ Your changes are back.' : '✓ Reloaded, with your changes on top.');
     return true;
@@ -1335,7 +1376,8 @@
   // on the newer copy before it goes, so nothing you did is lost on the way
   async function leave(D, s) {
     if (!(D.stale && D.stale.s === D.song || D.gridStale && D.gridStale.s === D.song) || (D.song && s && D.song.file === s.file)) return true;
-    return ask({ title: 'Keep your changes to ' + (D.song.title || 'this song') + '?', text: 'It changed on another screen.', yes: 'Keep mine',
+    const no = [D.stale, D.gridStale].find(x => x && x.s === D.song && x.no);  // (turned down, or it changed meanwhile)
+    return ask({ title: 'Keep your changes to ' + (D.song.title || 'this song') + '?', text: no ? no.why || 'They weren\'t saved.' : 'It changed on another screen.', yes: 'Keep mine',
       working: 'Saving…', go: async () => { const r = await reload(D); if (!r) throw new Error(r === null ? 'Not saved yet.' : 'Not saved: the app didn\'t answer.'); } });
   }
   // A save made on an older copy that the app merged (the other screen changed other slots): their slots come onto
@@ -1356,6 +1398,28 @@
     if (D.song !== s) return;
     D.undo = D.undo.map(u => ({ ...u, ...fold(u) }));
     Object.assign(D, fold(D)); D.dirty = true; drawPads(D); drawTools(D);
+  }
+  // The slots of a save that the app left as somebody changed them later (yours was older): never gone quietly. Yours is
+  // one Undo (↶) away, at once, or when the song is next on a deck (kept as an edit of its own kind, "undo", till then).
+  function gaveWay(D, b, sent, now) {
+    const lost = (x, m, t) => cueKey(m) !== cueKey(x) && !oneCue(D, m, t);
+    return { pads: sent.pads.map((c, i) => lost(b.pads[i], c, now.pads[i]) ? i : -1).filter(i => i >= 0),
+      mem: memSlots(D, b.mem || [], sent.mem, now.mem).filter(([x, m, t]) => lost(x, m, t)) };
+  }
+  function undoLost(D, b, sent, now) {
+    const l = gaveWay(D, b, sent, now), same = i => cueKey(D.pads[i]) === cueKey(now.pads[i]);  // (changed again here since: that one stays)
+    const pads = l.pads.filter(same), keys = new Set(D.mem.map(cueKey)), mem = l.mem.filter(([, , t]) => !t || keys.has(cueKey(t)));
+    if (!pads.length && !mem.length) return;
+    const u = snapshot(D), off = new Set(mem.map(([, , t]) => t && cueKey(t)));
+    for (const i of pads) u.pads[i] = sent.pads[i] && { ...sent.pads[i] };
+    u.mem = [...u.mem.filter(c => !off.has(cueKey(c))), ...mem.map(([, m]) => m).filter(Boolean).map(c => ({ ...c }))].sort((x, y) => x.s - y.s);
+    D.undo.push(u); drawTools(D);
+    const names = listed([...padNames(pads), ...memNames(mem.map(([x, m]) => m || x))]);
+    say(D, names[0].toUpperCase() + names.slice(1) + ' changed later somewhere else. ↶ puts yours back.', true); return true;
+  }
+  function giveUndo(D) {  // (its cues just came in fresh)
+    for (const e of keptEdits()) if (e.kind === 'undo' && D.song && e.file === D.song.file) {
+      undoLost(D, { pads: e.body.base, mem: e.body.baseMem }, e.body, D); forget(e.id); }
   }
   // What you did is kept in this browser until the app says it has it: after a refresh, a crash or the app being away it
   // goes in by itself (resend). One entry a save, "crate.edit.<when>.<which>"; a browser that keeps nothing only loses that.
@@ -1407,7 +1471,11 @@
     const r = await fetch(e.kind === 'grid' ? '/api/dj/grid' : '/api/dj/padcues', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...e.body, at: e.at, again: 1 }), signal: AbortSignal.timeout(20000) }).catch(() => null);
     if (!r) return false;
-    if (r.ok) { forget(e.id); return true; }
+    if (r.ok) {
+      const j = e.kind === 'cue' ? await r.json().catch(() => null) : null, m = j && j.merged, D = decks.find(d => d.song && d.song.file === e.file) || {};
+      const l = m && gaveWay(D, { pads: e.body.base, mem: e.body.baseMem }, e.body, m);
+      if (l && l.pads.length + l.mem.length) mark({ kind: 'undo' }); else forget(e.id); return true;
+    }
     if (r.status >= 500 && (e.tries || 0) + 1 < TRIES) { mark({ tries: (e.tries || 0) + 1 }); return false; }
     mark({ no: true }); return 'no';
   }
@@ -1418,7 +1486,7 @@
     try {
       const held = new Set();  // (a song with an earlier one still not in: its later ones wait for it)
       for (const e of keptEdits()) {
-        if (decks.some(D => [D.stale, D.gridStale].some(j => j && j.id === e.id))) continue;
+        if (e.kind === 'undo' || decks.some(D => [D.stale, D.gridStale].some(j => j && j.id === e.id) || (D.putting || []).includes(e.id))) continue;
         const usb = isUsb(e.file), song = e.kind + ':' + e.file, s = (typeof S !== 'undefined' && S && S.songs && onMac(e.file)) || (usb ? { file: e.file, title: e.title } : null);
         if (!s) continue;  // (not on the Mac now: kept, it may come back)
         if (!e.no) {
@@ -1426,7 +1494,7 @@
           if (!r) { held.add(song); continue; }  // (the next round)
           if (r === true) {
             for (const D of decks) if (D.song && D.song.file === e.file && D.ready) {  // (shown on its deck, unless you are at it)
-              const rev = D.rev, idle = () => D.rev === rev && !pending(e.file).length && D.naming < 0 && D.scrub == null; if (idle()) refresh(D, idle); }
+              const rev = D.rev, idle = () => D.rev === rev && !pending(e.file).length && D.naming < 0 && D.scrub == null; if (idle()) refresh(D, idle).then(ok => ok && giveUndo(D)); }
             continue;
           }
         }
@@ -1459,6 +1527,8 @@
       if (m) takeMerged(D, s, sent, m);  // (saved on an older copy and merged: the next save is built on the merged one)
       D.lastOk = { s, pads: m ? m.pads : sent.pads, mem: m ? m.mem : sent.mem };
       if (D.song === s) { D.saved = D.lastOk.pads; D.savedMem = D.lastOk.mem; }
+      const b = { pads: body.base, mem: body.baseMem }, l = m && gaveWay(D, b, sent, m);  // (yours was older there)
+      if (l && l.pads.length + l.mem.length) { if (D.song !== s) keep(job, 'undo', body); else if (undoLost(D, b, sent, m)) return; }
       if (!decks.some(x => x.saving)) { const d = D.did && D.did.rev === D.rev && D.song === s;  // a menu's ✓ (and Undo) stays
         const when = isUsb(s.file) ? 'Saved on the USB.' : 'Your decks get it at the next update.';
         if (!(d && tick(D, when))) say(D, D.song === s ? '✓ ' + (isUsb(s.file) ? when : 'Saved. ' + when) : ''); }  // (no spinner left on)

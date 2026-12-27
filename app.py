@@ -4114,8 +4114,9 @@ def pad_onto_newer(body):
     """A cue save made on an older version (another screen saved since): the slots you changed go onto the newer
     copy, the rest stay the newer one's (a 3-way merge). Where both changed the same slot, yours wins: it's what you
     did in the page in front of you. Only an edit kept in the browser a while (made_at) gives way to a change made
-    after it, in rekordbox too, slot by slot. None, so it's turned away and the page asks: the cues can't be read, a
-    slot changed and nothing says when, or both moved pads along and a cue would drop out (pads_clash)."""
+    after it, in rekordbox too, slot by slot: a change elsewhere to pad C never holds back your older one to pad B.
+    None, so it's turned away and the page asks: the cues can't be read, a slot changed and nothing says for sure
+    whether that was before or after yours, or both moved pads along and a cue would drop out (pads_clash)."""
     rel = str(body.get("file", ""))
     cur = pad_cues(rel) if song_path(rel) else None
     now = cur and pad_keyed(rel, cur["pads"], cur["mem"])
@@ -4127,10 +4128,13 @@ def pad_onto_newer(body):
     moved = {k: made for k in mine if clean(now.get(k)) not in (clean(base.get(k)), clean(want.get(k)))
              and (made := made_at(body, k))}
     if moved:
-        later = phone.mac_times(DIR, rel)
-        if not all(later(k) for k in moved):
-            return None
-        mine -= {k for k, made in moved.items() if later(k) > made}
+        when = slot_times(rel, now)
+        for k, made in moved.items():
+            t, sure = when(k)
+            if not t or t >= made and not sure:
+                return None
+            if t > made:
+                mine.discard(k)
     hot = lambda c: [cueedit.cues.clean(c.get("hot:" + x)) for x in cueedit.LETTERS]
     if pads_clash(hot(base), hot(want), hot(now), hot({**now, **{k: want.get(k) for k in mine}})):
         return None
@@ -4152,12 +4156,63 @@ def pads_clash(base, mine, theirs, got):
         any(c and c["ms"] not in b and c["ms"] not in g and n and n["ms"] in b for c, n in zip(theirs, got))
 
 
+def slot_times(rel, now):
+    """f(key) -> (when that slot of a song was last changed, whether that's sure). now: its cues as they are. Sure: an
+    edit made in a page or on a phone, or rekordbox's own time for the cue, where the change came from there. Else the
+    time of the update that took it in (phone.mac_times), which may be long after the change was made (a USB's files
+    only say when the whole file changed). 0: nothing says."""
+    mine, taken, rb = phone.edit_times(DIR, rel), phone.mac_times(DIR, rel), None
+
+    def when(k):
+        nonlocal rb
+        if k in mine and cueedit.cues.clean(mine[k][0]) == cueedit.cues.clean(now.get(k)):
+            return mine[k][1], True
+        if phone.from_rekordbox(DIR, rel, k):
+            rb = rekordbox_times(rel) if rb is None else rb
+            cue, t = rb.get(k) or (None, 0)
+            if cue and t and cueedit.cues.same("mac", k, rel, cue, cueedit.cues.project("mac", k, now.get(k), rel)):
+                return t, True
+        return taken(k), False
+    return when
+
+
+def rekordbox_times(rel):
+    """{key: [cue, when it was last changed]} for a song's cues in rekordbox on this Mac (cues.mac_read, only read, on
+    The Crate's own python); {} when there's no telling."""
+    code = ("import json, sys, cues; h = cues.mac_read(cues.mac_open(None), *sys.argv[1:2], sys.argv[2:]);"
+            "print(json.dumps({k: [v, x['times'].get(k)] for x in h.values() for k, v in x['cues'].items()}))")
+    try:
+        r = subprocess.run([dj.PY, "-c", code, OUT, rel], capture_output=True, text=True, timeout=10,
+                           cwd=os.path.dirname(os.path.abspath(__file__)))
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return {}
+
+
 def made_at(body, key=None):
     """When a save was really made ("at"; one slot of it: its own time in "ats"), for one the page kept and sent later
     (it says "again", or it's over a minute old); None for one made now."""
-    at = body.get("at")
-    if key and isinstance(body.get("ats"), dict):
-        at = body["ats"].get(key if key.startswith("hot:") else "mem") or at
+    at, ats = body.get("at"), body.get("ats")
+    if key and isinstance(ats, dict):
+        if key.startswith("hot:"):
+            at = slot_at(ats, key) or at
+        else:  # (a page open since before each memory cue had its own: one for them all)
+            at = slot_at(ats, key, str(body.get("file", ""))) or ats.get("mem") or at
+    return made(body, at)
+
+
+def slot_at(ats, key, rel=""):
+    """The time in a page's or phone's "ats" of one slot of a song, or None. A memory cue is named there by its place on
+    the player's clock, so it's found within a rounding of it."""
+    if not key.startswith("mem:"):
+        return ats.get(key)
+    ms = int(key[4:]) - pad_shift(rel) * 1000
+    near = [(abs(float(k[4:]) - ms), t) for k, t in ats.items() if re.fullmatch(r"mem:-?\d+", k)]
+    return next((t for d, t in sorted(near, key=lambda x: x[0]) if d <= 2), None)
+
+
+def made(body, at):
     ok = isinstance(at, (int, float)) and not isinstance(at, bool)
     return float(at) if ok and 0 < at < time.time() - (0 if body.get("again") else 60) else None
 
@@ -6044,7 +6099,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
-            got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel, grid=PhoneGrid)
+            got = phone.sync(DIR, body.get("edits"), pad_current, pad_keyed_rel, grid=PhoneGrid,
+                             when=slot_times, at=slot_at)
         elif self.path in ("/m/api/undo", "/m/api/swap"):
             id, kept = str(body.get("id", "")), []
             rel = phone.undo(DIR, id, pad_current, PhoneGrid, kept) if self.path == "/m/api/undo" else \
@@ -6182,8 +6238,8 @@ class Handler(BaseHTTPRequestHandler):
                     cur = pad_cues(body["file"])
                     return self.send(200, {"v": oneflight.version(DIR, key),
                                            "merged": {"pads": cur["pads"], "mem": cur["mem"]}})
-                ats = body["ats"] if isinstance(body.get("ats"), dict) else ()
-                late = made_at(body) or any(made_at(body, k) for k in ats)
+                ats = body["ats"] if isinstance(body.get("ats"), dict) else {}
+                late = made_at(body) or any(made(body, t) for t in ats.values())
                 if key and key.startswith("grid:") and late and late < grid_t(body["file"]):  # (changed since)
                     return self.send(409, oneflight.stale(DIR, key))
                 # (cues: yours onto the newer copy. One kept a while too, whatever its version: a change made in
@@ -7121,7 +7177,8 @@ _cloud_now = threading.Event()
 
 def cloud_once():
     if cloud.run(DIR, phone_songs, pad_current, pad_keyed_rel, cloud_extra, deck_lists, grid=PhoneGrid, sc_add=sc_import,
-                 safe=(safe_op, lambda: safe_state(dj.options(DIR))), came=sc_came, mine=lists_sync):  # (Sync history for the phone away from home)
+                 safe=(safe_op, lambda: safe_state(dj.options(DIR))), came=sc_came, mine=lists_sync,
+                 when=slot_times):  # (Sync history for the phone away from home)
         dj_change("cue", 8)  # the phone's edits, on to every library as a save in the Cue Editor
 
 

@@ -1969,7 +1969,7 @@ async function undo() {
         const g = gStep || last.grid ? {grid: clone(back)} : {};
         // (back to where it started: nothing left to send; one that carries the grid keeps it)
         if (!last.grid && !gStep && last.base && cueSame(last.base, prev)) s.delete(last.n);
-        else s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
+        else s.put(Object.assign(last, {id: rid(), t, ats: {...slotTimes(last, {pads, mem}, t), ...(gStep ? {grid: t} : {})}, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
       } else {
         const base = last ? {pads: clone(last.pads), mem: clone(last.mem)} : first;
         if (gStep || !cueSame(base, prev)) s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who,
@@ -2005,7 +2005,7 @@ async function change(fn) {
       at = t;
       const g = wasDirty || (last && !last.sent && last.grid) ? {grid} : {};
       // (one made before any account was known, changed again here: this account's now, never sent to another)
-      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
+      if (last && !last.sent) s.put(Object.assign(last, {id: rid(), t, ats: {...slotTimes(last, {pads, mem}, t), ...(wasDirty ? {grid: t} : {})}, pads, mem, k: (last.k || 1) + 1, who: last.who || who}, g));
       else s.put({id: rid(), f, t, sent: false, k: 1, pads, mem, who, ...g,
         gbase: clone((last && last.grid) || song.cues.grid || null),
         base: last ? {pads: clone(last.pads), mem: clone(last.mem)} : first});
@@ -2016,6 +2016,16 @@ async function change(fn) {
     return Object.keys(taken).length ? toast(why, 'Make room', () => makeRoom(10)) : toast(why);
   }
   undoPush(song, {...was, grid: wasDirty ? song.gridWas || null : grid}, {pads, mem, grid}, at); persist(); refreshNet(); flush();
+}
+// Each slot has its own time (ats): changes made while the last one still waits are one entry, and an older one in it
+// must not count as made when the newest was.
+function slotTimes(last, now, t) {
+  const at = (a, b, t) => { const out = {}, key = c => JSON.stringify(c || null), was = a.mem || [], is = b.mem || [];
+    const had = new Set(was.map(key)), has = new Set(is.map(key));
+    (b.pads || []).forEach((c, i) => { if (key(c) !== key((a.pads || [])[i])) out['hot:' + 'ABCDEFGH'[i]] = t; });
+    for (const c of [...is.filter(c => !had.has(key(c))), ...was.filter(c => !has.has(key(c)))]) out['mem:' + Math.round(c.s * 1000)] = t;
+    return out; };
+  return {...(last.ats || {...(last.base ? at(last.base, last, last.t) : {}), ...(last.grid ? {grid: last.t} : {})}), ...at(last, now, t)};
 }
 // flush(): true when the Mac was reached (or nothing waited), false when it couldn't be
 let flushing = null, again = false;
@@ -2046,7 +2056,7 @@ async function send(retry = true) {
     if (q.length) {
       // (with the account they're for: one signed in here since, in another tab, takes none of them)
       let r;
-      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, base, pads, mem, grid, gbase}) => ({id, f, t, base, pads, mem, ...(grid ? {grid, gbase: gbase || null} : {})}))}); }
+      try { r = await api('/m/api/sync', {who: acct, edits: q.map(({id, f, t, ats, base, pads, mem, grid, gbase}) => ({id, f, t, ...(ats ? {ats} : {}), base, pads, mem, ...(grid ? {grid, gbase: gbase || null} : {})}))}); }
       catch (e) {
         if (e.status !== 409 || !e.data || !e.data.account) throw e;
         // (the list asked for again, so each edit waits for its own account; then sent once more, to this one)

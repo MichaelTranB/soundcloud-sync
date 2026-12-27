@@ -9,7 +9,7 @@ Temp folders only."""
 import io, json, os, shutil, subprocess, tempfile, threading, time, unittest
 from unittest import mock
 
-import app, cueedit, cues, oneflight, smartedit
+import app, cueedit, cues, oneflight, phone, smartedit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NODE = shutil.which("node")
@@ -127,8 +127,16 @@ class NewestWins(Server):
 
     RB = {"ms": 9000, "name": "RB new", "color": "#28e214"}
 
-    def rekordbox(self, ago, changes=True, before=None):
-        """Pad A was changed in rekordbox, and a sync took it in, this many seconds ago."""
+    def own_times(self, times):
+        """What rekordbox itself says of its cues: {key: (cue, seconds ago)}."""
+        got = {k: [v, time.time() - ago] for k, (v, ago) in times.items()}
+        p = mock.patch.object(app, "rekordbox_times", lambda rel: got, create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def rekordbox(self, ago, changes=True, before=None, own=None):
+        """Pad A was changed in rekordbox, and a sync took it in, this many seconds ago (own: rekordbox's own time)."""
+        self.own_times({"hot:A": (self.RB, own or ago)})
         t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - ago))
         run = {"time": t, "changes": [{"rel": "a.aiff", "key": "hot:A", "place": "Engine", "old": None, "new": self.RB}]
                if changes else []}
@@ -172,6 +180,84 @@ class NewestWins(Server):
         self.rekordbox(3600)
         self.assertEqual((self.kept(600)[0], self.now()[0]), (200, "Kept page edit"))
         self.assertEqual(self.decks_get(3600), "Kept page edit")
+
+    def test_a_late_sync_doesnt_make_a_rekordbox_change_newer_than_your_page_edit(self):
+        """Changed in rekordbox 2 h ago, in the page 1 h ago (not sent), synced 10 min ago: the page's is the newest."""
+        self.rekordbox(600, own=7200)
+        self.assertEqual((self.kept(3600)[0], self.now()[0]), (200, "Kept page edit"))
+        self.assertEqual(self.decks_get(7200), "Kept page edit")
+
+    def test_a_change_with_only_its_syncs_time_is_asked(self):
+        """From a USB (written into rekordbox too, which dates it by that), or rekordbox can't be read."""
+        for name, place, own in (("usb", "mac", {"hot:A": (self.RB, 600)}), ("unread", "Engine", {})):
+            with self.subTest(name):
+                self.rekordbox(600)
+                with open(os.path.join(self.tmp, "cues-history.json")) as f:
+                    runs = json.load(f)
+                runs[0]["changes"][0]["place"] = place
+                with open(os.path.join(self.tmp, "cues-history.json"), "w") as f:
+                    json.dump(runs, f)
+                self.own_times(own)
+                self.assertEqual((self.kept(3600)[0], self.now()[0]), (409, "RB new"))
+
+    def test_each_memory_cue_goes_by_its_own_time(self):
+        """Memory cue 1 taken out a day ago, changed in rekordbox 1 h ago; another one added in the page 10 min ago. (A
+        page open since before: one time for them all, still taken.)"""
+        one, new, now = cue(4, "Mem"), cue(6, "New mem"), time.time()
+        rb = {"ms": 4000, "name": "RB mem", "color": "#28e214"}
+        for name, ats, want in (("each", {"mem:4000": now - 86400, "mem:6000": now - 600}, {"RB mem", "New mem"}),
+                                ("old page", {"mem": now - 600}, {"New mem"})):
+            with self.subTest(name):
+                self.rekordbox(3600)
+                for f, v in (("state", {"tracks": {"a.aiff": {"truth": {"mem:4000": rb}, "rekordbox": {"mem:4000": rb}}}}),
+                             ("history", [{"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 3600)), "changes":
+                                           [{"rel": "a.aiff", "key": "mem:4000", "place": "Engine", "new": rb}]}])):
+                    with open(os.path.join(self.tmp, f"cues-{f}.json"), "w") as out:
+                        json.dump(v, out)
+                self.own_times({"mem:4000": (rb, 3600)})
+                code, _ = self.save([], mem=[new], baseMem=[one], v=oneflight.version(self.tmp, "cue:a.aiff"), id=name,
+                                    at=now - 600, again=1, slim=1, ats=ats)
+                got = app.pad_cues("a.aiff")["mem"]
+                self.assertEqual((code, {c["name"] for c in got}), (200, want))
+                if os.path.exists(os.path.join(self.tmp, "cue-edits.json")):
+                    os.replace(os.path.join(self.tmp, "cue-edits.json"), os.path.join(self.tmp, "was.json"))
+
+    def test_a_later_rekordbox_change_to_another_pad_never_holds_yours_back(self):
+        """B in the page 1 h ago, C in rekordbox 30 min ago: B goes in, sent before the sync or after it."""
+        now, c_ = time.time(), {"ms": 3000, "name": "RB C", "color": "#28e214"}
+
+        class Place:
+            kind, name, writable = "mac", "rekordbox", True
+            cues = staticmethod(lambda rel: {"hot:C": dict(c_)})
+            time = staticmethod(lambda rel, key: now - 1800)
+        for first in (True, False):
+            with self.subTest(sent="before" if first else "after"):
+                self.own_times({"hot:C": (c_, 1800)})
+                have = {} if first else {"hot:C": c_}
+                for f, v in (("state", {"tracks": {"a.aiff": {"truth": have, "rekordbox": have}}}),
+                             ("history", [] if first else [
+                                 {"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 600)), "changes":
+                                  [{"rel": "a.aiff", "key": "hot:C", "place": "Engine", "new": c_}]}])):
+                    with open(os.path.join(self.tmp, f"cues-{f}.json"), "w") as out:
+                        json.dump(v, out)
+                code, _ = self.save([None, cue(2, "My B")], v=oneflight.version(self.tmp, "cue:a.aiff"), id=str(first),
+                                    at=now - 3600, again=1, slim=1)
+                truth = {"hot:C": dict(c_)}
+                cues.pad_apply("a.aiff", cueedit._read(self.tmp)["a.aiff"], [Place], truth,
+                               {"rekordbox": dict(have)}, {}, [], set(), {})
+                self.assertEqual((code, self.now()[1], truth["hot:B"]["name"], truth["hot:C"]["name"]),
+                                 (200, "My B", "My B", "RB C"))
+                os.replace(os.path.join(self.tmp, "cue-edits.json"), os.path.join(self.tmp, "was.json"))
+
+    def test_a_phones_older_pad_in_a_newer_edit_keeps_its_own_time(self):
+        self.rekordbox(3600)
+        now, base = time.time(), {"pads": [cue(1, "Older"), *[None] * 7], "mem": []}
+        got = phone.sync(self.tmp, [{"id": "p1", "f": "a.aiff", "t": now - 600, "base": base, "mem": [],
+                                     "pads": [cue(5, "Day-old A"), cue(6, "New B"), *[None] * 6],
+                                     "ats": {"hot:A": now - 86400, "hot:B": now - 600}}],
+                         app.pad_current, app.pad_keyed_rel, when=app.slot_times, at=app.slot_at)
+        self.assertEqual((self.now()[:2], [(x["key"], x["mine"]) for x in got["conflicts"]]),
+                         (["RB new", "New B"], [("hot:A", False)]))
 
     def test_changed_nobody_knows_when_is_asked_not_written_over(self):
         self.rekordbox(3600, changes=False)
@@ -339,13 +425,15 @@ class Page(unittest.TestCase):
         load = cut("  const rest = ms =>", "  const WHEEL = ")
         edits = cut("  const per = g =>", "  const now =") + cut("  function setGrid(D, g, why)", "  function sendGrid(D)") + \
             cut("  const snapshot = D =>", "  // ---- the waveforms")
+        grid = cut("  function gnorm(g)", "  function drawGridRow(D)")
         # (the page's own waits, a hundred times shorter)
-        cls.js = (load + edits + "\nreturn { load, refresh, change, save, reload, resend, stale, away, keptEdits, pending, waiting };")\
+        cls.js = (load + edits + "\nreturn { load, refresh, change, save, reload, resend, stale, away, keptEdits, pending, waiting, leave, setGrid };")\
             .replace("setTimeout(go, ", "setTimeout(go, .01 * ").replace("rest(3000)", "rest(300)")
+        cls.with_grid = (grid + cls.js).replace("leave, setGrid }", "leave, setGrid, sendGrid }")
 
-    def run_js(self, scenario):
+    def run_js(self, scenario, js=None):
         code = AROUND + "const P = page(%s); base.drawHead = P.waiting;\n(async () => { %s })().then(() => process.exit(0), e => { console.error(e.stack); " \
-            "process.exit(1); });" % (json.dumps(self.js), scenario)
+            "process.exit(1); });" % (json.dumps(js or self.js), scenario)
         r = subprocess.run([NODE, "-e", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-1200:])
         return json.loads(r.stdout)
@@ -448,7 +536,7 @@ base.fetch = async (u, o) => { if (!o || !o.method) return f0(u, o); const b = J
   if (!up && b.file === 'a.aiff' && b.pads[1]) up = true; if (!up) throw new Error('no answer');  // (back just then)
   land.push([b.file, n(b.pads)]); return answer(200, { v: (b.v || 0) + 1 }); };
 const D = deck(); await P.load(D, A); setTimeout(() => { up = true; }, 400);
-P.change(D, () => { D.pads[0] = c(3, 'My A'); }); P.change(D, () => { D.pads[1] = c(2, 'My B'); });
+P.change(D, () => { D.pads[0] = c(3, 'My A'); }); await nap(2); P.change(D, () => { D.pads[1] = c(2, 'My B'); });
 await P.load(D, B); P.change(D, () => { D.pads[2] = c(5, 'On B'); });
 for (let i = 0; i < 400 && land.length < 3; i++) { await nap(5); if (i %% 20 === 19) await P.resend(); } await nap(30);
 console.log(JSON.stringify([land.filter(x => x[0] === 'a.aiff').map(x => x[1]), land.length, P.keptEdits().length]));""".replace("%%", "%"))
@@ -471,6 +559,78 @@ mode = Array(3).fill('down'); P.change(D, () => { D.pads[1] = c(2, 'B'); }); awa
 P.change(D, () => { D.pads[2] = c(3, 'C'); }); await settle(); const b = sent[sent.length - 1];
 console.log(JSON.stringify([Object.keys(b.ats).sort(), b.ats['hot:B'] < b.ats['hot:C'], b.ats['hot:C'] === b.at]));""")
         self.assertEqual(got, [["hot:B", "hot:C"], True, True])
+
+    def test_each_memory_cue_says_when_it_was_changed(self):
+        got = self.run_js(self.APP + """
+const D = deck(), sent = []; db.mem = [c(4, 'One')]; await P.load(D, A); const f0 = base.fetch;
+base.fetch = async (u, o) => { if (o && o.method) sent.push(JSON.parse(o.body)); return f0(u, o); };
+mode = Array(3).fill('down'); P.change(D, () => { D.mem = []; }); await nap(15);
+P.change(D, () => { D.mem = [c(6, 'New')]; }); await settle(); const b = sent[sent.length - 1];
+console.log(JSON.stringify([Object.keys(b.ats).sort(), b.ats['mem:4000'] < b.ats['mem:6000'], b.ats['mem:6000'] === b.at]));""")
+        self.assertEqual(got, [["mem:4000", "mem:6000"], True, True])
+
+    def test_put_them_back_asks_by_name_what_changed_on_both_sides(self):
+        """A and a memory cue changed here and elsewhere, B only here, C only there: only A and that one are asked."""
+        for answer, a in (("true", "My A"), ("'other'", "Their A")):
+            with self.subTest(answer=answer):
+                got = self.run_js(self.APP + self.BUTTONS + """
+const asked = []; base.ask = async x => { asked.push(x.title); return %s; }; base.clock = s => '0:0' + s; db.mem = [c(5, 'M')];
+const D = deck(); await P.load(D, A); mode = ['no'];
+P.change(D, () => { D.pads[0] = c(1, 'My A'); D.pads[1] = c(2, 'My B'); D.mem = [c(5, 'My M')]; }); await nap(30);
+db.pads[0] = c(1, 'Their A'); db.pads[2] = c(3, 'Their C'); db.mem = [c(5, 'Their M')];
+const f0 = base.fetch; base.fetch = async (u, o) => { if (o && o.method) db.mem = JSON.parse(o.body).mem; return f0(u, o); };
+await press('Put them back'); await nap(20); await settle();
+console.log(JSON.stringify([asked, n(db.pads), n(D.pads), D.mem.map(x => x.name), P.keptEdits().length]));""" % answer)
+                want = [a, "My B", "Their C", None]
+                self.assertEqual(got, [["Which pad A and memory cue at 0:05 for Song A?"], want, want,
+                                       ["My M" if a == "My A" else "Their M"], 0])
+
+    def test_put_them_back_asks_before_an_older_grid_goes_over_a_newer_one(self):
+        for answer, want in (("true", 100), ("'other'", 128), ("false", 128)):
+            with self.subTest(answer=answer):
+                got = self.run_js(self.BUTTONS + """
+const asked = [], sent = []; base.ask = async x => { asked.push(x.title); return %s; };
+let grid = { bpm: 120, t0: 0, b0: 1 }, no = true;
+base.fetch = async (u, o) => { if (o && o.method) { const b = JSON.parse(o.body); if (no) return answer(500, { error: 'No.' });
+    grid = { bpm: b.bpm, t0: b.t0, b0: b.b0 }; return answer(200, { v: 9 }); }
+  return answer(200, u.startsWith('/wave') ? { w: 1 } : { pads: pads(c(1, 'A')), mem: [], v: 1, gv: 1, grid: { ...grid } }); };
+const D = deck(); await P.load(D, { file: 'a.aiff', title: 'Song A' });
+P.setGrid(D, { bpm: 100, t0: 0, b0: 1 }); await P.sendGrid(D); for (let i = 0; i < 400 && !D.gridStale; i++) await nap(5);
+grid = { bpm: 128, t0: 0, b0: 1 }; no = false; await press('Put them back'); await nap(20); await P.sendGrid(D); await nap(20);
+console.log(JSON.stringify([asked, grid.bpm, D.grid.bpm, P.keptEdits().length]));""" % answer, self.with_grid)
+                self.assertEqual(got, [["Which beat grid for Song A?"], want, 100 if answer == "false" else want,
+                                       int(answer == "false")])
+
+    def test_a_grid_set_elsewhere_meanwhile_is_never_written_over_by_a_plain_save(self):
+        got = self.run_js("""
+let grid = { bpm: 120, t0: 0, b0: 1 }, v = 1; base.fetch = async (u, o) => { if (o && o.method) { const b = JSON.parse(o.body);
+    if (b.v !== v) return answer(409, { stale: true, v }); v++; grid = { bpm: b.bpm, t0: b.t0, b0: b.b0 }; return answer(200, { v }); }
+  return answer(200, u.startsWith('/wave') ? { w: 1 } : { pads: pads(c(1, 'A')), mem: [], v: 1, gv: v, grid: { ...grid } }); };
+const D = deck(); await P.load(D, { file: 'a.aiff', title: 'Song A' });
+grid = { bpm: 128, t0: 0, b0: 1 }; v++; P.setGrid(D, { bpm: 100, t0: 0, b0: 1 }); await P.sendGrid(D); await nap(20);
+console.log(JSON.stringify([grid.bpm, !!D.gridStale]));""", self.with_grid)
+        self.assertEqual(got, [128, True])
+
+    def test_a_change_that_gave_way_to_a_later_one_is_one_undo_away(self):
+        """The app kept a later change to pad A: said, and yours is the next Undo; on another song by then: when it's back."""
+        got = self.run_js(self.APP + """
+const f0 = base.fetch; let theirs = true; base.fetch = async (u, o) => { if (theirs && o && o.method) { const b = JSON.parse(o.body);
+  db.pads = [c(1, 'Their A'), b.pads[1], ...b.pads.slice(2)]; db.v++; return answer(200, { v: db.v, merged: { pads: db.pads, mem: [] } }); } return f0(u, o); };
+const D = deck(); await P.load(D, A); P.change(D, () => { D.pads[0] = c(1, 'My A'); D.pads[1] = c(2, 'My B'); }); await settle();
+const here = [n(D.pads), n(D.undo[D.undo.length - 1].pads), said[said.length - 1], P.keptEdits().length];
+P.change(D, () => { D.pads[0] = c(1, 'My A2'); }); const l = P.load(D, B); await l; await settle(); const kept = P.keptEdits().map(e => e.kind);
+D.undo = []; await P.load(D, A); await nap(20);
+console.log(JSON.stringify([here, kept, n(D.pads), n((D.undo[D.undo.length - 1] || { pads: [] }).pads), P.keptEdits().length]));""")
+        self.assertEqual(got[0], [["Their A", "My B", None, None], ["My A", "My B", None, None],
+                                  "! Pad A changed later somewhere else. ↶ puts yours back.", 0])
+        self.assertEqual(got[1:], [["undo"], ["Their A", "My B", None, None], ["My A2", "My B", None, None], 0])
+
+    def test_leaving_a_song_whose_save_was_refused_says_that(self):
+        got = self.run_js(self.APP + self.BUTTONS + """
+const asked = []; base.ask = async x => { asked.push(x.text); return false; }; const D = deck(); await P.load(D, A); mode = ['no'];
+P.change(D, () => { D.pads[1] = c(2, 'Mine'); }); await nap(30); await P.leave(D); D.stale.no = false; await P.leave(D);
+console.log(JSON.stringify(asked));""")
+        self.assertEqual(got, ["They weren't saved.", "It changed on another screen."])
 
     BUTTONS = """
 let shown = []; const press = t => shown.find(b => b.textContent === t).onclick();
@@ -579,6 +739,20 @@ const api = async () => { await nap(ms); return {f: 'a', wave: [1], cues: cues('
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-1200:])
         return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_changes_waiting_together_each_keep_their_own_time(self):
+        """Pad A and a memory cue changed at 100, pad B and another memory cue at 200, all still unsent: one entry, four times."""
+        html = open(os.path.join(HERE, "m.html"), encoding="utf-8").read()
+        i = html.index("function slotTimes(")
+        r = subprocess.run([NODE, "-e", html[i:html.index("\n}\n", i) + 3] + """
+const c = (s, name) => ({s, name}), base = {pads: [c(1, 'A'), c(2, 'B')], mem: [c(5, 'M'), c(9, 'N')]};
+const last = {t: 100, base, pads: [c(3, 'A'), c(2, 'B')], mem: [c(9, 'N')]};
+const now = {pads: [c(3, 'A'), c(4, 'B')], mem: [c(9, 'N'), c(12, 'O')]}, one = slotTimes(last, now, 200);
+console.log(JSON.stringify([one, slotTimes({t: 200, ats: one, ...now}, {...now, pads: [null, c(4, 'B')]}, 300)]));"""],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-1200:])
+        one = {"hot:A": 100, "mem:5000": 100, "hot:B": 200, "mem:12000": 200}
+        self.assertEqual(json.loads(r.stdout), [one, {**one, "hot:A": 300}])
 
     def test_a_kept_song_opens_before_a_slow_mac_answers_and_takes_the_newer_cues_after(self):
         got = self.opens("""kept.a = {f: 'a', wave: [1], cues: cues('old')}; ms = 400; const t = Date.now(); await openSong(0);

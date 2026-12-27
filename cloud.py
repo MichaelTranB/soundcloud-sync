@@ -732,7 +732,7 @@ def _upload(dir, have, data, kind):
     return s
 
 
-def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
+def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None, when=None):
     """One run when on: the phone's cloud edits in, then what changed out. songs(): the phone's song list
     ({songs, liked}); current/keyed: phone.sync's; extra(rel): {path, shift, grid, smart, wave()} (wave only called
     when the file changed); lists(): the decks' playlists for the phone's filter; grid: phone.sync's (a phone's beat
@@ -747,7 +747,8 @@ def run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, s
         if not c.get("on") or not token(dir):
             return False
         try:
-            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came, mine=mine)
+            changed = _run(dir, songs, current, keyed, extra, lists, grid=grid, sc_add=sc_add, safe=safe, came=came, mine=mine,
+                           when=when)
             with change(dir) as c:
                 c["last"] = time.time()  # (the run's own end wrote its error, or none)
             return changed
@@ -1121,7 +1122,7 @@ def _send_lists(dir, st, decks, came=None):
         _log(dir, f"CLOUD PROBLEM: the playlists could not be sent ({e!r})")
 
 
-def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None):
+def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, safe=None, came=None, mine=None, when=None):
     st = api(dir, "GET", "/api/mac/state")
     with change(dir) as c:
         if not token(dir):  # (Leave pressed while this ran: nothing more is written)
@@ -1184,13 +1185,13 @@ def _run(dir, songs, current, keyed, extra, lists=None, grid=None, sc_add=None, 
                              for e in edits]
             bad = set()
             try:
-                res = phone.sync(dir, batch, current, keyed, grid=grid)
+                res = phone.sync(dir, batch, current, keyed, grid=grid, when=when)
                 bad = set(res.get("bad") or [])
             except Exception:  # one odd edit never holds up the rest: each on its own, a bad one logged and passed
                 res = {"files": []}
                 for e in batch:
                     try:
-                        one = phone.sync(dir, [e], current, keyed, grid=grid)
+                        one = phone.sync(dir, [e], current, keyed, grid=grid, when=when)
                         res["files"] += one.get("files") or []
                         bad |= set(one.get("bad") or [])
                     except Exception as err:

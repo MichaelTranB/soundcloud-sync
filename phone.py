@@ -272,7 +272,7 @@ def review(dir, rel, ok=True, t=None):
 def merge(base, mine, cur, mine_t, theirs_t):
     """One song's cues ({key: cue or None}, all in the same clean form) as the phone started from (base), as the
     phone left them (mine) and as the Mac has them now (cur). theirs_t(key): when the Mac last changed that slot (0
-    unknown). Returns (want, conflicts): want the merged slots; conflicts [{key, kept, lost, mine}] where both sides
+    unknown); mine_t the same for the phone, or one time for all of it. Returns (want, conflicts): want the merged slots; conflicts [{key, kept, lost, mine}] where both sides
     changed one slot differently (mine: True when the phone's was kept)."""
     want, out = {}, []
     for k in sorted(set(base) | set(mine) | set(cur)):
@@ -282,7 +282,7 @@ def merge(base, mine, cur, mine_t, theirs_t):
         elif c == b:
             want[k] = m           # only the phone changed it
         else:
-            win = mine_t >= (theirs_t(k) or 0)
+            win = (mine_t(k) if callable(mine_t) else mine_t) >= (theirs_t(k) or 0)
             want[k] = m if win else c
             out.append({"key": k, "kept": m if win else c, "lost": c if win else m, "mine": win})
     return want, out
@@ -319,7 +319,7 @@ def mac_times(dir, rel):
                 if cues.clean(v) != cues.clean(x["before"].get(k)):
                     ours[k] = v
                     try:
-                        seen[k] = max(seen.get(k, 0), float(x.get("edit_t") or 0))
+                        seen[k] = max(seen.get(k, 0), float((x.get("edit_ts") or {}).get(k) or x.get("edit_t") or 0))
                     except (TypeError, ValueError):
                         pass
     e = cueedit.pending(dir).get(rel)
@@ -329,6 +329,37 @@ def mac_times(dir, rel):
                 continue
             seen[k] = max(seen.get(k, 0), float((e.get("times") or {}).get(k) or e.get("t") or 0))
     return lambda k: seen.get(k, 0)
+
+
+def edit_times(dir, rel):
+    """{key: (cue, when)}: what was last put in each slot of a song in a page or on a phone, and when it was made there."""
+    out = {}
+    for x in _load(dir, SYNCS, []):
+        if x.get("f") == rel and isinstance(x.get("after"), dict) and isinstance(x.get("before"), dict):
+            for k, v in x["after"].items():
+                if cues.clean(v) != cues.clean(x["before"].get(k)):
+                    out[k] = (v, float((x.get("edit_ts") or {}).get(k) or x.get("edit_t") or 0))
+    e = cueedit.pending(dir).get(rel)
+    for k in cueedit.changed(e) if e else ():
+        v = (e.get("cues") or {}).get(k)
+        if k not in out or cues.clean(v) != cues.clean(out[k][0]):
+            out[k] = (v, float((e.get("times") or {}).get(k) or e.get("t") or 0))
+    return {k: x for k, x in out.items() if x[1]}
+
+
+def from_rekordbox(dir, rel, key):
+    """Did the last change to this slot that an update took in come from rekordbox on this Mac? (One that came from
+    anywhere else was written into rekordbox, place "mac", and its time there is that write's.)"""
+    runs = [r for r in _load(dir, "cues-history.json", []) if isinstance(r, dict)]
+    after = ((_load(dir, "cues-state.json", {}).get("tracks") or {}).get(rel) or {}).get("truth")
+    for r in reversed(runs):
+        wrote = [c for c in r.get("changes") or [] if c.get("rel") == rel and c.get("key") == key and not c.get("lost")]
+        was = (r.get("truth") or {}).get(rel)
+        if wrote or isinstance(was, dict) and isinstance(after, dict) and \
+                cues.clean(was.get(key)) != cues.clean(after.get(key)):
+            return all(c.get("place") != "mac" for c in wrote)
+        after = was if isinstance(was, dict) else after
+    return False
 
 
 def _plock(dir):
@@ -426,18 +457,20 @@ def _grid(rec, e, t, grid, rel):
     return out
 
 
-def sync(dir, edits, current, keyed, now=None, grid=None):
+def sync(dir, edits, current, keyed, now=None, grid=None, when=None, at=None):
     """The phone's waiting edits merged in. edits: [{"id", "f", "t", "base": {"pads","mem"}, "pads", "mem"}].
     current(rel): the Mac's cues now ({key: cue}, clean; None when the song isn't there); keyed(rel, pads, mem): the
     phone's pads as {key: cue} (None when they don't come through). Returns {"done": [ids], "bad": [ids],
     "conflicts": [...], "files": [songs changed], "undo": [ids that changed something], "songs": [songs merged]}. An id already merged is answered as done again and never merged twice
     (a resend after a lost answer). An edit's "grid" (and "gbase", the grid it started from) goes through grid
-    (app.PhoneGrid: now(rel) -> (page grid or None, when the Mac's was set), put(rel, g, why, t), lost(rel, g))."""
+    (app.PhoneGrid: now(rel) -> (page grid or None, when the Mac's was set), put(rel, g, why, t), lost(rel, g)).
+    when(rel, cues) -> f(key) -> (when the Mac last changed that slot, sure or not): app.slot_times, else mac_times.
+    at(ats, key, rel): when one slot was changed on the phone, from an edit's "ats" (its slots' own times; else "t")."""
     with _plock(dir):
-        return _sync(dir, edits, current, keyed, now, grid)
+        return _sync(dir, edits, current, keyed, now, grid, when, at)
 
 
-def _sync(dir, edits, current, keyed, now, grid=None):
+def _sync(dir, edits, current, keyed, now, grid=None, when=None, at=None):
     now = now or time.time()
     done, bad, conf, files, undo_ids, songs = [], [], [], [], [], []
     seen = {x.get("id") for x in _load(dir, SYNCS, [])}
@@ -464,18 +497,24 @@ def _sync(dir, edits, current, keyed, now, grid=None):
         except (TypeError, ValueError):
             t = now
         if rel not in times:
-            times[rel] = mac_times(dir, rel)
-        got = fresh.setdefault(rel, {})
-        want, c = merge(base, mine, cur, t, lambda k: max(times[rel](k), got.get(k, 0)))
-        for k in set(want) | set(cur):
-            if cues.clean(want.get(k)) != cues.clean(cur.get(k)):
-                got[k] = t
-        changed = _put(dir, rel, cur, want, t)
+            f = when and when(rel, cur)
+            times[rel] = (lambda k, f=f: f(k)[0]) if f else mac_times(dir, rel)
+        got, ats = fresh.setdefault(rel, {}), e.get("ats") if isinstance(e.get("ats"), dict) else {}
+
+        def mine_t(k, ats=ats, rel=rel, t=t):  # (each slot by its own change: several made offline are one edit)
+            x = ats.get(k) if k == "grid" else at(ats, k, rel) if at else None
+            return min(float(x), now) if isinstance(x, (int, float)) and x > 0 else t
+        want, c = merge(base, mine, cur, mine_t, lambda k: max(times[rel](k), got.get(k, 0)))
+        put = {k: mine_t(k) for k in set(want) | set(cur) if cues.clean(want.get(k)) != cues.clean(cur.get(k))}
+        got.update(put)
+        changed = _put(dir, rel, cur, want, lambda k: put.get(k, t))
         for x in c:
             x["f"], x["id"] = rel, e["id"]
         conf += c
         rec = {"id": e["id"], "f": rel, "t": now, "edit_t": t, "conflicts": c}
-        gc = _grid(rec, e, t, grid, rel)
+        if any(x != t for x in put.values()):
+            rec["edit_ts"] = put
+        gc = _grid(rec, e, mine_t("grid"), grid, rel)
         for x in gc:
             x["f"], x["id"] = rel, e["id"]
         c += gc
