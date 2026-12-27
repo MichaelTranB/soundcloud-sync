@@ -81,7 +81,7 @@ class FolderLists(unittest.TestCase):
         self.assertEqual(sorted(n for _, n, _ in self.now()), ["Hard", "Rest"])
 
     def test_never_takes_over_yours(self):
-        mp.create(self.dir, "heavy", ["House/f.mp3"])
+        mp.create(self.dir, "hard", ["House/f.mp3"])
         was = self.now()
         with self.assertRaisesRegex(fl.Stop, "already have a playlist"):
             self.go(FILE)
