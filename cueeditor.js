@@ -1382,7 +1382,7 @@
       const b = JSON.stringify(body());  // (keepalive: it still goes when the page closes; a browser takes 64 KB of those)
       const r = e ? null : await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b, keepalive: b.length < 30000, signal: AbortSignal.timeout(20000) }).catch(() => null);
       const j = r ? await r.json().catch(() => null) : null;
-      if (j && r.status < 500) return [r, j];
+      if (j && !(r.status >= 500)) return [r, j];
       if (r && r.status >= 500 && ++bad >= TRIES) return [r, j || {}];
       // (another song's save waits behind it: resend() takes this one, and any later one of its song, in order)
       if (n > 3 && job.kept && (D.q || []).some(x => x.s !== job.s) && D.q.every(x => x.s.file !== job.s.file || x.kept)) return [null, null];
