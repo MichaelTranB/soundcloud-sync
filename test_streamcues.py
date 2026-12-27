@@ -387,6 +387,27 @@ class Bringing(Base):
         con.commit()
         con.close()
 
+    def runs(self, *runs):
+        """The cue runs so far (cues-history.json): [(when, {place: (pad, the cue's ms before or None, and after)})]."""
+        cue = lambda ms: None if ms is None else {"ms": ms}
+        with open(os.path.join(self.dir, "cues-history.json"), "w") as f:
+            json.dump([{"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)), "changes": [
+                {"rel": self.REL, "key": f"hot:{k}", "place": place, "old": cue(old), "new": cue(new)}
+                for place, (k, old, new) in went.items()]} for at, went in runs], f)
+
+    def deck_grid(self, tid, bpm, later=1):
+        """The grid moved on the deck again."""
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE PerformanceData SET beatData=? WHERE trackId=?",
+                    (beat_data((bpm, 0.75), (120.0, 0.5)), tid))
+        con.execute("UPDATE Track SET lastEditTime=lastEditTime+? WHERE id=?", (later, tid))
+        con.commit()
+        con.close()
+
+    def held(self):
+        """What the page asks about: [(pads, grid)]."""
+        return [(h["pads"], h["grid"]) for h in (streamcues.offer(self.dir, self.src) or {}).get("held") or []]
+
     def lost(self):
         """The cues kept in the history because a newer one won: [(pad, the one that lost, the one that stayed)]."""
         with open(os.path.join(self.dir, "cues-history.json")) as f:
@@ -548,7 +569,7 @@ class Bringing(Base):
 
     def test_stopped_in_the_middle_goes_on_with_the_rest(self):
         rel = self.two()
-        self.assertEqual(self.bring(wait=lambda: len(self.copies) >= 1), [NAME])
+        self.assertEqual(self.bring(wait=lambda: bool(self.waiting())), [NAME])  # (a sync, once the first is in)
         self.assertTrue(self.said["left"])
         self.assertEqual(self.ready(), ["77"])
         self.assertEqual(self.bring(), ["Other - Song"])
@@ -805,6 +826,238 @@ class Bringing(Base):
         self.assertEqual((e["cues"]["hot:A"]["ms"], e["cues"]["hot:C"]["ms"]), (10250, 35000))
         self.assertEqual(gridedit.load(self.dir)[self.REL]["bpm"], 126.0)
         self.assertEqual(streamcues.offer(self.dir, self.src)["held"], [])
+
+    # ---- whose edit is newer: never a guess ----
+
+    def test_a_cue_you_took_off_before_the_first_look_stays_off(self):
+        self.set_mine(BEFORE, A=5000)
+        with mock.patch.object(cueedit.time, "time", return_value=AFTER):
+            cueedit.queue(self.dir, self.REL, swap.cues_of(self.dir, self.REL), {})
+        self.ran()
+        self.runs((BEFORE + 60, {"mac": ("A", None, 5000), "usbdb": ("A", None, 5000)}),
+                  (AFTER + 60, {"mac": ("A", 5000, None), "usbdb": ("A", 5000, None)}))
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.assertEqual(self.bring(), [])
+        self.assertIsNone(self.waiting())
+
+    def test_a_run_while_your_edit_still_waits_never_takes_its_time(self):
+        self.mine({"hot:A": {"ms": 4000}}, ("mac", "usbdb"))
+        with mock.patch.object(cueedit.time, "time", return_value=AFTER):
+            cueedit.queue(self.dir, self.REL, swap.cues_of(self.dir, self.REL), {"hot:A": {"ms": 5000}})
+        self.runs((AFTER + 60, {"usbdb": ("A", None, 4000)}))  # (a run that began before your edit)
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.assertEqual(self.bring(), [])
+        self.ran()
+        self.assertEqual((self.bring(), self.held()), ([], []))
+        self.assertEqual(self.lost(), [("hot:A", 10250, 5000)])
+
+    def test_an_old_cue_first_copied_after_another_songs_run_is_asked_about(self):
+        self.mine({"hot:A": {"ms": 5000}}, ("mac", "usbdb"))
+        self.runs((SET + 1000, {}), (SET + 2000, {"usbdb": ("A", None, 5000)}))  # (a new USB: the cue may be years old)
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.assertEqual((self.bring(), self.held()), ([], [(["A"], False)]))
+
+    def test_a_cue_moved_in_rekordbox_since_a_run_is_newer_than_that_run(self):
+        self.mine({"hot:A": {"ms": 5000}}, ("mac", "usbdb", "engine@LEXAR"))
+        first = (SET + 1000, {"mac": ("A", None, 4000), "usbdb": ("A", None, 4000), "engine@LEXAR": ("A", None, 4000)})
+        self.runs(first, (SET + 2000, {"usbdb": ("A", 4000, 5000), "engine@LEXAR": ("A", 4000, 5000)}))
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.assertEqual((self.bring(), self.held()), ([], []))
+        self.assertEqual(self.lost(), [("hot:A", 10250, 5000)])
+
+    def test_a_cue_a_deck_may_have_moved_before_that_run_is_asked_about(self):
+        self.mine({"hot:A": {"ms": 5000}}, ("mac", "usbdb", "engine@LEXAR"))
+        self.runs((SET + 1000, {"mac": ("A", None, 4000), "usbdb": ("A", None, 4000)}),
+                  (SET + 2000, {"usbdb": ("A", 4000, 5000)}))  # (rekordbox open, so not written: its own, or a deck's?)
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.assertEqual((self.bring(), self.held()), ([], [(["A"], False)]))
+
+    def test_a_songs_times_follow_its_new_name_the_first_one_wins(self):
+        self.write("cue-times.json", json.dumps({"songs": {
+            "a.flac": {"hot:A": [2, 2, 5000, False]}, "a.mp3": {"hot:A": [1, 1, 4000, False]}}}))
+        cueedit.follow(self.dir, [("a.aiff", "a.flac"), ("a.aiff", "a.mp3")])  # (dj.follow: got again, then converted)
+        self.assertEqual(self.json("cue-times.json")["songs"]["a.aiff"], {"hot:A": [2, 2, 5000, False]})
+
+    # ---- a question keeps its own time ----
+
+    def test_a_pad_asked_about_keeps_its_own_time(self):
+        self.mine({"hot:A": {"ms": 5000, "name": "Mine"}})
+        tid = self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.bring()
+        self.on_the_deck(tid, {"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00")}, 3 * 86400)  # (only B)
+        self.assertEqual((self.bring(), self.held()), ([NAME], [(["A"], False)]))
+        self.ran()
+        self.set_mine(AFTER, A=6000)  # (your phone's, made in between and only here now)
+        self.assertEqual((self.bring(), self.held()), ([], []))
+        self.assertEqual(swap.cues_of(self.dir, self.REL)["hot:A"]["ms"], 6000)
+        self.assertEqual(self.lost(), [("hot:A", 10250, 6000)])
+
+    def test_a_grid_asked_about_keeps_its_own_time(self):
+        with mock.patch.object(gridedit.time, "time", return_value=AFTER):
+            gridedit.put(self.dir, self.REL, 126.0, 300.0, was=(127.0, 300.0), why="adopted")
+        tid = self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")}, played=(124.0, 0.75),
+                            analysed=(124.0, 0.5))
+        self.bring()
+        self.ran()
+        self.on_the_deck(tid, {"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00")}, 3 * 86400)
+        self.assertEqual((self.bring(), self.held()), ([NAME], [([], True)]))
+        self.ran()
+        gridedit.put(self.dir, self.REL, 128.0, 300.0, why="phone", t=AFTER + 60)
+        self.assertEqual((self.bring(), self.held()), ([], []))
+        self.assertEqual(gridedit.load(self.dir)[self.REL]["bpm"], 128.0)
+
+    def test_two_answers_at_different_times_each_keep_theirs(self):
+        self.mine({"hot:A": {"ms": 5000}, "hot:B": {"ms": 6000}}, ("mac", "engine@LEXAR"))
+        self.write("cue-times.json", json.dumps({"songs": {}, "run": AFTER, "since": SET + 5 * 86400}))
+        tid = self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.bring()
+        self.on_the_deck(tid, {"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00")}, 3 * 86400)
+        self.assertEqual((self.bring(), self.held()), ([], [(["A", "B"], False)]))
+        self.write("cue-times.json", json.dumps({"songs": {}, "run": AFTER, "since": BEFORE}))
+        self.assertEqual((self.bring(), self.held()), ([NAME], []))
+        e = self.waiting()
+        self.assertEqual({k: v["ms"] for k, v in e["cues"].items()}, {"hot:A": 10250, "hot:B": 40250})
+        self.assertEqual({k: v["ms"] for k, v in e["base"].items()}, {"hot:A": 5000, "hot:B": 6000})
+        self.assertEqual(e["times"], {"hot:A": SET, "hot:B": SET + 3 * 86400})
+
+    def test_a_pad_settled_isnt_asked_about_again(self):
+        self.mine({"hot:A": {"ms": 5000}, "hot:B": {"ms": 6000}})
+        pads = {"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00")}
+        tid = self.streamed(self.db, self.ID, pads=pads)
+        self.bring()
+        self.assertEqual(self.held(), [(["A", "B"], False)])
+        self.set_mine(AFTER, A=7000)
+        self.bring()
+        self.assertEqual(self.held(), [(["B"], False)])
+        self.on_the_deck(tid, dict(pads, C=(50.0, "", "#0000ff")), 60)
+        self.assertEqual((self.bring(), self.held()), ([NAME], [(["B"], False)]))
+
+    # ---- a sync that starts while a song is lined up ----
+
+    def test_a_sync_that_starts_while_it_is_lined_up_is_let_go_first(self):
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")}, played=(124.0, 0.75), analysed=(124.0, 0.5))
+        self.assertEqual(self.bring(wait=lambda: bool(self.copies)), [])
+        self.assertTrue(self.said["left"])
+        self.assertEqual((self.waiting(), gridedit.load(self.dir)), (None, {}))
+        self.assertEqual(self.bring(), [NAME])
+        self.assertEqual((self.waiting()["cues"]["hot:A"]["ms"], len(self.copies)), (10250, 1))  # (its place was kept)
+
+    def test_a_file_replaced_while_it_is_lined_up_is_lined_up_again(self):
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                def measure(copy, path):
+                    os.replace(path, path + ".old") if gone else os.utime(path, (1, 1))
+                    return 0.25
+                self.assertEqual(self.bring(measure=measure), [])
+                self.assertEqual((self.said["left"], self.said["error"], self.waiting()), (True, None, None))
+        os.replace(self.path + ".old", self.path)
+        os.utime(self.path, (2, 2))
+        self.shift = 0.5
+        self.bring()
+        self.assertEqual(self.waiting()["cues"]["hot:A"]["ms"], 10500)
+
+    # ---- Undo ----
+
+    def edit(self, k, at=None, **kv):
+        """Your change of a cue in the Cue Editor (its name, its colour), taken everywhere."""
+        now = swap.cues_of(self.dir, self.REL)
+        cueedit.queue(self.dir, self.REL, now, dict(now, **{f"hot:{k}": dict(now[f"hot:{k}"], **kv)}), when=at)
+        self.ran()
+
+    def test_undo_leaves_a_cue_you_named_or_coloured_since(self):
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00"),
+                                              "C": (50.0, "Drop", "#0000ff")})
+        self.bring()
+        self.ran()
+        self.edit("A", name="My drop")
+        self.edit("B", color="#ff8c00")
+        self.assertTrue(streamcues.undo(self.dir))
+        now = swap.cues_of(self.dir, self.REL)
+        self.assertEqual((sorted(now), now["hot:A"]["name"], now["hot:B"]["color"]),
+                         (["hot:A", "hot:B"], "My drop", "#ff8c00"))
+
+    def test_undo_takes_a_cue_the_crate_named_and_coloured_along(self):
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.bring()
+        self.ran()
+        want = cues.part_color({"name": "Drop"}, {})
+        self.mine({"hot:A": {"ms": 10250, "name": "Drop", "color": want}}, ("mac",))
+        state = self.json("cues-state.json")
+        state.update(labels={self.REL: {"gave": {"hot:A": [10250, "Drop"]}}}, tint={self.REL: {"gave": [10250]}})
+        self.write("cues-state.json", json.dumps(state))
+        self.assertTrue(streamcues.undo(self.dir))
+        self.assertEqual(swap.cues_of(self.dir, self.REL), {})
+
+    def test_an_older_deck_edit_never_takes_a_cue_you_named_since(self):
+        tid = self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000")})
+        self.bring()
+        self.ran()
+        self.edit("A", at=AFTER, name="My drop")
+        self.on_the_deck(tid, {"A": (12.0, "", "#ff0000")}, 60)
+        self.assertEqual((self.bring(), self.held()), ([], []))
+        self.assertEqual(self.lost(), [("hot:A", 12250, 10250)])
+
+    def test_a_cue_named_in_rekordbox_since_is_asked_about(self):
+        self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00")})
+        self.set_mine(BEFORE, A=5000)
+        self.mine({"hot:A": {"ms": 5000, "name": "Mine too"}}, ("mac", "engine@LEXAR"))
+        self.assertEqual((self.bring(), self.held()), ([NAME], [(["A"], False)]))
+
+    def test_undo_after_two_goes_back_to_yours_from_in_between(self):
+        tid = self.streamed(self.db, self.ID, pads={"A": (10.0, "", "#ff0000"), "B": (40.0, "", "#00ff00")})
+        self.bring()
+        self.ran()
+        self.set_mine(SET + 50, A=7000)
+        self.on_the_deck(tid, {"A": (12.0, "", "#ff0000"), "B": (41.0, "", "#00ff00")}, 100)
+        self.assertEqual(self.bring(), [NAME])
+        self.ran()
+        self.assertTrue(streamcues.undo(self.dir))
+        self.assertEqual({k: v["ms"] for k, v in swap.cues_of(self.dir, self.REL).items()}, {"hot:A": 7000})
+
+    def undone(self):
+        """Undo: the grids the song's smart cues were told to follow."""
+        told = []
+        streamcues.undo(self.dir, follow=lambda rel, e: told.append(e))
+        return [(e or {}).get("bpm") for e in told]
+
+    def test_undo_takes_the_grid_off_a_song_that_had_none(self):
+        self.streamed(self.db, self.ID, played=(124.0, 0.75), analysed=(120.0, 0.5))
+        self.assertEqual(self.bring(), [NAME])
+        self.assertEqual(self.undone(), [None])
+        self.assertEqual(gridedit.load(self.dir), {})
+        self.assertEqual(self.bring(), [])  # (not again, until it's changed on the deck)
+        gridedit.undo(self.dir, self.REL)
+        self.assertEqual(gridedit.load(self.dir), {})
+
+    def test_undo_after_two_grids_goes_back_to_yours(self):
+        gridedit.put(self.dir, self.REL, 126.0, 300.0, was=(127.0, 300.0), t=BEFORE)
+        tid = self.streamed(self.db, self.ID, played=(124.0, 0.75), analysed=(120.0, 0.5))
+        self.bring()
+        self.deck_grid(tid, 125.0)
+        self.assertEqual(self.bring(), [NAME])
+        self.assertEqual(gridedit.load(self.dir)[self.REL]["bpm"], 125.0)
+        self.assertEqual(self.undone(), [126.0])
+        e = gridedit.load(self.dir)[self.REL]
+        self.assertEqual((e["bpm"], e["ms"], e["base"]), (126.0, 300.0, [127.0, 300.0]))
+
+    def test_an_older_deck_grid_never_takes_one_you_nudged_since(self):
+        tid = self.streamed(self.db, self.ID, played=(124.0, 0.75), analysed=(120.0, 0.5))
+        self.bring()
+        ms = gridedit.load(self.dir)[self.REL]["ms"]
+        gridedit.put(self.dir, self.REL, 124.0, ms + 1, t=AFTER)
+        self.deck_grid(tid, 125.0)
+        self.assertEqual((self.bring(), self.held()), ([], []))
+        self.assertEqual(gridedit.load(self.dir)[self.REL]["bpm"], 124.0)
+
+    def test_undo_leaves_a_grid_you_set_since(self):
+        gridedit.put(self.dir, self.REL, 126.0, 300.0, t=BEFORE)
+        self.streamed(self.db, self.ID, played=(124.0, 0.75), analysed=(120.0, 0.5))
+        self.bring()
+        ms = gridedit.load(self.dir)[self.REL]["ms"]
+        gridedit.put(self.dir, self.REL, 124.0, ms + 1)  # (a nudge)
+        self.assertEqual(self.undone(), [])
+        self.assertEqual(gridedit.load(self.dir)[self.REL]["ms"], ms + 1)
 
 
 class App(Base):

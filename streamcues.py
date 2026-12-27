@@ -472,6 +472,12 @@ def line_up(dir, sid, path, get=None, measure=None):
             pass
 
 
+def _as_came(same, k, have, new):
+    """The pad still holds the deck's cue as it came in (same: cuetimes.looks); one you moved, named or coloured since
+    is yours."""
+    return _near(have, new) and same(k, have, new.get("name"), new.get("color"))
+
+
 def _near(a, b):
     if not a or not b or abs(a["ms"] - b["ms"]) > NEAR_MS:
         return False
@@ -518,8 +524,9 @@ class _Song:
         self.base = swap.cues_of(dir, rel)
         song = smartedit.load(dir)["songs"].get(rel)
         self.ours = set(cues.smart_ours(song, "mac", rel, self.base)) if song else set()
-        self.when, self.off = cuetimes.when(dir, rel), cuetimes.off(dir, rel)
+        self.when, self.off, self.same = cuetimes.when(dir, rel), cuetimes.off(dir, rel), cuetimes.looks(dir, rel)
         self.want, self.lost, self.ask, self.pads = dict(self.base), [], {}, {}
+        self.at = {}  # {pad: when the cue that goes in there was set on the deck}
         now, e = swap.grid_of(dir, rel), gridedit.load(dir).get(rel)
         self.now, self.e = tuple(now[:2]) if now else None, e if isinstance(e, dict) and e.get("bpm") else None
         self.grid, self.put = "", None  # ("in", "mine", "ask" or "" when it's the same; the entry put in)
@@ -534,45 +541,53 @@ class _Song:
         elif not have:
             if not gone:
                 self.goes(k, c)
-        elif k in self.ours or _near(have, self.last.get(k)):
+        elif k in self.ours or _as_came(self.same, k, have, self.last.get(k)):
             if not _near(have, c):
                 self.goes(k, c)
         else:
             self.weigh(k, c)
 
-    def weigh(self, k, c):
-        have = self.base[k]
+    def weigh(self, k, c, t=None):
+        """(t: when the deck's was set, for one asked about before: never the time of a later edit of the song.)"""
+        have, t = self.base[k], self.t if t is None else t
         if _near(have, c):
             return
-        who = newest(self.t, *self.when(k, have))
+        who = newest(t, *self.when(k, have))
         if who == "deck":
-            self.goes(k, c)
+            self.goes(k, c, t)
         elif who == "mac":
             self.lost.append({"rel": self.rel, "key": k, "place": "page", "old": c, "new": have, "lost": True})
         else:
             self.ask[k] = c
 
-    def goes(self, k, c):
+    def goes(self, k, c, t=None):
         self.want[k] = c
         self.pads[k] = [self.base.get(k), c]
+        self.at[k] = self.t if t is None else t
 
-    def grids(self, g, brought):
+    def grids(self, g, brought, t=None):
         """The deck's grid g: the same way (brought: the one that came from the decks before, still theirs)."""
         import gridedit
-        mine = (self.e["bpm"], self.e["ms"]) if self.e else None
+        mine, t = (self.e["bpm"], self.e["ms"]) if self.e else None, self.t if t is None else t
         if self.now and gridedit.same(g, self.now):
             return
-        who = "deck" if not mine or (brought and gridedit.same(mine, tuple(brought))) else newest(
-            self.t, *_grid_when(self.dir, self.rel, self.e))
+        who = "deck" if not mine or (brought and mine == tuple(brought)) else newest(
+            t, *_grid_when(self.dir, self.rel, self.e))
         self.grid = {"deck": "in", "mac": "mine"}.get(who, "ask")
         if who == "deck":
-            self.put_grid(g)
+            self.put_grid(g, t)
         elif who == "mac":
             gridedit.lost(self.dir, self.rel, g[0], g[1], why="deck-lost")
 
-    def put_grid(self, g):
+    def put_grid(self, g, t=None):
         import gridedit
-        self.put = gridedit.put(self.dir, self.rel, g[0], g[1], was=self.now, why="adopted", t=self.t or None)
+        t = self.t if t is None else t
+        self.put = gridedit.put(self.dir, self.rel, g[0], g[1], was=self.now, why="adopted", t=t or None)
+
+    def went(self):
+        """What went in, for its Undo: {"pads": {pad: [what it had, the deck's]}, "grid": the same}; {}: nothing."""
+        grid = {"grid": [self.now and list(self.now), [self.put["bpm"], self.put["ms"]]]} if self.put else {}
+        return {"pads": self.pads, **grid} if self.pads or grid else {}
 
     def save(self):
         """What goes in, as your own edit made when the deck's was (a cue you set in rekordbox after it still wins, at
@@ -580,7 +595,9 @@ class _Song:
         import cueedit, cues
         clean = lambda v: {k: cues.clean(x) for k, x in v.items() if x}
         if clean(self.want) != clean(self.base):
-            cueedit.queue(self.dir, self.rel, self.base, self.want, when=self.t or None)
+            for t in sorted(set(self.at.values())):  # (each with its own time)
+                cueedit.queue(self.dir, self.rel, self.base, when=t or None,
+                              want=dict(self.base, **{k: self.want[k] for k, at in self.at.items() if at == t}))
         else:
             self.pads = {}
         if self.lost:
@@ -605,8 +622,8 @@ def take(dir, sid, rel, row, d, follow=None):
     everywhere and Undo puts the old ones back. Only what changed on the deck since it was last brought in; where
     you have another cue of yours on the pad (or another grid), the newest of the two (newest()) stays and the other
     goes to the history, and one that can't be told is kept to ask ("held"). follow(rel, entry): after a new grid
-    (the app's smart_follow). Returns {"pads": {pad: [what it had, the deck's]}, "grid": True when a new one went
-    in} (empty when nothing did), or None when an edit of yours still waits to go to your decks: later then."""
+    (the app's smart_follow). Returns what went in (_Song.went), or None when an edit of yours still waits to go to
+    your decks: later then."""
     import cueedit, gridedit
     with oneflight.edits(dir):
         if rel in cueedit.waiting(dir):
@@ -645,10 +662,15 @@ def take(dir, sid, rel, row, d, follow=None):
         at = max(row["t"], float(before.get("at") or 0))  # (the deck's edit time: an older copy of it isn't brought in)
         src = row.get("drive") if row["t"] >= float(before.get("at") or 0) else before.get("from")
 
+        # (when each one asked about was set: one asked before keeps its own time, whatever else changed on the deck)
+        times = {k: t if k in song.ask else float((asked.get("times") or {}).get(k) or 0) for k in ask}
+        gt = t if song.grid == "ask" else float(asked.get("gt") or 0)
+
         def keep(data):
             if ask or gask:
-                data.setdefault("held", {})[sid] = {"fp": row["fp"], "rel": rel, "at": at, "from": src,
-                                                    "pads": sorted(ask), "grid": bool(gask), "cues": ask, "g": gask}
+                data.setdefault("held", {})[sid] = {
+                    "fp": row["fp"], "rel": rel, "at": at, "from": src, "pads": sorted(ask), "grid": bool(gask),
+                    "cues": ask, "times": times, "g": gask, "gt": gt if gask else 0.0}
             else:
                 (data.get("held") or {}).pop(sid, None)
             data.setdefault("done", {})[sid] = {
@@ -660,7 +682,7 @@ def take(dir, sid, rel, row, d, follow=None):
         _edit(dir, keep)
     if song.put and follow:
         follow(rel, song.put)
-    return {"pads": song.pads, "grid": True} if song.put else {"pads": song.pads} if song.pads else {}
+    return song.went()
 
 
 def settle(dir, got, follow=None):
@@ -675,24 +697,24 @@ def settle(dir, got, follow=None):
             h = (load(dir).get("held") or {}).get(p["id"])
             if not h or p["rel"] in cueedit.waiting(dir):
                 continue
-            t = float(h.get("at") or 0)
-            song = _Song(dir, p["rel"], t if t <= time.time() + AHEAD else 0.0, {})
+            song = _Song(dir, p["rel"], 0.0, {})
             for k, c in (h.get("cues") or {}).items():
                 if k in (h.get("pads") or []) and song.base.get(k) and k not in song.ours:
-                    song.weigh(k, c)  # (else: yours is gone since, or an auto cue went there: that's the newer one)
+                    # (else: yours is gone since, or an auto cue went there: that's the newer one)
+                    song.weigh(k, c, float((h.get("times") or {}).get(k) or 0))
             g = h.get("g") if h.get("grid") else None
             if g:
-                song.grids(tuple(g), None) if song.e else song.put_grid(g)
+                gt = float(h.get("gt") or 0)
+                song.grids(tuple(g), None, gt) if song.e else song.put_grid(g, gt)
             ask = song.ask != {k: c for k, c in (h.get("cues") or {}).items() if k in (h.get("pads") or [])}
             if not ask and not (g and song.grid != "ask"):
                 continue
             song.save()
             _answered(dir, p["id"], h, {k: v[1] for k, v in song.pads.items()}, g if song.put else None,
                       sorted(song.ask), song.grid == "ask")
-            if song.pads or song.put:
+            if song.went():
                 went.append(name(p))
-                _brought(dir, {"id": p["id"], "rel": p["rel"], "title": name(p), "pads": song.pads,
-                               "grid": bool(song.put)})
+                _brought(dir, dict(song.went(), id=p["id"], rel=p["rel"], title=name(p)))
         if song.put and follow:
             follow(p["rel"], song.put)
     return went
@@ -709,7 +731,9 @@ def _answered(dir, sid, h, put, g=None, pads=(), grid=False):
             done["grid"] = list(g)
         now = (data.get("held") or {}).pop(sid, None)
         if now and (pads or grid):
-            data["held"][sid] = dict(now, pads=list(pads), grid=bool(grid))
+            only = lambda part: {k: v for k, v in (now.get(part) or {}).items() if k in pads}
+            data["held"][sid] = dict(now, pads=list(pads), grid=bool(grid), cues=only("cues"), times=only("times"),
+                                     g=now.get("g") if grid else None)
     _edit(dir, keep)
 
 
@@ -733,9 +757,10 @@ def _replace(dir, sid, rel, h, follow=None):
     _answered(dir, sid, h, put, g)
 
 
-def _one(dir, src, p, get=None, measure=None, follow=None):
+def _one(dir, src, p, get=None, measure=None, follow=None, wait=None):
     """One song brought in: lined up with your file (kept, so a stop in the middle never gets the stream again), then
-    taken in while no run writes the libraries (decklock.Busy when one does). take()'s answer."""
+    taken in while no run writes the libraries: decklock.Busy when one does, or a sync (wait(), as bring()) or
+    another copy of the file came while it was lined up. take()'s answer."""
     import decklock, swap
     path = os.path.join(src, p["rel"])
     st = os.stat(path)
@@ -756,6 +781,12 @@ def _one(dir, src, p, get=None, measure=None, follow=None):
         note(s=s, file=file)
     d = (s + swap.clock(dir, p["rel"], path)) * 1000
     with oneflight.edits(dir), decklock.held(os.path.join(dir, ".dj.lock"), wait=0):
+        try:
+            st = os.stat(path)
+        except OSError:
+            st = None
+        if not st or [st.st_mtime_ns, st.st_size] != file or (wait and wait()):
+            raise decklock.Busy("a sync is running")
         return take(dir, p["id"], p["rel"], p["row"], d, follow)
 
 
@@ -779,7 +810,10 @@ def bring(dir, src, get=None, measure=None, follow=None, wait=None):
             cuetimes.catch_up(dir)
             try:
                 with oneflight.edits(dir), decklock.held(os.path.join(dir, ".dj.lock"), wait=0):
-                    went += settle(dir, plan(dir, src, rows), follow)
+                    asked = plan(dir, src, rows)
+                    if wait and wait():  # (one that started meanwhile)
+                        raise decklock.Busy("a sync is running")
+                    went += settle(dir, asked, follow)
             except decklock.Busy:
                 return {"songs": [], "left": True, "error": None}
         for p in plan(dir, src, rows, look=False) if rows else []:
@@ -791,7 +825,7 @@ def bring(dir, src, get=None, measure=None, follow=None, wait=None):
             with _lock:
                 _run["title"] = name(p)
             try:
-                got = _one(dir, src, p, get, measure, follow)
+                got = _one(dir, src, p, get, measure, follow, wait)
             except decklock.Busy:
                 left = True
                 break
@@ -813,43 +847,47 @@ def bring(dir, src, get=None, measure=None, follow=None, wait=None):
 
 def _brought(dir, song):
     """Onto the done line ("last"), with what it needs for its Undo; one still showing goes on (for a day)."""
+    import cuetimes
+    same = cuetimes.looks(dir, song["rel"])
+
     def add(data):
         last = data.get("last")
         if not isinstance(last, dict) or last.get("hide") or time.time() - float(last.get("t") or 0) > LOOK_AGAIN:
             last = {}
         songs = [s for s in last.get("songs") or [] if s["id"] != song["id"]]
         was = next((s for s in last.get("songs") or [] if s["id"] == song["id"] and s["rel"] == song["rel"]), None)
-        if was:  # (its Undo goes back to before the first of them)
+        if was:  # (its Undo goes back to before the first of them, or to yours from in between)
             for k, (old, new) in was["pads"].items():
-                song["pads"][k] = [old, song["pads"][k][1] if k in song["pads"] else new]
-            song["grid"] = bool(was.get("grid") or song.get("grid"))
+                had, now = song["pads"].get(k) or (new, new)
+                song["pads"][k] = [old if _as_came(same, k, had, new) else had, now]
+            first, then = was.get("grid"), song.get("grid")
+            if isinstance(first, list) and (not then or then[0] == first[1]):
+                song["grid"] = [first[0], (then or first)[1]]
         data["last"] = {"t": time.time(), "songs": songs + [song]}
     _edit(dir, add)
 
 
 def undo(dir, follow=None):
-    """The done line's Undo: each song's cues and grid as before, on the pads that still hold the deck's (one you
-    changed since stays). The deck's aren't brought in again until they change there. True when something went back."""
-    import cueedit, gridedit, swap
+    """The done line's Undo: each song's cues and grid as before, on the pads that still hold the deck's as it came
+    (one you moved, named or coloured since stays, and so does a grid). The deck's aren't brought in again until they
+    change there. True when something went back."""
+    import cueedit, cuetimes, gridedit, swap
     did = False
     for s in (load(dir).get("last") or {}).get("songs") or []:
         with oneflight.edits(dir):
             base = swap.cues_of(dir, s["rel"])
-            want = dict(base)
+            want, same = dict(base), cuetimes.looks(dir, s["rel"])
             for k, (old, new) in s["pads"].items():
-                if _near(base.get(k), new):
+                if _as_came(same, k, base.get(k), new):
                     want.pop(k)
                     if old:
                         want[k] = old
             if want != base:
                 cueedit.queue(dir, s["rel"], base, want)
                 did = True
-            e, g = None, ((load(dir).get("done") or {}).get(s["id"]) or {}).get("grid")
-            now = swap.grid_of(dir, s["rel"]) if s.get("grid") and g else None
-            if now and gridedit.same(tuple(g), now[:2]) and gridedit.can_undo(dir, s["rel"]):
-                e = gridedit.undo(dir, s["rel"])
-                did = True
-        if e and follow:
+            e = gridedit.back(dir, s["rel"], *s["grid"]) if isinstance(s.get("grid"), list) else None
+            did = did or e is not None
+        if e is not None and follow:
             follow(s["rel"], e)
     _edit(dir, lambda d: d.pop("last", None))
     return did
