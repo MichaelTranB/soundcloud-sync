@@ -805,7 +805,11 @@ class Four(test_yourwork.Base):
                 drop_layout=lambda *a, **k: seen.append((a[4], k["only"])) or {"ok": True, "songs": {}, "line": ""}):
             self.assertIsNone(said("cafe\u0301.mp3\n\nOne.mp3\n", bars=["One.mp3"]))
             self.assertEqual(seen.pop(), (["Caf\u00e9.mp3", "x/One.mp3"], ["x/One.mp3"]))
-            self.assertEqual(said("One.mp3\nThree.mp3"), 'No song in that playlist is called "Three.mp3".')
+            self.assertIsNone(said("One.mp3\nThree.mp3"))  # (taken out of the playlist since)
+            self.assertEqual(seen.pop(), (["x/One.mp3"], []))
+            self.assertIsNone(said("One.mp3\nThree.mp3", bars=["Three.mp3"]))  # (nor does its own choice stop the others)
+            self.assertEqual(seen.pop(), (["x/One.mp3"], []))
+            self.assertEqual(said("Three.mp3"), "No song of that file is in that playlist.")
             self.assertEqual(said("Same.mp3"), 'More than one song in that playlist is called "Same.mp3".')
             self.assertEqual(said("One.mp3", bars=["Two.mp3"]), 'No song in that playlist is called "Two.mp3".')
             self.assertEqual(said("\n"), "No song is in that file.")
@@ -834,6 +838,171 @@ class Four(test_yourwork.Base):
             self.assertEqual(said("Three.mp3"), 'No song in that playlist is called "Three.mp3".')
             self.assertIsNone(said("one.mp3"))
         self.assertEqual(seen, [["x/One.mp3"]])
+
+    def test_the_commands_other_choices(self):
+        import dj
+        seen = []
+        with mock.patch.multiple(dj, library=lambda *a: [{"rel": "z.mp3"}], playlists=lambda *a: [("Set", [{"rel": "x/One.mp3"}, {"rel": "Two.mp3"}])],
+                                 drop_layout=lambda *a, **k: seen.append(k) or {"ok": True, "songs": {}, "line": ""}):
+            said = lambda **k: dj.drop_layout_said(self.dir, self.src, "", "plan", "Set", **k)  # noqa: E731
+            self.assertIsNone(said(outro=["one.mp3"], up=["Two.mp3"], since="2026-01-31 18:00"))
+            self.assertEqual(said(up=["No.mp3"]), 'No song in that playlist is called "No.mp3".')
+            self.assertIn("is no time", said(since="yesterday"))
+            self.assertIsNone(said())
+        self.assertEqual([(k["outro"], k["up"], k["more"]) for k in seen], [(["x/One.mp3"], ["Two.mp3"], ["z.mp3"]), ([], [], ())])
+        self.assertEqual(seen[0]["since"], time.mktime((2026, 1, 31, 18, 0, 0, 0, 0, -1)))
+
+    def test_the_lock_the_caller_holds(self):
+        """--held: no second wait for the deck lock its starter holds; a lock nobody holds is taken all the same."""
+        import decklock, dj, fcntl
+        took, path = [], os.path.join(self.dir, ".dj.lock")
+        done = mock.Mock(stdout='{"line": "Done", "ok": true, "songs": {}}', stderr="", returncode=0)
+        real = decklock.held
+        with mock.patch.multiple(dj, PY=self.dir, cue_job=lambda *a, **k: {}), mock.patch.object(dj.usbroles, "main_name", return_value=""), \
+                mock.patch.object(dj.subprocess, "run", return_value=done), \
+                mock.patch.object(decklock, "held", side_effect=lambda *a, **k: took.append(1) or real(*a, **k)):
+            go = lambda **k: dj.drop_layout(self.dir, self.src, "", "go", [], **k)["line"]  # noqa: E731
+            with open(path, "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                self.assertEqual((go(held=True), took), ("Done", []))
+            self.assertEqual((go(held=True), took), ("Done", [1]))
+
+    def test_filled_in_around_the_pads_you_set(self):
+        """--fill-up: A to D stay as they are, H becomes Drop 2, F and G go where they were free; E's spot is before Drop 1."""
+        self.crates()
+        mine = dict(A={"ms": ms(1), "name": "1.1 Bars", "color": GREEN}, B={"ms": ms(10), "name": "Intro (10.1)", "color": BLUE},
+                    C={"ms": ms(18), "name": "Build-up (18.1)", "color": YELLOW}, D={"ms": ms(26), "name": "Drop (26.1)", "color": RED})
+        self.only(**mine, H={"ms": ms(50), "color": "#ffe800"})
+        plan = self.more(droplayout.plan, up=[SONG])
+        self.assertEqual({k: v["name"] for k, v in plan[SONG]["fix"].items()},
+                         {"hot:F": "Breakdown (34.1)", "hot:G": "Build-up (42.1)", "hot:H": "Drop 2 (50.1)"})
+        self.assertTrue(self.more(up=[SONG])[1])
+        for _ in range(2):
+            for p in self.places:
+                now = p.cues(SONG)
+                self.assertEqual({k: (now[PAD % k]["ms"], now[PAD % k]["name"], now[PAD % k]["color"]) for k in mine},
+                                 {k: (v["ms"], v["name"], v["color"]) for k, v in mine.items()}, p.name)
+                self.assertEqual((self.names_on(p).get("E"), self.names_on(p)["H"], now[PAD % "H"]["color"], self.spots(p)["H"]),
+                                 (None, "Drop 2 (50.1)", RED, ms(50)), p.name)
+            self.age()
+            self.sync(self.places)
+        self.assertEqual(self.more(up=[SONG])[0], "Nothing to fill in.")
+
+    def more(self, do=droplayout.run, outro=(), since=0, up=()):
+        k = dict(is_open=lambda: False, deck_open=lambda: False) if do is droplayout.run else {}
+        return do(**self.ask(), outro=outro, up=up, since=since, **({"more": [SONG]} if since else {}), **k)
+
+    def test_a_song_that_ends_on_e(self):
+        """Your D and E stay, named; a buildup goes on C; every other pad stays empty, in every library, for good."""
+        self.crates()
+        self.only(D={"ms": ms(37, 3), "color": BLUE}, E={"ms": ms(53, -2), "color": GREEN})
+        plan = self.more(droplayout.plan, [SONG])
+        said, ok, got = self.more(outro=[SONG])
+        self.assertTrue(ok, said)
+        self.assertEqual(json.dumps(plan, sort_keys=True), json.dumps(got, sort_keys=True))
+        for _ in range(2):
+            for p in self.places:
+                self.assertEqual(self.names_on(p), {"C": "Buildup (29.1)", "D": "Drop 1 (37.1)", "E": "Outro (53.1)"}, p.name)
+                self.assertEqual((self.spots(p)["D"], self.spots(p)["E"]), (ms(37, 3), ms(53, -2)), p.name)
+                self.assertEqual([p.cues(SONG)[PAD % k]["color"] for k in "CDE"], [YELLOW, RED, GREEN], p.name)
+            self.age()
+            self.sync(self.places)
+
+    def test_a_song_that_ends_on_e_with_another_pad_is_left(self):
+        self.mapped(D=(37, "", RED), E=(53, "", GREEN), F=(61, "", BLUE))
+        was = self.now_on()
+        got = self.more(outro=[SONG])[2]
+        self.assertEqual((got[SONG]["fix"], got[SONG]["why"], self.now_on()), ({}, "F is set too", was))
+        self.assertIn(SONG, droplayout.lines(got, [SONG])[0] + SONG)
+
+    def test_no_room_for_a_buildup_before_a_drop_by_then_e(self):
+        g = Grid(beats())
+        got = droplayout.outro_on_e({"hot:D": {"ms": ms(5)}, "hot:E": {"ms": ms(21)}}, g)
+        self.assertEqual({k: v["name"] for k, v in got["fix"].items()}, {"hot:D": "Drop 1 (5.1)", "hot:E": "Outro (21.1)"})
+
+    def stale(self):
+        """You moved D on the stick, took F off and gave C a name; an update never brought it to the others."""
+        self.mapped(**self.HIS)
+        self.set(C={"ms": ms(25), "name": "Mine (25.1)", "color": YELLOW}, D={"ms": ms(33), "name": "Drop 1 (33.1)", "color": RED}, F=None)
+        t = self.places[3].have[SONG]["time"] = time.time() - 50
+        self.places[1].have[SONG]["time"] = time.time() + 50  # (a deck's own clock says newer: the stick counts all the same)
+        return t
+
+    def test_changed_on_the_usb_goes_to_every_library(self):
+        t = self.stale()
+        want = {**self.spots(self.places[3])}
+        self.assertNotEqual(self.spots(self.places[1]), want)
+        self.assertTrue(droplayout.readback(self.dir, self.src, "", [SONG])[SONG]["off"])
+        was = self.now_on()
+        said, ok, got = self.more(since=t - 1)
+        self.assertTrue(ok, said)
+        for p in self.places:
+            self.assertEqual(self.spots(p), want, p.name)
+        self.assertEqual({k: v for k, v in self.names_on(self.places[1]).items() if k in "CD"}, {"C": "Mine (25.1)", "D": "Drop 1 (33.1)"})
+        self.assertEqual(droplayout.readback(self.dir, self.src, "", [SONG])[SONG]["off"], [])
+        now, runs = self.now_on(), self.runs()
+        self.age()
+        self.assertEqual((self.more(since=t - 1)[0], self.now_on(), self.runs()), ("Nothing to fill in.", now, runs))
+        self.sync(self.places, smart="off")
+        self.assertEqual(self.now_on(), now)
+        self.undo()
+        self.assertEqual(self.now_on(), was)
+
+    def test_an_mp3_the_same_everywhere_is_nothing_to_do(self):
+        """Engine's start of a carried MP3 is known again when it's compared, whatever songs were read since."""
+        cue = {"ms": 5000, "name": "Drop 1 (3.1)", "color": RED}
+        carry = {"a.mp3": ({"hot:D": cue}, {"engine": ("engine", {"hot:D": cue})}, 0.05)}
+        cues.CLOCK.pop("a.mp3", None)
+        self.addCleanup(cues.CLOCK.pop, "a.mp3", None)
+        got = droplayout.bring({}, carry, {"tracks": {"a.mp3": {"truth": {"hot:D": cue}}}})
+        self.assertEqual(got["a.mp3"]["fix"], {})
+
+    def test_an_older_change_on_the_usb_is_not_carried(self):
+        t = self.stale()
+        self.assertEqual(droplayout.carried(self.dir, self.src, "", [SONG], t + 1), {})
+        cues.gather = lambda *a, **k: (self.places, [], [])
+        self.assertEqual(droplayout.carried(self.dir, self.src, "", [SONG], t - 1, skip=[SONG[:5]]), {})
+        self.assertIn(SONG, droplayout.carried(self.dir, self.src, "", [SONG], t - 1))
+
+    def test_no_cues_on_the_usb_takes_none_away(self):
+        self.mapped(**self.HIS)
+        self.only()
+        self.places[3].have[SONG]["time"] = time.time()
+        was = self.now_on()
+        got = self.more(since=time.time() - 5)[2]
+        self.assertEqual((got[SONG]["fix"], self.now_on()), ({}, was))
+        self.assertIn("no hot cues on the USB", droplayout.lines(got, [SONG])[0])
+
+    def test_filled_and_carried_in_one_go(self):
+        self.crates()
+        self.only(**self.DH)
+        self.places[3].have[SONG]["time"] = time.time()
+        t = time.time() - 5
+        plan = self.more(droplayout.plan, since=t)
+        got = self.more(since=t)[2]
+        self.assertEqual(json.dumps(plan, sort_keys=True), json.dumps(got, sort_keys=True))
+        self.assertEqual(droplayout.count(got)["fill"], 1)
+        for p in self.places:
+            self.assertEqual((self.spots(p), self.names_on(p)), (self.WANT, self.NAMES), p.name)
+        self.assertEqual(droplayout.readback(self.dir, self.src, "", [SONG])[SONG], {"off": [], "pads": 8})
+
+    def test_readback_names_what_differs(self):
+        self.mapped(**self.HIS)
+        self.places[1].have[SONG]["cues"][PAD % "D"]["ms"] += 200
+        self.places[0].have[SONG]["cues"].pop(PAD % "B")
+        self.mac_grid = Grid(beats(.4))
+        self.ask()
+        self.assertEqual(droplayout.readback(self.dir, self.src, "", [SONG])[SONG]["off"],
+                         ["rekordbox on this Mac: B missing", "Engine: D time", "rekordbox on this Mac: grid"])
+
+    def test_engines_grid_against_rekordboxs(self):
+        g, first = Grid(beats()), DOWN
+        self.assertTrue(droplayout.same_beats(g, (128.0, first)))
+        self.assertTrue(droplayout.same_beats(g, (128.0, first - .049), None))
+        self.assertTrue(droplayout.same_beats(g, (128.0, first - .03), 30))
+        self.assertFalse(droplayout.same_beats(g, (128.0, first - .049)))
+        self.assertFalse(droplayout.same_beats(g, (128.0, first + 60 / 128)))  # (a beat off)
+        self.assertFalse(droplayout.same_beats(g, (128.2, first)))
 
     def plan_is_go(self):
         was = self.now_on(), self.files()

@@ -3872,7 +3872,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     "unmapped": [plain words], "waiting": n songs not analysed on the Prime 4 yet, "problems": [...],
     "smart": (songs with smart cues, songs where some had no free pad)}. mend: cuemend.py's {"run", "fix": {rel:
     {key: cue or None}}, "fill": {rel: [ids]}, "order": [rel]}: those cues put back first, then synced as any edit
-    (kept in step only), one run in the history whose Undo takes all of it back, the songs' smart cue notes too. claim: songs known to
+    (kept in step only), one run in the history whose Undo takes all of it back, the songs' smart cue notes too; "given":
+    the songs whose fix is every hot cue they're to have, so none in a library wins over it. claim: songs known to
     be yours, whole (droplayout.py)."""
     import bartag, cueedit, smartcues, smartedit
     src = nfc(src).rstrip("/")
@@ -4098,6 +4099,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             bare = smart_nameless(rel, song, places, before, twins_of(rel))  # (before this run's own steps fill truth:
             # what they put on other pads says nothing about whose a nameless cue is)
             bases = {p.name: dict(t.get(p.name, {})) for p in places}
+            if rel in mfix and rel in (mend.get("given") or ()):  # (every hot cue it's to have was given, from what the
+                for p in places:  # libraries hold now: so none of theirs is an edit that could win over it)
+                    if p.cues(rel) is not None:
+                        bases[p.name] = {**{k: v for k, v in bases[p.name].items() if not k.startswith("hot:")},
+                                         **{k: v for k, v in p.cues(rel).items() if v and k.startswith("hot:")}}
             if rel not in pads:  # (Traktor's, VirtualDJ's cues read for the first time: each on your Go)
                 for name, got in other_take(rel, truth, places, bases, state).items():
                     brought[name] = brought.get(name, 0) + got
@@ -4968,8 +4974,11 @@ if __name__ == "__main__":
         import cues as lib, droplayout  # (lib: this file as the module droplayout imports)
         lib.FOLLOW, lib.LABEL, lib.OTHERS[:], d = FOLLOW, LABEL, OTHERS, job["drops"]
         ask = dict(keep=job.get("keep", True), bars=job.get("bars", True), look=job.get("look"),
-                   skip=d.get("skip") or (), guard=GUARD, only=d.get("only") or ())
-        if d.get("do") == "plan":
+                   skip=d.get("skip") or (), guard=GUARD, only=d.get("only") or (), outro=d.get("outro") or (),
+                   since=d.get("since") or 0, more=d.get("more") or (), up=d.get("up") or ())
+        if d.get("do") == "readback":
+            got, said, ok = droplayout.readback(job["dir"], job["src"], job.get("usb") or "", d["rels"], ask["since"], ask["more"]), "", True
+        elif d.get("do") == "plan":
             got, said, ok = droplayout.plan(job["dir"], job["src"], job.get("usb") or "", d["rels"], **ask), "", True
         else:
             said, ok, got = droplayout.run(job["dir"], job["src"], job.get("usb") or "", d["rels"], **ask)
