@@ -332,6 +332,23 @@ class Page(Base):
     def test_an_edit_made_after_it_goes_in_for_its_own_pads(self):
         self.whole(10, "Page")
 
+    def test_each_pad_by_its_own_time(self):
+        """One pad set on the page before your change in rekordbox, one after it: the later one alone goes in. And a
+        cue taken out in rekordbox after its own edit stays out, with a newer edit of another pad waiting."""
+        for i in (0, 3):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places = self.four()
+                cueedit.queue(self.dir, SONG, {"hot:B": A}, {"hot:B": {"ms": 9100, "name": "Page"}}, time.time() - 60)
+                cueedit.queue(self.dir, SONG, {"hot:A": A}, {"hot:A": {"ms": 9200, "name": "Later"}}, time.time() - 10)
+                places[i].have[SONG]["cues"]["hot:C"]["name"] = "Mine"
+                places[i].have[SONG]["cues"].pop("hot:B")
+                places[i].have[SONG].update(time=time.time() - 30, changed=time.time() - 30)
+                for _ in range(2):
+                    self.sync(places, smart="off")
+                    self.assertEqual([self.names(p) for p in places], [{"hot:A": "Later", "hot:C": "Mine"}] * 4)
+
 
 if __name__ == "__main__":
     unittest.main()

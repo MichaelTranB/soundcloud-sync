@@ -1185,6 +1185,10 @@ class Redo(unittest.TestCase):
         (Codex)."""
         import cueedit, time
         mac, usb = self.placed()
+        usb = Fake("engine@X", "engine", {r: {k: dict(v) for k, v in mac.cues(r).items() if v} for r in self.rels})  # (a player: in rekordbox the whole song is, yourwork.py)
+        cues.CLOCK.update({r: 0.05 for r in self.rels})
+        self.addCleanup(lambda: [cues.CLOCK.pop(r, None) for r in self.rels])
+        self.sync([mac, usb]), self.sync([mac, usb])
         truth = self.truth("pure.mp3")
         a, b = sorted(k for k in truth if k.startswith("hot:"))[:2]
         t = time.time() - 100
