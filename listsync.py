@@ -370,7 +370,8 @@ def look(d, songs=None):
     v = _load(d)
     fill = _smart(d, songs, v, [])
     lists = [wire(p, fill) for p in v["lists"]]
-    folders = [{**f, "lists": [p["id"] for p in v["lists"] if p.get("folder") == f["id"]]} for f in v.get("folders", [])]
+    folders = [{**f, "lists": [p["id"] for p in v["lists"] if p.get("folder") == f["id"]]}
+               for f in v.get("folders", [])]
     said = [lists, folders] if folders else lists
     return {"v": hashlib.sha1(json.dumps(said, sort_keys=True).encode()).hexdigest()[:12], "who": "", "lists": lists,
             "folders": folders}

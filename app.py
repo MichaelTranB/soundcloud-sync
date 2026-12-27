@@ -5762,8 +5762,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
             v = oneflight.version(DIR, "lists")  # (before the lists: never older lists with a newer version)
-            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
-                                   "folders": my_folders_view(), "v": v})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy),
+                                   "problem": myplaylists.problem(DIR), "folders": my_folders_view(), "v": v})
         if self.path == "/api/tags":  # your tags (tags.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -5883,8 +5883,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
-            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
-                                   "folders": my_folders_view()})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy),
+                                   "problem": myplaylists.problem(DIR), "folders": my_folders_view()})
         if path == "/m/api/lists":  # the same as the cloud gives them (mylists.js): what the Playlists screen reads
             try:
                 got = listsync.look(DIR, library_kept)
