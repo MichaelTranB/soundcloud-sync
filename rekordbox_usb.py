@@ -342,7 +342,7 @@ def ours(usb, anlz, mine, path, grid=None, made=()):
 def _ours(usb, anlz, mine, path, grid, made):
     import anlz as A
     try:
-        for p in PARTS:
+        for p in PARTS[:2]:  # (not the .2EX: it is drawn from the .EXT alone, and "Fix on my USB" may have made it)
             if not os.path.isfile(usb + anlz[:-3] + p):
                 if p == "DAT":
                     return False
@@ -460,11 +460,20 @@ def with_cues(new, old):
     return joined(head, ps[:at] + [(b"", p) for p in keep] + ps[at:])
 
 
-def print_files(dat, seen=None):
+def same_files(there, mac, seen=None):
+    """The fingerprint of a USB's analysis (there) when it is this Mac's (mac), None when not. A .2EX the Mac's has
+    none of is left aside: "Fix on my USB" drew it from the rest (usbfix.py)."""
+    a, b = print_files(there, seen), print_files(mac, seen)
+    if a and b and a != b and not os.path.isfile(mac[:-3] + "2EX") and os.path.isfile(there[:-3] + "2EX"):
+        return a if print_files(there, only=PARTS[:2]) == b else None
+    return a if a == b else None
+
+
+def print_files(dat, seen=None, only=PARTS):
     """One fingerprint of a track's analysis files (all of them, cues and place aside), None when there are none or
     one can't be read. seen: {file: [sizes and times, fingerprint]}, so unchanged files aren't read again."""
     stat = []
-    for p in PARTS:
+    for p in only:
         try:
             st = os.stat(dat[:-3] + p)
             stat.append([p, st.st_size, st.st_mtime_ns])
@@ -519,9 +528,9 @@ def newer(usb, songs, own, at, known, made, seen):
         there, mine = print_files(usb + o["anlz"], seen), print_files(k["anlz"], seen)
         if not there or not mine:
             continue
-        if there == mine:
+        if same_files(usb + o["anlz"], k["anlz"], seen):
             made[usb + o["anlz"]] = there
-        elif made.get(usb + o["anlz"]) == there and all(os.path.isfile(k["anlz"][:-3] + p) for p in PARTS
+        elif made.get(usb + o["anlz"]) == there and all(os.path.isfile(k["anlz"][:-3] + p) for p in PARTS[:2]
                                    if os.path.isfile(usb + o["anlz"][:-3] + p)):
             out.append(s)
     return out
@@ -579,7 +588,7 @@ def edited(job, mac):
         except (OSError, ValueError, struct.error):
             continue
         there = print_files(dat, seen)
-        if there and there != made.get(dat) and there != (print_files(m, seen) if m else None):
+        if there and there != made.get(dat) and not (m and same_files(dat, m, seen)):
             out[rel] = dat
     return out
 
@@ -1526,8 +1535,8 @@ def one(job, master=None, is_open=running):
             for s in new + fill + fixed:  # rekordbox's analysis as copied here: a later fix on the Mac follows it
                 k, o = known.get(s["rel"]) or {}, own.get(at[s["rel"]]) or {}
                 if k.get("anlz") and not k.get("ours") and o.get("anlz"):
-                    there = print_files(usb + o["anlz"], seen)
-                    if there and there == print_files(k["anlz"], seen):
+                    there = same_files(usb + o["anlz"], k["anlz"], seen)
+                    if there:
                         cp[usb + o["anlz"]] = there
             for i, b in retempo:
                 run("UPDATE content SET bpmx100 = :b WHERE content_id = :i", b=b, i=i)

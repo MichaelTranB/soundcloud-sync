@@ -98,12 +98,13 @@
   .songs button { padding: 3px 10px; font-size: 13px; }
   .alert .warnLine { flex-basis: 100%; font-size: 13px; color: var(--dim); }
   /* cues from your decks' streamed songs: the line and its button, then one row per question */
-  .alert.deck { flex-direction: column; align-items: stretch; gap: .5rem; }
+  .alert.deck { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: .5rem; }
   .alert.deck .r { display: flex; align-items: center; gap: .5rem .75rem; flex-wrap: wrap; }
   .alert.deck .r > span { flex: 1 1 14rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .alert.deck .r + .r { border-top: 1px solid var(--line); padding-top: .5rem; }
   .alert.hot button.ghost { background: none; border: 1px solid var(--line); color: var(--text); }
   .alert.deck small { color: var(--dim); font-size: .8125rem; }
+  .alert.hot.over { border-color: var(--line); background: none; }  /* (it is done: nothing left to do) */
   /* Set-up that is still to do: a card of its own, never small print. */
   .setup { border: 1px solid var(--hot); border-radius: 16px; background: linear-gradient(180deg, #1f0f15, var(--panel)); padding: 22px 24px 24px; margin-bottom: 20px; }
   .setup[hidden] { display: none; }
@@ -361,7 +362,11 @@
   .mixes button.x { background: none; border: 0; color: var(--dim); font-size: 1rem; padding: 0 0.4rem; cursor: pointer; }
   @media (max-width: 40rem) { .mixes { margin-left: 0; } .mixes .mr .tag:not(.nrg) { display: none; } }
   .fix { margin: 6px 0 0 78px; color: var(--dim); font-size: 13.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: baseline; }
+  .fix.usbFix { align-items: center; }
+  .fix.usbFix .done { color: var(--ok); }
   .fix button { background: none; border: 0; border-bottom: 1px dotted var(--dim); border-radius: 0; padding: 0; color: var(--text); font-weight: 600; font-size: 13.5px; }
+  .fix.usbFix button { border: 1px solid var(--line); border-radius: .5rem; padding: .3rem .75rem; font-size: .8125rem; white-space: nowrap; }
+  .fix.usbFix button.go { background: var(--hot); border-color: var(--hot); color: #fff; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 20px; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
   #player[hidden] { display: none; }
   #player b { flex: 0 1 300px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
@@ -927,6 +932,7 @@
   <div class="alert hot deck" id="nrgAlert" role="status" hidden></div>
   <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
   <div class="alert hot deck" id="mendAlert" role="status" hidden></div>
+  <div id="usbFixAlert" role="status"></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1188,7 +1194,7 @@ let saidAt = 0;
 // "newusb": New USB opens, for the new stick)
 const newUsb = () => { fixUsb = true; fixPick = ''; fixFrom = S.usb; fixBak = (S.backup && S.backup.mine) || S.usb; $('moreUsb').open = true; draw(); $('backup').scrollIntoView({ block: 'center' }); };
 const fixOne = i => i.act === 'goahead' ? post('/api/dj/usb-ok', { yes: true }).then(ok => ok && say('Go ahead given: The Crate brings this USB up to date now.'))
-  : i.act === 'newusb' ? newUsb() : i.act === 'twins' ? twinsAsk()
+  : i.act === 'usbfix' ? usbFixPost((S.usbFix || []).find(s => s.plugged) || {}, 'fix') : i.act === 'newusb' ? newUsb() : i.act === 'twins' ? twinsAsk()
   : (i.act === 'shop' && window.open('https://bandcamp.com/search?q=' + encodeURIComponent(i.name || ''), '_blank', 'noopener'),
     post('/api/dj/health-fix', { where: i.where }).then(ok => ok && say(i.act === 'get' || i.act === 'bad' ? 'Looking for a good copy. Your file stays until it is in.'
     : i.act === 'swap' ? 'Swapping it in on the next run. Check its cues once.' : i.act === 'shop' ? 'Opened its search on Bandcamp.'
@@ -1329,6 +1335,39 @@ function mendAlert(M) {
   else a.replaceChildren(row(el('span', { textContent: 'The ' + M.date + ' deck import moved cues on ' + s(M.n) }),
     el('button', { textContent: 'Put them back', onclick: () => mendAsk() }), x(M.run)),
     ...(M.failed ? [el('small', { textContent: M.failed })] : []));
+}
+// songs broken on your USB (usbfix.py says each line and its press): one alert a USB, and Fix on my USB in the song's row
+const usbFixPost = (s, go, song) => post('/api/dj/usb-fix', { usb: s.id, do: go, ...(song ? { song } : {}) })
+  .then(ok => { if (!ok) return;
+    const t = go === 'stop' ? 'Cancelled.' : go === 'hide' || go === 'seen' ? 'Hidden.' : 'On its way.';
+    say(t); setTimeout(() => $('note').textContent === t && say(''), 4000);  // (the row and the alert say how it stands)
+    setTimeout(load, 1500); });  // (a short fix is over before the next look)
+function usbFixAlert(all) {
+  const a = $('usbFixAlert'), key = JSON.stringify(all.map(s => [s.id, s.say]));
+  if (a.dataset.k === key) return;
+  a.dataset.k = key;
+  a.replaceChildren(...all.filter(s => s.say).map(s => {
+    const y = s.say, left = y.left || [], quiet = y.do && ['stop', 'undo'].includes(y.do[1]);
+    const over = y.do && y.do[1] === 'undo' && !left.length;
+    const x = y.x && el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: () => usbFixPost(s, y.x) });
+    if (x) x.setAttribute('aria-label', 'Hide');
+    return el('div', { className: 'alert hot deck' + (over ? ' over' : '') }, el('div', { className: 'r' },
+      el('span', { title: y.text }, y.spin ? el('span', { className: 'spin' }) : '', y.text),
+      y.keep ? el('small', { textContent: 'Keep The Crate open' }) : '',
+      y.do ? el('button', { className: quiet ? 'ghost' : '', textContent: y.do[0], onclick: () => usbFixPost(s, y.do[1]) }) : '', x || ''),
+    left.length ? el('details', {}, el('summary', { textContent: 'Show ' + (left.length === 1 ? 'it' : 'them') }),
+      el('ul', { className: 'songs' }, ...left.map(([t, why]) => el('li', {}, el('span', { textContent: t }), el('small', { textContent: why }))))) : '');
+  }));
+}
+function usbFixLine(song) {
+  for (const s of S.usbFix || []) {
+    const x = s.songs.find(x => x.rel && x.rel === song.file);
+    if (x) return el('div', { className: 'fix usbFix' }, el('span', {}, x.say.spin ? el('span', { className: 'spin' }) : '', x.say.text),
+      x.say.do ? el('button', { className: 'go', textContent: x.say.do[0], onclick: () => usbFixPost(s, x.say.do[1], x.key) }) : '');
+    if (s.fixed.includes(song.file)) return el('div', { className: 'fix usbFix' }, el('span', { className: 'done', textContent: '✓ Fixed on your USB' }),
+      s.undo && s.fixed.length === 1 ? el('button', { className: 'ghost', textContent: 'Undo', onclick: () => usbFixPost(s, 'undo') }) : '');
+  }
+  return '';
 }
 async function mendAsk() {
   let P = null;
@@ -2392,7 +2431,7 @@ function row(song) {
     song.only ? el('span', { className: 'tag only', textContent: song.only === 'usb' ? 'USB' : 'Mac', title: song.only === 'usb' ? 'Only on your USB' : 'Only on your Mac' }) : '',
     edit, songMenu(song.file, song.title, () => menu(song)));
   if (song.only === 'usb') { play.disabled = true; play.title = 'Only on your USB'; edit.hidden = true; }
-  const li = el('li', {}, top);
+  const li = el('li', {}, top, usbFixLine(song));
   if (mixFor === song.file) li.append(mixBox(song));
   if (song.better) li.append(el('div', { className: 'fix', title: 'On Soulseek. You keep this one until it lands.' }, 'Looking for a better copy'));
   if (song.check) {
@@ -2487,6 +2526,7 @@ function draw() {
   deckAlert(S.deckCues);
   drawSafe();
   mendAlert(S.cueMend);
+  usbFixAlert(S.usbFix || []);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');

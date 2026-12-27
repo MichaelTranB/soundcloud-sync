@@ -8,7 +8,7 @@ import contextlib, fcntl, glob, json, os, plistlib, re, shlex, shutil, signal, s
 import audio, freedl, ignore, links, playlists, safety, skipped, soulseek, tour, whatsnew
 import aiff, club, covers, decklock, details, dj, friend, otherdj, genres, keeplists, layout, liked, mp3, okmark, recognise, scplaylists, usb_ask, waveform
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbroles, waiting
+import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, mp3tools, naming, owncloud, phone, place, removed, smartedit, tempo, twins, usbedit, usbfix, usbroles, waiting
 import slskshare
 import scimport
 import streamcues
@@ -2576,6 +2576,7 @@ def rekordbox_closes():
             dupes_flush()
         except Exception as e:
             dj.log(DIR, f"DUPES PROBLEM: waiting merges not done ({e!r})"[:300])
+        fix_usb(bool(was - now))
         if was - now:  # (with a fix's press that waited for rekordbox to quit, once)
             press, _dj["after_quit"] = _dj.get("after_quit") or False, False
             dj_run(5, press=press)
@@ -2587,6 +2588,40 @@ def rekordbox_closes():
                 dj.log(DIR, f"REKORDBOX USB PROBLEM: the minute's check stopped ({e!r})"[:300])
         was = now
         time.sleep(30)
+
+
+def fix_usb(closed=False):
+    """Fix on my USB (usbfix.py), on its own thread: the songs asked for, once nothing stands in the way, and a look
+    for broken ones every ten minutes and when a DJ app closed. The thread, None when there's nothing to do it with."""
+    if not os.path.exists(dj.PY) or os.environ.get("CRATE_NO_HEALTH") or starter.held(DIR):
+        return None
+
+    def go():
+        try:
+            with open(os.path.join(DIR, "dj.log"), "a") as log:
+                usbfix.tick(DIR, OUT, dj.PY, dict(usb_mine()), fix_apps, lambda: dj.busy(DIR), log, closed)
+        except Exception as e:
+            dj.log(DIR, f"USB FIX PROBLEM: stopped ({e!r})"[:300])
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    return t
+
+
+def fix_apps():
+    """The open DJ apps that Fix on my USB waits for."""
+    return sorted(apps_open() & {"rekordbox", "Engine DJ"})
+
+
+def usb_fix_state():
+    return usbfix.state(DIR, {id for id, _ in usb_mine()}, fix_apps, lambda: dj.busy(DIR))
+
+
+def usb_fix_post(body):
+    """A press of Fix on my USB, its Undo or its × (either page): None, or why not."""
+    err = usbfix.press(DIR, body)
+    if not err:
+        fix_usb()
+    return err or None
 
 
 def usb_mend(seen):
@@ -2632,7 +2667,7 @@ def dj_problem(lines):
     """The newest PROBLEM line that still stands: one the same deck's later run didn't put right."""
     fine = {"ENGINE": "Engine DJ on", "REKORDBOX": "rekordbox: ", "REKORDBOX USB": 'rekordbox on "',
             "SERATO": "Serato on", "TRAKTOR": "Traktor: ", "VIRTUALDJ": "VirtualDJ: ", "ANALYSER": "listened to", "RECOGNISE": "song recognition",
-            "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "ANALYSIS": 'rekordbox analysis on "',
+            "COPY": "USB copy from", "BACKUP": "backup: ", "USB MP3": "USB MP3: ", "HEALTH": "health check: ", "USB FIX": "usb fix: ", "ANALYSIS": 'rekordbox analysis on "',
             "SETUP": "analyser is ready"}
     health = ""  # (the health check's line is said only when no deck's own problem stands: it never hides one)
     ours = []  # (backup_name_now, asked once and only for a damaged-USB line)
@@ -2858,7 +2893,7 @@ def health_fix(body):
     where = body.get("where")
     items = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act") not in (None, "", "wait")
              and i.get("act") != "goahead" and (not where or i.get("where") == where)
-             and (where or i.get("act") not in ("rebuild", "newusb")) and i.get("act") != "twins"]  # (by their own button)
+             and (where or i.get("act") not in ("rebuild", "newusb")) and i.get("act") not in ("twins", "usbfix")]  # (by their own button)
     # (the USB's Go ahead has its own card; "shop", a song with no good copy anywhere, is the page's Bandcamp search,
     # opened by the page itself as the button is pressed: here it is only marked done, so the banner goes)
     if not items:
@@ -3378,6 +3413,7 @@ def dj_state():
            "dupes": dupes_now(lib, sm),  # the same song twice, as one list (dupes.py): the Duplicates pill
            "dupesJob": dict(_dupes_job) if _dupes_job.get("running") or time.time() - _dupes_job.get("at", 0) < 600
            else None,  # Merge all safe ones: while it runs, and what it did for a while after
+            "usbFix": usb_fix_state(),  # the songs broken on your USB, and Fix on my USB as it goes (usbfix.py)
             "rekordboxSoon": _rb["file"],
             "analyser": os.path.exists(dj.PY), "usb": usb, "usbIn": plugged, "usbAsk": usb_asking(),
             "sticks": roles["sticks"], "newUsb": [dict(x, line=usbroles.new_line(x, roles["main"])) for x in roles["new"]],
@@ -3531,7 +3567,7 @@ def health_plain():
     except (OSError, ValueError):
         return None
     press = [i for i in h.get("items") or [] if i.get("fix") != "fixed" and i.get("act")
-             and i["act"] not in ("wait", "goahead", "rebuild", "newusb", "twins")]  # (those: only by their own button)
+             and i["act"] not in ("wait", "goahead", "rebuild", "newusb", "twins", "usbfix")]  # (those: only by their own button)
     if not press:  # (songs twice on your USB: after all else, and only while it's in; the page asks first)
         import health
         two = twins_now() if any(i.get("act") == "twins" for i in h.get("items") or []) else None
@@ -4899,6 +4935,8 @@ def dj_post(path, body):
         return deck_cues_post(body)
     if path == "/api/dj/cue-mend":  # cues a deck import moved by mistake: Put them back, its Undo, the X (cuemend.py)
         return cue_mend_post(body)
+    if path == "/api/dj/usb-fix":  # a song broken on your USB: Fix on my USB, its Undo, the X (usbfix.py)
+        return usb_fix_post(body)
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:3] if isinstance(v, list) and len(v) >= 2 else None
@@ -5866,6 +5904,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/safe":  # the cues of yours waiting, an Undo's pause, at home (the Mac page's)
             return self.send(200, safe_state(dj.options(DIR), True))
+        if path == "/m/api/usb-fix":  # the songs broken on your USB, at home (the Mac page's)
+            return self.send(200, {"sticks": usb_fix_state()})
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -5924,6 +5964,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/safe":  # Go (cues of yours waiting, syncs paused after an Undo), Undo, Redo, at home
             err = safe_op(body)
             return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR), True))
+        if self.path == "/m/api/usb-fix":  # Fix on my USB, its Undo, the X, at home
+            err = usb_fix_post(body)
+            return self.send(400, {"error": err}) if err else self.send(200, {"sticks": usb_fix_state()})
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":

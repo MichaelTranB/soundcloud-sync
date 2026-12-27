@@ -420,6 +420,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   page, mode 600, never sent back to the page) or `KEY`, the one the app ships with; without a key nothing runs.
   Only the fingerprint and the length leave the Mac, never file names; one question at a time, inside both
   services' limits. Standard library only at import (Essentia only when it runs, in the analyser's Python).
+- **Fix on my USB (`usbfix.py`, `usb-broken.json`):** `find` looks at every song's .DAT/.EXT/.2EX and file size (cached by
+  size and time, never a whole song read) every ten minutes and when a DJ app closes; `fix` makes only the broken part,
+  with cues and grid from the USB's own newest whole file, backed up (`dj-backups/fix-anlz-*`), read back, one Undo. A
+  press waits in `usb-fix-queue.json` until rekordbox and Engine DJ are closed and the USB is in. Never re-analyses.
 - **Health check (`health.py`, `health.json`, the card on `/dj`):** after every deck run (detached, `.health.lock`):
   every song on the Mac and the USB played through to the end (ffmpeg, else afinfo; cached by size and time in
   `health-cache.json`), every ANLZ .DAT/.EXT/.2EX on both read as the decks do (`cues.anlz_ok` and pyrekordbox),

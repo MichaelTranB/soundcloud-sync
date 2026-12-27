@@ -43,8 +43,9 @@ ACTS = {"run": "Put it right", "quit": "Quit rekordbox to put it right", "goahea
         "get": "Get a good copy", "swap": "Use the new copy", "bad": "Get a new copy",
         "mac": "Put the Mac's good copy there", "repair": "Put back the last good backup", "again": "Check again",
         "rbrestore": "Open rekordbox to restore its library", "shop": "Find it to buy",
-        "rebuild": "Rebuild this USB", "newusb": "Use a new USB", "twins": "Merge them"}
-STANDALONE = ("rebuild", "newusb", "twins")  # (acts only ever by their own button, never in Put it right all)
+        "rebuild": "Rebuild this USB", "newusb": "Use a new USB", "twins": "Merge them",
+        "usbfix": "Fix on my USB"}
+STANDALONE = ("rebuild", "newusb", "twins", "usbfix")  # (acts only ever by their own button, never in Put it right all)
 # ("shop": no copy that plays anywhere and nowhere known to get one: the song's search on Bandcamp, lossless.)
 
 
@@ -942,6 +943,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # analysis files rekordbox left broken are mended, on the USB (any song's, as rekordbox_usb.mend does) and on
     # this Mac (only while rekordbox is closed): only the cue lists made afresh from the cues the files hold, every
     # other part byte for byte, backed up first; a file it can't mend so is left as it was and said
+    to_fix = fixable_here(dir, usb) if usb else {}  # (what Fix on my USB puts right: one item for them all, below)
+    covered = {nfc(usb + s["anlz"][:-3]).casefold() for s in to_fix.values() if s.get("anlz")}
     if broken_anlz:
         base = {}  # file: (the folder its library paths start from, the song's first analysis file)
         for p in broken_anlz:
@@ -964,6 +967,8 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             if p in base and p not in failed and anlz_check(p) == "":
                 rep.bad("Analysis files", f"was {why_not}: mended, cues kept", p, "fixed")
                 cache.drop(p)
+            elif nfc(p[:-3]).casefold() in covered:
+                continue
             elif p in base and p not in failed:
                 rep.bad("Analysis files", why_not, p, "fixable",
                         "Mended once rekordbox is closed." if p.startswith(share) else "")
@@ -977,6 +982,11 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             else:
                 rep.bad("Analysis files", why_not, p, "yours",
                         "Can't be mended in place: rekordbox analyses the song again when it loads it.", "")
+
+    if usb:  # (looked at again: the mend above may have put some right)
+        left = fixable_here(dir, usb) if covered and broken_anlz else to_fix
+        if left:
+            rep.bad("Analysis files", f"{len(left):,} song{'' if len(left) == 1 else 's'} to fix", usb, "yours", "", "usbfix")
 
     # 5. no song twice on the USB: the same sound, whatever the tags around it say (samesound.py), or an older copy of
     # one of The Crate's under another name or bitrate. Only found and counted here: one item for them all, made one
@@ -1133,6 +1143,23 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                      (f"{rep.counts['fixed']} put right, " if rep.counts["fixed"] else "") +
                      (f"{len(press)} to put right" if press else "all whole"))
     return out
+
+
+def fixable_here(dir, usb):
+    """The songs on this USB that Fix on my USB is for (usbfix.py: no song is read through), {} on one The Crate may
+    not write to."""
+    import usbfix, usbsongs
+    try:
+        if not usbfix.allowed(dir, usb):
+            return {}
+        id, seen = usbsongs.ident(usb), usbfix.read(dir, usbfix.SEEN)
+        songs, now = usbfix.find(dir, usb, seen.get(id), usbfix.stick(dir, id).get("songs"))
+        if now != seen.get(id):
+            usbfix.write(dir, usbfix.SEEN, {**seen, id: now})
+        return songs
+    except Exception as e:  # (the rest of the check goes on; the log says why)
+        log(dir, f"HEALTH PROBLEM: looking for broken songs on the USB stopped ({type(e).__name__}: {e})")
+        return {}
 
 
 def gig(items, usb, name, whole=True):

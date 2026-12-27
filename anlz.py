@@ -27,7 +27,14 @@ FIT = {
            [2.829, -38.725, 46.77, 196.499, -0.909, -12.119, -5.323, 5.59],
            [0.957, -12.628, 52.296, -19.641, 345.201, -34.333, -45.385, 14.594]],
 }
+# The three-band waveform (.2EX: lows, mids, highs) from the song's own detail waveforms in its .EXT (bands()): fitted
+# on songs rekordbox 7.2 analysed (r = 0.83 to 0.91 per band on the others, 0.79 to 0.88 from The Crate's own .EXT).
+BANDS = [[12.36, 83.62, -71.98, 24.08, 1.52, 5.59, -5.03, 17.71, -64.58, 60.19, 29.0, -5.57, 3.36, -30.45, 71.89],
+         [12.2, 56.91, -33.96, 4.94, 15.71, 2.86, -52.16, 80.47, -43.38, 19.86, 43.22, -6.17, 34.99, -57.44, 31.77],
+         [12.67, 27.01, -26.21, 1.64, -2.73, 5.33, -71.94, -82.91, 79.15, 46.23, -5.36, -13.86, 20.09, 51.82, 12.51]]
+WHOLE = [[0.594, -0.056, 0.063], [-0.011, 0.634, -0.043], [0.048, 0.281, 0.413]]  # (the whole-song one, from those)
 NAMES = ("ANLZ0000.DAT", "ANLZ0000.EXT")
+EX2 = "ANLZ0000.2EX"
 ENGINE = "engine.bin"  # Engine DJ's overview waveform, kept beside them (engine.py writes it into the USB's library)
 
 
@@ -152,6 +159,43 @@ def engine_overview(W, samples):
     bands = np.stack([C[:, 2] / m * 255, C[:, 3] / m * 289, C[:, 4] / m * 195.5], 1)
     b = np.clip(np.round(bands), 0, 255).astype(np.uint8)
     return struct.pack(">qqd", 1024, 1024, samples / 1024) + b.tobytes() + bytes(b.max(0))
+
+
+def body(data, four):
+    """What a part of an analysis file holds after its header, b"" when it has none."""
+    i = struct.unpack(">I", data[4:8])[0]
+    while i + 12 <= len(data):
+        head, size = struct.unpack(">II", data[i + 4:i + 12])
+        if size < 12 or i + size > len(data):
+            break
+        if data[i:i + 4] == four:
+            return data[i + head:i + size]
+        i += size
+    return b""
+
+
+def bands(ext, path):
+    """The .2EX file as bytes: the three-band waveforms rekordbox 7 and the newest decks draw, made from the song's own
+    .EXT alone (its height and colours, slice for slice), so it is always in line with that song's grid and cues and
+    needs no sound. Without one rekordbox draws only part of the whole-song waveform."""
+    w3, w5 = np.frombuffer(body(ext, b"PWV3"), np.uint8), body(ext, b"PWV5")
+    w5 = np.frombuffer(w5[:len(w5) // 2 * 2], ">u2").astype(int)
+    n, k = len(w3), min(len(w3), len(w5))
+    if not k:
+        raise ValueError("an analysis file with no detail waveform")
+    v, h = np.zeros(n, int), (w3 & 31) / 31
+    v[:k] = w5[:k]
+    r, g, b, q = (v >> 13 & 7) / 7, (v >> 10 & 7) / 7, (v >> 7 & 7) / 7, (v >> 2 & 31) / 31
+    t = r + g + b + 1e-9
+    X = np.stack([h, q, q * q, r, g, b, q * r, q * g, q * b, q * r / t, q * g / t, q * b / t, q * q * r, q * q * g,
+                  q * q * b], 1)
+    w7 = np.clip(np.round(X @ np.array(BANDS).T), 0, 127)
+    e = np.linspace(0, n, 1201).astype(int)
+    w6 = np.stack([w7[a:max(z, a + 1)].mean(0) if a < n else np.zeros(3) for a, z in zip(e[:-1], e[1:])])
+    w6 = np.clip(np.round(w6 @ np.array(WHOLE).T), 0, 127)
+    return whole([ppth(path), section(b"PWV7", struct.pack(">III", 3, n, 0x00960000), bytes(w7.astype(np.uint8).ravel())),
+                  section(b"PWV6", struct.pack(">II", 3, 1200), bytes(w6.astype(np.uint8).ravel())),
+                  b"PWVC" + struct.pack(">IIHHHH", 14, 20, 0, 80, 80, 80)])
 
 
 def rekordbox_grid(dat, ours):
