@@ -5,7 +5,9 @@ playlist link: its songs already here go in, in the playlist's order; the rest g
 Soulseek, a free download, the shop links) and join it, at their place, when they land.
 
 The decks get them in a folder of their own, "My playlists" (ledger.mine): never mixed with The Crate's own
-playlists. A name you typed is never lost: one already taken gets " (2)".
+playlists. A name you typed is never lost: one already taken gets " (2)". A playlist can go in a folder of yours
+("folders", a playlist's "folder"): each deck then has that folder beside "My playlists", with its playlists in it
+(ledger.put_mine).
 
 An item is {"rel"} (a song here), or a song still on the way: {"link", "artist", "title", "secs"} (Spotify, Apple
 Music) or {"url"} (a SoundCloud track); "rel" is filled in once it is here (fill()).
@@ -27,6 +29,7 @@ import unicodedata
 FILE = "my-playlists.json"
 LOCK = ".my-playlists.lock"
 MAX_LISTS = 500
+MAX_FOLDERS = 100
 MAX_SONGS = 5000
 NAME_MAX = 80
 API_TRACK = re.compile(r"^https://api[a-z0-9-]*\.soundcloud\.com/tracks/(\d+)", re.I)  # a track by its id (scimport.BARE)
@@ -113,6 +116,14 @@ def load(d):
             p["items"] = [i for i in p.get("items") or [] if isinstance(i, dict) and key(i)]
             lists.append(p)
     v["lists"] = lists
+    if "folders" in v:
+        v["folders"] = [{"id": f["id"], "name": f["name"]} for f in v["folders"] or [] if isinstance(f, dict)
+                        and isinstance(f.get("id"), str) and f["id"] and isinstance(f.get("name"), str)] \
+            if isinstance(v["folders"], list) else []
+    known = {f["id"] for f in v.get("folders") or []}
+    for p in lists:
+        if "folder" in p and p["folder"] not in known:  # (its folder is gone: with the ones in none)
+            del p["folder"]
     v.pop("damaged", None)
     return v
 
@@ -182,8 +193,11 @@ def bare(url):
 
 def unique(v, name, skip=None):
     """`name`, or `name (2)`, `name (3)`... when another playlist has it (case and accents aside)."""
-    base = clean_name(name) or "New playlist"
-    taken = {nfc(p["name"]).casefold() for p in v["lists"] if p["id"] != skip}
+    return _free(clean_name(name) or "New playlist", {p["name"] for p in v["lists"] if p["id"] != skip})
+
+
+def _free(base, names):
+    taken = {nfc(n).casefold() for n in names}
     out, n = base, 2
     while out.casefold() in taken:
         tail = f" ({n})"
@@ -354,8 +368,79 @@ def usb(d, id, on):
 
 def on_usb(d):
     """What the decks have of your playlists, to tell whether a change is one for them."""
-    return [[p["id"], p["name"], [i.get("rel") for i in p["items"] if i.get("rel")], p.get("rules")] for p in load(d)["lists"]
-            if p.get("usb") is not False]
+    v = load(d)
+    at = {f["id"]: [f["id"], f["name"]] for f in v.get("folders") or []}
+    return [[p["id"], p["name"], [i.get("rel") for i in p["items"] if i.get("rel")], p.get("rules"),
+             at.get(p.get("folder"))] for p in v["lists"] if p.get("usb") is not False]
+
+
+# ---- Folders of yours: each one a folder of its own at the top of every deck ------------------------------------
+
+def folders(d):
+    """Your folders for the decks: [(id, name, [the ids of the playlists in it])] in your order (dj.py gives them
+    to every library with deck()). A file that won't read raises, as deck() does."""
+    v = load(d)
+    if v.get("damaged"):
+        raise Damaged(damaged(v))
+    return [(f["id"], f["name"], [p["id"] for p in v["lists"] if p.get("folder") == f["id"]])
+            for f in v.get("folders") or []]
+
+
+def folder_name(v, name, skip=None):
+    """`name`, or `name (2)`... when another folder has it, or it is one of The Crate's own on the decks."""
+    import ledger
+    return _free(clean_name(name) or "New folder",
+                 {f["name"] for f in v.get("folders") or [] if f["id"] != skip} | set(ledger.OURS))
+
+
+def folder_create(d, name="", ids=()):
+    """A new folder, after the others, with these playlists in it: (it, None) or (None, why not)."""
+    with _edit(d) as v:
+        if len(v.get("folders") or []) >= MAX_FOLDERS:
+            return None, f"You have {MAX_FOLDERS} folders. Remove one first."
+        f = {"id": secrets.token_hex(5), "name": folder_name(v, name)}
+        v.setdefault("folders", []).append(f)
+        for p in v["lists"]:
+            if p["id"] in ids:
+                p["folder"] = f["id"]
+        return dict(f), None
+
+
+def folder_rename(d, id, name):
+    """The name as typed (" (2)" when another folder has it); None when there is no such folder."""
+    if not clean_name(name):
+        return None
+    with _edit(d) as v:
+        f = next((f for f in v.get("folders") or [] if f["id"] == id), None)
+        if not f:
+            return None
+        f["name"] = folder_name(v, name, skip=id)
+        return f["name"]
+
+
+def folder_remove(d, id):
+    """The folder goes; its playlists stay, in no folder. False when there is no such folder."""
+    with _edit(d) as v:
+        left = [f for f in v.get("folders") or [] if f["id"] != id]
+        if len(left) == len(v.get("folders") or []):
+            return False
+        v["folders"] = left
+        for p in v["lists"]:
+            if p.get("folder") == id:
+                del p["folder"]
+        return True
+
+
+def put_in(d, id, folder=""):
+    """A playlist into a folder of yours, or out of its folder (""): None when there is no such playlist or folder."""
+    with _edit(d) as v:
+        p = find(v, id)
+        if not p or folder and not any(f["id"] == folder for f in v.get("folders") or []):
+            return None
+        p.pop("folder", None)
+        if folder:
+            p["folder"] = folder
+        return True
 
 
 def deck(d, songs=None, remember=True, all=False):
@@ -418,8 +503,11 @@ def _on_a_deck(d):
     import ledger
     out = set()
     for lib in ledger.load(d).values():
-        ids = (lib.get("mine") or {}).get("ids") if isinstance(lib, dict) and isinstance(lib.get("mine"), dict) else None
-        out |= set(ids) if isinstance(ids, dict) else set()
+        mine = lib.get("mine") if isinstance(lib, dict) and isinstance(lib.get("mine"), dict) else {}
+        more = mine.get("folders") if isinstance(mine.get("folders"), dict) else {}  # (each folder of yours)
+        for rec in [mine, *more.values()]:
+            ids = rec.get("ids") if isinstance(rec, dict) else None
+            out |= set(ids) if isinstance(ids, dict) else set()
     return out
 
 
@@ -463,8 +551,8 @@ def coming(d):
 
 def view(d, songs=None):
     """The playlists for the Mac page and the phone: [{id, name, n (here), N (in it), coming, state, error, from, usb,
-    items: [{key, rel} or {key, artist, title} on the way]}]. A Smartlist has smart: true and its rules, its songs
-    worked out from `songs` (the library) when given."""
+    folder ("" in none), items: [{key, rel} or {key, artist, title} on the way]}]. A Smartlist has smart: true and its
+    rules, its songs worked out from `songs` (the library) when given."""
     out = []
     v = load(d)
     ctx = _smart_ctx(d, v, songs) if songs is not None and any(p.get("rules") for p in v["lists"]) else None
@@ -474,7 +562,8 @@ def view(d, songs=None):
             rels = smart_rels(p["rules"], ctx) if ctx is not None and not bad else []
             out.append({"id": p["id"], "name": p["name"], "n": len(rels), "N": len(rels), "coming": 0,
                         "state": "error" if bad else "", "error": bad, "from": "", "url": "",
-                        "usb": p.get("usb") is not False, "smart": True, "rules": p["rules"], "items": [{"key": r, "rel": r} for r in rels]})
+                        "usb": p.get("usb") is not False, "folder": p.get("folder", ""), "smart": True,
+                        "rules": p["rules"], "items": [{"key": r, "rel": r} for r in rels]})
             continue
         items = [{"key": key(i), "rel": i["rel"]} if i.get("rel") else
                  {"key": key(i), "artist": i.get("artist", ""), "title": i.get("title", "")} for i in p["items"]]
@@ -482,7 +571,8 @@ def view(d, songs=None):
         n = sum(1 for i in items if i.get("rel"))
         out.append({"id": p["id"], "name": p["name"], "n": n, "N": len(items), "coming": len(items) - n,
                     "state": f.get("state", ""), "error": f.get("error", ""), "from": f.get("service", ""),
-                    "url": f.get("url", ""), "usb": p.get("usb") is not False, "items": items})
+                    "url": f.get("url", ""), "usb": p.get("usb") is not False, "folder": p.get("folder", ""),
+                    "items": items})
     return out
 
 

@@ -206,6 +206,7 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None):
 
 
 MINE = "My playlists"  # the folder of the playlists you make in The Crate (myplaylists.py), beside "The Crate"
+OURS = ("The Crate", MINE)  # (names a folder of yours never takes on a deck: The Crate's own are found by them)
 KEEP = "keep:"  # a wanted id so marked (myplaylists.deck: a Smartlist that can't be worked out this run): its copy
 # on each deck is left exactly as it is, never emptied or deleted
 
@@ -216,28 +217,106 @@ def makes(mine):
     return any(not str(i).startswith(KEEP) for i, _, _ in mine or ())
 
 
-def mine_folder(rec, tops):
+def groups(rec, mine, folders=()):
+    """Your playlists by the top-level folder each goes in on a deck: [(that folder's record, its name, its playlists
+    [(id, name, keys)])]. First the ones in no folder: "My playlists", whose record is `rec` itself. Then each folder
+    of yours (`folders`, myplaylists.folders: [(id, name, [playlist ids])]), with its own record in rec["folders"],
+    and last each one this deck still has that is gone from The Crate."""
+    had = rec.get("folders") or {}
+    at = {str(i): str(f) for f, _, ids in folders or () for i in ids}
+    for f, r in [(None, rec), *had.items()]:  # (one kept as it is stays in the folder its copy is in: KEEP)
+        at.update({KEEP + str(i): f for i in r.get("ids") or {}})
+    own = lambda f: [m for m in mine or () if at.get(str(m[0])) == f]
+    out, names = [(rec, MINE, own(None))], {str(f): n for f, n, _ in folders or ()}
+    for f, name in names.items():
+        if f in had or makes(own(f)):
+            out.append((rec.setdefault("folders", {}).setdefault(f, {}), name, own(f)))
+    return out + [(r, "", own(f)) for f, r in had.items() if f not in names]
+
+
+def put_mine(rec, yours, folders, tops, lists, make, rename, drop, fill, hold=(), alt=None):
+    """Your own playlists on a deck, each in its folder: "My playlists", or a folder of yours beside it (groups()).
+    Every writer goes through here with what it does on its own library: `tops`() {id: name} of all it has at the
+    top; `lists`(id) what a folder holds [(name, [keys])] (None: not a folder); `make`(name) and `rename`(id, name)
+    a folder, each returning its id; `drop`(id) an empty one (False: something of yours is still in it, so it
+    stays); `fill`(id, final, delete, renames) brings it to mine()'s plan. A folder of yours with nothing left in it
+    goes; "My playlists" stays, as does anything you made there yourself."""
+    for r, base, its in groups(rec, yours, folders):
+        named, there = r is not rec, dict(tops())
+        id, name = mine_folder(r, there, base or MINE, lists)
+        if id is None:
+            if makes(its):
+                id = make(name)
+                mine_made(r, id, name, base if named else None)
+        else:
+            f = r["folder"]
+            f["name"] = str(name)
+            if named and base and f.get("want") != base:  # (renamed in The Crate since; a name you gave it there
+                f["want"], new = base, _free(base, {i: n for i, n in there.items() if i != id})  # stays till then)
+                if new != name:
+                    id = rename(id, new)
+                    f["id"], f["name"] = id if isinstance(id, int) else str(id), new
+        final = ()
+        if id is not None:
+            final, delete, renames = mine(r, lists(id) or [], its, hold, alt)
+            fill(id, final, delete, renames)
+        if named and not final and (id is None or drop(id) is not False):
+            rec["folders"] = {k: v for k, v in rec["folders"].items() if v is not r}
+            if not rec["folders"]:
+                rec.pop("folders")
+
+
+def mine_due(rec, yours, folders, tops, lists, hold=()):
+    """Whether put_mine() would change anything on this deck (`rec` as it would be then: give it a copy)."""
+    todo, new = [], object()  # (new: a folder still to be made)
+    there = lambda i: [] if i is new else lists(i)
+    note = lambda i, *_: todo.append(i) or i
+
+    def fill(id, final, delete, renames):
+        if delete or renames or final != [(n, [str(k) for k in ks]) for n, ks in there(id) or []]:
+            note(id)
+    put_mine(rec, yours, folders, tops, there, lambda n: note(new), note, note, fill, hold)
+    return bool(todo)
+
+
+def own_tops(rec):
+    """The ids of the folders The Crate made on a deck for your playlists: "My playlists" and each of yours."""
+    return [r["folder"]["id"] for r in [rec or {}, *((rec or {}).get("folders") or {}).values()]
+            if (r.get("folder") or {}).get("id") is not None]
+
+
+def mine_folder(rec, tops, base=MINE, lists=None):
     """Which top-level folder on a deck holds your own playlists: only ever the one The Crate made itself (its id is
     kept in `rec`), never one of the deck's own, even of the same name. `tops`: {id: name} of every top-level list
-    and folder there now. Returns (id, name); id None when it is still to be made, under that name: "My playlists",
-    or "My playlists (The Crate)" beside one of yours of that name. Once made, mine_made() keeps its id."""
+    and folder there now. Returns (id, name); id None when it is still to be made, under that name: `base`, or
+    "My playlists (The Crate)" beside one of yours of that name. Once made, mine_made() keeps its id. `lists`(id):
+    what it holds [(name, keys)], None for a list: a deck gives the number of a folder you deleted to the next one
+    made, so one of another name with none of The Crate's lists in it is yours."""
     f = rec.get("folder") or {}
     if f.get("id") is not None:
         for i, n in tops.items():
             if str(i) == str(f["id"]):
+                if lists and (lists(i) is None or n != f.get("name", n) and rec.get("ids") and
+                              not {x for x, _ in lists(i)} & set(rec["ids"].values())):
+                    break
                 return i, n
-    names = {str(n).casefold() for n in tops.values()}
-    name, k = MINE, 1
+    return None, _free(base, tops)
+
+
+def _free(base, tops):
+    """This name for a folder at the top of a deck, or one beside it where it is taken (or The Crate's own)."""
+    names = {str(n).casefold() for n in tops.values()} | ({x.casefold() for x in OURS} if base != MINE else set())
+    name, k = base, 1
     while name.casefold() in names:
-        name = f"{MINE} (The Crate)" if k == 1 else f"{MINE} (The Crate {k})"
+        name = f"{base} (The Crate)" if k == 1 else f"{base} (The Crate {k})"
         k += 1
-    return None, name
+    return name
 
 
-def mine_made(rec, id, name):
+def mine_made(rec, id, name, base=None):
     """The folder The Crate just made for your own playlists (mine_folder()): from now on the only one it touches.
-    (A folder made anew holds nothing of The Crate's yet.)"""
-    rec["folder"] = {"id": id if isinstance(id, int) else str(id), "name": name}
+    (A folder made anew holds nothing of The Crate's yet.) `base`: its name in The Crate, for a folder of yours."""
+    rec["folder"] = {"id": id if isinstance(id, int) else str(id), "name": name, **({"want": base} if base else {})}
     rec["ids"] = {}
 
 

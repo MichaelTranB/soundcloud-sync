@@ -468,32 +468,33 @@ def sync(db, job, models, running, db_file):
     current = [(nfc(p.Name), members(p)) for p in kids]
     plan = ledger.plan(look, current, ids(wanted), (), (), {str(c.ID) for c in gone} | {str(d.ID) for d, _ in merges},
                        {str(d.ID): str(l.ID) for d, l in merges}) if top else ([], [])
-    # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
-    # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
+    # your own playlists (myplaylists.py): in "My playlists" and your folders, the same as in The Crate
+    # (None: your playlists couldn't be read this time, so their folders are left exactly as they are)
     skip_mine = job.get("mine") is None
     mine = [(i, nfc(n), [r for r in rels if r in path and os.path.isfile(path[r])]) for i, n, rels in job.get("mine") or []]
 
     def own_ids():
         return [(i, n, [str(have[nfc(path[r])].ID) for r in rels if nfc(path[r]) in have]) for i, n, rels in mine]
 
-    def own_folder(r):  # (only the folder The Crate made: one of yours called "My playlists" is never touched)
-        tops = {str(p.ID): p for p in db.get_playlist(ParentID="root").all()}
-        i, name = ledger.mine_folder(r, {i: p.Name for i, p in tops.items()})
-        return (tops[i] if i is not None else None), name
-    own, _ = own_folder(look.setdefault("mine", {}) if not skip_mine else {})
-    own_kids = sorted(db.get_playlist(ParentID=own.ID).all(), key=lambda p: p.Seq) if own else []
-    own_current = [(nfc(p.Name), members(p)) for p in own_kids]
-    own_plan = ledger.mine(look.get("mine", {}), own_current, own_ids()) if own or mine else ([], [], [])
+    def own_tops():  # (only a folder The Crate made: one of yours called "My playlists" is never touched)
+        return {str(p.ID): p.Name for p in db.get_playlist(ParentID="root").all()}
+
+    def own_kids(i):
+        return sorted(db.get_playlist(ParentID=i).all(), key=lambda p: p.Seq)
+
+    def own_held(i):
+        p = db.get_playlist(ID=i)
+        return [(nfc(k.Name), members(k)) for k in own_kids(i)] if p is not None and p.Attribute == 1 else None
     lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (
-        top is not None and (bool(plan[1]) or plan[0] != current)) or (own is None and ledger.makes(mine)) or (
-        own is not None and (bool(own_plan[1]) or bool(own_plan[2]) or own_plan[0] != own_current))
+        top is not None and (bool(plan[1]) or plan[0] != current)) or (not skip_mine and ledger.mine_due(
+            look.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held))
     same_lists, stale = not lists_due, []
     # covers: tracks whose file carries one and whose row has none yet
     arts = {s["rel"]: a for s in songs if not getattr(have.get(nfc(path[s["rel"]])), "ImagePath", "")
             for a in [art(path[s["rel"]])] if a}
     if not new and not regenre and same_lists and not stale and not arts and not moved and not rename and not retempo \
             and not gone and not merges and not recomment:
-        if top is not None or own is not None:
+        if top is not None or ledger.own_tops(look.get("mine")):
             ledger.keep(app, key, look)  # (the first look's record)
         note()
         return ""
@@ -510,7 +511,7 @@ def sync(db, job, models, running, db_file):
             covers[rel] = where
     if not new and not regenre and same_lists and not stale and not covers and not moved and not rename and not retempo \
             and not gone and not merges and not recomment:
-        if top is not None or own is not None:
+        if top is not None or ledger.own_tops(look.get("mine")):
             ledger.keep(app, key, look)
         note()
         return ""
@@ -678,25 +679,33 @@ def sync(db, job, models, running, db_file):
                 db.flush()
             lay(top, final, kid)
             lists_now = len(final)
-        own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
-        own, own_name = own_folder(own_rec)
-        if ledger.makes(mine) and own is None:
-            own = db.create_playlist_folder(own_name)
+        def own_made(name):
+            p = db.create_playlist_folder(name)
             db.flush()
-            ledger.mine_made(own_rec, own.ID, own_name)
-        if own is not None:  # your own playlists: renamed, deleted, in order, as in The Crate
-            kids = sorted(db.get_playlist(ParentID=own.ID).all(), key=lambda p: p.Seq)
-            final, delete, renames = ledger.mine(own_rec, [(nfc(p.Name), members(p)) for p in kids], own_ids())
-            kid = {nfc(p.Name): p for p in kids}
+            return p.ID
+
+        def own_name(i, name):
+            db.rename_playlist(db.get_playlist(ID=i), name)
+            db.flush()
+            return i
+
+        def own_gone(i):
+            db.delete_playlist(db.get_playlist(ID=i))
+            db.flush()
+
+        def own_fill(i, final, delete, renames):  # your own playlists: renamed, deleted, in order, as in The Crate
+            kid = {nfc(p.Name): p for p in own_kids(i)}
             for old, n in renames:
-                db.rename_playlist(kid[old], n)
+                own_name(kid[old].ID, n)
                 kid[n] = kid.pop(old)
-                db.flush()
             for n in delete:
-                db.delete_playlist(kid.pop(n))
-                db.flush()
-            lay(own, final, kid)
-        settled = revived(db, models, have, revive, tomb_file(job), grids, {top, own}) if revive else []
+                own_gone(kid.pop(n).ID)
+            lay(db.get_playlist(ID=i), final, kid)
+        if not skip_mine:
+            ledger.put_mine(rec.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held, own_made,
+                            own_name, own_gone, own_fill)
+        settled = revived(db, models, have, revive, tomb_file(job), grids,
+                          {getattr(top, "ID", None), *ledger.own_tops(rec.get("mine"))}) if revive else []
         if running(changed=False):  # (opened since the look above: it would write over all of this)
             db.rollback()
             note()
@@ -879,14 +888,14 @@ def revived(db, models, have, revive, file, share, crate):
     its tomb holds. Its rating, colour, comment and play count (the copy that stays gives back what it took, while
     it still has it); its analysis, while its files are there and its new row wasn't analysed again; its places in your playlists, My Tags and bank lists
     (a place that moved to the copy that stays moves back; one that went with the row is put back where it was).
-    The Crate's own lists follow the library by themselves (crate: their folders). Returns the paths done."""
+    The Crate's own lists follow the library by themselves (crate: their folders' ids). Returns the paths done."""
     import uuid
     try:
         with open(file) as f:
             tombs = json.load(f)
     except (OSError, ValueError):
         return []
-    folders = {str(p.ID) for p in crate if p is not None}
+    folders = {str(i) for i in crate if i is not None}
     done = []
     for p in sorted(revive):
         t, n = tombs.get(p) if isinstance(tombs, dict) else None, have.get(p)

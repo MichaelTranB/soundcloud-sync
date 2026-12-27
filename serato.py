@@ -462,11 +462,12 @@ def own_again(app, was, lib, current, want, then):
             e["last"] = [song[k] if song[k] in own else k for k in e["last"]]
 
 
-def write(usb, songs, lists, app=None, src=None, mine=()):
+def write(usb, songs, lists, app=None, src=None, mine=(), folders=()):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them. `mine`: your own playlists
-    (myplaylists.deck: [(id, name, [rels])]), as crates in their own "My playlists" crate (ledger.mine)."""
+    (myplaylists.deck: [(id, name, [rels])]), as crates in their own "My playlists" crate, or in one for each folder
+    of yours (`folders`, myplaylists.folders; ledger.put_mine)."""
     import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
     if not usbroles.guard(app or os.path.dirname(os.path.abspath(__file__)), usb, "Serato"):
         return ""
@@ -592,20 +593,23 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     except OSError:
         made = []
     crates = [f for f in made if f.endswith(".crate") and (f == FOLDER + ".crate" or f.startswith(FOLDER + "%%"))]
-    # your own playlists' crate: only the one The Crate made (one of yours called "My playlists" is never touched)
-    # (None: your playlists couldn't be read this time, so their crate is left exactly as it is)
+    # your own playlists' crates: only those The Crate made (one of yours called "My playlists" is never touched)
+    # (None: your playlists couldn't be read this time, so their crates are left exactly as they are)
     rec = lib.setdefault("mine", {}) if mine or ("mine" in lib and mine is not None) else {}
-    mine = mine or ()
+    own_recs = lambda: [rec, *(rec.get("folders") or {}).values()]
     tops = {f[:-6].split("%%")[0] for f in made if f.endswith(".crate")}
-    proven = sealed(folder, rec, tops, made)
-    if not proven:  # (a crate of yours with our old name: yours, and ours is made beside it)
-        rec.pop("folder", None)
-        rec["ids"] = {}
-    proven = proven == "seal"  # (taken on trust, an older record's folder is never deleted: it may be yours)
-    own_top, own_name = ledger.mine_folder(rec, {t: t for t in tops})
-    own_name = own_top or own_name
-    own_files = [f for f in made if f.endswith(".crate") and own_top and f.startswith(own_top + "%%")]
-    raw, current, own_now, off = {}, [], [], set()
+    proven = set()  # (one taken on trust, an older record's folder, is never deleted: it may be yours)
+    for r in own_recs():
+        ok = sealed(folder, r, tops, made)
+        if not ok:  # (a crate of yours with our old name: yours, and ours is made beside it)
+            r.pop("folder", None)
+            r["ids"] = {}
+        elif ok == "seal":
+            proven.add(r["folder"]["id"])
+        r["ids"] = {i: n.split("%%", 1)[-1] for i, n in r.get("ids", {}).items()}  # (without its folder's name)
+    own_now = {t: [] for t in ledger.own_tops(rec) if t in tops}  # {the crate they sit in: [(its crate, songs)]}
+    own_files = [f for f in made if f.endswith(".crate") and "%%" in f and f.split("%%")[0] in own_now]
+    raw, current, off = {}, [], set()
     for f in crates + own_files:
         try:
             with open(os.path.join(folder, f), "rb") as fh:
@@ -624,7 +628,10 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
                 held[f, k] = p
             if k.startswith("path:") or k not in keys:
                 keys.append(k)
-        (own_now if f in own_files else current).append((f, keys))
+        if f in own_files:
+            own_now[f.split("%%")[0]].append((f.split("%%", 1)[1], keys))
+        else:
+            current.append((f, keys))
     seen = set(lib.get("seen", [])) if "seen" in lib else {k for _, ks in current for k in ks}
     seen |= {swaps[k] for k in seen if k in swaps}  # (a song renamed: the same song, not new here)
     # (what each crate is to hold: the songs on the USB, and one that waits where it is; one he took out while it
@@ -668,47 +675,71 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
         return 1
     for f, keys in lists_now:
         wrote += put(f, keys)
-    # your own playlists: crates inside "My playlists", the same as in The Crate (renamed, deleted, in order)
-    own, taken = [], set()
-    for i, n, rels in mine:  # (two names one crate file would hold, "A/B" and "A:B": the second is "A-B (2)")
-        f, k = safe(n), 2
-        while f.casefold() in taken:
-            f, k = f"{safe(n)} ({k})", k + 1
-        taken.add(f.casefold())
-        own.append((i, f"{own_name}%%{f}.crate", [r for r in rels if r in there]))
+    # your own playlists: crates inside "My playlists" and your folders, the same as in The Crate (renamed, deleted,
+    # in order). A crate's folder is only the first part of its file's name.
     own_final = []
-    if ledger.makes(own) and own_top is None:
-        ledger.mine_made(rec, own_name, own_name)
-        proven = True
-    if own or own_now:
-        own_final, own_gone, renames = ledger.mine(rec, own_now, own, hold,
-                                                   alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate")
+
+    def rename(old, new):
+        nonlocal wrote
+        os.replace(os.path.join(folder, old), os.path.join(folder, new))
+        if old in raw:
+            raw[new] = raw.pop(old)
+        wrote += 1
+
+    def own_made(name):
+        own_now[name] = []
+        tops.add(name)
+        proven.add(name)
+        return name
+
+    def own_name(old, new):  # (every crate in it, one you put there too: it is their folder)
+        for f in sorted(os.listdir(folder)):
+            if f == old + ".crate" or f.startswith(old + "%%") and f.endswith(".crate"):
+                rename(f, new + f[len(old):])
+        own_now[new] = own_now.pop(old)
+        for had in tops, proven:
+            if old in had:
+                had.remove(old)
+                had.add(new)
+        return new
+
+    def own_fill(top, final, delete, renames):
+        nonlocal wrote, gone
         for old, new in renames:
-            if not os.path.exists(os.path.join(folder, new)):
-                os.replace(os.path.join(folder, old), os.path.join(folder, new))
-                raw[new] = raw.pop(old)
-                wrote += 1
-        for f in own_gone:
-            os.remove(os.path.join(folder, f))
+            if not os.path.exists(os.path.join(folder, f"{top}%%{new}")):
+                rename(f"{top}%%{old}", f"{top}%%{new}")
+        for f in delete:
+            os.remove(os.path.join(folder, f"{top}%%{f}"))
             gone += 1
-        for f, keys in own_final:
-            wrote += put(f, keys)
-        if ledger.makes(own) and own_name + ".crate" not in made:  # (the crate they sit in)
-            wrote += put(own_name + ".crate", [])
-    if (rec.get("folder") or {}).get("id") == own_name:  # (what only The Crate wrote: see sealed())
-        rec["folder"]["seal"] = seal(folder, sorted(set((rec.get("ids") or {}).values())))  # (only what it wrote)
-        if not rec["folder"]["seal"]:  # none of your playlists left in it: it goes, and is made afresh when needed
-            try:
-                left = [n for n in os.listdir(folder) if n.startswith(own_name + "%%")]
-                with open(os.path.join(folder, own_name + ".crate"), "rb") as fh:
-                    empty = not tracks(fh.read())
-            except OSError:
-                left, empty = [], False
-            if proven and empty and not left:  # (only while nothing is in it: a crate you put in it keeps it, yours)
-                os.remove(os.path.join(folder, own_name + ".crate"))
-                gone += 1
-            rec.pop("folder", None)
-            rec["ids"] = {}
+        for f, keys in final:
+            wrote += put(f"{top}%%{f}", keys)
+            own_final.append((f"{top}%%{f}", keys))
+    ledger.put_mine(
+        rec, [(i, safe(n) + ".crate", [r for r in rels if r in there]) for i, n, rels in mine or ()],
+        [(i, safe(n), ids) for i, n, ids in folders or ()], lambda: {t: t for t in tops}, own_now.get, own_made,
+        own_name, lambda top: False, own_fill, hold, alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate")
+    for r in own_recs():  # (what only The Crate wrote: see sealed())
+        if not r.get("folder"):
+            continue
+        top, r["ids"] = r["folder"]["id"], {i: f"{r['folder']['id']}%%{n}" for i, n in r["ids"].items()}
+        r["folder"]["seal"] = seal(folder, sorted(set(r["ids"].values())))  # (only what it wrote)
+        if r["folder"]["seal"]:
+            if not os.path.exists(os.path.join(folder, top + ".crate")):  # (the crate they sit in)
+                wrote += put(top + ".crate", [])
+            continue
+        try:  # none of your playlists left in it: it goes, and is made afresh when needed
+            left = [n for n in os.listdir(folder) if n.startswith(top + "%%")]
+            with open(os.path.join(folder, top + ".crate"), "rb") as fh:
+                empty = not tracks(fh.read())
+        except OSError:
+            left, empty = [], False
+        if top in proven and empty and not left:  # (only while nothing is in it: a crate you put in it keeps it, yours)
+            os.remove(os.path.join(folder, top + ".crate"))
+            gone += 1
+        r.pop("folder", None)
+        r["ids"] = {}
+    if rec.get("folders"):
+        rec["folders"] = {i: r for i, r in rec["folders"].items() if r.get("folder")}
     if app:
         # (a place written before whose song the records still find, its line maybe waiting for it: kept)
         lib["paths"] = {**{p: r for p, r in lib.get("paths", {}).items() if r in at or p in wrote_at},

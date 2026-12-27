@@ -1060,9 +1060,11 @@ def _once(dir, src, volumes, usb, keep, stick):
         scimport.settle(dir, src, songs)
     except Exception as e:
         log(dir, f"LIST PROBLEM: the SoundCloud playlists brought in couldn't be matched ({e!r})"[:300])
-    try:  # your own playlists (myplaylists.py): songs that came in take their places; their own deck folder
+    folders = ()
+    try:  # your own playlists (myplaylists.py): songs that came in take their places; their own deck folders
         import myplaylists
         myplaylists.fill(dir, src, songs)
+        folders = myplaylists.folders(dir)
         mine = spelt_as(songs + kept, myplaylists.deck(dir, songs))  # (a Smartlist: filled from its rules)
     except Exception as e:  # (None: each deck's folder of them is left exactly as it is, never emptied)
         mine = None
@@ -1093,7 +1095,7 @@ def _once(dir, src, volumes, usb, keep, stick):
         said = None
         try:
             said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"),
-                                deck_mine)
+                                deck_mine, folders)
             if said:
                 wrote = True
                 log(dir, f'Engine DJ on "{usb}": {said}')
@@ -1111,23 +1113,24 @@ def _once(dir, src, volumes, usb, keep, stick):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, deck, deck_lists, dir, src, deck_mine)
+            said = serato.write(stick, deck, deck_lists, dir, src, deck_mine, folders)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
-    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left, mine) or wrote
+    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left, mine, folders) or wrote
     for kind in otherdj.active(dir) if not keep else ():  # Traktor, VirtualDJ on this Mac: installed, switched on
         try:  # (songs, playlists, a grid, BPM or key where it has none; backed up, never while it's open)
             said = otherdj.write_library(kind, otherdj.library(kind), dir, src, songs, lists, mine,
-                                         os.path.join(dir, "dj-backups"))
+                                         os.path.join(dir, "dj-backups"), folders=folders)
             up = otherdj.NAMES[kind].upper() + " PROBLEM"
             if said or any(up in l for l in read(dir, "dj.log").splitlines()[-6:]):  # (one that stood: put right)
                 log(dir, f"{otherdj.NAMES[kind]}: {said or 'up to date'}")
         except Exception as e:  # never silent: the page shows the last lines of dj.log
             log(dir, f"{otherdj.NAMES[kind].upper()} PROBLEM: {e}"[:300])
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
-        rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb, deck_mine)
+        rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb, deck_mine,
+                      folders)
         grid_check(dir, src, songs, stick, usb, follow=keep)  # every app on the USB on the same beat (the page's chip)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or (o["cues"] and not keep and otherdj.active(dir)) or \
@@ -1142,7 +1145,7 @@ def _once(dir, src, volumes, usb, keep, stick):
     if not keep:
         remember(dir, seen(dir, src, songs, stick) if wrote or stick else there)
         try:  # (the playlists the decks have now: the next "What will change" counts from them)
-            safesync.lists_sent(dir, deck_lists if stick else lists, deck_mine if stick else mine)
+            safesync.lists_sent(dir, deck_lists if stick else lists, deck_mine if stick else mine, folders)
         except Exception as e:
             log(dir, f"SYNC HISTORY PROBLEM: {e!r}"[:300])
     if shown:  # what each library shows now: a row showing something else next time was typed there
@@ -1447,7 +1450,7 @@ def clear_dead(dir, undo=False):
     return len(rows)
 
 
-def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
+def rekordbox(dir, src, songs, lists, leftover=(), mine=(), folders=()):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
     either isn't there, except with rekordbox your main app: then no private Python is a problem the run says (it
     didn't go through). True when it did, or tried, anything. left: rows that are only leftovers of a file that
@@ -1479,6 +1482,7 @@ def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
            "handover": hand, "renamed": renamed(dir, src), "steps": steps(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
            "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine],
+           "folders": [[i, n, list(ids)] for i, n, ids in folders],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned], "revive": reviving(dir)}
     try:
@@ -1535,7 +1539,7 @@ def names_seen(dir, src, songs, deck, stick):
         return {}, []
 
 
-def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
+def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=(), folders=()):
     """The USB's own rekordbox library (rekordbox_usb.py, through the private Python): what rekordbox shows under
     the USB itself and the newest club decks read. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
@@ -1543,7 +1547,8 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
     here = os.path.dirname(os.path.abspath(__file__))
     job = {"usb": stick, "src": src, "dir": dir, "backups": os.path.join(dir, "dj-backups"), "songs": songs,
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
-           "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine]}
+           "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine],
+           "folders": [[i, n, list(ids)] for i, n, ids in folders]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox_usb.py")], input=json.dumps(job), capture_output=True,
                            text=True, timeout=900)
@@ -1961,8 +1966,10 @@ def plan(dir, src, volumes):
         keys = [f"{k}@{n}" for k in WRITTEN_KINDS for n in {lab, os.path.basename(stick)} if f"{k}@{n}" in was]
         have = {nfc(r) for k in keys for r in was[k]}
         adds |= {nfc(s["rel"]) for s in deck if nfc(s["rel"]) not in have}
+    folders = ()
     try:
         import myplaylists
+        folders = myplaylists.folders(dir)
         mine = spelt_as(songs, myplaylists.deck(dir, songs, remember=False))
     except Exception:
         mine = None
@@ -1972,15 +1979,15 @@ def plan(dir, src, volumes):
         try:
             got = otherdj.write_library(kind, otherdj.library(kind), dir, src, songs, playlists(
                 songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir)) if off else lists,
-                mine, os.path.join(dir, "dj-backups"), dry=True)
+                mine, os.path.join(dir, "dj-backups"), dry=True, folders=folders)
             adds |= {nfc(r) for r in got["adds"]}
             other_lists += got["lists"]
         except Exception:
             pass
     on = {nfc(s["rel"]) for s in deck}
     mine = None if mine is None else [(i, n, [r for r in rels if nfc(r) in on]) for i, n, rels in mine]
-    out = {"adds": len(adds), "lists": safesync.lists_changed(dir, lists, mine) + other_lists, "cues": 0,
-           "cueSongs": 0, "yours": [], "usb": name if stick else ""}
+    out = {"adds": len(adds), "lists": safesync.lists_changed(dir, lists, mine, folders=folders) + other_lists,
+           "cues": 0, "cueSongs": 0, "yours": [], "usb": name if stick else ""}
     o = options(dir)  # the cue runs the sync would make (once(): Main, then each kept USB plugged in), each dry
     runs = [(stick, False)] if stick and (o["cues"] or o["smartCues"] != "off") else []
     if not runs and o["cues"] and otherdj.active(dir):  # (Traktor's, VirtualDJ's cues, with no USB in)

@@ -1363,24 +1363,21 @@ def one(job, master=None, is_open=running):
         lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (top is not None and (
             lambda plan: plan[1] or [(n, [str(k) for k in ks]) for n, ks in current] != plan[0])(
             ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, ())))
-        # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
-        # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
+        # your own playlists (myplaylists.py): in "My playlists" and your folders, the same as in The Crate
+        # (None: your playlists couldn't be read this time, so their folders are left exactly as they are)
         skip_mine = job.get("mine") is None
         mine = [(i, nfc(n), [r for r in rels if r in at]) for i, n, rels in job.get("mine") or []]
         own_ids = lambda: [(i, n, [own[at[r]]["id"] for r in rels if at[r] in own]) for i, n, rels in mine]
-        # (only the folder The Crate made: one of yours called "My playlists" is never touched)
-        own_top = lambda r: ledger.mine_folder(r, {i: n for i, n in run(
-            "SELECT playlist_id, name FROM playlist WHERE playlist_id_parent = 0")})
+        # (only a folder The Crate made: one of yours called "My playlists" is never touched)
+        own_tops = lambda: [tuple(r) for r in run("SELECT playlist_id, name FROM playlist "
+                                                 "WHERE playlist_id_parent = 0")]
         own_kids = lambda t: [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent "
-                                                    "= :t ORDER BY sequenceNo", t=t)] if t else []
-        look = copy.deepcopy(rec.get("mine") or {}) if not skip_mine else {}
-        mt = own_top(look)[0]
-        if mt is None:
-            lists_due = lists_due or ledger.makes(mine)
-        else:
-            cur = [(nfc(n), [str(k) for k in members(pid)]) for pid, n in own_kids(mt)]
-            fin, dl, rn = ledger.mine(look, cur, own_ids(), hold)
-            lists_due = lists_due or bool(dl or rn) or fin != cur
+                                                    "= :t ORDER BY sequenceNo", t=t)]
+        own_held = lambda t: [(nfc(n), [str(k) for k in members(pid)]) for pid, n in own_kids(t)] if run(
+            "SELECT attribute FROM playlist WHERE playlist_id = :t", t=t).scalar() == 1 else None
+        if not skip_mine:
+            lists_due = lists_due or ledger.mine_due(copy.deepcopy(rec.get("mine") or {}), own_ids(),
+                                                     job.get("folders"), own_tops, own_held, hold)
         old_covers = [r for r in covers if at[r] in own]
         mended = mend(job, run, own, is_open)
         if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
@@ -1607,26 +1604,26 @@ def one(job, master=None, is_open=running):
                     run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
                 lay(top, final, kid)
                 lists_now = len(final)
-            own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
-            mt, mt_name = own_top(own_rec)
-            if mt is None and ledger.makes(mine):
+            own_name = lambda i, n: run("UPDATE playlist SET name = :n WHERE playlist_id = :p", n=n, p=i) and i
+
+            def own_made(name):
                 seq = run("SELECT coalesce(max(sequenceNo), -1) + 1 FROM playlist WHERE playlist_id_parent = 0").scalar()
-                mt = run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
-                         "VALUES (:s, :n, 0, 1, 0)", s=seq, n=mt_name).lastrowid
-                ledger.mine_made(own_rec, mt, mt_name)
-            if mt is not None:  # your own playlists: renamed, deleted, in order, as in The Crate
-                mk_ = own_kids(mt)
-                final, delete, renames = ledger.mine(own_rec,
-                                                     [(nfc(n), [str(k) for k in members(pid)]) for pid, n in mk_],
-                                                     own_ids(), hold)
-                kid = {nfc(n): pid for pid, n in mk_}
+                return run("INSERT INTO playlist (sequenceNo, name, image_id, attribute, playlist_id_parent) "
+                           "VALUES (:s, :n, 0, 1, 0)", s=seq, n=name).lastrowid
+
+            def own_fill(top, final, delete, renames):  # your own playlists: as they are in The Crate
+                kid = {nfc(n): pid for pid, n in own_kids(top)}
                 for old, n in renames:
-                    run("UPDATE playlist SET name = :n WHERE playlist_id = :p", n=n, p=kid[old])
+                    own_name(kid[old], n)
                     kid[n] = kid.pop(old)
                 for n in delete:
                     run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
                     run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
-                lay(mt, final, kid)
+                lay(top, final, kid)
+            if not skip_mine:
+                ledger.put_mine(rec.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held, own_made,
+                                own_name, lambda t: run("DELETE FROM playlist WHERE playlist_id = :p", p=t), own_fill,
+                                hold)
             run("UPDATE property SET numberOfContents = (SELECT count(*) FROM content)")
             pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
             lib.session.commit()
@@ -1692,9 +1689,10 @@ def one(job, master=None, is_open=running):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def mirror(run, roots, own=None):
+def mirror(run, roots, own=()):
     """The Crate's part of the newer library, as rekordbox_pdb.sync() takes it: its tracks, the names they point
-    at, and its playlist folder. Ids are the same in both libraries (rekordbox writes them that way itself)."""
+    at, and its playlist folders (`own`: the ids of those it made for your own playlists, beside "The Crate"). Ids
+    are the same in both libraries (rekordbox writes them that way itself)."""
     cols = ("content_id contentLink samplingRate artist_id_composer fileSize masterContentId masterDbId image_id "
             "key_id artist_id_originalArtist label_id artist_id_remixer bitrate trackNo bpmx100 genre_id album_id "
             "artist_id_artist discNo releaseYear bitDepth length analysedBits color_id rating fileType isrc "
@@ -1721,10 +1719,9 @@ def mirror(run, roots, own=None):
         want[key] = {r[0]: {"name": r[1] or "", **({"artist": r[2] or 0} if more else {})}
                      for r in run(f'SELECT {table}_id, {name}{more} FROM "{table}"') if r[0] in ids}
     mine = {t["id"] for t in tracks}
-    # (your own playlists' folder too: `own`, the id of the one The Crate made, never one of yours by its name)
-    at = run("SELECT name FROM playlist WHERE playlist_id = :i AND attribute = 1 AND playlist_id_parent = 0",
-             i=own).first() if own is not None else None
-    want["more"] = [{"folder": at[0] or "", "id": own, "top": None, "lists": []}] if at else []
+    # (your own playlists' folders too: by the id of each one The Crate made, never one of yours by its name)
+    want["more"] = [{"folder": r[0] or "", "id": i, "top": None, "lists": []} for i in own for r in run(
+        "SELECT name FROM playlist WHERE playlist_id = :i AND attribute = 1 AND playlist_id_parent = 0", i=i)]
     for g in [want] + want["more"]:
         top = run("SELECT playlist_id, sequenceNo FROM playlist WHERE name = :n AND attribute = 1 AND "
                   "playlist_id_parent = 0 ORDER BY playlist_id", n=g["folder"]).first() if g is want else (
@@ -1753,13 +1750,26 @@ def keep(file, folder, name):
     return out
 
 
-def own_folder(job, created):
-    """The id of the folder The Crate made on this stick for your own playlists (one()'s record), or None."""
+def own_record(job, created):
+    """What The Crate made on this stick for your own playlists (one()'s record; ledger.own_tops: its folders)."""
     usb = job["usb"].rstrip("/")
     app = os.path.dirname(os.path.abspath(job["backups"]))
     rec = ledger.one(app, ledger.find(app, f"rbusb@{usbcopy.ident(place.folder(usb))}@{created}",
                                       f"rbusb@{os.path.basename(usb)}@{created}"))
-    return ((rec.get("mine") or {}).get("folder") or {}).get("id")
+    return rec.get("mine") or {}
+
+
+def dropped(tree, tops, there):
+    """The folders The Crate made in the older library for your own playlists that are gone from the newer one
+    (`there`: every id it has), as rekordbox_pdb.sync() takes them out. `tops`: what they were when it left them,
+    {id: [name, [the lists in it]]}; one with another name or anything else in it now was changed by hand: it stays."""
+    out = []
+    for i, (name, kids) in (tops or {}).items():
+        i, r = int(i), tree.get(int(i))
+        if i not in there and r and r["folder"] and r["parent"] == 0 and r["name"] == nfc(name) and (
+                {k for k, x in tree.items() if x["parent"] == i} <= set(kids) - there):
+            out.append({"folder": name, "id": i, "top": None, "lists": []})
+    return out
 
 
 def crate_lists(job):
@@ -1777,13 +1787,17 @@ def crate_lists(job):
         roots = tuple("/" + m + "/" for m in [place.web(usb)] + place.others(usb))
         created = run("SELECT createdDate FROM property").scalar()
         created = created if isinstance(created, str) else ""
-        want = rekordbox_pdb.fitted(mirror(run, roots, own_folder(job, created)))
+        mine = own_record(job, created)
+        want = rekordbox_pdb.fitted(mirror(run, roots, ledger.own_tops(mine)))
+        want["there"] = {r[0] for r in run("SELECT playlist_id FROM playlist")}
+        want["yours"] = {str(g["id"]): [nfc(g["folder"]), [k for k, *_ in g["lists"]]] for g in want["more"]
+                         if g["id"] in ledger.own_tops({"folders": mine.get("folders")})}
     finally:
         lib.close()
     path = {t["id"]: nfc(t["path"]) for t in want["tracks"]}
     lists = [(nfc(n), [path[i] for i in ids]) for _, n, ids in want["lists"]] if want["top"] and want["lists"] else None
-    g = (want.get("more") or [{}])[0]
-    want["mine_lists"] = [(nfc(n), [path[i] for i in ids]) for _, n, ids in g["lists"]] if g.get("top") else None
+    for g in want["more"]:
+        g["paths"] = [(nfc(n), [path[i] for i in ids]) for _, n, ids in g["lists"]]
     return want, lists, created
 
 
@@ -1802,9 +1816,8 @@ def older(job, is_open=running, before=None):
     want, lists, created = got
 
     def agree(data):  # what a player would list from the older library, against the newer one
-        g = (want.get("more") or [None])[0]
-        if rekordbox_pdb.lists(data, FOLDER) != lists or (
-                g and rekordbox_pdb.lists(data, g["folder"], g["id"]) != want["mine_lists"]):
+        if rekordbox_pdb.lists(data, FOLDER) != lists or any(
+                rekordbox_pdb.lists(data, g["folder"], g["id"]) != g.get("paths") for g in want["more"]):
             raise rekordbox_pdb.Bad("the two rekordbox libraries on the USB would not list the same playlists")
     # What The Crate's folder in the older library listed when The Crate last left it (ledger.py's file): a
     # difference now that the newer library doesn't share was made by hand there (an older rekordbox, a deck), and
@@ -1826,18 +1839,21 @@ def older(job, is_open=running, before=None):
             raise RuntimeError("the older rekordbox library on the USB (export.pdb) has playlist changes made "
                                "outside The Crate (an older rekordbox or a deck); they are kept, so it was left as "
                                "it was. Export the USB from rekordbox once to bring the two libraries together")
+        # (a folder of yours taken out of the newer library goes from this one too)
+        tops = {"tops": want["yours"]} if want["yours"] else {}
+        want["more"] += dropped(rekordbox_pdb.tree(rekordbox_pdb.Pdb(now)), left.get("tops"), want["there"])
         new, did = rekordbox_pdb.sync(now, want)
         if new is None:
             agree(now)
             waits(job, 0, "pdb")
-            ledger.keep(app, key, {"lists": shape(was)}, under)
+            ledger.keep(app, key, {"lists": shape(was), **tops}, under)
             return ""
         if is_open():
             waits(job, sum(did.get(k, 0) for k in ("new", "changed", "gone")) or 1, "pdb")
             return OPEN
         rekordbox_pdb.update(file, want, lambda f: keep(f, job["backups"], os.path.basename(usb)), agree)
         waits(job, 0, "pdb")
-        ledger.keep(app, key, {"lists": shape(lists)}, under)
+        ledger.keep(app, key, {"lists": shape(lists), **tops}, under)
     except rekordbox_pdb.Bad as e:
         raise RuntimeError(f"the older rekordbox library on the USB (export.pdb) was left as it was: {e}")
     s = lambda n: "" if n == 1 else "s"

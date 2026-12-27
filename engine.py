@@ -931,10 +931,8 @@ def _crate_lists(con, lib):
     """The ids of The Crate's own playlists and folders on a deck (its folder, and the "My playlists" it made), all
     the way down: a song thrown back leaves those."""
     tops = dict(con.execute("SELECT id, title FROM Playlist WHERE parentListId=0"))
-    roots = [i for i, n in tops.items() if n == FOLDER]
-    own = ledger.mine_folder(lib.get("mine") or {}, tops)[0]
-    if own is not None:
-        roots.append(own)
+    own = {str(i) for i in ledger.own_tops(lib.get("mine"))}  # (and a folder of yours each: ledger.groups)
+    roots = [i for i, n in tops.items() if n == FOLDER or str(i) in own]
     if not roots:
         return ()
     return tuple(i for (i,) in con.execute(
@@ -1017,22 +1015,27 @@ def unmerge(usb, backups, undo, only=None):
     return _edit(usb, backups, "Putting Engine DJ's copies back", out, change)
 
 
-def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
-    """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
-    written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds.
-    `plan`: another planner, current -> (final, delete, renames): your own playlists' folder (ledger.mine)."""
+def _inside(con, top):
+    """What a folder holds: ({list: name}, its lists in order, {list: [(entry, track)]})."""
     rows = con.execute("SELECT id, nextListId, title FROM Playlist WHERE parentListId=?", (top,)).fetchall()
-    title = {i: nfc(t) for i, _, t in rows}
+    title, members = {i: nfc(t) for i, _, t in rows}, {}
     order = chain([(i, n) for i, n, _ in rows])
-    by_name = {title[i]: i for i in order}
-    members = {}
     for lid in order:
         ents = con.execute("SELECT id, nextEntityId, trackId FROM PlaylistEntity WHERE listId=?", (lid,)).fetchall()
         tid = {e: t for e, _, t in ents}
         members[lid] = [(e, tid[e]) for e in chain([(e, n) for e, n, _ in ents])]
+    return title, order, members
+
+
+def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, plan=None):
+    """The lists inside The Crate's folder, in step with what he did there (ledger.plan). Only the differences are
+    written: a song in or out, the order of the songs or the lists. Returns how many lists the folder holds.
+    `plan`: worked out already, (final, delete, renames): a folder of your own playlists (ledger.put_mine)."""
+    title, order, members = _inside(con, top)
+    by_name = {title[i]: i for i in order}
     current = [(title[i], [t for _, t in members[i]]) for i in order]
     if plan:
-        final, delete, renames = plan(current)
+        final, delete, renames = plan
     else:
         (final, delete), renames = ledger.plan(lib, current, wanted, fresh, hold, forget, swap), []
     for old, name in renames:  # (a playlist of yours renamed in The Crate: the same list, its new name)
@@ -1075,7 +1078,7 @@ def lists_in(con, top, uuid, wanted, lib, fresh, hold, forget, now, swap=None, p
 OPEN = "open on this Mac, so this USB's library was left alone; it catches up when you close it"
 
 
-def write(usb, songs, lists, backups, mine=()):
+def write(usb, songs, lists, backups, mine=(), folders=()):
     """Brings the USB's Engine library in step. Returns a short line for the log, or "" when nothing changed or
     the USB has no Engine library (a deck makes one the first time the USB is plugged into it). While Engine DJ is
     open on this Mac nothing is written (as rekordbox's: the app's next run when it closes, app.rekordbox_closes)."""
@@ -1414,16 +1417,25 @@ def write(usb, songs, lists, backups, mine=()):
         # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
         # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
         rec = lib.setdefault("mine", {}) if mine is not None else {}
-        mine = [(i, nfc(n), [ids[r] for r in rels if r in ids]) for i, n, rels in mine or ()]
-        # (only the folder The Crate made: one of yours called "My playlists" is never touched)
-        own, own_name = ledger.mine_folder(rec, dict(con.execute("SELECT id, title FROM Playlist WHERE parentListId=0")))
-        if own is None and ledger.makes(mine):
-            own = con.execute("INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
-                              "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (own_name, now)).lastrowid
-            ledger.mine_made(rec, own, own_name)
-        if own is not None:
-            lists_in(con, own, uuid, (), lib, fresh, hold, forget, now,
-                     plan=lambda current: ledger.mine(rec, current, mine, hold))
+        # and each folder of yours beside it (`folders`, myplaylists.folders)
+        # (only a folder The Crate made: one of yours called "My playlists" is never touched)
+        mine = mine and [(i, nfc(n), [ids[r] for r in rels if r in ids]) for i, n, rels in mine]
+        def held(i):
+            title, order, members = _inside(con, i)
+            return [(title[x], [str(t) for _, t in members[x]]) for x in order]
+
+        def named(i, name):
+            con.execute("UPDATE Playlist SET title=?, lastEditTime=? WHERE id=?", (name, now, i))
+            return i
+        if mine is not None:
+            ledger.put_mine(
+                rec, mine, folders, hold=hold, lists=held, rename=named,
+                tops=lambda: con.execute("SELECT id, title FROM Playlist WHERE parentListId=0"),
+                make=lambda name: con.execute(
+                    "INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
+                    "isExplicitlyExported) VALUES (?, 0, 1, 0, ?, 1)", (name, now)).lastrowid,
+                drop=lambda i: con.execute("DELETE FROM Playlist WHERE id=?", (i,)),
+                fill=lambda i, *plan: lists_in(con, i, uuid, (), lib, fresh, hold, forget, now, plan=plan))
         changed = con.total_changes - before
         looked.keep()
         if seen_covers != was_covers:

@@ -166,29 +166,29 @@ def plan_put(dir, plan):
         save(dir, d)
 
 
-def _lists_of(lists, mine):
-    out = {}
+def _lists_of(lists, mine, folders=()):
+    out, at = {}, {i: [n] for _, n, ids in folders or () for i in ids}  # (a playlist of yours by its folder too)
     for name, items in lists or ():
         out["c:" + name] = sorted(nfc(s["rel"] if isinstance(s, dict) else s) for s in items)
     for i, name, rels in mine or ():
-        out["m:" + str(i)] = [name] + [nfc(r) for r in rels]
+        out["m:" + str(i)] = [name] + [nfc(r) for r in rels] + ([at[i]] if i in at else [])
     return {k: hashlib.sha1(json.dumps(v).encode()).hexdigest()[:16] for k, v in out.items()}
 
 
-def lists_sent(dir, lists, mine):
+def lists_sent(dir, lists, mine, folders=()):
     """After a sync wrote them: the playlists the decks have now, to count what the next one changes."""
     with _lock(dir):
         d = load(dir)
-        d["sent"] = _lists_of(lists, mine) if mine is not None else {
+        d["sent"] = _lists_of(lists, mine, folders) if mine is not None else {
             **{k: v for k, v in d["sent"].items() if k.startswith("m:")}, **_lists_of(lists, ())}
         save(dir, d)
 
 
-def lists_changed(dir, lists, mine, known=()):
+def lists_changed(dir, lists, mine, known=(), folders=()):
     """How many playlists a sync would change: new ones and ones whose songs differ. No record yet: the ones no
     library has had (known: the names the decks' libraries have from The Crate, ledger.py's)."""
     sent = load(dir)["sent"]
-    now = _lists_of(lists, mine or ())
+    now = _lists_of(lists, mine or (), folders)
     if not sent:
         names = {nfc(n) for n in known}
         return sum(1 for name, _ in lists or () if nfc(name) not in names)

@@ -763,10 +763,11 @@ def _vlist_bytes(items):
     return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 
-def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
+def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False, folders=()):
     """The Crate's songs and playlists into the app's library, and each song's beat grid, BPM and key where it
-    has none. Returns a short line of what it did ("" when it was in step), or with dry: {"adds": songs it would
-    add, "lists": lists it would change}, writing nothing."""
+    has none. Your own playlists (`mine`) go in "My playlists", or in a folder of yours beside it (`folders`,
+    myplaylists.folders; ledger.put_mine). Returns a short line of what it did ("" when it was in step), or with
+    dry: {"adds": songs it would add, "lists": lists it would change}, writing nothing."""
     import ledger
     if not dry and running(kind):
         return f"{NAMES[kind]} is open: its library is brought up to date once it closes"
@@ -823,7 +824,7 @@ def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
     for name, items in lists:
         rs = [unicodedata.normalize("NFC", s["rel"] if isinstance(s, dict) else s) for s in items]
         want.append((_safe(name), [r for r in dict.fromkeys(rs) if r in there]))
-    # the lists there now: The Crate's folder, and your own playlists' folder (only the one it made, ledger.mine)
+    # the lists there now: The Crate's folder, and your own playlists' folders (only those it made, ledger.put_mine)
     own = rec.setdefault("mine", {}) if mine or ("mine" in rec and mine is not None) else {}
     if kind == "traktor":
         top, tl, tf = _tlists(root)
@@ -851,33 +852,60 @@ def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
     fresh = {r for _, rs in want for r in rs if r not in lseen}
     lists_now, delete = ledger.plan(rec, current, want, fresh, ())
     rec["seen"] = sorted(lseen | {r for _, rs in want for r in rs})
-    own_top, own_name = ledger.mine_folder(own, tops) if own is not None else (None, ledger.MINE)
-    own_name = own_top or own_name
-    if kind == "traktor":
-        own_now = [(p.split("/")[-1], [to_key(k) for k in _tlist_keys(n)]) for p, n in tl.items()
-                   if own_top and p.startswith("/" + own_top + "/") and p.count("/") == 2]
-    else:
-        odir = os.path.join(mylists(lib), own_top) if own_top else ""
-        own_now = [(f[:-len(".vdjfolder")], [to_key(p) for p in _vread_list(os.path.join(odir, f)) or []])
-                   for f in (sorted(os.listdir(odir)) if odir and os.path.isdir(odir) else []) if f.endswith(".vdjfolder")]
-    wanted_own, taken = [], set()
-    for i, n, rs in mine or ():
-        f, k = _safe(n), 2
-        while f.casefold() in taken:
-            f, k = f"{_safe(n)} ({k})", k + 1
-        taken.add(f.casefold())
-        wanted_own.append((i, f, [unicodedata.normalize("NFC", r) for r in rs
-                                  if unicodedata.normalize("NFC", r) in there]))
-    own_final, own_gone, renames = [], [], []
-    if ledger.makes(wanted_own) and own_top is None:
-        ledger.mine_made(own, own_name, own_name)
-    if mine is not None and (wanted_own or own_now):
-        own_final, own_gone, renames = ledger.mine(own, own_now, wanted_own, ())
     out_key = lambda k: k[5:] if k.startswith("path:") else key_of[k]  # noqa: E731
     now_of = dict(current)
-    own_of = dict(own_now)
-    lchanged = [n for n, ks in lists_now if now_of.get(n) != ks] + list(delete) + \
-        [n for n, ks in own_final if own_of.get(n) != ks] + list(own_gone) + [a for a, _ in renames]
+    lchanged = [n for n, ks in lists_now if now_of.get(n) != ks] + list(delete)
+    own_now, acts = {}, []  # ({a folder: its lists as they will be}, [what is done once the library is backed up])
+
+    def own_lists(t):
+        if t not in own_now and kind == "traktor":
+            own_now[t] = [(p.split("/")[-1], [to_key(k) for k in _tlist_keys(n)]) for p, n in tl.items()
+                          if p.startswith("/" + t + "/") and p.count("/") == 2] if "/" + t in tf else None
+        elif t not in own_now:
+            d = os.path.join(ldir, t)
+            own_now[t] = [(f[:-len(".vdjfolder")], [to_key(p) for p in _vread_list(os.path.join(d, f)) or []])
+                          for f in sorted(os.listdir(d)) if f.endswith(".vdjfolder")] if os.path.isdir(d) else None
+        return own_now[t]
+
+    def own_act(what, *a):
+        acts.append((what, a))
+        lchanged.append(a[0])
+
+    def own_made(name):
+        tops[name], own_now[name] = name, []
+        return name
+
+    def own_name(t, name):
+        own_lists(t)
+        tops.pop(t)
+        tops[name], own_now[name] = name, own_now.pop(t)
+        own_act("folder", t, name)
+        return name
+
+    def own_gone(t):  # (a folder in it, or a list of another kind, is yours: it stays)
+        if kind == "traktor":
+            if any(n.get("TYPE") != "PLAYLIST" for n in _tsubnodes(_tfolder(top, t)).findall("NODE")):
+                return False
+        elif os.path.isdir(os.path.join(ldir, t)) and any(
+                not f.endswith(".vdjfolder") and f != ".DS_Store" for f in os.listdir(os.path.join(ldir, t))):
+            return False
+        own_act("gone", t)
+
+    def own_fill(t, final, gone, renames):
+        for a, b in renames:
+            own_act("rename", t, a, b)
+        for n in gone:
+            own_act("delete", t, n)
+        was = {dict(renames).get(n, n): ks for n, ks in own_lists(t)}
+        for n, ks in final:
+            if was.get(n) != ks:
+                own_act("put", t, n, ks)
+        own_now[t] = final
+    if mine is not None:
+        nfc = lambda r: unicodedata.normalize("NFC", r)  # noqa: E731
+        ledger.put_mine(own, [(i, _safe(n), [nfc(r) for r in rs if nfc(r) in there]) for i, n, rs in mine],
+                        [(i, _safe(n).strip(" .") or "-", ids) for i, n, ids in folders or ()], lambda: tops, own_lists,
+                        own_made, own_name, own_gone, own_fill)
     if dry:
         return {"adds": set(adds), "lists": len(lchanged)}
     if not adds and not filled and not lchanged:
@@ -891,17 +919,20 @@ def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
         for n, ks in lists_now:
             if now_of.get(n) != ks:
                 _tput_list(top, FOLDER, n, [out_key(k) for k in ks])
-        for a, b in renames:
-            for p, node in tl.items():
-                if p == f"/{own_name}/{a}":
-                    node.set("NAME", b)
-        for n in own_gone:
-            _tdrop_list(top, own_name, n)
-        for n, ks in own_final:
-            if own_of.get(n) != ks:
-                _tput_list(top, own_name, n, [out_key(k) for k in ks])
-        if ledger.makes(wanted_own):
-            _tfolder(top, own_name)
+        lists_in = lambda t: _tsubnodes(_tfolder(top, t)).findall("NODE")  # noqa: E731
+        for what, (t, *a) in acts:
+            if what == "folder":
+                _tfolder(top, t).set("NAME", a[0])
+            elif what == "gone":
+                _tsubnodes(top).remove(_tfolder(top, t))
+            elif what == "rename":
+                for n in lists_in(t):
+                    if n.get("TYPE") == "PLAYLIST" and n.get("NAME") == a[0]:
+                        n.set("NAME", a[1])
+            elif what == "delete":
+                _tdrop_list(top, t, a[0])
+            else:
+                _tput_list(top, t, a[0], [out_key(k) for k in a[1]])
         _tcount(top)
         data = _bytes(kind, tree, decl, crlf)
         if _stat(lib) != at or running(kind):
@@ -915,23 +946,42 @@ def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
             _put(lib, data)
         ldir = mylists(lib)
         item = lambda k: (out_key(k), by_rel.get(k) or {})  # noqa: E731
-        for folder, gone, final, olds in ((FOLDER, delete, lists_now, now_of), (own_name, own_gone, own_final, own_of)):
-            d = os.path.join(ldir, folder)
-            for n in gone:
-                f = os.path.join(d, n + ".vdjfolder")
-                if os.path.isfile(f):
-                    os.replace(f, os.path.join(backups, os.path.basename(_latest(backups, kind)), "gone-" + n + ".vdjfolder"))
-            if folder == own_name:
-                for a, b in renames:
-                    if os.path.isfile(os.path.join(d, a + ".vdjfolder")) and not os.path.exists(os.path.join(d, b + ".vdjfolder")):
-                        os.replace(os.path.join(d, a + ".vdjfolder"), os.path.join(d, b + ".vdjfolder"))
-            for n, ks in final:
-                if olds.get(n) != ks:
-                    os.makedirs(d, exist_ok=True)
-                    f = os.path.join(d, n + ".vdjfolder")
-                    if not os.path.exists(f):
-                        open(f, "ab").close()
-                    _put(f, _vlist_bytes([item(k) for k in ks]))
+        file = lambda t, n: os.path.join(ldir, t, n + ".vdjfolder")  # noqa: E731
+
+        def gone(t, n):  # (kept with this run's backup, each by its own name there)
+            if os.path.isfile(file(t, n)):
+                to, k = os.path.join(backups, os.path.basename(_latest(backups, kind)), "gone-" + n), 2
+                while os.path.exists(to + (f" ({k})" if k > 2 else "") + ".vdjfolder"):
+                    k += 1
+                os.replace(file(t, n), to + (f" ({k})" if k > 2 else "") + ".vdjfolder")
+
+        def fill(t, n, ks):
+            os.makedirs(os.path.join(ldir, t), exist_ok=True)
+            if not os.path.exists(file(t, n)):
+                open(file(t, n), "ab").close()
+            _put(file(t, n), _vlist_bytes([item(k) for k in ks]))
+        for n in delete:
+            gone(FOLDER, n)
+        for n, ks in lists_now:
+            if now_of.get(n) != ks:
+                fill(FOLDER, n, ks)
+        for what, (t, *a) in acts:
+            if what == "folder":
+                if os.path.isdir(os.path.join(ldir, t)):
+                    os.rename(os.path.join(ldir, t), os.path.join(ldir, a[0]))
+            elif what == "gone":
+                left = os.listdir(os.path.join(ldir, t)) if os.path.isdir(os.path.join(ldir, t)) else None
+                if left == [".DS_Store"]:
+                    os.remove(os.path.join(ldir, t, left.pop()))
+                if left == []:
+                    os.rmdir(os.path.join(ldir, t))
+            elif what == "rename":
+                if os.path.isfile(file(t, a[0])) and not os.path.exists(file(t, a[1])):
+                    os.replace(file(t, a[0]), file(t, a[1]))
+            elif what == "delete":
+                gone(t, a[0])
+            else:
+                fill(t, *a)
     rec["songs"] = sorted(seen | set(rels))
     ledger.keep(dir, key_name, rec)
     said = []
