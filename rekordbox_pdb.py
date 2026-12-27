@@ -338,6 +338,12 @@ def tracks(p):
         yield pg, i, at, p.u32(at + 0x48), nfc(read(p.d, at + p.u16(at + 0x5E + 40))[0])
 
 
+def analysis(data):
+    """{a song's path on the USB: its analysis file's} as export.pdb has them. Reads only."""
+    p = Pdb(data)
+    return {path: nfc(read(p.d, at + p.u16(at + 0x5E + 28))[0]) for _, _, at, _, path in tracks(p)}
+
+
 def ids(p, kind):
     """id -> (page, row number, where, name) for a table of named things."""
     out = {}

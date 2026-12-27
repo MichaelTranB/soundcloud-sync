@@ -70,6 +70,25 @@ def lists(data):
     return out
 
 
+class Leftovers(unittest.TestCase):
+    def test_a_hot_cue_only_in_the_old_list_is_not_the_songs(self):
+        """rekordbox 7 wrote the new list (D, H) and left older cues in the .EXT's old one: only D and H count."""
+        now = {"hot:D": {"ms": 4000}, "hot:H": {"ms": 8000}}
+        ext = cues.anlz_apply(made()[1], now, True)
+        old = cues.pcob(1, [("hot:A", {"ms": 56}), ("hot:B", {"ms": 1500})])
+        i, end = next((i, end) for name, i, end in cues.parts(ext) if name == b"PCOB")
+        mixed = ext[:i] + old + ext[end:]
+        mixed = mixed[:8] + struct.pack(">I", len(mixed)) + mixed[12:]
+        self.assertEqual(sorted(cues.anlz_cues(mixed)), ["hot:D", "hot:H"])
+        got = cues.anlz_cues(cues.anlz_apply(mixed, {**now, "hot:C": {"ms": 3000}}, True))
+        self.assertEqual({k: v["ms"] for k, v in got.items()}, {"hot:C": 3000, "hot:D": 4000, "hot:H": 8000})
+
+    def test_a_new_list_cut_short_takes_none_away(self):
+        ext = cues.anlz_apply(made()[1], {"hot:D": {"ms": 4000}, "hot:H": {"ms": 8000}}, True)
+        i, end = next((i, end) for name, i, end in cues.parts(ext) if name == b"PCO2")
+        self.assertEqual(sorted(cues.anlz_cues(ext[:end - 20])), ["hot:D", "hot:H"])
+
+
 class Whole(unittest.TestCase):
     def test_made_files_are_whole_and_read_back_as_rekordbox_does(self):
         dat, ext = made()

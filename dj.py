@@ -1859,10 +1859,12 @@ def cues_back(dir, src, volumes, only=None, since=None, at=None, mend=False):
             return f"Putting the cues back couldn't start: {e.why}"
 
 
-def drop_layout(dir, src, volumes, do, rels, skip=(), at="", only=()):
-    """Fill in from my drops (droplayout.py) for these songs, on Main and this Mac: do "plan" (reads only, no lock),
+def drop_layout(dir, src, volumes, do, rels, skip=(), at="", only=(), outro=(), since=0, more=(), up=(), held=False):
+    """Fill in from my drops (droplayout.py) for these songs, on Main and this Mac: do "plan" or "readback" (read only, no lock),
     "go" or "undo" (its last run, or the one at that time, whole). {"line": what it did or why it couldn't, "ok", "songs": {rel: what goes on
-    it, or why not}}. only: songs that get no more than bar numbers, from now on. Waits for a run in flight to finish first."""
+    it, or why not}}. only: songs that get no more than bar numbers, from now on; outro: songs that end on pad E; up: songs with other pads set, filled in around them; since: more's
+    songs whose cues changed on the USB after that time are made the same everywhere too. Waits for a run in flight to finish first;
+    held: the program that started this one holds the deck lock already (one that turns out to be free is taken all the same)."""
     import droplayout
     no = lambda said: {"line": said, "ok": False, "songs": {}}  # noqa: E731
     if not os.path.exists(PY):
@@ -1881,9 +1883,10 @@ def drop_layout(dir, src, volumes, do, rels, skip=(), at="", only=()):
             if stick and not (usbroles.guard(dir, stick, "Filling in cues", volumes, role="main")
                               and usb_ask.ready(dir, stick)):
                 return no("Plug in your USB first.")
-            o = options(dir)
+            o, was = options(dir), droplayout.last(dir)
             ask = {**cue_job(dir, src, stick, keep=o["cues"], bars=o["smartBars"], look=o["smartLook"]),
-                   "drops": {"do": do, "rels": list(rels), "skip": list(skip), "only": list(only)}}
+                   "drops": {"do": do, "rels": list(rels), "skip": list(skip), "only": list(only),
+                             "outro": list(outro), "since": since, "more": list(more), "up": list(up)}}
             try:
                 r = subprocess.run([PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cues.py")],
                                    input=json.dumps(ask), capture_output=True, text=True, timeout=1800)
@@ -1892,13 +1895,16 @@ def drop_layout(dir, src, volumes, do, rels, skip=(), at="", only=()):
                 got = no("That took too long.")
             except (ValueError, IndexError):
                 log(dir, "CUES PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
-                got = no("The cues couldn't be read. Nothing was changed.")
+                got = no("It stopped before its end: some songs may have their cues already. Undo puts them all back."
+                         if do == "go" and droplayout.last(dir) != was else "The cues couldn't be read. Nothing was changed.")
             if do == "go" and got["line"] != droplayout.OPEN:  # (that one is no problem with the cues: the line says it)
                 log(dir, ("cues: " if got["ok"] else "CUES PROBLEM: ") + got["line"][:300])
             return got
-        if do == "plan":
+        if do in ("plan", "readback"):
             return job()
         try:
+            if held and busy(dir):
+                return job()
             with decklock.held(os.path.join(dir, ".dj.lock"), exclusive=True, what="Filling in cues"):
                 return job()
         except decklock.Busy as e:
@@ -1920,21 +1926,47 @@ def drop_fill(dir, src, volumes, job):
         droplayout.said(dir, failed=got["line"], at=str(time.time()))
 
 
-def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=()):
+def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=(), these=None, outro=(), since="", up=(), held=False):
     """The command: drop_layout() for one playlist by its name, one line per song, then the counts. bars: the file names
-    of songs in it that only get bar numbers."""
+    of songs in it that only get bar numbers; outro: of those that end on pad E; up: of those with other pads set, filled in around them; these: a text file with the file names of
+    the only songs it's for; since: "2026-01-31 18:00", every song of the library changed on the USB after that comes too."""
     import droplayout, unicodedata
     songs = library(dir, src)
     lists = dict(playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir)))
     if do != "undo" and name not in lists:
         return f'No playlist is called "{name}".'
     order = [s["rel"] for s in lists.get(name) or []]
-    n = lambda f: unicodedata.normalize("NFC", os.path.basename(f)).lower()  # noqa: E731
-    only = {b: [r for r in order if n(r) == n(b)] for b in bars}
-    if none := next((b for b, r in only.items() if not r), None):
+    n, gone = lambda f: unicodedata.normalize("NFC", os.path.basename(f)).lower(), set()  # noqa: E731
+    if these is not None and do != "undo":
+        try:
+            with open(these, encoding="utf-8") as f:
+                want = [x.strip() for x in f if x.strip()]
+        except (OSError, ValueError):
+            return "That file can't be read."
+        if not want:
+            return "No song is in that file."
+        found = {w: [r for r in order if n(r) == n(w)] for w in want}
+        if bad := next((w for w, r in found.items() if len(r) > 1), None):
+            return f'More than one song in that playlist is called "{bad}".'
+        for w in [w for w, r in found.items() if not r]:  # (you took it out since)
+            print(f"Not in that playlist, left out: {w}")
+            gone.add(n(w))
+        order = [r[0] for r in found.values() if r]
+        if not order:
+            return "No song of that file is in that playlist."
+    only, ends, full = ({b: [r for r in order if n(r) == n(b)] for b in x} for x in (bars, outro, up))
+    if none := next((b for b, r in [*only.items(), *ends.items(), *full.items()] if not r and n(b) not in gone), None):
         return f'No song in that playlist is called "{none}".'
-    got = drop_layout(dir, src, volumes, do, order, skip, only=[r for one in only.values() for r in one])
-    if got["songs"]:
+    try:
+        after = time.mktime(time.strptime(since, "%Y-%m-%d %H:%M")) if since else 0
+    except ValueError:
+        return f'"{since}" is no time: write it as 2026-01-31 18:00.'
+    got = drop_layout(dir, src, volumes, do, order, skip, only=[r for one in only.values() for r in one],
+                      outro=[r for one in ends.values() for r in one], since=after,
+                      more=[s["rel"] for s in songs] if after else (), up=[r for one in full.values() for r in one], held=held)
+    if do == "readback" and got["ok"]:
+        print("\n".join(droplayout.readback_lines(got["songs"], order)))
+    elif got["songs"]:
         for one in droplayout.lines(got["songs"], order):
             print(one)
         print(droplayout.told(got["songs"]) if got["ok"] else got["line"])
@@ -2154,14 +2186,23 @@ if __name__ == "__main__":
                            mend={k: job[k] for k in ("h", "skip", "take") if k in job} or True))
     elif "--cue-mend-undo" in sys.argv:  # (on stdin, {"at"}: its Undo, that run alone)
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", at=str(json.load(sys.stdin)["at"])))
-    elif "--drop-layout" in sys.argv:  # (Fill in from my drops: plan, go or undo, then the playlist; --skip: part
+    elif "--drop-layout" in sys.argv:  # (Fill in from my drops: plan, go, undo or readback (every library
+        # against the USB's own files, after a go), then the playlist; --skip: part
         # of a song's file name to leave out; --bars-only: a song's file name, it only gets its bar numbers, also on
-        # any later run; both as often as needed)
+        # any later run; both as often as needed; --only: a text file with the file names of the only songs it's for, one
+        # on a line: nothing is written to the playlist's others; --outro-on-e: a song's
+        # file name, its E is its outro; --fill-up: a song's file name, its own pads stay and the layout goes around them; --changed-since: the songs changed on the USB after it go to every library as they are;
+        # --held: go, started by a program that holds the deck lock)
         a = sys.argv[sys.argv.index("--drop-layout") + 1:]
-        if not a or a[0] not in ("plan", "go", "undo") or (a[0] != "undo" and len(a) < 2):
-            sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo "<playlist>" [--skip "<file name>"] [--bars-only "<file name>"]')
+        if not a or a[0] not in ("plan", "go", "undo", "readback") or (a[0] != "undo" and len(a) < 2):
+            sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo|readback "<playlist>" [--skip "<file name>"] '
+                     '[--bars-only "<file name>"] [--outro-on-e "<file name>"] [--fill-up "<file name>"] [--only "<text file>"] [--changed-since "<2026-01-31 18:00>"] [--held]')
+        flag = lambda f: [a[i + 1] for i, x in enumerate(a[:-1]) if x == f]  # noqa: E731
+        if a[-1] in ("--skip", "--bars-only", "--only", "--outro-on-e", "--fill-up", "--changed-since"):  # (never a wider run than asked for)
+            sys.exit(f"{a[-1]} needs a value.")
         sys.exit(drop_layout_said(d, s, os.environ.get("VOLUMES") or "/Volumes", a[0], a[1] if len(a) > 1 else "",
-                                  *([a[i + 1] for i, x in enumerate(a[:-1]) if x == f] for f in ("--skip", "--bars-only"))))
+                                  flag("--skip"), flag("--bars-only"), *(flag("--only")[-1:] or [None]), flag("--outro-on-e"),
+                                  (flag("--changed-since")[-1:] or [""])[0], flag("--fill-up"), "--held" in a[2:]))
     elif "--drop-fill" in sys.argv:  # (the page's Fill in from my drops, or its Undo)
         drop_fill(d, s, os.environ.get("VOLUMES") or "/Volumes", json.load(sys.stdin))
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)

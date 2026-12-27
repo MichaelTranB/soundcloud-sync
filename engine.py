@@ -289,6 +289,16 @@ def beat_read(blob, analysed=False):
         return None
 
 
+def grids(usb):
+    """{a song's path on the USB: beat_read() of the grid a deck plays it with}, None for one that can't be read. Reads only."""
+    con = sqlite3.connect(f"file:{db_path(usb)}?mode=ro", uri=True, timeout=20)
+    try:
+        return {nfc(p)[2:]: beat_read(b) for p, b in con.execute(
+            "SELECT t.path, p.beatData FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id") if p and p.startswith("../")}
+    finally:
+        con.close()
+
+
 def moved(blob):
     """True when a grid was moved on a deck: the grid it plays isn't the one it analysed (beat_blob writes both the
     same, and so does the deck's own analysis)."""
