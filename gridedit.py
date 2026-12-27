@@ -679,7 +679,16 @@ def serato_place(job, songs, problems):
         return None
     at = layout.places(place.folder(usb), list(songs))
     files = {rel: os.path.join(place.folder(usb), at[rel]) for rel in songs}
-    files = {rel: f for rel, f in files.items() if os.path.isfile(f) and serato._id3(f) is not None}
+
+    def tags(rel, f):
+        """Whether Serato keeps a grid in this file. One that can't be read (cut short, damaged) is left out and
+        named; the other songs' grids go on."""
+        try:
+            return os.path.isfile(f) and serato._id3(f) is not None
+        except Exception as e:
+            problems.append(f"Serato: can't read {rel} on the USB, so it gets no beat grid there ({type(e).__name__})")
+            return False
+    files = {rel: f for rel, f in files.items() if tags(rel, f)}
     off = {rel: (lambda lead: lead - ENGINE_MP3 if lead else 0.0)(lead_of(songs[rel])[0]) for rel in files}
     held = {}
     for rel, f in files.items():
