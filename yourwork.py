@@ -212,7 +212,8 @@ def recall(dir, state, places, rels):
     """What you changed before this version looked: an older one took a cue of yours in as if it were its own, so the
     state alone no longer tells. A cue that isn't what The Crate itself last wrote in that library (cues-history.json)
     is yours; one on the stick it never wrote, when rekordbox's other libraries have it otherwise. Where the shared cues
-    lost it, the state gets what The Crate wrote, so find() sees your change. Returns {rel: {key: (cue, when)}}."""
+    lost it, the state gets what The Crate wrote, so find() sees your change. Returns {rel: {key: (cue, when,
+    place)}}."""
     import cues
     fits, out = signed(state), {}
     old = [p for p in places if p.kind in RB + ("engine",) and p.name not in fits and not (cues.FOLLOW and p.kind != "mac")
@@ -252,7 +253,7 @@ def recall(dir, state, places, rels):
                 if alike(key, v, was) or was and _players_save(p, rel, {key}, have, {**t[p.name], key: was}, truth):
                     continue
                 at = p.time(rel, key)
-                out.setdefault(rel, {})[key] = (v, at)
+                out.setdefault(rel, {})[key] = (v, at, p.name)
                 now = cues.project(p.kind, key, truth[key], rel) if truth.get(key) else None
                 if alike(key, v, now) or any(alike(key, v, e) for e in ever.get((rel, key), ())):
                     continue  # (the shared cues have it, or had it and it was changed since)
@@ -334,6 +335,7 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
     for rel in me.new:
         marks[rel] = time.time()
         me.settle(rel)
+    _hand(me, before, places, data)
     _still_waiting(me, state, main, rels)
     me.his = {r for r in rels if r in marks} | me.unsure
     _own(me, before, places, songs)
@@ -365,13 +367,55 @@ def _own(me, before, places, songs):
         if not isinstance(song, dict):
             continue
         note = song.setdefault("mine", {})
-        for key, (v, at) in (before.get(rel) or {}).items():
+        for key, (v, at, _) in (before.get(rel) or {}).items():
             note[key] = [v["ms"], at]
         for name, keys in (me.edits.get(rel) or {}).items():
             for key, at in keys.items():
                 v = here[name].cues(rel).get(key)
                 if v and at >= (note.get(key) or (0, 0))[1]:
                     note[key] = [v["ms"], at]
+
+
+def _hand(me, before, places, data):
+    """Notes where in rekordbox you changed each song's cues last (data "hands": {rel: [when, side, [ms of the cues
+    you set there]]}): the grid you had in front of you there is the song's (gridedit.hand)."""
+    here, hands = {p.name: p for p in places}, data.setdefault("hands", {})
+    for rel in me.new:
+        at = [(when, side(n), key, (here[n].cues(rel) or {}).get(key)) for n, keys in (me.edits.get(rel) or {}).items()
+              for key, when in keys.items()]
+        at += [(when, side(n), key, None) for key, (when, n) in (me.gone.get(rel) or {}).items()]
+        at += [(when, side(n), key, v) for key, (v, when, n) in (before.get(rel) or {}).items()]
+        at = [a for a in at if a[1]]
+        if not at:
+            continue
+        when, where = max(a[:2] for a in at)
+        ms = {a[3]["ms"] for a in at if a[1] == where and a[3]}
+        was = hands.get(rel) or [0, "", []]
+        if was[1] == where:  # (those of before that are still there)
+            now = [v["ms"] for p in places if side(p.name) == where for v in (p.cues(rel) or {}).values() if v]
+            ms |= {m for m in was[2] if any(abs(m - n) <= OWN_MS for n in now)}
+        hands[rel] = [when, where, sorted(ms)]
+
+
+def hands(dir, src, usb, label, rels, is_open, master=None):
+    """_hand's notes as the next cue run will make them, read before it (the grids go first): the libraries are only
+    looked at, and nothing is kept. label: the USB's own in the cue state."""
+    import cues, smartcues
+    was, cues.LABEL = cues.LABEL, label or ""
+    try:
+        state = cues.load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        places, closers, _ = cues.gather(src, usb, rels, master, is_open, [], dir=dir, budget=0)
+        try:
+            cues.resaved(dir, places, state["tracks"], starts=state.get("starts"))
+            data = smartcues.load(dir)
+            find(dir, state, places, rels, data, lambda r: (state["tracks"].get(r) or {}).get("truth") or {},
+                 cues.sending(dir), cues.smart_copies(data["songs"]))
+            return data["hands"]
+        finally:
+            for c in closers:
+                c()
+    finally:
+        cues.LABEL = was
 
 
 def is_own(song, place, key, rel, v):

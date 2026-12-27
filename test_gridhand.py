@@ -1,0 +1,192 @@
+"""The beat grid of a song whose cues you set in rekordbox: the one you had in front of you there is the song's, in every
+library, and your cues stay where you put them (gridedit.hand, yourwork.hands)."""
+import json, os, time, unittest
+from unittest import mock
+
+import cues, gridedit, smartcues, usbroles
+from test_yourwork import SONG, Base, Before
+
+STICK, MAC = (140.0, 909.1), (140.0, 280.7)
+BEAT = 60000.0 / 140
+
+
+def on(g, beat):
+    return round(g[1] + beat * 60000.0 / g[0])
+
+
+class Grids:
+    """rekordbox here and on the stick, Engine and Serato, with their grids; the cues are a Base test's places."""
+
+    def grids(self, places, usb=STICK, mac=MAC, main="rekordbox"):
+        self.places, self.usb = places, os.path.join(self.dir, "X")
+        os.makedirs(self.usb, exist_ok=True)
+        self.have = {"mac": (*mac, 5), "usb@X": (*usb, 5), "engine@X": (*mac, 5), "serato@X": (*mac, 5)}
+        self.main = main
+        self.shut = True
+
+    def place(self, name):
+        def write(grids, backups):
+            for rel, e in grids.items():
+                self.have[name] = (e["bpm"], e["ms"], time.time())
+        p = gridedit.Place(name, {SONG: self.have[name]}, write, self.shut or name[:3] not in ("mac", "usb"))
+        return p
+
+    def grid_run(self, **more):
+        job = {"dir": self.dir, "src": self.src, "usb": self.usb, "songs": [{"rel": SONG}], "main": self.main,
+               "label": "X", "cues": "X", "is_open": lambda: not self.shut, **more}
+        places = self.places
+        with mock.patch.object(gridedit, "mac_place", lambda *a: (self.place("mac"), (mock.Mock(), {}))), \
+                mock.patch.object(gridedit, "usb_place", lambda *a: (self.place("usb@X"), mock.Mock())), \
+                mock.patch.object(gridedit, "engine_place", lambda *a: self.place("engine@X")), \
+                mock.patch.object(gridedit, "serato_place", lambda *a: self.place("serato@X")), \
+                mock.patch.object(gridedit, "clocks", lambda *a, **k: {}), \
+                mock.patch.object(usbroles, "guard", lambda *a, **k: True), \
+                mock.patch.object(cues, "gather", lambda *a, **k: (places, [], [])):
+            said = gridedit.run(job)
+        self.assertFalse([l for l in said if "PROBLEM" in l], said)
+        return said
+
+    def both_runs(self, want, ms=None, smart="all"):
+        """The grid step, then the cues, three times: one grid, his cues to the ms, nothing changed after the first."""
+        for i in range(3):
+            was = json.dumps([self.have, [p.have for p in self.places]], sort_keys=True)
+            said = self.grid_run()
+            self.sync(self.places, smart=smart)
+            for name, g in self.have.items():
+                self.assertTrue(gridedit.same(g[:2], want), (i, name, g, want, said))
+            for key, at in (ms or {}).items():
+                self.assertEqual([p.cues(SONG)[key]["ms"] for p in self.places], [at] * 4, (i, key))
+            if i:
+                self.assertEqual(json.dumps([self.have, [p.have for p in self.places]], sort_keys=True), was)
+            self.age()
+
+
+class SetNow(Grids, Base):
+    def setUp(self):
+        Base.setUp(self)
+        self.parts = {f"hot:{k}": {"ms": on(MAC, 32 * i), "name": f"Part {k}", "color": "#305aff"}
+                      for i, k in enumerate("ABCDEFGH")}
+
+    def drops(self, i, g):
+        self.now(self.places[i])
+        his = {"hot:D": on(g, 104), "hot:H": on(g, 232)}
+        self.places[i].have[SONG]["cues"].update({k: {"ms": v} for k, v in his.items()})
+        return his
+
+    def test_drops_set_on_the_stick_keep_the_sticks_grid(self):
+        self.grids(self.four(self.parts))
+        self.both_runs(STICK, self.drops(3, STICK))
+
+    def test_drops_set_in_the_macs_library_bring_its_grid_to_the_stick(self):
+        self.grids(self.four(self.parts))
+        self.both_runs(MAC, self.drops(0, MAC))
+
+    def test_a_cue_taken_off_there_counts_too(self):
+        self.grids(self.four(self.parts))
+        self.now(self.places[3])
+        self.places[3].have[SONG]["cues"].pop("hot:C")
+        self.both_runs(STICK)
+
+    def test_a_song_with_no_cue_of_yours_is_as_it_was(self):
+        self.grids(self.four(self.parts))
+        with mock.patch.object(gridedit, "hands", lambda *a: {}):
+            self.grid_run()
+        want = dict(self.have)
+        for n in (gridedit.CARRY, gridedit.HISTORY, gridedit.CHECK):
+            if os.path.exists(os.path.join(self.dir, n)):
+                os.remove(os.path.join(self.dir, n))
+        self.grids(self.places)
+        self.grid_run()
+        self.assertEqual({n: g[:2] for n, g in self.have.items()}, {n: g[:2] for n, g in want.items()})
+        self.assertEqual(gridedit.load(self.dir), {})
+
+    def test_a_grid_you_move_later_wins(self):
+        self.grids(self.four(self.parts))
+        his = self.drops(3, STICK)
+        self.both_runs(STICK, his)
+        new = (140.0, 950.0)
+        self.have["mac"] = (*new, time.time() + 5)
+        self.both_runs(new, his)
+
+    def test_a_grid_moved_before_the_cue_was_set_on_it_wins_too(self):
+        self.grids(self.four(self.parts), usb=MAC)
+        self.grid_run()  # (every grid the same, noted)
+        self.have["usb@X"] = (*STICK, time.time() - 5)
+        self.both_runs(STICK, self.drops(3, STICK))
+
+    def test_a_grid_you_moved_that_your_later_cue_sits_on_stays(self):
+        """Moved on the Mac, the cue then set on the stick where that grid is: not the stick's old grid."""
+        self.grids(self.four(self.parts), usb=MAC)
+        self.grid_run()
+        self.have["mac"] = (*STICK, time.time() - 5)
+        self.both_runs(STICK, self.drops(3, STICK))
+
+    def test_with_rekordbox_open_the_stick_is_never_written_and_the_mac_gets_it_after(self):
+        self.grids(self.four(self.parts))
+        his = self.drops(3, STICK)
+        self.shut = False
+        self.grid_run()
+        self.assertEqual((self.have["mac"][:2], self.have["usb@X"][:2]), (MAC, STICK))
+        self.shut = True
+        self.both_runs(STICK, his)
+
+    def test_undo_brings_the_other_grid_back_and_it_stays(self):
+        self.grids(self.four(self.parts))
+        his = self.drops(3, STICK)
+        self.both_runs(STICK, his)
+        gridedit.undo(self.dir, SONG)
+        self.both_runs(MAC, his)
+
+    def test_engine_as_the_main_app_too(self):
+        self.grids(self.four(self.parts), main="engine")
+        self.both_runs(STICK, self.drops(3, STICK))
+
+    def test_the_look_changes_no_file(self):
+        self.grids(self.four(self.parts))
+        self.drops(3, STICK)
+        names = ("cues-state.json", "cues-history.json", smartcues.FILE if hasattr(smartcues, "FILE") else "smart-cues.json")
+        read = lambda: [open(os.path.join(self.dir, n)).read() for n in names if os.path.exists(os.path.join(self.dir, n))]
+        was = read()
+        self.grid_run()
+        self.assertEqual(read(), was)
+
+
+class SetBefore(Grids, Before):
+    """Set before this version was in, with a run of the older one since."""
+
+    def setUp(self):
+        Before.setUp(self)
+        self.D, self.H = on(STICK, 104), on(STICK, 232)
+
+    def test_the_sticks_grid_is_still_there(self):
+        for names in (self.OURS, None):
+            with self.subTest(named=bool(names)):
+                self.tearDown()
+                self.setUp()
+                places, _ = self.older("DH", names)
+                self.grids(places)
+                self.both_runs(STICK, {"hot:D": self.D, "hot:H": self.H})
+
+    def test_the_older_version_already_wrote_over_the_sticks_grid(self):
+        places, _ = self.older("DH")
+        self.grids(places, usb=MAC)
+        gridedit._keep(self.dir, [{"rel": SONG, "bpm": STICK[0], "ms": STICK[1], "t": time.time(), "why": "usb@X",
+                                   "main": True}])
+        self.both_runs(STICK, {"hot:D": self.D, "hot:H": self.H})
+
+    def test_a_replaced_grid_your_cues_dont_sit_on_stays_replaced(self):
+        self.D, self.H = on(MAC, 104), on(MAC, 232)
+        places, _ = self.older("DH")
+        self.grids(places, usb=MAC)
+        gridedit._keep(self.dir, [{"rel": SONG, "bpm": STICK[0], "ms": STICK[1], "t": time.time(), "why": "usb@X",
+                                   "main": True}])
+        self.both_runs(MAC, {"hot:D": self.D, "hot:H": self.H})
+
+
+
+
+for n in [n for n in dir(Before) if n.startswith("test_")]:
+    setattr(SetBefore, n, None)
+
+if __name__ == "__main__":
+    unittest.main()
