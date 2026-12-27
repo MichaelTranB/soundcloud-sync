@@ -749,5 +749,65 @@ class Pads(Base):
                         self.age()
 
 
+class Asked(Base):
+    """What you ask for on the page, in a song you changed yourself (yours, whole)."""
+    def his(self, i=3):
+        places = self.four()
+        self.now(places[i])
+        places[i].have[SONG]["cues"]["hot:B"] = dict(places[i].cues(SONG)["hot:B"], ms=9700)
+        for _ in range(2):
+            self.sync(places)
+            self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places], [9700] * 4)
+            self.assertEqual([len(self.names(p)) for p in places], [3] * 4)  # (no auto cue by itself)
+            self.age(5)
+        return places
+
+    def test_add_auto_cues_fills_the_empty_pads_and_leaves_yours(self):
+        for i in (0, 3):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places = self.his(i)
+                smartedit.queue(self.dir, {"op": "add", "files": [SONG]})
+                for _ in range(2):
+                    self.sync(places)
+                    got = places[0].cues(SONG)
+                    self.assertGreater(len(self.names(places[0])), 3)
+                    for k, ms, name in (("hot:A", A["ms"], "One"), ("hot:B", 9700, "Two"), ("hot:C", C["ms"], "Three")):
+                        self.assertEqual((got[k]["ms"], got[k]["name"]), (ms, name))
+                    for p in places[1:]:
+                        self.assertEqual({k: v["ms"] for k, v in p.cues(SONG).items() if v and k.startswith("hot:")},
+                                         {k: v["ms"] for k, v in got.items() if v and k.startswith("hot:")}, p.name)
+                    self.age(5)
+
+    def test_redo_auto_cues_leaves_the_song(self):
+        places = self.his()
+        want = [dict(p.cues(SONG)) for p in places]
+        smartedit.queue(self.dir, {"op": "redo", "files": [SONG], "yours": [SONG]})
+        for _ in range(2):
+            self.sync(places)
+            self.assertEqual([p.cues(SONG) for p in places], want)
+
+    def test_undo_sticks_and_a_later_change_still_goes_everywhere(self):
+        for i in (0, 3):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places = self.four()
+                self.now(places[i])
+                places[i].have[SONG]["cues"]["hot:B"] = dict(places[i].cues(SONG)["hot:B"], ms=9700)
+                self.sync(places, smart="off")
+                self.age(5)
+                cues.undo(self.dir, self.src, "", is_open=lambda: False)
+                for _ in range(2):
+                    self.sync(places, smart="off")
+                    self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places], [9000] * 4)
+                    self.age(5)
+                self.now(places[i])
+                places[i].have[SONG]["cues"]["hot:B"] = dict(places[i].cues(SONG)["hot:B"], ms=9900)
+                self.sync(places, smart="off")
+                self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places], [9900] * 4)
+
+
 if __name__ == "__main__":
     unittest.main()
