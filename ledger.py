@@ -358,8 +358,9 @@ def mine(rec, current, wanted, hold=(), alt=None):
     """Your own playlists, inside The Crate's own folder for them (mine_folder()): The Crate's page is where you
     change them, so each deck's copy follows it exactly (`wanted` comes less what you took out there: put_mine()).
     `rec` is this library's record of them ({"ids": {playlist id: name written}}, updated in place); `current` the
-    lists in that folder now [(name, [keys])]; `wanted` [(id, name, [keys])] in your order. Returns (the lists it should hold, in order: [(name, [keys])], the names to
-    delete, the lists renamed: [(old name, new name)]). A list renamed is renamed there (never deleted and made
+    lists in that folder now [(name, [keys])]; `wanted` [(id, name, [keys])] in your order. Returns (the lists it
+    should hold, in order: [(name, [keys])], the names to delete, the lists renamed: [(old name, new name)]). A list
+    renamed is renamed there (never deleted and made
     again); a list you deleted goes from there. Only a list The Crate wrote is ever changed or deleted: one put in
     that folder by hand stays exactly as it is, and one of yours with its name is written beside it as "Name (2)"
     (`alt(name, n)`: that name for a deck that needs another shape). `hold`: songs to leave in a list although not
