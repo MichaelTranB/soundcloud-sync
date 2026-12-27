@@ -11,7 +11,7 @@ Libraries, each only when it exists on this Mac or the plugged-in USB:
 A genre you change in one of those libraries comes back as your pick on the page (adopt, below).
 Standard library only. Tempo and key need the private Python dj-setup.sh sets up (dj_analyze.py); without it tracks
 still reach the decks, which then analyse them on load."""
-import fcntl, glob, json, os, re, subprocess, sys, time, unicodedata
+import fcntl, glob, hashlib, json, os, re, subprocess, sys, time, unicodedata
 
 import cueedit, decklock, dj_analyze, friend, genres, keeplists, layout, liked, naming, okmark, recognise, removed, \
     rownames, smartedit, tempo, twins, usb_ask, usb_tidy, usbcopy, waiting
@@ -86,6 +86,7 @@ def options(dir):
             "barCustom": bartag.custom(got.get("barCustom")) or "",
             **{k: got[k] if isinstance(got.get(k), str) and got[k].strip() else v for k, v in TEXTS.items()},
             **{k: got[k] if got.get(k) in v else "" for k, v in CHOICES.items()},
+            "cueKeep": sorted({x for x in got["cueKeep"] if isinstance(x, str)}) if isinstance(got.get("cueKeep"), list) else [],
             "mainApp": main_app(got.get("mainApp"))}
 
 
@@ -114,6 +115,10 @@ def set_options(dir, body):
         elif k in CHOICES:
             if v not in CHOICES[k]:
                 return "That isn't one of the options."
+        elif k == "cueKeep":  # one playlist, on or off: {"list": its name on the decks, "on"} (kept_songs)
+            if not isinstance(v, dict) or not isinstance(v.get("list"), str) or not isinstance(v.get("on"), bool):
+                return "That isn't one of the options."
+            v = sorted(set(new[k]) - {list_id(dir, v["list"])} | ({list_id(dir, v["list"])} if v["on"] else set()))
         elif k == "mainApp":
             if v not in MAIN_APPS:
                 return "That isn't one of the options."
@@ -581,6 +586,30 @@ def came_lists(dir):
     except Exception as e:  # never silent: the page shows the last lines of dj.log
         log(dir, f"LIST PROBLEM: the SoundCloud playlists brought in couldn't be read ({e!r})"[:300])
     return out
+
+
+def list_id(dir, name, came=None):
+    """What a playlist is kept under in the options, the same after a rename: yours (myplaylists.py) by its id, one
+    from SoundCloud by its link (never the link itself: a private one opens it), any other by its name."""
+    import myplaylists
+    if name.startswith(myplaylists.MINE_PREFIX):
+        own = name[len(myplaylists.MINE_PREFIX):]
+        return next(("mine " + str(p["id"]) for p in myplaylists.load(dir)["lists"] if p.get("name") == own), name)
+    url = ((came_lists(dir) if came is None else came).get(name) or {}).get("url")
+    return "came " + hashlib.sha1(url.encode()).hexdigest()[:16] if url else name
+
+
+def kept_songs(dir, src, songs=None):
+    """The songs of the playlists set to "Keep its cues as they are" (cueKeep): no redo and no drop layout goes on one
+    that has cues."""
+    import myplaylists
+    want = set(options(dir)["cueKeep"])
+    if not want:
+        return set()
+    songs, came = library(dir, src) if songs is None else songs, came_lists(dir)
+    lists = playlists(songs, genres.load(dir), came, layout.load(dir)["other"], liked.folder(dir))
+    return {s["rel"] for n, items in lists if list_id(dir, n, came) in want for s in items} | \
+        {r for i, _, rels in myplaylists.deck(dir, songs, remember=False, all=True) if f"mine {i}" in want for r in rels}
 
 
 def spelt_as(songs, mine):
@@ -1763,7 +1792,8 @@ def cue_job(dir, src, stick, rels=None, undo=False, smart=False, keep=True, bars
                if undo else {"mend": True, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
                              **(mend if isinstance(mend, dict) else {})}
                if mend else {"rels": rels, "smart": smart, "keep": keep, "bars": bars, "look": look or {},
-                             "names": o["cueNames"] and ("all" if o["cueNamesAll"] else True)}),
+                             "names": o["cueNames"] and ("all" if o["cueNamesAll"] else True),
+                             **({"kept": sorted(kept_songs(dir, src))} if smart and o["cueKeep"] else {})}),
             # (a kept stick's cue state is under its id alone, Main's under its lasting tag: the same stick under
             # "Lexar 1" one day is still it)
             **({"follow": True, "label": label(dir, stick, True)} if follow and stick else
@@ -1900,13 +1930,9 @@ def drop_layout_said(dir, src, volumes, do, name, skip=()):
     order = [s["rel"] for s in lists.get(name) or []]
     got = drop_layout(dir, src, volumes, do, order, skip)
     if got["songs"]:
-        n = droplayout.count(got["songs"])
-        print("\n".join(droplayout.lines(got["songs"], order)))
-        print(f"{n['songs']} songs: {n['fill']} to fill in or name ({n['cues']} cues), {n['same']} already right, "
-              f"{n['left']} left alone" if do == "plan" else got["line"])
-        if n["apart"]:
-            print(f"{n['apart']} with another beat grid on the USB than on this Mac: " + ", ".join(
-                str(i) for i, r in enumerate(order, 1) if (got["songs"].get(r) or {}).get("apart")))
+        for one in droplayout.lines(got["songs"], order):
+            print(one)
+        print(droplayout.told(got["songs"]) if got["ok"] else got["line"])
     elif got["ok"]:
         print(got["line"])
     return None if got["ok"] else got["line"]

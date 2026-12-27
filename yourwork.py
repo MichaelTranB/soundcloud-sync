@@ -18,7 +18,6 @@ import json, os, shutil, time
 
 HOLD = "CRATE_RB_HOLD"  # (set for a run whose safety copy couldn't be made: rekordbox counts as open, nothing goes in)
 GRIDS = "grids-yours.json"  # {rel: when a grid moved in rekordbox was seen} (gridedit.carry, taken by find)
-PADS = "pads"  # smart-cues.json: {rel: {pad: ms}}, the hot cues you set in a library yourself, kept from then on
 COPIES, KEEP = "rekordbox-start", 20
 RB = ("mac", "usbdb", "usbanlz")  # (rekordbox's: this Mac's library, and the USB's own, its database and its files)
 START = (40, 60)  # (ms: an MP3's start, by which a player moves every cue it saves again: cues.resaved)
@@ -224,9 +223,6 @@ def find(dir, state, places, rels, data, truth, sent, twins=lambda rel: ()):
                                 if fresh else set())
             if hit:
                 me.edits.setdefault(rel, {})[p.name] = {k: p.time(rel, k) for k in hit}
-                pads = {k[4:]: have[k]["ms"] for k in hit if k.startswith("hot:") and have.get(k)}
-                if pads and rel not in me.unsure:  # (which pads, and where: droplayout.py counts from the drops you set)
-                    data.setdefault(PADS, {}).setdefault(rel, {}).update(pads)
             if p.name in wiped:
                 continue
             held = ((state.get("held") or {}).get(p.name) or {}).get(rel)

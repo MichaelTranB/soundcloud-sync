@@ -79,11 +79,17 @@
     mk('p', { textContent: 'It only reads: no playlist, song or file is changed here. Sorting is just this view; # puts the playlist order back.' }),
     mk('p', { textContent: '' }));
   q.onclick = () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', !help.hidden); };
-  // the playlist's ⋯: Redo auto cues, or Fill in from my drops, on its songs (dj.html redoCues, dropsAsk; All songs: every song)
+  // the playlist's ⋯: Redo auto cues or Fill in from my drops on its songs, or keep their cues (dj.html redoCues, dropsAsk; All songs: every song)
   const its = () => name === ALL ? { scope: 'all' } : name === CHECK ? { scope: 'files', files: [...guess.keys()] } : { scope: 'list', list: name };
+  const one = () => name !== ALL && name !== CHECK && lists && lists.find(l => l.name === name);
+  const keepCues = async () => {  // (no Redo auto cues or cue layout changes its songs that have cues: dj.py kept_songs)
+    const l = one(), on = !l.keep;
+    if (await post('/api/dj/options', { cueKeep: { list: l.name, on } })) { l.keep = on; say(on ? 'Its cues stay as they are.' : 'Its auto cues can be redone.'); }
+  };
   const more = window.songMenu ? window.songMenu('cue-playlist', 'Playlist', () => [{ label: 'Redo auto cues',
     run: () => { setTimeout(() => window.crateRedo && window.crateRedo(its())); } },
-  { label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops && window.crateDrops(its())); } }]) : null;
+  { label: 'Fill in from my drops', run: () => { setTimeout(() => window.crateDrops && window.crateDrops(its())); } },
+  ...(one() ? [{ label: (one().keep ? '✓ ' : '') + 'Keep its cues as they are', run: keepCues }] : [])]) : null;
   if (more) more.title = 'Playlist options';
   const top = mk('div', { className: 'cePlTop' }, pick, count, spin, more, mk('span', { className: 'cePlNav' }, up, down, mk('span', { className: 'ceDim', textContent: 'to deck' }), seg), q);
   const COLS = [['#', '#', 'pN'], [null, '', 'pCov'], ['title', 'Title', 'pT'], ['artist', 'Artist', 'pA'], ['bpm', 'BPM', 'pB'], ['key', 'Key', 'pK'], ['genre', 'Genre', 'pG'], [null, '', 'pW']];

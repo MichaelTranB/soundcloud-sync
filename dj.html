@@ -1377,8 +1377,8 @@ async function mendAsk() {
       throw new Error(why); } });
   title(); await asking;
 }
-// Fill in from my drops (droplayout.py): on songs with a drop of yours on D or H, the other pads worked out back from
-// it. Its confirm lists each song and what goes on its pads; then how far it is, the done line with Undo, and its X
+// Fill in from my drops (droplayout.py): on songs with only your drops, D and H or D alone, the other pads worked out back
+// from them; on the others, a name for a pad without one. Its confirm lists each song and what goes on its pads; then how far it is, the done line with Undo, and its X
 const DROPS = 'Fill in from my drops';
 const nSongs = n => num(n) + (n === 1 ? ' song' : ' songs');
 function dropAlert(M) {
@@ -1398,19 +1398,20 @@ async function dropsAsk(scope, then) {
   try { const r = await fetch('/api/dj/drop-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
     c = await r.json(); } catch (e) { c = null; }
   if (!c || c.error) return toast((c && c.error) || 'The app didn\'t answer. Try again in a moment.', true);
-  if (!c.n) return toast(c.left.length === 1 ? 'Left alone: ' + c.left[0].why + '.' : c.left.length ? 'No new drops of yours there.' : 'Already filled in.');
+  if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
   const L = el('div', { className: 'mendList' }), rows = [];
   const title = () => { const n = rows.filter(r => r.cb.checked).length, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
-    if (h) h.textContent = 'Fill in ' + nSongs(n) + ' from your drops?'; if (ok) ok.disabled = !n; };
+    if (h) h.textContent = 'Fill in ' + nSongs(n) + '?'; if (ok) ok.disabled = !n; };
   L.append(...c.songs.map(x => {
     const cb = el('input', { type: 'checkbox', checked: true, onchange: title }); cb.setAttribute('aria-label', x.name);
     const r = { x, cb }; rows.push(r);
     return el('div', { className: 'ms' }, cb, el('details', { open: c.songs.length === 1 }, el('summary', {}, el('span', { textContent: x.name, title: x.name }), el('small', { textContent: num(x.cues.length) + (x.cues.length === 1 ? ' cue' : ' cues') })),
       el('ul', {}, ...x.cues.map(q => { const dot = el('i'); if (q.color) dot.style.background = q.color;
-        return el('li', {}, dot, q.pad + ' · ' + (q.name || 'empty'), x.yours.includes(q.pad) ? el('span', { textContent: ' · yours, stays put' }) : ''); })))); }));
-  if (c.left.length) L.append(el('details', {}, el('summary', {}, el('span', { textContent: nSongs(c.left.length) + ' left alone' })),
-    el('ul', {}, ...c.left.map(x => el('li', {}, x.name + ' · ', el('span', { textContent: x.why }))))));
-  const asking = askFirst({ title: 'Fill in ' + nSongs(c.n) + ' from your drops?', list: L, note: 'Your own cues don\'t move. Undo puts the old ones back. rekordbox and Engine DJ need to be closed.',
+        return el('li', {}, dot, q.pad + ' · ' + (q.name || 'empty')); })))); }));
+  if (c.look.length) L.append(el('details', {}, el('summary', {}, el('span', { textContent: nSongs(c.look.length) + ' to look at' })),
+    el('ul', {}, ...c.look.map(x => el('li', {}, x.name + ' · ', el('span', { textContent: x.why }))))));
+  if (c.left) L.append(el('small', { textContent: nSongs(c.left) + ' left alone' }));
+  const asking = askFirst({ title: 'Fill in ' + nSongs(c.n) + '?', list: L, note: 'Your own cues don\'t move. Undo puts the old ones back. rekordbox and Engine DJ need to be closed.',
     yes: 'Fill in', working: 'Starting…', go: async () => {
       if (!await post('/api/dj/drop-fill', { go: rows.filter(r => r.cb.checked).map(r => r.x.rel) })) throw new Error($('note').textContent || 'That didn\'t work.');
       if (then) then(); } });
@@ -2189,7 +2190,7 @@ const badItem = song => ({ label: 'Wrong or bad file', yes: 'Throw back', ask: (
 // a Cue Editor deck's ⋯ (cueeditor.js): the same lines as here
 const listItem = song => globalThis.myLists && song.only !== 'usb' && myLists.menu([song.file], t => toast(t));  // Add to playlist ▸
 const tagItem = song => globalThis.crateTags && song.only !== 'usb' && crateTags.menu([song.file], t => toast(t));  // Tags ▸ (tags.js)
-const dropsItem = song => ({ label: DROPS, hint: 'Your drops on D and H stay; the other pads are worked out from them', run: () => { setTimeout(() => dropsAsk({ scope: 'files', files: [song.file] })); } });
+const dropsItem = song => ({ label: DROPS, hint: 'Counts the other pads back from D and H', run: () => { setTimeout(() => dropsAsk({ scope: 'files', files: [song.file] })); } });
 const deckItems = song => song.only === 'usb' ? removeItems(song) : [...[listItem(song), tagItem(song)].filter(Boolean), ...(listItem(song) || tagItem(song) ? ['-'] : []), dropsItem(song), badItem(song), ...removeItems(song)];
 
 function menu(song) {

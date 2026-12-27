@@ -350,7 +350,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   before Drop 1, stays empty; one drop: A to D. With it, `IMPORTANCE` and `FIRST` don't apply. Auto cues: `dropfind.py`
   finds the drops and `lay()` puts them on after the normal run, only when it's sure of every drop the song has; else
   the whole song keeps its cues and is under Drops to check (`to_check`: guess, tap opens it there). Never a song with
-  cues of yours. **Fill in from my drops** (`run`): only the empty pads, from your own D and H. Tests: `test_drop_layout.py`.
+  cues of yours, nor one with cues in a playlist set to Keep its cues as they are (`dj.kept_songs`, `cueKeep`: no redo
+  either). **Fill in from my drops** (`run`): a song whose only hot cues are your D and H (or D) gets the rest; an H where
+  the song winds down is the Outro (`dropear.py`), one it can't tell stays and is listed. A song with any other pad only
+  gets names on pads without one. No pad of yours ever moves. Tests: `test_drop_layout.py`.
   Serato: only each Serato USB's copy, in its tag's spare room, written on a copy swapped in (`seratoswap.py`: same size, so `usb_tidy` never swaps
   it; its time moved on so backups see it; still The Crate's copy in `usb-copied.json`), noted per USB (`serato@<USB>`); the Mac's file is never changed.
   **His vs The Crate's:** a cue is his unless The Crate put it (`smartedit.placed`) and every library holding the
