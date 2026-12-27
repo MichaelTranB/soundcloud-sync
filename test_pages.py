@@ -856,6 +856,16 @@ const c = $('decksSay'); console.log(JSON.stringify([c.hidden, c.className, c.ki
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         return json.loads(r.stdout)
 
+    def test_a_programs_error_is_not_even_on_hover(self):
+        fn = self.page[self.page.index("const hoverOf = "):self.page.index("// Its one button does the fix itself")]
+        lines = ["X PROBLEM: KeyError: 'rel'", "KeyError: 1 (dj.py:4)", "the library is locked",
+                 'X PROBLEM on "S": RuntimeError: Export it once (a_b.py:4)', "RuntimeError: put back"]
+        code = fn + f" console.log(JSON.stringify({json.dumps(lines)}.map(hoverOf)));"
+        r = subprocess.run([NODE, "-e", code], capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout), ["", "", "the library is locked", 'X PROBLEM on "S": Export it once', "put back"], r.stderr[-400:])
+        self.assertIn("a.title = hoverOf(", self.page)
+        self.assertIn("title: l ? hoverOf(what(l)) : ''", self.page)
+
     def test_each_state(self):
         up = {"say": "Up to date", "busy": False, "fail": "", "tip": ""}
         self.assertEqual(self.chip({}, up), [False, "deckChip", [{"tag": "span", "className": "dot ok"}, "Up to date"], "Lexar"])

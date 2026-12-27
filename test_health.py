@@ -997,6 +997,12 @@ class Banner(unittest.TestCase):
         self.assertEqual(app.plain("2026-12-15 10:00 MP3 PROBLEM: x")["say"], "A song didn't become a 320 MP3")
         self.assertEqual(app.plain("2026-12-15 10:00 USB MP3 PROBLEM: x")["say"],
                          "Songs on your USB didn't all become 320 MP3s")
+        import dj  # (an error's own path, as dj.stopped logs it: the song by its name)
+        for path, name in (("/Volumes/STICK/Contents/My Song.mp3", "My Song"), ("/a/It's On (Mix).aiff", "It's On (Mix)")):
+            said = dj.stopped(f"x\nFileNotFoundError: [Errno 2] No such file or directory: {path!r}\n")
+            for err in (said, f"FileNotFoundError: [Errno 2] No such file or directory: {path!r}"):  # (an older line too)
+                self.assertEqual(app.plain('2026-12-15 10:00 REKORDBOX USB PROBLEM on "STICK": ' + err)["say"],
+                                 f"rekordbox on your USB wasn't brought up to date: \u201c{name}\u201d")
         # rekordbox open: the button says it asks rekordbox to quit first (problem_fix does)
         with mock.patch.object(app, "rb_running", lambda: True):
             self.assertEqual(app.plain("2026-12-15 10:00 REKORDBOX PROBLEM: x")["label"], "Quit rekordbox and try again")

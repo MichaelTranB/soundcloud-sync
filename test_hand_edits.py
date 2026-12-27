@@ -68,6 +68,36 @@ class Usb(unittest.TestCase):
         self.assertEqual(self.sql("SELECT g.name FROM content c JOIN genre g ON g.genre_id = c.genre_id"),
                          [("Techno",)])
 
+    def test_a_new_name_waits_for_rekordbox_to_close(self):
+        """(a rename due while rekordbox was open stopped the whole update: KeyError 'rel')"""
+        import waiting
+        self.song.update(title="Song (Extended Mix)")
+        job = {"usb": self.usb, "src": self.src, "dir": self.d, "backups": os.path.join(self.d, "dj-backups"),
+               "songs": [dict(self.song)], "lists": [["House", [self.rel]]]}
+        self.assertEqual(rekordbox_usb.one(job, is_open=lambda: True), rekordbox_usb.OPEN)
+        self.assertEqual(waiting.load(self.d)["parts"]["usb"], 1)
+        self.assertEqual(self.sql("SELECT title FROM content"), [("Song",)])  # (open: nothing written)
+        self.run_once()
+        self.assertEqual(self.sql("SELECT title FROM content"), [("Song (Extended Mix)",)])
+
+    def test_a_row_with_no_file_is_left_out_and_named(self):
+        self.song.update(title="Song (Extended Mix)")
+        job = {"usb": self.usb, "src": self.src, "dir": self.d, "backups": os.path.join(self.d, "dj-backups"),
+               "songs": [{"title": "Lost\nOne"}, dict(self.song), {"rel": None, "key": "k9"}, None],
+               "lists": [["House", [self.rel]]]}
+        with mock.patch("usbroles.guard", return_value=True):
+            said = rekordbox_usb.write(job, is_open=lambda: False)
+        self.assertEqual(said.splitlines()[-1], "PROBLEM: 3 songs were left out, with no file to play: Lost One, k9, no name")
+        r = mock.Mock(returncode=0, stderr="", stdout=said + "\n")
+        with mock.patch("dj.subprocess.run", return_value=r), mock.patch("dj.PY", __file__):
+            dj.rekordbox_usb(self.d, self.src, [], [], self.usb, "STICK")
+        log = dj.read(self.d, "dj.log")
+        self.assertIn('rekordbox on "STICK": 1 track', log)  # (what was written, still said)
+        self.assertLess(log.index("PROBLEM"), log.index('rekordbox on "STICK"'))  # (app.apps_left reads the last one)
+        import autodecks  # (and the run isn't counted as complete)
+        self.assertEqual(autodecks.problems(log), "3 songs were left out, with no file to play: Lost One, k9, no name")
+        self.assertEqual(self.sql("SELECT title FROM content"), [("Song (Extended Mix)",)])  # (the others went on)
+
     def test_title_typed_on_the_usb_stays_when_the_song_is_renamed(self):
         self.sql("UPDATE content SET title = 'My Edit'")
         self.song.update(title="Song (Extended Mix)", named={"title": ["Song"], "artist": ["Maker"]})

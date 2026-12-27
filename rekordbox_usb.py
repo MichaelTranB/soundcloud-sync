@@ -1392,8 +1392,8 @@ def one(job, master=None, is_open=running):
         if is_open():  # (the analysis files were mended above; the library itself waits)
             keep_copies(job, cp, seen, cp0)
             ids = {o["id"]: s["rel"] for s in songs for o in [own.get(at[s["rel"]])] if o}
-            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved + rename]
-                            + [s for s, _, _ in recomment]}
+            waits(job, len({s["rel"] for s in new + fill + fixed + regenre + [s for _, s in moved]
+                            + [s for s, _ in rename] + [s for s, _, _ in recomment]}
                            | set(old_covers) | {ids[i] for i, _ in retempo if i in ids}) or int(lists_due) or 1)
             return "; ".join([OPEN] + ([mended] if mended else []))
         lib.close()
@@ -1845,12 +1845,29 @@ def older(job, is_open=running, before=None):
             + (f" ({', '.join(said)})" if said else "") + f", {len(want['lists'])} playlist{s(len(want['lists']))}")
 
 
+def usable(job):
+    """(the job without the rows that say no file, what to say about those): one bad row never stops the rest."""
+    bad = [s for s in job["songs"] if not (isinstance(s, dict) and isinstance(s.get("rel"), str) and s["rel"])]
+    if not bad:
+        return job, ""
+    names = [next((" ".join(str(s[k]).split()) for k in ("title", "key") if s.get(k)), "no name") if isinstance(s, dict) else "no name"
+             for s in bad]
+    return ({**job, "songs": [s for s in job["songs"] if s not in bad]},
+            f"PROBLEM: {len(bad)} song{'s were' if len(bad) != 1 else ' was'} left out, with no file to play: " + ", ".join(names[:5])
+            + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
+
+
 def write(job, master=None, is_open=running):
     """Both of the USB's rekordbox libraries: the newer one first, then the older one brought in step with it."""
     import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
     if job.get("usb") and not usbroles.guard(job.get("dir") or os.path.dirname(os.path.abspath(__file__)), job["usb"],
                                              "The rekordbox export"):
         return ""
+    job, left = usable(job)
+    return "\n".join(x for x in (both(job, master, is_open), left) if x)  # (left: dj.py logs it as a PROBLEM)
+
+
+def both(job, master, is_open):
     try:
         got = crate_lists(job)
     except Exception:  # (an unreadable newer library is one()'s to say)

@@ -29,6 +29,14 @@ BAD = ("USB PROBLEM", "ENGINE PROBLEM", "SERATO PROBLEM", "REKORDBOX USB PROBLEM
 # a writer's own word inside a line about the USB (usb_tidy.say, layout.say: 'USB "Lexar": ...; PROBLEM: 2 files
 # couldn't be moved'): a file that couldn't be moved, written or given room is a failure too
 SAID_BAD = re.compile(r'USB "[^"]*": (?:.*?; )?PROBLEM: ((?:[^;]*?)(?:couldn\'t|no room)[^;]*)')
+# What each of those says on the page when the line's own words are a program's error (tech), never a person's
+PLAIN = (("REKORDBOX USB PROBLEM", "rekordbox on your USB couldn't be updated"),
+         ("ENGINE PROBLEM", "Engine DJ couldn't be updated"), ("SERATO PROBLEM", "Serato couldn't be updated"),
+         ("USB PROBLEM", "Your USB couldn't be updated"))
+SOME = "Your decks didn't get everything"  # (any other)
+TECH = re.compile(r"\w(?:Error|Exception|Interrupt|Iteration)\b|\bTraceback\b|\[Errno|\.py\b|\bobject has no attribute\b"
+                  r"|\bduring iteration\b|\b[a-z_]\w*\.[A-Z]\w+[:(]|^[A-Z]\w+\(.*\)$|^'[^']*'$")
+WHERE = re.compile(r" \(\w+\.py:\d+\)$")  # (where it stopped, dj.stopped: for the log)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -110,7 +118,7 @@ def failed(rec, who, why=None):
     if why is None:
         fails.pop(who, None)
     else:
-        fails[who] = {"at": time.time(), "why": why[:200]}
+        fails[who] = {"at": time.time(), "why": why[:300]}
     rec["fails"] = fails
     if fails:
         rec["fail"] = max(fails.values(), key=lambda f: f.get("at") or 0)
@@ -179,16 +187,23 @@ def mac_due(dir):
     return _gen(rec) > int(rec.get("mac", _acked(rec)) or 0)
 
 
+def plain(why, line=""):
+    """why as the page may say it: a program's error is only for dj.log, so its line's plain sentence instead. What
+    The Crate itself stopped with (RuntimeError: a sentence) is said as it is."""
+    why = WHERE.sub("", why).removeprefix("RuntimeError: ")
+    return next((w for tag, w in PLAIN if tag in line), SOME) if TECH.search(why) else why
+
+
 def problems(text):
     """The first line that says the USB's part didn't go through, in plain words ("" when none)."""
     for line in text.splitlines():
         for b in BAD:
             if b in line:
                 why = line.split(b, 1)[1].lstrip(" :")
-                return why.split(": ", 1)[-1].strip() if why.startswith("on ") else why.strip()
+                return plain((why.split(": ", 1)[-1] if why.startswith("on ") else why).strip(), line)
         m = SAID_BAD.search(line)
         if m:
-            return m.group(1).strip()
+            return plain(m.group(1).strip(), "USB PROBLEM")
     return ""
 
 
@@ -260,9 +275,11 @@ def status(dir, main_in, main="", new_songs=0, auto=True):
     n = int(rec.get("n") or 0)
     if rec.get("running") and time.time() - float(rec["running"].get("at") or 0) < 3600:
         return {"say": "Sending\u2026", "busy": True, "fail": "", "tip": ""}
-    fail = (standing(dir, rec) or {}).get("why", "")
+    fail = plain((standing(dir, rec) or {}).get("why", ""))  # (a record from before may hold a program's error)
     if fail:
-        return {"say": "", "busy": False, "fail": "Couldn't update your decks: " + fail.rstrip(".") + ".", "tip": ""}
+        whole = fail == SOME or fail in dict(PLAIN).values()
+        return {"say": "", "busy": False, "fail": ("" if whole else "Couldn't update your decks: ") + fail.rstrip(".") + ".",
+                "tip": ""}
     # new_songs: songs not copied to Main yet (a count, or True when only that some are waiting): they wait for it
     # even with no edit waiting (a sync while Main is out marks none)
     songs = ("new songs" if new_songs is True else f"{new_songs} new song{'s' if new_songs != 1 else ''}") if new_songs else ""

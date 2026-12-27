@@ -3475,6 +3475,8 @@ DOES = {"again": "Try again", "usb": "Copy to the USB again", "copy": "Copy agai
         "repair": "Put back the last good backup", "signin": "Sign in again", "fix": "Put it right",
         "tools": "Set up the DJ tools"}
 SONG = re.compile(r"([^/\n]+?)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\b", re.I)
+# the same in an error's quotes, with its folders or without (dj.stopped leaves the file's name only)
+QUOTED = re.compile(r"""(?<![^\s(\[])(['"])(?:(?:(?!\1).)*/)?((?:(?!\1)[^/])+)\.(?:mp3|flac|aiff?|wav|m4a|aac|alac|ogg|opus)\1""", re.I)
 
 
 def plain(line):
@@ -3483,8 +3485,8 @@ def plain(line):
     label: the button's words}. None for the health check's when nothing is left to press."""
     m = re.search(r"((?:REKORDBOX |USB )?[A-Z0-9]+) PROBLEM:?\s*(.*)", line or "")
     kind, rest = (m.group(1), m.group(2)) if m else ("", line or "")
-    song = SONG.search(rest)
-    name = song.group(1).strip() if song else ""
+    quoted, song = QUOTED.search(rest), SONG.search(rest)
+    name = quoted.group(2).strip() if quoted else song.group(1).strip() if song else ""
     if kind == "HEALTH":
         return health_plain()
     say, go, do = SAYS.get(kind, ("Something stopped partway", "decks", "again"))
