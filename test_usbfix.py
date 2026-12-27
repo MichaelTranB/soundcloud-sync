@@ -286,6 +286,35 @@ class Damage(Stick):
         got = usbfix.cues_of(run, self.key, {"id": 1}, dat, b"", {"EXT": "missing"}, [])
         self.assertEqual((sorted(got), got["hot:A"].get("name")), (sorted(now), "Intro"))
 
+    def test_a_cue_moved_in_the_dat_alone_stays_where_it_is(self):
+        """Hot cue A at a new place in the whole .DAT; the damaged .EXT and the library still say the old one."""
+        now = {**SET, "hot:A": {**SET["hot:A"], "ms": 3131}}
+        got = usbfix.cues_of(mock.Mock(cues={1: SET}), self.key, {"id": 1}, cues.anlz_apply(read(self.at("DAT")), now, False),
+                             read(self.at("EXT")), {"EXT": "cues"}, [])
+        self.assertEqual((sorted(got), got["hot:A"]["ms"], got["hot:A"].get("name")),
+                         (sorted(SET), 3131, SET["hot:A"].get("name")))
+
+    def test_a_grid_from_before_it_was_changed_never_comes_back(self):
+        import gridedit, rekordbox_usb
+        row, d = {"anlz": self.at("DAT")[len(self.usb):], "bpm": 120}, read(self.at("DAT"))
+        old = os.path.join(self.d, "old.DAT")
+        self.write(old, d)
+        run, job = mock.Mock(dir=self.dir, usb=self.usb), {"dir": self.dir}
+        self.assertTrue(usbfix.grid_of(run, row, b"", b"", {}, [("usb", old)]))
+        mk = set()
+        rekordbox_usb.keep_grid(mk, rekordbox_usb.grid_mark(self.usb, row["anlz"], d.replace(
+            usbfix.split(d)[b"PQTZ"], usbfix.split(d)[b"PQTZ"][:-1] + b"\x01")))
+        rekordbox_usb.keep_marks(job, mk, set())
+        self.assertEqual(usbfix.grid_of(run, row, b"", b"", {}, [("usb", old)]), b"")
+
+    def test_a_beat_grid_with_no_beats_is_none(self):
+        d = read(self.at("DAT"))
+        g = usbfix.split(d)[b"PQTZ"]
+        none = g[:8] + struct.pack(">I", 24) + g[12:20] + bytes(4)
+        i = d.index(g)
+        d = d[:i] + none + d[i + len(g):]
+        self.assertEqual(usbfix.facts(d[:8] + struct.pack(">I", len(d)) + d[12:], "DAT")["bad"], "broken")
+
     def test_a_library_path_out_of_the_usb_is_never_touched(self):
         away = os.path.join(self.d, "vol", "out.wav")
         shutil.copy2(os.path.join(self.src, self.RELS[0]), away)
@@ -372,13 +401,21 @@ class Song(Stick):
                 self.assertEqual(self.fix()["fixed"], [self.key])
         self.assertEqual(read(self.p), self.good)
 
+    def test_a_mac_copy_damaged_in_the_middle_is_no_good_copy(self):
+        self.passed()
+        self.write(self.p, self.good[:len(self.good) // 2])
+        with mock.patch.object(usb_tidy, "sound", lambda d, p: False):
+            self.assertEqual(self.fix()["failed"], {self.key: usbfix.NONE})
+
     def test_serato_cues_that_cant_go_along_leave_the_song_as_it_is(self):
         self.passed()
         self.write(self.p, self.good[:len(self.good) // 2])
         with mock.patch.object(usb_tidy, "carry", lambda *a: False):
             self.assertIn("Serato", self.fix()["failed"][self.key])
             self.assertEqual(read(self.p), self.good[:len(self.good) // 2])
-            self.write(self.p, b"")
+            self.write(self.p, bytes(100) + self.good[100:9000])  # (nothing at its start, something further on)
+            self.assertIn("Serato", self.fix()["failed"][self.key])
+            self.write(self.p, bytes(9000))
             self.assertEqual(self.fix()["fixed"], [self.key])
 
     def test_a_smaller_file_that_is_the_crates_own_copy_is_whole(self):
@@ -502,10 +539,10 @@ class App(Stick):
             if cmd == "look":
                 return {"songs": usbfix.find(dir, usb, None, job)[0]}
             if cmd == "undo":
-                return usbfix.undo(dir, usb, job)
+                return usbfix.undo(dir, usb, job, id)
             self.seen = []
             return usbfix.fix(dir, src, usb, job, lambda i, n: (step({"done": i, "of": n}), self.seen.append(
-                self.state()["job"])))
+                self.state()["job"])), id)
         p = mock.patch.object(usbfix, "ran", ran)
         p.start()
         self.addCleanup(p.stop)
@@ -564,6 +601,47 @@ class App(Stick):
         self.assertEqual(len(self.state()["songs"]), 2)
         self.press(do="fix"), self.tick()
         self.assertEqual((self.state()["songs"], self.state()["ended"]["n"]), ([], 2))
+
+    def test_another_usb_in_its_place_is_left_alone(self):
+        self.assertEqual(usbfix.fix(self.dir, self.src, self.usb, "all", id="OTHER")["stop"], "usb")
+        self.assertFalse(os.path.exists(self.at("2EX")))
+        self.tick(), self.press(do="fix"), self.tick()
+        self.assertEqual(usbfix.undo(self.dir, self.usb, usbfix.stick(self.dir, self.id)["undo"], "OTHER")["stop"], "usb")
+
+    def test_a_fix_done_in_parts_has_one_result_and_one_undo(self):
+        self.tick(), self.press(do="fix")
+        real, n = usbfix.mend, []
+
+        def opens(run, key):
+            n.append(key)
+            if len(n) == 2:
+                raise usbfix.Stop("open")
+            return real(run, key)
+        with mock.patch.object(usbfix, "mend", opens):
+            self.tick()
+        self.assertEqual(len(self.state()["songs"]), 1)
+        self.tick()
+        s = self.state()
+        self.assertEqual((s["songs"], s["ended"]["n"], len(s["fixed"])), ([], 2, 2))
+        self.press(do="undo"), self.tick()
+        self.assertEqual((self.state()["ended"]["back"], len(self.state()["songs"])), (2, 2))
+        self.assertFalse([k for k in self.keys if os.path.exists(self.at("2EX", k))])
+
+    def test_the_health_card_follows_a_fix(self):
+        import app, health
+        item = {"part": "Analysis files", "what": "2 songs to fix", "where": self.usb, "fix": "yours", "act": "usbfix",
+                "usb": self.id}
+        h = lambda: {"at": 1, "items": [dict(item)], "left": 1, "gig": {"usb": "LEXAR", "ready": False, "left": 1, "say": "no"}}
+        self.tick()
+        with mock.patch.object(app, "DIR", self.dir):
+            a = h()
+            app.usb_fixed(a, health)
+            self.assertEqual((a["items"][0]["what"], a["gig"]["ready"]), ("2 songs to fix", False))
+            self.press(do="fix"), self.tick()
+            a = h()
+            app.usb_fixed(a, health)
+        self.assertEqual((a["items"], a["left"], a["gig"]["ready"]), ([], 0, True))
+        self.assertIn("is gig ready", a["gig"]["say"])
 
     def test_undo_is_only_ever_of_the_run_shown(self):
         self.tick(), self.press(do="fix", song=self.key), self.tick()

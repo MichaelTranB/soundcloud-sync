@@ -2858,15 +2858,34 @@ def health_state():
             h = json.load(f)
     except (OSError, ValueError):
         return None
+    import health
+    usb_fixed(h, health)
     left = [i for i in h.get("items") or [] if i.get("fix") != "fixed"]
     n = h.get("left", len(left) + (h.get("more") or 0))
-    import health
     import rebuild
     return {k: h.get(k) for k in ("at", "usb", "readOnly", "counts", "parts", "gig", "songs", "fixedSongs", "damaged",
                                   "prompt")} | \
         {"items": left[:30], "more": max(0, n - min(len(left), 30)), "labels": labels_now(health.ACTS),
          "rebuild": rebuild.state(DIR) or None, "rebuilding": rebuilding(),
          "cut": os.path.exists(os.path.join(DIR, usb_ask.REBUILD_HOLD, usb_ask.REBUILD_GOING))}  # (a rebuild cut short)
+
+
+def usb_fixed(h, health):
+    """The last check's "songs to fix" on a USB, as Fix on my USB has them now (looked at since, or fixed)."""
+    for i in [i for i in h.get("items") or [] if i.get("act") == "usbfix"]:
+        s = usbfix.stick(DIR, i.get("usb"))
+        if s.get("at", 0) <= (h.get("at") or 0):
+            continue
+        n = len(s.get("songs") or {})
+        i["what"] = f"{n:,} song{'' if n == 1 else 's'} to fix"
+        if n:
+            continue
+        h["items"].remove(i)
+        h["left"] = max(0, h.get("left", 1) - 1)
+        g = h.get("gig")
+        if g and g.get("whole", True) and g.get("left"):
+            g["left"] -= 1
+            g.update(ready=not g["left"], say=health.gig_says(g["usb"], g["left"]))
 
 
 def labels_now(acts):

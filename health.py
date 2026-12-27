@@ -1183,9 +1183,12 @@ def gig(items, usb, name, whole=True):
                 "say": f"{name} isn't gig ready yet: not every file on it could be read (was it unplugged?). Plug it "
                        f"in again to check it"}
     return {"usb": name, "ready": not n, "left": n, "fixed": fixed, "fix": fix,
-            "say": f"{name} is gig ready: every song plays, has its waveform and is in the right playlists in every "
-                   f"deck library" if not n else
-                   f"{name} isn't gig ready yet: {n:,} {'thing' if n == 1 else 'things'} to put right"}
+            "say": gig_says(name, n)}
+
+
+def gig_says(name, n):
+    return (f"{name} is gig ready: every song plays, has its waveform and is in the right playlists in every deck library"
+            if not n else f"{name} isn't gig ready yet: {n:,} {'thing' if n == 1 else 'things'} to put right")
 
 
 def settled(dir, act):

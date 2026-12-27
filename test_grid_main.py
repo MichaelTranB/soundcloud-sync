@@ -305,6 +305,7 @@ class BigCover(unittest.TestCase):
             with mock.patch.object(dj_analyze, "Pool", Here), mock.patch.object(beats, "lead", lambda p, far=True: 0.048), \
                     mock.patch.object(beats, "analyse", lambda p, rate=0: (dict(new), W)), \
                     mock.patch.object(anlz, "files", files), mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
+                    mock.patch.object(anlz, "bands", lambda *a: b"new"), \
                     mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch("builtins.open", disk), \
                     mock.patch.object(dj_analyze.time, "time", lambda: now), \
                     mock.patch.object(sys, "argv", ["dj_analyze.py", src, note, d]), \
@@ -342,6 +343,7 @@ class BigCover(unittest.TestCase):
         with mock.patch.object(beats, "analyse", lambda p, rate=0: ({**G, "lead": 0.048}, W)), \
                 mock.patch.object(anlz, "files", lambda *a, **k: (b"new", b"new")), \
                 mock.patch.object(anlz, "engine_overview", lambda *a: b"new"), \
+                mock.patch.object(anlz, "bands", lambda *a: b"new"), \
                 mock.patch.object(dj_analyze, "third", lambda p: None), mock.patch.object(dj_analyze, "tags", lambda p: {}), \
                 mock.patch.object(dj_analyze, "listen", lambda p: {"bpm": 100, "bpm2": 100}):
             out = dj_analyze.one((d, "a.mp3", None, os.path.join(d, "grids"), gid, False, False))[1]
