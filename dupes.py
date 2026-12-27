@@ -112,8 +112,9 @@ def grid_of(d, keep, gone, f=None, edits=None, counts=None):
 
 def _lists(d):
     """{rel: how many of your playlists hold it} (Smartlists fill themselves: not counted)."""
+    import extras
     import myplaylists
-    out = {}
+    out = {r: len(names) for r, names in extras.places(d).items()}  # (and the synced ones you put it in)
     for p in myplaylists.load(d).get("lists") or []:
         if p.get("rules"):
             continue
@@ -606,6 +607,9 @@ def merge(d, src, songs, keep_rel, gone_rel, say=print, measure=None, grid=False
     mine = grid_of(d, keep_rel, gone_rel)
     was = {"cues": {k: cues.clean(v) for k, v in view_of(d, gone_rel).items() if isinstance(v, dict)},
            "grid": mine if isinstance(mine, list) and not isinstance(gridedit.load(d).get(gone_rel), dict) else None}
+    import extras
+    if extras.problem(d):  # (its places in the synced playlists couldn't be handed on)
+        return extras.problem(d)
     if not twins.merge(d, src, keep, gone, say, yes=True):
         return "The other copy couldn't go to the Trash. Both stay."
     done = dict(put(d, keep["rel"], p), was=was)

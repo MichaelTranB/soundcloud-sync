@@ -596,7 +596,8 @@ def _smart_ctx(d, v, songs):
 
 
 def _came(songs):
-    """Every playlist a song here came from (the sync's, another USB's, a SoundCloud one brought in)."""
+    """Every playlist a song here came from (the sync's, another USB's, a SoundCloud one brought in). Never by a song
+    you put in one yourself (extras.py): that stays noted when the playlist is gone."""
     return {nfc(x) for s in songs or () for x in [*(s.get("lists") or []), s.get("playlist") or ""] if x}
 
 
@@ -670,7 +671,7 @@ def _rule_ok(r, s, ctx):
         if not here:
             return False  # (every one of its playlists is gone: it picks nothing, "is not" too)
         rel = nfc(s.get("rel"))
-        came = {nfc(x) for x in s.get("lists") or []} | ({nfc(s["playlist"])} if s.get("playlist") else set())
+        came = {nfc(x) for x in [*(s.get("lists") or []), *(s.get("extra") or {})]} | ({nfc(s["playlist"])} if s.get("playlist") else set())
         hit = any(rel in ctx["mine"].get(x[2:], ()) if x.startswith("m:") else x[2:] in came for x in here)
     return hit != r.get("not", False)
 

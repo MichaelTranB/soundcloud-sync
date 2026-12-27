@@ -308,6 +308,10 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   whose row is missing anyway gets its last row back while its link is in `.playlist`; a list that would still lose
   over 10% in one run keeps its last membership and logs one `LIST PROBLEM` line. No song moves between USB folders
   while rekordbox is open (`layout.arrange(held=)`, `.usb-held`, said once). Tests: `test_list_guard`, `test_listing`.
+- **Songs you put in a synced playlist yourself (`extras.py`, `playlist-extras.json`: {`import:<id>` or `list:<SoundCloud id>:<name>`: [rel]}):** they stay at
+  its end on every run and deck (`dj.playlists`, from each song's `extra`), never twice (SoundCloud's place wins), and
+  never count for `keeplists`. They follow a moved file and a merge; one that is gone is skipped, not forgotten. Added by
+  "Add to playlist" (`/api/my-playlists`, id `sc:<playlist name>`), at home only on the phone. Tests: `test_playlist_extras`.
 - **Beat grid edit (`gridedit.py`, the Cue Editor's Grid row in `cueeditor.js`, `/api/dj/grid`):** rekordbox's GRID
   EDIT: 1.1 here, shift 1 ms (Shift 10), Narrow/Widen 0.01 BPM (Shift 0.1), ×2/÷2, TAP, To cue, Reset, Undo, the
   same ⌥ keys; edited lines blue, red bar marks. Kept as (BPM, a downbeat in ms on rekordbox's clock) in

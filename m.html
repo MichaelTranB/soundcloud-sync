@@ -2851,14 +2851,33 @@ window.plists = (() => {
     return ownLists.change(i ? {op: 'remove', list: id, keys: [listKey(i)]} : {op: 'add', list: id, items: [f]});
   }
   let adding = '';
-  const drawTo = () => { const l = ownLists.look().filter(p => !p.smart); $('#plToRows').innerHTML = l.map(p => line1(`data-to="${esc(p.id)}"`, p.name, count(p), inIt(p, adding))).join(''); };
-  window.crateAddTo = f => {  // (What mixes next has a + too)
+  let synced = [];  // (at home: the playlists kept in step with SoundCloud, a song you put in one stays at its end)
+  const added = p => p.extras.includes(adding.normalize('NFC'));
+  const drawTo = () => { const l = ownLists.look().filter(p => !p.smart); $('#plToRows').innerHTML = l.map(p => line1(`data-to="${esc(p.id)}"`, p.name, count(p), inIt(p, adding))).join('') +
+      synced.map(p => line1(`data-sc="${esc(p.id)}"`, p.name, p.n + (p.n === 1 ? ' song' : ' songs'), added(p))).join(''); };
+  async function flipSynced(id) {
+    const p = synced.find(x => x.id === id); if (!p) return;
+    try {
+      const now = (await api('/m/api/my-playlists', {op: added(p) ? 'remove' : 'add', id, keys: [adding]})).synced || [];
+      synced = synced.map(x => now.find(y => y.id === x.id)).filter(Boolean); loadLists();
+    }
+    catch (e) { $('#plTo').close(); toast(e.status ? e.message : "Your Mac can't be reached. Try again."); }
+  }
+  window.crateAddTo = f => addTo(f);  // (What mixes next has a + too)
+  const addTo = async f => {
     if (!ownLists.can()) return toast('Update The Crate on your Mac first.');
-    adding = f; if (!ownLists.look().some(p => !p.smart)) return ask({items: [f]});
+    adding = f; synced = [];
+    if (HOME === 'the Mac') try { synced = (await api('/m/api/my-playlists', null, 4000)).synced || []; } catch (e) {}  // (no signal: yours only)
+    if (adding !== f) return;
+    // (one SoundCloud itself lists the song in isn't offered: it can't be taken out here)
+    synced = synced.filter(p => added(p) || !(lists || []).some(x => x.name === p.name && x.files.includes(f)));
+    if (!synced.length && !ownLists.look().some(p => !p.smart)) return ask({items: [f]});
     drawTo(); $('#plTo').showModal(); };
   $('#addTo').onclick = () => { if (cur && cur.s) crateAddTo(cur.s.f); };
   $('#plToNew').onclick = () => { $('#plTo').close(); ask({items: [adding]}); };
-  $('#plToRows').onclick = async e => { const b = e.target.closest('[data-to]'); if (!b) return; if (!no(await flip(b.dataset.to, adding), '#plTo')) drawTo(); };
+  $('#plToRows').onclick = async e => { const b = e.target.closest('[data-to]'), sc = e.target.closest('[data-sc]');
+    if (sc) { await flipSynced(sc.dataset.sc); return drawTo(); }
+    if (!b) return; if (!no(await flip(b.dataset.to, adding), '#plTo')) drawTo(); };
   const drawFind = () => { const p = ownLists.look().find(x => x.id === finding), have = new Set((p ? p.items : []).map(ownLists.songOf).filter(Boolean).map(s => s.f));
     $('#plFindRows').innerHTML = found(songs, $('#plFindIn').value, '').slice(0, 100).map(s => line1(`data-f="${esc(s.f)}"`, s.t, s.a, have.has(s.f))).join('') || none('No songs found.'); };
   let finding = '';

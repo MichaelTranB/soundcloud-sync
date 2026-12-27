@@ -20,7 +20,7 @@ Usage: twins.py run DIR SRC          find and merge (dj.py runs it each time)
        twins.py look DIR SRC         what would happen, nothing touched
        twins.py undo DIR SRC REL     the merged-away copy REL comes back
 """
-import json, os, re, sys, time, unicodedata
+import contextlib, json, os, re, sys, time, unicodedata
 
 import freedl
 import soulseek
@@ -373,14 +373,22 @@ def link_of(d, src, rel):
 def merge(d, src, keep, gone, say=print, yes=False):
     """The other copy to the Trash and off the USB, its rekordbox row on this Mac queued to go. True when done.
     yes: his answer (its row then goes even holding a grid or bank-list place of his: rekordbox.py, job["sure"])."""
-    import dj, friend, genres
+    import dj, extras, friend, genres
     path = os.path.join(src, gone["rel"])
     if not os.path.isfile(path) or not os.path.isfile(os.path.join(src, keep["rel"])):
         return False
     link = link_of(d, src, gone["rel"]) or gone.get("url") or ""
     size = os.path.getsize(path)
+    try:  # (its places in the synced playlists you put it in, first: when they can't be handed on, both copies stay)
+        places = extras.carry(d, keep["rel"], gone["rel"])
+    except (extras.Damaged, extras.Refused) as e:
+        say(f"same song twice: {gone['rel']} stays for now. {e}")
+        return False
     to = soulseek.trash(d, path, "same song as another file")
     if not to:
+        if places:
+            with contextlib.suppress(extras.Damaged, extras.Refused):
+                extras.uncarry(d, keep["rel"], gone["rel"], places)
         return False
     with open(os.path.join(d, soulseek.USB_THROWN), "a") as f:
         f.write(f"{path}\t{size}\n")
@@ -391,7 +399,7 @@ def merge(d, src, keep, gone, say=print, yes=False):
     if a in g["songs"] and b and b not in g["songs"]:  # your genre pick goes with it (kept under both keys: the file
         g["songs"][b] = list(g["songs"][a])          # may now be known by the other copy's link)
         genres.save(d, g)
-    took = carry(d, keep, gone)
+    took = {**carry(d, keep, gone), **({"extras": places} if places else {})}
     rec = load(d)
     rec["merged"].append({"keep": keep["rel"], "gone": gone["rel"], "link": link, "trash": to, "size": size,
                           "at": int(time.time()), **({"yes": True} if yes else {}), **({"took": took} if took else {})})
@@ -473,6 +481,12 @@ def uncarry(d, m):
                     else:
                         p["items"].insert(min(int(n), len(p["items"])), {"rel": g})
         except (myplaylists.Damaged, myplaylists.Refused):
+            pass
+    if took.get("extras"):
+        import extras
+        try:
+            extras.uncarry(d, m["keep"], m["gone"], took["extras"])
+        except (extras.Damaged, extras.Refused):
             pass
 
 

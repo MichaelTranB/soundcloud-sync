@@ -19,6 +19,8 @@ What each song was paired with, and the lists it was in, is kept per song in dj-
 import json
 import os
 
+import extras
+
 FILE = "dj-sc-rows.json"
 HELD = ".held"  # (never a song: a song's key is its file's place in the music folder, with an audio extension)
 SHRINK = 0.10  # a list losing more than this share of its songs in one run is held
@@ -119,11 +121,11 @@ def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print, save
     for name, before in last.items():
         if name not in names and name in current:  # a genre list now (no SoundCloud playlist has that name any more)
             continue
-        have = {s["rel"] for s in current.get(name, [])}
         gone = []
         for rel in before:
             s = by.get(rel)
-            if s is None or rel in have or s.get("playlist"):  # file gone, still in, or in another of his playlists
+            if s is None or s.get("playlist"):  # file gone, still in, or in another of his playlists (one that is
+                # only in by his own hand, extras.py, is lost to SoundCloud's list all the same)
                 continue
             row = (mem.get(rel) or mem.get(s.get("was") or "") or {}).get("row") or {}
             if listed(row, known) is False or (row.get("url") and row["url"] in urls):  # it left the playlist, or
@@ -146,8 +148,11 @@ def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print, save
         for name in held:  # a held list that isn't made at all this run (its songs lost their rows)
             items = sorted((pool[r] for r in held[name][0] if r in pool), key=lambda s: order(s["rel"]))
             if name not in seen and items:
+                items += extras.tail(pool.values(), name, {s["rel"] for s in items})  # (and those you added to it)
                 out.insert(2 if len(out) >= 2 else len(out), (name, items))
-        return out
+        # (the list of all of them has what you added to each, a held one too)
+        both = [s for n, _ in out if n in names | set(held) for s in extras.tail(pool.values(), n)]
+        return [(n, list({s["rel"]: s for s in items + both}.values()) if n == soundcloud else items) for n, items in out]
 
     lists = keep(lists, songs_now)
     others = [keep(ls, pool) for ls, pool in pools]
@@ -168,6 +173,9 @@ def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print, save
     for n, items in lists:
         if n in sc:
             for s in items:
+                if s.get("playlist") != n and (n in (s.get("extra") or {}) or (n == soundcloud and not s.get("playlist") and s.get("extra"))) \
+                        and not (n in held and s["rel"] in held[n][0]):
+                    continue  # (there because you added it, extras.py: SoundCloud's list never loses it)
                 inn.setdefault(s["rel"], []).append(n)
     out = {}
     for s in songs_now:

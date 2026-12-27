@@ -12,6 +12,7 @@ import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, m
 import slskshare
 import scimport
 import streamcues
+import extras
 import listsync, myplaylists
 import tags
 import oneflight
@@ -1786,6 +1787,8 @@ def _my_lists_do(body):
     op, id = str(body.get("op", "")), str(body.get("id", ""))
     raw = body.get("keys") if isinstance(body.get("keys"), list) else []
     keys = [k for k in raw if isinstance(k, str) and k][:myplaylists.MAX_SONGS]
+    if id.startswith(SYNCED):
+        return synced_do(op, id[len(SYNCED):], keys)
     if op in ("create", "add"):
         have = {unicodedata.normalize("NFC", s["rel"]) for s in dj.library(DIR, OUT)}
         keys = [k for k in keys if unicodedata.normalize("NFC", k) in have]
@@ -1893,6 +1896,7 @@ LIBRARY_READS = (".listing", ".playlist", "dj-analysis.json", "dj-converted.tsv"
                  "dj-friends.json", "dj-moved.tsv",
                  "dj-replaced.tsv", "dj-sc-rows.json", "dj-settings.json", "dj-tempo-taps.json", "dj-tempo.json",
                  "free.tsv", "genres.json", "library.tsv", "liked-settings.json", "liked.json", "names.json",
+                 "playlist-extras.json",
                  "recognised.json", "safety-ok.tsv", "sc-imports.json", "soulseek-moved.tsv", "soulseek.tsv",
                  "swap-ask.json", "twins.json", "usb-copied.json")
 
@@ -1924,6 +1928,55 @@ def library_kept(fresh=False):
             k["lib"] = dj.library(DIR, OUT)
             k["mark"], k["at"] = mark(), time.time()  # (after: what the read itself wrote is no change)
         return list(k["lib"])
+
+
+SYNCED = "sc:"  # (a synced playlist's id in the lists' calls: its name after it)
+
+
+def synced_lists(lib):
+    """The playlists kept in step with SoundCloud: {name: [the songs SoundCloud lists there]}, yours first, then the
+    ones brought in (scimport.py). Never one copied from another USB."""
+    nfc, out = lambda x: unicodedata.normalize("NFC", x), {}
+    for s in lib:
+        if s.get("playlist"):
+            out.setdefault(s["playlist"], []).append(nfc(s["rel"]))
+    sc, usb = scimport.lists(DIR), friend.load(DIR)["lists"]
+    for name, l in dj.came_lists(DIR).items():
+        if name not in usb and name not in out and (name in sc or name.removesuffix(" (SoundCloud)") in sc):
+            out[name] = [nfc(r) for r in l.get("rels", [])]
+    return out
+
+
+def synced_view():
+    """The synced playlists for the "Add to playlist" menus: [{id, name, n, extras: [the songs you added yourself, which
+    are the ones that can be taken out here]}]."""
+    lib = library_kept()
+    out = []
+    for name, rels in synced_lists(lib).items():
+        have = set(rels)
+        mine = [r for r in (unicodedata.normalize("NFC", s["rel"]) for s in extras.tail(lib, name)) if r not in have]
+        out.append({"id": SYNCED + name, "name": name, "n": len(have) + len(mine), "extras": mine})
+    return out
+
+
+def synced_do(op, name, keys):
+    """A song put into a synced playlist by you, or one you put there taken out again (extras.py): (answer, error)."""
+    if op not in ("add", "remove"):
+        return None, "bad request"
+    lib = library_kept(fresh=True)
+    lists = synced_lists(lib)
+    if name not in lists:
+        return None, "That playlist is gone."
+    nfc = lambda x: unicodedata.normalize("NFC", x)
+    if op == "add":  # (only songs here, and never one SoundCloud lists there already)
+        have = {nfc(s["rel"]) for s in lib} - set(lists[name])
+        n = extras.add(DIR, name, [k for k in keys if nfc(k) in have])
+    else:
+        n = extras.remove(DIR, name, keys)
+    if n:
+        oneflight.bump(DIR, "lists")
+        dj_change("list", 2)
+    return {"n": n, "v": oneflight.version(DIR, "lists"), "lists": my_lists_view(), "synced": synced_view()}, None
 
 
 def my_lists_view():
@@ -5732,7 +5785,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
             v = oneflight.version(DIR, "lists")  # (before the lists: never older lists with a newer version)
-            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
+            return self.send(200, {"lists": my_lists_view(), "synced": synced_view(), "busy": sorted(_mine_busy),
+                                   "problem": myplaylists.problem(DIR) or extras.problem(DIR),
                                    "v": v})
         if self.path == "/api/tags":  # your tags (tags.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
@@ -5853,7 +5907,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
-            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+            return self.send(200, {"lists": my_lists_view(), "synced": synced_view(), "busy": sorted(_mine_busy),
+                                   "problem": myplaylists.problem(DIR) or extras.problem(DIR)})
         if path == "/m/api/lists":  # the same as the cloud gives them (mylists.js): what the Playlists screen reads
             try:
                 got = listsync.look(DIR, library_kept)
