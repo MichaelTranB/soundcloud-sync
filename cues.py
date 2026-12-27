@@ -2490,20 +2490,20 @@ def lost_merged(hist, truth_of):
             h["new"] = truth_of(h["rel"]).get(h["key"], h["new"])
 
 
-def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t, gone=None, late=()):
+def pad_apply(rel, edit, places, truth, bases, writes, hist, held, t, gone=None, wait=()):
     """Your edit of a song's pads on the page goes into the shared cues (truth), from where merge() takes it
     everywhere; a slot a library changed after you made the edit keeps that library's (the newest wins). A cue you
     took out is taken out of each place here (merge never takes one out). t: this song's state in cues-state.json.
     Returns True once the edit has reached every place (else it stays for the next run: a cue taken out that a
     place not here now, or not writable now, still holds). gone: {key: (when, place)}, cues you took out in a library
-    since its last run (yourwork.py): one taken out after your edit of the slot stays out. late: the pads you
-    set here before you changed the song in rekordbox (yourwork.older): as they are there, yours kept for Undo."""
+    since its last run (yourwork.py): one taken out after your edit of the slot stays out. wait: cues
+    changed in two libraries since your edit, which wait for your Go (yourwork.clash): yours is kept for Undo."""
     import cueedit
     there = [p for p in places if p.cues(rel) is not None]
     whole = True
     for key, want in sorted(cueedit.changed(edit).items()):
         now = truth.get(key)
-        if key in late:
+        if key in wait:
             hist.append({"rel": rel, "key": key, "place": "page", "old": want, "new": now, "lost": True})
             continue
         # (a kept stick's run only follows (FOLLOW): its libraries are never where a newer edit comes from, as in
@@ -3386,44 +3386,59 @@ def undoable(hist):
     return [h for h in hist if h["place"] == "mac" or h.get("lost")] if FOLLOW else hist
 
 
-def merge(rel, places, truth, bases, hist, held=None, hold=None):
+def edits_of(rel, key, places, now, bases):
+    """What each place's cue on a slot changed since the last run: [(when, rank, place, cue, what it was)]."""
+    edits = []
+    for p in places:
+        if key in getattr(p, "skip", {}).get(rel, ()):  # (a pad Traktor or VirtualDJ holds its own on, or a
+            continue  # cue waiting for your Go: neither taken in nor written over)
+        v, base = p.cues(rel).get(key), bases.setdefault(p.name, {}).get(key)
+        should = project(p.kind, key, now, rel) if now else None
+        if v is not None and v != base and v != should and not (FOLLOW and p.kind != "mac") \
+                and not same(p.kind, key, rel, v, base) and not same(p.kind, key, rel, v, should):
+            edits.append((p.time(rel, key), RANK[p.kind], p, v, base if base is not None else should))
+    return edits
+
+
+def newest(rel, key, now, edits):
+    """The slot's cue with every one of these edits (edits_of) in it, the newest last."""
+    if not edits:
+        return now
+    new = dict(now or max(edits, key=lambda e: e[:2])[3])  # (no shared cue on the pad, as after an Undo
+    # put a replaced one back: the edited cue is taken whole, not only what changed from its base, Codex)
+    for _, _, p, v, ref in sorted(edits, key=lambda e: e[:2]):  # oldest first, so the newest has the last say
+        ref = ref or {}
+        if ref and not near(p.kind, rel, v["ms"], ref["ms"]):  # moved: a cue set again there, taken whole
+            kept = project(p.kind, key, ref, rel) or {}  # (never one place's time with another's name: You
+            new = {**{f: x for f, x in new.items() if f not in kept}, **v}  # Got Me's F, Dec 21; what the
+            continue  # place can't hold, as Engine a loop's end, stays)
+        for f in set(v) | set(ref):
+            if f in ("ms", "end") and near(p.kind, rel, v.get(f), ref.get(f)):
+                continue  # (a time only as this place keeps it: the shared one stays)
+            if v.get(f) != ref.get(f):
+                new[f] = v.get(f)
+    return clean(new)
+
+
+def merge(rel, places, truth, bases, hist, held=None, hold=None, agreed=()):
     """One song: works out the newest value of every cue slot and what each place must get. Returns
     ({place name: {key: cue}} to write, {place name: number of slots it brought in}). hold ({key: cue},
     smart_pending): old smart cues of a song still to be worked out again; a place without them gets none (one
-    that has them still follows a change to them)."""
+    that has them still follows a change to them). agreed: slots changed in two places that were settled already
+    (yourwork.clash): the newest goes, not asked again."""
+    from yourwork import group
     hold = hold or {}
     writes, brought = {}, {}
     there = [p for p in places if p.cues(rel) is not None]
     keys = set(truth) | {k for p in there for k in p.cues(rel)}
     for key in sorted(keys):
         now = truth.get(key)
-        edits = []
-        for p in there:
-            if key in getattr(p, "skip", {}).get(rel, ()):  # (a pad Traktor or VirtualDJ holds its own on, or a
-                continue  # cue of its waiting for your Go: neither taken in nor written over)
-            v, base = p.cues(rel).get(key), bases.setdefault(p.name, {}).get(key)
-            should = project(p.kind, key, now, rel) if now else None
-            if v is not None and v != base and v != should and not (FOLLOW and p.kind != "mac") \
-                    and not same(p.kind, key, rel, v, base) and not same(p.kind, key, rel, v, should):
-                edits.append((p.time(rel, key), RANK[p.kind], p, v, base if base is not None else should))
+        edits = edits_of(rel, key, there, now, bases)
         if edits:
-            new = dict(now or max(edits, key=lambda e: e[:2])[3])  # (no shared cue on the pad, as after an Undo
-            # put a replaced one back: the edited cue is taken whole, not only what changed from its base, Codex)
-            for _, _, p, v, ref in sorted(edits, key=lambda e: e[:2]):  # oldest first, so the newest has the last say
-                ref = ref or {}
-                if ref and not near(p.kind, rel, v["ms"], ref["ms"]):  # moved: a cue set again there, taken whole
-                    kept = project(p.kind, key, ref, rel) or {}  # (never one place's time with another's name: You
-                    new = {**{f: x for f, x in new.items() if f not in kept}, **v}  # Got Me's F, Dec 21; what the
-                    continue  # place can't hold, as Engine a loop's end, stays)
-                for f in set(v) | set(ref):
-                    if f in ("ms", "end") and near(p.kind, rel, v.get(f), ref.get(f)):
-                        continue  # (a time only as this place keeps it: the shared one stays)
-                    if v.get(f) != ref.get(f):
-                        new[f] = v.get(f)
-            new = clean(new)
-            if GUARD is not None and len(edits) > 1 and new != now:  # (two apps changed it: an edit of yours
+            new = newest(rel, key, now, edits)
+            if GUARD is not None and len(edits) > 1 and new != now and key not in agreed:  # (two apps changed it: an edit of yours
                 win = sorted(edits, key=lambda e: e[:2])[-1]  # would be replaced, so it waits for your Go)
-                lost = [(e[2].name, e[3]) for e in edits if e is not win and lost_edit(e[2].kind, key, e[3], e[4],
+                lost = [(e[2].name, e[3]) for e in edits if group(e[2].name) != group(win[2].name) and lost_edit(e[2].kind, key, e[3], e[4],
                                                                                         new, rel)]
                 if lost and not GUARD.check(rel, key, (win[2].name, win[3]), lost):
                     continue
@@ -4109,12 +4124,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if p.kind == "engine" and rel in CLOCK and p.name not in t:  # old one kept for Undo; one only on
                     bases[p.name].update({k: v for k, v in (p.cues(rel) or {}).items() if k in truth})  # Engine comes in)
             his = rel in me.his and (rel not in mfix or rel in me.new)
-            late = yourwork.older(me, rel, pads[rel]) if rel in pads else set()
-            page = set(cueedit.changed(pads[rel])) - late if rel in pads else ()
-            yourwork.take(me, rel, places, truth, bases, writes, hist, held, state, song, twins_of(rel),
-                          {**{k: (pads[rel].get("times") or {}).get(k, pads[rel].get("t", 0)) for k in page},
-                           **{k: float("inf") for k in mfix.get(rel) or ()}},
-                          {f"hot:{LETTERS[int(i)]}" for i in (sin[rel][1] if rel in sin else ())}, late)
+            page = {**{k: (pads[rel].get("times") or {}).get(k, pads[rel].get("t", 0))
+                       for k in (cueedit.changed(pads[rel]) if rel in pads else ())},
+                    **{k: float("inf") for k in mfix.get(rel) or ()}}
+            wait = yourwork.clash(me, rel, places, truth, bases, state, page)
+            yourwork.take(me, rel, places, truth, bases, writes, hist, held, state, song, twins_of(rel), page,
+                          {f"hot:{LETTERS[int(i)]}" for i in (sin[rel][1] if rel in sin else ())}, wait)
             sure = rel in mfix and not _set_since(rel, places, bases, truth)  # (a cue set after its plan: his,
             snap = _mend_snap(truth, writes, rel) if rel in mfix else None  # so its own fill looks again)
             if not his or song.get("hand"):  # (hand: your own edit of one of The Crate's cues on the page)
@@ -4139,15 +4154,18 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 if rel in redone else set()
             n0 = len(hist)
             if rel in pads:
-                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t, me.gone.get(rel), late):
+                if pad_apply(rel, pads[rel], places, truth, bases, writes, hist, held, t, me.gone.get(rel), wait):
                     taken[rel] = pads[rel].get("t")
-                force[rel] = set(cueedit.changed(pads[rel])) - late
+                force[rel] = set(cueedit.changed(pads[rel])) - wait
             holds[rel] = {} if his else {k: v for k, v in smart_pending(rel, song, truth).items()
                                          if k not in force.get(rel, ())}
             n = len(hist)
             bare = {k for k in bare if not truth.get(k)}  # (a pad filled since isn't the analysis files' cue)
             smart_old(rel, song, twins_of(rel), places, bases, lead_of(dir, rel, songs))
-            w, b = merge(rel, places, truth, bases, hist, held, holds[rel])
+            w, b = merge(rel, places, truth, bases, hist, held, holds[rel], me.agreed.get(rel, ()))
+            yourwork.on_way(state, rel, {*force.get(rel, ()), *[k for n, e in (me.edits.get(rel) or {}).items()
+                                                                if not yourwork.side(n) for k in e],
+                                         *[f"hot:{LETTERS[int(i)]}" for i in (sin[rel][1] if rel in sin else ())]}, held)
             nameless_note(state, rel, truth, bare, mnames.get(rel) if rel in mfix else None)
             now = (state.get("nameless") or {}).get(rel) or {}
             gone = {**{k: ms for k, ms in marks0.items() if now.get(k) != ms}, **rednames.get(rel, {})}
