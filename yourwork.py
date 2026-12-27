@@ -356,8 +356,10 @@ def recall(dir, state, places, rels, sent, known=lambda rel, kind, have: {}):
                     continue
                 at = p.time(rel, key)
                 out.setdefault(rel, {})[key] = (v, at, p.name)
-                if alike(key, v, now) or any(alike(key, v, e) for e in ever.get((rel, key), ())):
-                    continue  # (the shared cues have it, or had it and it was changed since)
+                # (what yours replaced is back, or another cue of The Crate's own, or none as it once had one there: "gone")
+                put_back = now and alike(key, was, now) or key in known(rel, p.kind, {key: now or v})
+                if alike(key, v, now) or not put_back and any(alike(key, v, e) for e in ever.get((rel, key), ())):
+                    continue  # (the shared cues have it, or had it and you changed it since: The Crate's own is no change)
                 if (p.name, rel, key) not in last and any(q.kind == "mac" and q.cues(rel) is not None and
                                                           q.time(rel, key) >= at for q in places):
                     continue  # (later on the Mac: only not on the stick yet)
