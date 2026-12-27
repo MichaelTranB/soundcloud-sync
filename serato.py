@@ -717,7 +717,7 @@ def write(usb, songs, lists, app=None, src=None, mine=(), folders=()):
     ledger.put_mine(
         rec, [(i, safe(n) + ".crate", [r for r in rels if r in there]) for i, n, rels in mine or ()],
         [(i, safe(n), ids) for i, n, ids in folders or ()], lambda: {t: t for t in tops}, own_now.get, own_made,
-        own_name, lambda top: False, own_fill, hold, alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate")
+        own_name, lambda top: False, own_fill, hold, alt=lambda f, k: f"{f[:-len('.crate')]} ({k}).crate", swap=swaps)
     for r in own_recs():  # (what only The Crate wrote: see sealed())
         if not r.get("folder"):
             continue

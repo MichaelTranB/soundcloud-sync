@@ -27,7 +27,8 @@ SHOW = ("f1", "Friday 1/2", ["p1", "p2"])
 
 class Rules:
     """The rules, run on each library below. `run_`(mine, folders) is a whole writer run; `look`() all that is there,
-    {top folder: {list: [songs]}}; `hand`(folder, list, songs) a list made there by hand, with its folder if new."""
+    {top folder: {list: [songs]}}; `hand`(folder, list, songs) a list made there by hand, with its folder if new;
+    `leave`(folder, list, songs) the songs of a list there, changed by hand."""
     name = staticmethod(lambda n: n)  # (a name as this library keeps it)
 
     def named(self, *lists):
@@ -84,6 +85,61 @@ class Rules:
         self.assertNotIn("Main room", now)
         self.assertEqual((now[ledger.MINE], now["Closing"]), (self.named(WARM), self.named(PEAK)))
 
+    def held(self, *lists, folders=(SHOW,)):
+        """Two runs with these playlists, the second with nothing to write: what is there then."""
+        self.run_([*lists], [*folders])
+        was = self.state()
+        self.run_([*lists], [*folders])
+        self.assertEqual(self.state(), was)
+        return self.look()
+
+    def test_a_song_you_take_out_there_stays_out(self):
+        show, later = self.name(SHOW[1]), ("p3", "Later", ["a.mp3", "b.mp3"])
+        was = self.held(WARM, PEAK, later)
+        self.leave(show, self.name(WARM[1]), ["c.mp3"])
+        self.leave(ledger.MINE, "Later", ["b.mp3"])
+        now = {**was, show: {**was[show], self.name(WARM[1]): ["c.mp3"]}, ledger.MINE: {"Later": ["b.mp3"]}}
+        self.assertEqual(self.look(), now)
+        self.assertEqual(self.held(WARM, PEAK, later), now)
+        warm = (*WARM[:2], ["c.mp3", "a.mp3", "b.mp3"])  # (a song you add in The Crate still comes)
+        now[show][self.name(WARM[1])] = ["c.mp3", "b.mp3"]
+        self.assertEqual(self.held(warm, PEAK, later), now)
+        self.leave(show, self.name(PEAK[1]), [])  # (its only song)
+        now[show][self.name(PEAK[1])] = []
+        self.assertEqual(self.held(warm, PEAK, later), now)
+
+    def test_a_song_you_took_out_there_comes_back_when_you_put_it_back(self):
+        show, name = self.name(SHOW[1]), self.name(WARM[1])
+        self.held(WARM)
+        self.leave(show, name, ["c.mp3"])
+        self.assertEqual(self.held(WARM)[show], {name: ["c.mp3"]})
+        self.leave(show, name, ["c.mp3", "a.mp3"])  # (there)
+        self.assertEqual(self.held(WARM)[show], {name: ["c.mp3", "a.mp3"]})
+        self.leave(show, name, ["c.mp3"])
+        self.assertEqual(self.held(WARM)[show], {name: ["c.mp3"]})
+        self.held((*WARM[:2], ["c.mp3"]))  # (or in The Crate: out of the playlist, and in again)
+        self.assertEqual(self.held(WARM)[show], {name: ["c.mp3", "a.mp3"]})
+
+    def test_a_song_you_took_out_there_stays_out_of_a_playlist_moved_or_renamed(self):
+        self.held(WARM, PEAK)
+        self.leave(self.name(SHOW[1]), self.name(WARM[1]), ["a.mp3"])
+        moved = ("p1", "Doors", WARM[2])  # (all before the next run)
+        now = self.held(moved, PEAK, folders=[("f1", SHOW[1], ["p2"]), ("f2", "Closing", ["p1"])])
+        self.assertEqual((now["Closing"], now[self.name(SHOW[1])]), ({"Doors": ["a.mp3"]}, self.named(PEAK)))
+        self.assertEqual(self.held(moved, folders=[])[ledger.MINE], {"Doors": ["a.mp3"]})
+
+    def test_a_song_you_take_out_after_the_update_stays_out_too(self):
+        self.held(WARM)
+        file = os.path.join(self.dir, "dj-lists-written.json")
+        with open(file) as f:
+            data = json.load(f)
+        self.assertTrue([r["mine"].pop("songs") for r in data.values() if "mine" in r])
+        with open(file, "w") as f:  # (as a version before this one kept it)
+            json.dump(data, f)
+        self.assertEqual(self.held(WARM)[self.name(SHOW[1])], self.named(WARM))
+        self.leave(self.name(SHOW[1]), self.name(WARM[1]), ["a.mp3"])
+        self.assertEqual(self.held(WARM)[self.name(SHOW[1])], {self.name(WARM[1]): ["a.mp3"]})
+
     def test_playlists_that_cant_be_read_leave_the_folders(self):
         self.run_([WARM, PEAK, LOOSE], [SHOW])
         was = self.look()
@@ -129,6 +185,13 @@ class InEngine(Rules, th.EngineHand):
         self.his(add, name, at()[0][0])
         for s in songs:
             self.add(name, s, parent=at()[0][0])
+
+    def leave(self, folder, name, songs):
+        at = self.q("SELECT id FROM Playlist WHERE title = ? AND parentListId = 0", folder)[0][0]
+        self.his("DELETE FROM PlaylistEntity WHERE listId = (SELECT id FROM Playlist WHERE title = ? AND "
+                 "parentListId = ?)", name, at)
+        for s in songs:
+            self.add(name, s, parent=at)
 
     def test_a_folder_renamed_in_the_crate_is_the_same_one_there(self):
         self.run_([WARM], [SHOW])
@@ -207,6 +270,20 @@ class OnTheUsb:
         held = {i: [songs[e[1]] for e in sorted(es)] for i, es in self.pdb.entries(p).items()}
         return {tree[t]["name"]: {tree[i]["name"]: held.get(i, []) for i in kids(t)} for t in kids(0)}
 
+    def edit(self, do):
+        """An edit in the older library alone: do(its rows, {name: number} of its playlists, of its songs)."""
+        p = self.read()
+        do(p, {r["name"]: i for i, r in self.pdb.tree(p).items()},
+           {os.path.basename(x[4]): x[3] for x in self.pdb.tracks(p)})
+        with open(self.file, "wb") as f:
+            f.write(p.done())
+
+    def hold(self, p, id, songs):
+        for _, _, pg, i, _ in self.pdb.entries(p).get(id, []):
+            p.drop(pg, i)
+        for n, t in enumerate(songs, 1):
+            p.add(self.pdb.ENTRIES, lambda shift: self.pdb.entry_row({"n": n, "track": t, "list": id}, shift))
+
 
 @alone
 @unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
@@ -231,6 +308,15 @@ class InRekordboxOnTheUsb(Rules, OnTheUsb, th.RekordboxUsbHand):
         for s in songs:
             self.sql("INSERT INTO playlist_content SELECT p.playlist_id, c.content_id, 1 FROM playlist p, content c "
                      "WHERE p.name = :n AND p.playlist_id_parent = :p AND c.fileName = :s", n=name, p=at()[0][0], s=s)
+
+    def leave(self, folder, name, songs):  # (in both libraries, as rekordbox does)
+        at = self.sql("SELECT p.playlist_id FROM playlist p JOIN playlist t ON t.playlist_id = p.playlist_id_parent "
+                      "WHERE p.name = :n AND t.name = :f AND t.playlist_id_parent = 0", n=name, f=folder)[0][0]
+        self.sql("DELETE FROM playlist_content WHERE playlist_id = :p", p=at)
+        for n, s in enumerate(songs, 1):
+            self.sql("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) SELECT :p, content_id, :n "
+                     "FROM content WHERE fileName = :s", p=at, n=n, s=s)
+        self.edit(lambda p, lists, ids: self.hold(p, at, [ids[s] for s in songs]))
 
     def test_a_folder_renamed_in_the_crate_is_the_same_one_there(self):
         self.run_([WARM], [SHOW])
@@ -278,14 +364,6 @@ class TheOlderLibraryByHand(OnTheUsb, th.RekordboxUsbHand):
     HIS = {"Untitled Folder": {"Untitled Playlist": []}, "Mine": {"Warm": ["b.mp3", "a.mp3"]}}
     named = staticmethod(lambda *lists: {n: songs for _, n, songs in lists})
 
-    def edit(self, do):
-        """An edit in the older library alone: do(its rows, {name: number} of its playlists, of its songs)."""
-        p = self.read()
-        do(p, {r["name"]: i for i, r in self.pdb.tree(p).items()},
-           {os.path.basename(x[4]): x[3] for x in self.pdb.tracks(p)})
-        with open(self.file, "wb") as f:
-            f.write(p.done())
-
     def list_(self, p, id, name, parent, seq, songs=(), folder=False):
         row = {"parent": parent, "seq": seq, "id": id, "folder": folder, "name": name}
         old = self.pdb.tree(p).get(id)
@@ -294,12 +372,6 @@ class TheOlderLibraryByHand(OnTheUsb, th.RekordboxUsbHand):
         p.add(self.pdb.TREE, lambda shift: self.pdb.tree_row(row, shift))
         if not folder:
             self.hold(p, id, songs)
-
-    def hold(self, p, id, songs):
-        for _, _, pg, i, _ in self.pdb.entries(p).get(id, []):
-            p.drop(pg, i)
-        for n, t in enumerate(songs, 1):
-            p.add(self.pdb.ENTRIES, lambda shift: self.pdb.entry_row({"n": n, "track": t, "list": id}, shift))
 
     def takeout(self, p, id):
         self.hold(p, id, [])
@@ -507,8 +579,6 @@ class TheOlderLibraryByHandAlone(TheOlderLibraryByHand):
 @alone
 @unittest.skipUnless(HAVE_RB, "needs the analyser's Python (pyrekordbox)")
 class ChangedInBoth(OnTheUsb, th.RekordboxUsbHand):
-    edit, hold = TheOlderLibraryByHand.edit, TheOlderLibraryByHand.hold
-
     def test_the_later_edit_is_the_newer_librarys(self):
         self.run_([LOOSE], [])
         self.edit(lambda p, lists, songs: self.hold(p, lists["House"], [songs["b.mp3"]]))
@@ -546,6 +616,15 @@ class InRekordboxOnTheMac(Rules, th.RekordboxMacHand):
             self.db.add_to_playlist(p, self.db.get_content(FolderPath=os.path.join(self.src, s)).one().ID)
         self.db.session.commit()
 
+    def leave(self, folder, name, songs):
+        p = self.db.get_playlist(Name=name, ParentID=self.db.get_playlist(Name=folder, ParentID="root").one().ID).one()
+        for s in list(p.Songs):
+            self.db.remove_from_playlist(p, s)
+        for s in songs:
+            self.db.add_to_playlist(p, self.db.get_content(FolderPath=os.path.join(self.src, s)).one().ID)
+        self.db.session.commit()
+        self.db.session.expire_all()
+
 
 @alone
 class InSerato(Rules, th.SeratoHand):
@@ -579,6 +658,10 @@ class InSerato(Rules, th.SeratoHand):
             if not os.path.exists(os.path.join(self.sub, f + ".crate")):
                 with open(os.path.join(self.sub, f + ".crate"), "wb") as fh:
                     fh.write(self.se.crate(["SoundCloud Sync/" + r for r in rels]))
+
+    def leave(self, folder, name, songs):
+        with open(os.path.join(self.sub, f"{folder}%%{name}.crate"), "wb") as fh:
+            fh.write(self.se.crate(["SoundCloud Sync/" + r for r in songs]))
 
 
 class Others(Rules, to.Base):
@@ -629,6 +712,17 @@ class InTraktor(Others):
         t.find("SUBNODES").set("COUNT", str(len(t.find("SUBNODES"))))
         tree.write(self.nml, encoding="UTF-8", xml_declaration=True)
 
+    def leave(self, folder, name, songs):
+        tree = ET.parse(self.nml)
+        at = lambda up, n: next(x for x in up.find("SUBNODES") if x.get("NAME") == n)
+        p = at(at(tree.getroot().find("PLAYLISTS").find("NODE"), folder), name).find("PLAYLIST")
+        for e in p.findall("ENTRY"):
+            p.remove(e)
+        for s in songs:
+            ET.SubElement(ET.SubElement(p, "ENTRY"), "PRIMARYKEY", TYPE="TRACK", KEY=self.key(s))
+        p.set("ENTRIES", str(len(songs)))
+        tree.write(self.nml, encoding="UTF-8", xml_declaration=True)
+
 
 class InVirtualDJ(Others):
     KIND = "vdj"
@@ -650,6 +744,7 @@ class InVirtualDJ(Others):
         to.put(os.path.join(otherdj.mylists(self.vdj), folder, name + ".vdjfolder"),
                '<?xml version="1.0" encoding="UTF-8"?>\r\n<VirtualFolder noDuplicates="no">\r\n' + "".join(
                    f'  <song path="{self.path(s)}" size="4096" />\r\n' for s in songs) + "</VirtualFolder>\r\n")
+    leave = hand
 
 
 class Store(unittest.TestCase):

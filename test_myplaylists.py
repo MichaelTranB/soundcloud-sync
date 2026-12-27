@@ -155,7 +155,63 @@ class FromALink(Temp):
 
 
 class Ledger(unittest.TestCase):
-    """ledger.mine: the decks' copy of your playlists follows the page; a list there The Crate never made stays."""
+    """ledger.mine: the decks' copy of your playlists follows the page; a list there The Crate never made stays.
+    ledger.put_mine: and a song you took out of one there stays out."""
+    def put(self, rec, deck, yours, **more):
+        """A run on `deck` ({list: [keys]}, in one folder): what mine_due() said just before, of a copy."""
+        make = lambda name: deck.setdefault("at", name) and 1
+        look = dict(tops=lambda: {1: deck["at"]} if "at" in deck else {},
+                    lists=lambda i: [(n, ks) for n, ks in deck.items() if n != "at"])
+
+        def fill(i, final, gone, renames):
+            for n in [n for n in deck if n != "at"]:
+                deck.pop(n)
+            deck.update(final)
+        due = ledger.mine_due(json.loads(json.dumps(rec)), yours, (), **look, **more)
+        ledger.put_mine(rec, yours, (), make=make, rename=None, drop=None, fill=fill, **look, **more)
+        json.dumps(rec)  # (it can be kept)
+        return due
+
+    def test_a_song_you_took_out_when_its_row_is_another_now(self):
+        rec, deck = {}, {}
+        self.assertTrue(self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])]))
+        self.assertFalse(self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])]))
+        deck["Warm up"] = ["1", "3"]
+        self.assertFalse(self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])]))
+        # the same song twice there: 2 is 7 from now on (still out), 3 is 8 (not a song you took out)
+        self.assertTrue(self.put(rec, deck, [("p1", "Warm up", [1, 7, 8])], swap={2: 7, 3: 8}))
+        self.assertEqual(deck["Warm up"], ["1", "8"])
+        self.assertFalse(self.put(rec, deck, [("p1", "Warm up", [1, 7, 8])]))
+        self.assertEqual(deck["Warm up"], ["1", "8"])
+
+    def test_a_song_you_took_out_while_its_file_was_away(self):
+        rec, deck = {}, {}
+        self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])])
+        self.put(rec, deck, [("p1", "Warm up", [1])], hold=[2, 3])  # (their rows wait for their files)
+        self.assertEqual(deck["Warm up"], ["1", "2", "3"])
+        deck["Warm up"] = ["1", "3"]
+        self.put(rec, deck, [("p1", "Warm up", [1])], hold=[2, 3])
+        self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])])  # (both files are there again)
+        self.assertEqual(deck["Warm up"], ["1", "3"])
+
+    def test_a_song_you_took_out_of_a_list_kept_as_it_is(self):
+        rec, deck, kept = {}, {}, [(ledger.KEEP + "p1", "Warm up", [])]
+        self.put(rec, deck, [("p1", "Warm up", [1, 2])])
+        deck["Warm up"] = ["2"]
+        self.assertFalse(self.put(rec, deck, kept))
+        self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])])
+        self.assertEqual(deck["Warm up"], ["2", "3"])
+        self.assertFalse(self.put(rec, deck, kept))
+        self.put(rec, deck, [("p1", "Warm up", [1, 2, 3])])
+        self.assertEqual(deck["Warm up"], ["2", "3"])
+
+    def test_a_list_you_deleted_there_is_made_again(self):
+        rec, deck = {}, {}
+        self.put(rec, deck, [("p1", "Warm up", [1, 2]), ("p2", "Later", [1])])
+        deck.pop("Later")  # (none of its songs was taken out)
+        self.put(rec, deck, [("p1", "Warm up", [1, 2]), ("p2", "Later", [1])])
+        self.assertEqual(deck["Later"], ["1"])
+
     def test_made_renamed_and_deleted(self):
         rec = {}
         final, gone, ren = ledger.mine(rec, [], [("p1", "Warm up", [1, 2])])

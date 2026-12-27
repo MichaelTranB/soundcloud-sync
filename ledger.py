@@ -234,14 +234,45 @@ def groups(rec, mine, folders=()):
     return out + [(r, "", own(f)) for f, r in had.items() if f not in names]
 
 
-def put_mine(rec, yours, folders, tops, lists, make, rename, drop, fill, hold=(), alt=None):
+def _taken_out(rec, yours, tops, lists, hold=(), swap=None):
+    """Your own playlists less the songs you took out of them on this deck: those stay out of its copy, whichever
+    folder the playlist is in, until you put them back there, or take them out of the playlist in The Crate too (added
+    to it again, they come again). `rec["songs"]` is {playlist id: {"last": the songs last put in its copy, "out": the
+    ones you took out since}}, brought up to date here; put_mine() then notes the new "last". A copy that is gone (or
+    not to be told: KEEP) says nothing about its songs."""
+    swap, hold = {str(a): str(b) for a, b in (swap or {}).items()}, {str(k) for k in hold}
+    as_now = lambda ks: {swap.get(str(k), str(k)) for k in ks or ()}
+    top, now = dict(tops()), {}
+    for r in [rec, *(rec.get("folders") or {}).values()]:
+        id, _ = mine_folder(r, top, MINE, lists)
+        held = dict(lists(id) or []) if id is not None else {}
+        now.update({i: as_now(held[n]) for i, n in (r.get("ids") or {}).items() if n in held})
+    was, songs, left = rec.pop("songs", None) or {}, {}, []
+    for i, name, keys in yours or ():
+        at = str(i).removeprefix(KEEP)
+        s = {f: as_now(ks) for f, ks in was.get(at, {}).items()}
+        if at == str(i):
+            here = now.get(at)
+            out = s.get("out", set()) | (s.get("last", set()) - here if here is not None else set())
+            s["out"] = (out - (here or set())) & ({str(k) for k in keys} | hold)
+            keys = [k for k in keys if str(k) not in s["out"]]
+        songs[at] = {f: sorted(ks) for f, ks in s.items() if ks}
+        left.append((i, name, keys))
+    songs = {i: s for i, s in songs.items() if s}
+    if songs:
+        rec["songs"] = songs
+    return left
+
+
+def put_mine(rec, yours, folders, tops, lists, make, rename, drop, fill, hold=(), alt=None, swap=None):
     """Your own playlists on a deck, each in its folder: "My playlists", or a folder of yours beside it (groups()).
     Every writer goes through here with what it does on its own library: `tops`() {id: name} of all it has at the
     top; `lists`(id) what a folder holds [(name, [keys])] (None: not a folder); `make`(name) and `rename`(id, name)
     a folder, each returning its id; `drop`(id) an empty one (False: something of yours is still in it, so it
     stays); `fill`(id, final, delete, renames) brings it to mine()'s plan. A folder of yours with nothing left in it
-    goes; "My playlists" stays, as does anything you made there yourself."""
-    for r, base, its in groups(rec, yours, folders):
+    goes; "My playlists" stays, as does anything you made there yourself, and a song you took out of one of them
+    there stays out (_taken_out()). `swap`: {row that left: row that took its places}, as in plan()."""
+    for r, base, its in groups(rec, _taken_out(rec, yours, tops, lists, hold, swap), folders):
         named, there = r is not rec, dict(tops())
         id, name = mine_folder(r, there, base or MINE, lists)
         if id is None:
@@ -260,13 +291,16 @@ def put_mine(rec, yours, folders, tops, lists, make, rename, drop, fill, hold=()
         if id is not None:
             final, delete, renames = mine(r, lists(id) or [], its, hold, alt)
             fill(id, final, delete, renames)
+            done = dict(final)
+            for i in [str(i) for i, _, _ in its if not str(i).startswith(KEEP)]:
+                rec.setdefault("songs", {}).setdefault(i, {})["last"] = list(done[r["ids"][i]])
         if named and not final and (id is None or drop(id) is not False):
             rec["folders"] = {k: v for k, v in rec["folders"].items() if v is not r}
             if not rec["folders"]:
                 rec.pop("folders")
 
 
-def mine_due(rec, yours, folders, tops, lists, hold=()):
+def mine_due(rec, yours, folders, tops, lists, hold=(), swap=None):
     """Whether put_mine() would change anything on this deck (`rec` as it would be then: give it a copy)."""
     todo, new = [], object()  # (new: a folder still to be made)
     there = lambda i: [] if i is new else lists(i)
@@ -275,7 +309,7 @@ def mine_due(rec, yours, folders, tops, lists, hold=()):
     def fill(id, final, delete, renames):
         if delete or renames or final != [(n, [str(k) for k in ks]) for n, ks in there(id) or []]:
             note(id)
-    put_mine(rec, yours, folders, tops, there, lambda n: note(new), note, note, fill, hold)
+    put_mine(rec, yours, folders, tops, there, lambda n: note(new), note, note, fill, hold, swap=swap)
     return bool(todo)
 
 
@@ -322,9 +356,9 @@ def mine_made(rec, id, name, base=None):
 
 def mine(rec, current, wanted, hold=(), alt=None):
     """Your own playlists, inside The Crate's own folder for them (mine_folder()): The Crate's page is where you
-    change them, so each deck's copy follows it exactly. `rec` is this library's record of them ({"ids": {playlist
-    id: name written}}, updated in place); `current` the lists in that folder now [(name, [keys])]; `wanted`
-    [(id, name, [keys])] in your order. Returns (the lists it should hold, in order: [(name, [keys])], the names to
+    change them, so each deck's copy follows it exactly (`wanted` comes less what you took out there: put_mine()).
+    `rec` is this library's record of them ({"ids": {playlist id: name written}}, updated in place); `current` the
+    lists in that folder now [(name, [keys])]; `wanted` [(id, name, [keys])] in your order. Returns (the lists it should hold, in order: [(name, [keys])], the names to
     delete, the lists renamed: [(old name, new name)]). A list renamed is renamed there (never deleted and made
     again); a list you deleted goes from there. Only a list The Crate wrote is ever changed or deleted: one put in
     that folder by hand stays exactly as it is, and one of yours with its name is written beside it as "Name (2)"

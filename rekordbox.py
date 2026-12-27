@@ -487,7 +487,8 @@ def sync(db, job, models, running, db_file):
         return [(nfc(k.Name), members(k)) for k in own_kids(i)] if p is not None and p.Attribute == 1 else None
     lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (
         top is not None and (bool(plan[1]) or plan[0] != current)) or (not skip_mine and ledger.mine_due(
-            look.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held))
+            look.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held,
+            swap={str(d.ID): str(l.ID) for d, l in merges}))
     same_lists, stale = not lists_due, []
     # covers: tracks whose file carries one and whose row has none yet
     arts = {s["rel"]: a for s in songs if not getattr(have.get(nfc(path[s["rel"]])), "ImagePath", "")
@@ -703,7 +704,8 @@ def sync(db, job, models, running, db_file):
             lay(db.get_playlist(ID=i), final, kid)
         if not skip_mine:
             ledger.put_mine(rec.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held, own_made,
-                            own_name, own_gone, own_fill)
+                            own_name, own_gone, own_fill,
+                            swap={**passed, **{str(d.ID): str(l.ID) for d, l in merges}})
         settled = revived(db, models, have, revive, tomb_file(job), grids,
                           {getattr(top, "ID", None), *ledger.own_tops(rec.get("mine"))}) if revive else []
         if running(changed=False):  # (opened since the look above: it would write over all of this)

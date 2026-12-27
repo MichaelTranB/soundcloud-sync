@@ -5,9 +5,9 @@ playlist link: its songs already here go in, in the playlist's order; the rest g
 Soulseek, a free download, the shop links) and join it, at their place, when they land.
 
 The decks get them in a folder of their own, "My playlists" (ledger.mine): never mixed with The Crate's own
-playlists. A name you typed is never lost: one already taken gets " (2)". A playlist can go in a folder of yours
-("folders", a playlist's "folder"): each deck then has that folder beside "My playlists", with its playlists in it
-(ledger.put_mine).
+playlists. A song you take out of one there stays out there (ledger.put_mine). A name you typed is never lost: one
+already taken gets " (2)". A playlist can go in a folder of yours ("folders", a playlist's "folder"): each deck then
+has that folder beside "My playlists", with its playlists in it (ledger.put_mine).
 
 An item is {"rel"} (a song here), or a song still on the way: {"link", "artist", "title", "secs"} (Spotify, Apple
 Music) or {"url"} (a SoundCloud track); "rel" is filled in once it is here (fill()).

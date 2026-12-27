@@ -1375,13 +1375,15 @@ def one(job, master=None, is_open=running):
                                                     "= :t ORDER BY sequenceNo", t=t)]
         own_held = lambda t: [(nfc(n), [str(k) for k in members(pid)]) for pid, n in own_kids(t)] if run(
             "SELECT attribute FROM playlist WHERE playlist_id = :t", t=t).scalar() == 1 else None
+        own_rec = copy.deepcopy(rec.get("mine") or {})  # (as it would be after this run)
         if not skip_mine:
-            lists_due = lists_due or ledger.mine_due(copy.deepcopy(rec.get("mine") or {}), own_ids(),
-                                                     job.get("folders"), own_tops, own_held, hold)
+            lists_due = lists_due or ledger.mine_due(own_rec, own_ids(), job.get("folders"), own_tops, own_held, hold)
         old_covers = [r for r in covers if at[r] in own]
         mended = mend(job, run, own, is_open)
         if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
                 or lists_due or rename or retempo or recomment):
+            if own_rec:
+                rec["mine"] = own_rec
             ledger.keep(app, key, rec, under)  # (what is missing, and the first look's record)
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
@@ -1634,7 +1636,7 @@ def one(job, master=None, is_open=running):
             if not skip_mine:
                 ledger.put_mine(rec.setdefault("mine", {}), own_ids(), job.get("folders"), own_tops, own_held, own_made,
                                 own_name, lambda t: run("DELETE FROM playlist WHERE playlist_id = :p", p=t), own_fill,
-                                hold)
+                                hold, swap=passed)
             run("UPDATE property SET numberOfContents = (SELECT count(*) FROM content)")
             pend = energy.pending(app, key, wrote)  # (just before: a run stopped after the commit still knows them as its own)
             lib.session.commit()

@@ -1429,7 +1429,7 @@ def write(usb, songs, lists, backups, mine=(), folders=()):
             return i
         if mine is not None:
             ledger.put_mine(
-                rec, mine, folders, hold=hold, lists=held, rename=named,
+                rec, mine, folders, hold=hold, swap=swap, lists=held, rename=named,
                 tops=lambda: con.execute("SELECT id, title FROM Playlist WHERE parentListId=0"),
                 make=lambda name: con.execute(
                     "INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, "
