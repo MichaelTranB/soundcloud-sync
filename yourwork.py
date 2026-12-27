@@ -157,6 +157,7 @@ class Yours:
         self.left = set()  # songs no record tells anything of (unnoted): yours from now on
         self.held = {}  # {rel: {place: {key: cue}}}: your edits as they were read, before anything is written
         self.saved = {}  # {rel: {place: keys}}: what only a player's own save changed (_players_save), no edit of yours
+        self.took = {}  # {rel: {key: (place, when, cue)}}: the song's other cues, taken as you left them there (take)
 
     def settle(self, rel):
         """Which of rekordbox's two libraries you changed the song in last."""
@@ -652,6 +653,9 @@ def record(me):
     for rel, g in me.gone.items():
         for k, (at, n) in g.items():
             out.setdefault(rel, {}).setdefault(k, {})[n] = [at, None]
+    for rel, t in me.took.items():
+        for k, (n, at, v) in t.items():
+            out.setdefault(rel, {}).setdefault(k, {}).setdefault(n, [at, v])
     return out
 
 
@@ -832,6 +836,7 @@ def take(me, rel, places, truth, bases, writes, hist, held, state, song, twins, 
                 bases.setdefault(q.name, {})[key] = w
         truth[key] = cues.clean({**{f: x for f, x in (now or {}).items() if f not in (want or {})}, **v, **kept})
         base[key] = v
+        me.took.setdefault(rel, {})[key] = (src.name, src.time(rel, key), dict(v))
 
 
 def _still(rel, key, places, state):
