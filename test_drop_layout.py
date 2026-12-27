@@ -2,7 +2,7 @@
 drops never move, to the millisecond, in any library. Libraries are in memory, songs invented.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_drop_layout"""
-import copy, json, os, re, shutil, struct, subprocess, tempfile, unittest
+import contextlib, copy, json, os, re, shutil, struct, subprocess, tempfile, time, unittest
 from unittest import mock
 
 import cues, droplayout, smartcues, smartedit, test_yourwork
@@ -348,6 +348,245 @@ class Four(test_yourwork.Base):
 
 DEAD = 2 ** 22 + 7  # (no such process)
 RAN = "2020-12-26 21:00:00"
+
+
+class Auto(Four):
+    """lay(): the layout as auto cues, for a song sure of its drops (smartcues.find's "lay")."""
+
+    def crates(self):  # (from before the layout was picked)
+        for f in ("cues-state.json", "cues-history.json", "smart-cues.json"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.dir, f))
+        self.pick("parts")
+        super().crates()
+        self.pick("drops")
+
+    def pick(self, layout):
+        with open(os.path.join(self.dir, "dj-settings.json"), "w") as f:
+            json.dump({"cueLayout": layout}, f)
+
+    def note(self, sure=True, **found):
+        """What find() left on the song: its drops, as sure as this."""
+        data = smartcues.load(self.dir)
+        song = data["songs"][SONG]
+        song["found"] = {**{k: [v, sure] for k, v in found.items()}, "sure": sure}
+        song["re"], song["rst"] = smartcues.VERSION, "x"
+        if sure:
+            song["lay"] = True
+        smartcues.save(self.dir, data)
+        return copy.deepcopy(song)
+
+    def lay(self):
+        a = self.ask()
+        return droplayout.lay(a["dir"], a["src"], self.dir, is_open=lambda: False, deck_open=lambda: False,
+                              backups=self.dir)
+
+    def rec(self):
+        return smartcues.load(self.dir)["songs"][SONG]
+
+    def runs(self):
+        return cues.load(os.path.join(self.dir, "cues-history.json"), [])
+
+    def test_every_library_gets_exactly_the_layout(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        self.assertEqual(self.lay(), "cues from the drops on 1 song")
+        for p in self.places:
+            self.assertEqual(self.spots(p), self.WANT, p.name)
+            self.assertEqual(p.cues(SONG)["hot:H"]["name"], "Drop 2 (85.1)")
+            self.assertEqual([p.cues(SONG)[PAD % x]["color"] for x in "ABCDF"], [GREEN, INTRO, YELLOW, RED, BLUE])
+        self.assertNotIn("lay", self.rec())
+
+    def test_no_room_leaves_the_pad_empty_and_the_old_cue_on_it_goes(self):
+        self.crates()
+        self.note(D=at(9), H=at(33))
+        self.lay()
+        for p in self.places:
+            self.assertEqual(self.spots(p), {"C": ms(1), "D": ms(9), "F": ms(17), "G": ms(25), "H": ms(33)}, p.name)
+
+    def test_one_drop_gets_a_to_d_only(self):
+        self.crates()
+        self.note(D=at(37))
+        self.lay()
+        for p in self.places:
+            self.assertEqual(sorted(self.spots(p)), list("ABCD"), p.name)
+
+    def test_not_sure_changes_nothing(self):
+        self.crates()
+        was, runs = self.now_on(), self.runs()
+        self.note(sure=False, D=at(37), H=at(85))
+        self.assertEqual((self.lay(), self.now_on(), self.runs()), ("", was, runs))
+
+    def test_a_drop_off_the_grid_changes_nothing_and_is_listed(self):
+        self.crates()
+        was = self.now_on()
+        self.note(D=at(37) + .1, H=at(85))
+        self.assertEqual((self.lay(), self.now_on()), ("", was))
+        self.assertIs(self.rec()["found"]["sure"], False)
+
+    def test_a_cue_of_yours_anywhere_keeps_the_song(self):
+        for i in range(4):
+            with self.subTest(place=i):
+                self.crates()
+                self.set(i, H={"ms": ms(41), "name": "Mine"})
+                was = self.now_on()
+                self.note(D=at(37), H=at(85))
+                self.assertEqual((self.lay(), self.now_on()), ("", was))
+                self.assertNotIn("lay", self.rec())
+
+    def test_one_of_the_crates_you_moved_or_took_off_keeps_the_song(self):
+        for pads in ({"C": {"ms": ms(18), "name": "Drop 1"}}, {"C": None}):
+            with self.subTest(pads=pads):
+                self.crates()
+                self.set(1, **pads)
+                was = self.now_on()
+                self.note(D=at(37), H=at(85))
+                self.assertEqual((self.lay(), self.now_on()), ("", was))
+
+    def test_a_second_run_changes_nothing(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        self.lay()
+        was, runs = self.now_on(), self.runs()
+        self.assertEqual(self.lay(), "")
+        for how in ("off", "new"):
+            self.age()
+            self.sync(self.places, smart=how)
+            self.assertEqual((self.now_on(), len(self.runs())), (was, len(runs)))
+        self.note(D=at(37), H=at(85))  # (a redo that finds the same)
+        self.lay()
+        self.assertEqual(self.now_on(), was)
+
+    def test_undo_puts_back_the_cues_and_the_songs_record(self):
+        for how in ("all", "redo"):
+            with self.subTest(how=how):
+                self.crates()
+                was, rec = self.now_on(), self.note(D=at(37), H=at(85))
+                self.lay()
+                self.assertNotEqual(self.now_on(), was)
+                kw = {} if how == "all" else {"only": [SONG], "since": time.time() - 5}
+                said = cues.undo(self.dir, self.src, "", is_open=lambda: False, **kw)
+                self.assertEqual(self.now_on(), was, said)
+                back = self.rec()
+                self.assertEqual([p["s"] for p in back["points"]], [p["s"] for p in rec["points"]])
+                self.assertFalse(back.get("lay") or smartedit.laid(back))
+                self.age()
+                self.sync(self.places, smart="new")
+                self.assertEqual(self.now_on(), was)
+
+    def test_a_stick_away_gets_them_on_its_pads_later(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        stick, self.places = self.places[2:], self.places[:2]
+        self.lay()
+        self.places += stick
+        self.age()
+        self.sync(self.places, smart="new")
+        for p in self.places:
+            self.assertEqual(self.spots(p), self.WANT, p.name)
+
+    def test_a_new_library_gets_them_on_their_pads(self):
+        self.crates()
+        self.note(D=at(9), H=at(33))
+        self.lay()
+        self.places.append(Fake("engine@Y", "engine", {SONG: {}}))
+        self.age()
+        self.sync(self.places, smart="new")
+        self.assertEqual(self.spots(self.places[-1]), self.spots(self.places[0]))
+
+    def test_your_own_drop_on_a_laid_song_moves_the_rest_with_the_button(self):
+        self.crates()
+        self.note(D=at(33), H=at(85))
+        self.lay()
+        self.age()
+        self.set(D={"ms": ms(37)})
+        self.go()
+        for p in self.places:
+            self.assertEqual({k: v for k, v in self.spots(p).items() if k in "ABCD"},
+                             {k: v for k, v in self.WANT.items() if k in "ABCD"}, p.name)
+
+    def test_your_start_cue_stays_and_the_rest_is_set(self):
+        self.crates()
+        for p in self.places:
+            for k in list(p.have[SONG]["cues"]):
+                p.have[SONG]["cues"].pop(k)
+            p.have[SONG]["cues"]["hot:A"] = {"ms": ms(1), "name": "1.1 Bars"}
+            p.have[SONG]["time"] = 0
+        data = smartcues.load(self.dir)
+        for k in ("done", "put", "placed"):
+            data["songs"][SONG].pop(k, None)
+        smartcues.save(self.dir, data)
+        cues.save(os.path.join(self.dir, "cues-state.json"), {"tracks": {}})
+        self.sync(self.places, smart="off")
+        self.age()
+        self.note(D=at(37), H=at(85))
+        self.lay()
+        for p in self.places:
+            self.assertEqual(self.spots(p), {**self.WANT, "A": ms(1)}, p.name)
+            self.assertEqual(p.cues(SONG)["hot:A"]["name"].split(" (")[0], "1.1 Bars")
+
+    def hears(self, sure=True, **found):
+        """What working the song out says of its drops from now on (the parts as ever)."""
+        heard = smartcues.points
+        smartcues.points = lambda *a, **k: {**heard(*a, **k), "found": {
+            **{d: [v, sure] for d, v in found.items()}, "sure": sure}}
+
+    def test_a_redo_leaves_the_cues_to_the_layouts_own_run(self):
+        for sure in (True, False):
+            with self.subTest(sure=sure):
+                self.crates()
+                was = self.now_on()
+                heard = smartcues.points
+                self.hears(sure, D=at(37), H=at(85))
+                data = smartcues.load(self.dir)
+                data["songs"][SONG]["again"] = True
+                smartcues.save(self.dir, data)
+                self.sync(self.places)
+                smartcues.points = heard
+                self.assertEqual(self.now_on(), was)
+                self.assertNotIn("again", self.rec())
+                self.lay()
+                self.assertEqual(self.now_on() == was, not sure)
+                self.assertEqual(self.spots(self.places[3]) == self.WANT, sure)
+
+    def test_a_new_song_gets_the_layout_or_nothing(self):
+        for sure in (True, False):
+            with self.subTest(sure=sure):
+                self.crates()
+                for f in ("cues-state.json", "cues-history.json", "smart-cues.json"):
+                    os.remove(os.path.join(self.dir, f))
+                self.places = [Fake(p.name, p.kind, {SONG: {}}) for p in self.places]
+                self.places[0].file = os.path.join(self.dir, "master.db")
+                heard = smartcues.points
+                self.hears(sure, D=at(37), H=at(85))
+                self.sync(self.places)
+                self.assertEqual([p.cues(SONG) for p in self.places], [{}] * 4)
+                self.lay()
+                self.assertEqual([self.spots(p) for p in self.places], [self.WANT if sure else {}] * 4)
+                self.age()
+                was = self.now_on()
+                self.sync(self.places)
+                self.lay()
+                self.assertEqual(self.now_on(), was)
+                self.assertIs(self.rec().get("found", {}).get("sure", True), sure)
+                if sure:
+                    cues.undo(self.dir, self.src, "", is_open=lambda: False)
+                    self.assertEqual([self.spots(p) for p in self.places], [{}] * 4)
+                smartcues.points = heard
+
+    def test_only_with_the_layout_picked_and_rekordbox_closed(self):
+        self.crates()
+        self.note(D=at(37), H=at(85))
+        was, a = self.now_on(), self.ask()
+        self.assertEqual(droplayout.lay(a["dir"], a["src"], self.dir, is_open=lambda: True,
+                                        deck_open=lambda: False), "")
+        self.pick("parts")
+        self.assertEqual((self.lay(), self.now_on()), ("", was))
+
+
+# (its own tests only, not Four's again)
+for _n in [n for n in dir(Four) if n.startswith("test_") and n not in vars(Auto)]:
+    setattr(Auto, _n, None)
 
 
 class Button(unittest.TestCase):

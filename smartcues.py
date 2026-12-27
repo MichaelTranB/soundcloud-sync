@@ -1267,6 +1267,9 @@ def points(path, pssi=None, step=None, grid=None, own=None, mine=False, lead=Non
             if d < 0:
                 d += float(song["at"][1]) - float(song["at"][0])
         out["down"] = round(d, 3)  # (bar numbers count from it: smartedit.bar)
+    if (step or {}).get("layout") == "drops":
+        import dropfind
+        out["found"] = dropfind.note(song, step, bool(heard.get("gridoff") or heard.get("unread")))
     return out
 
 
@@ -1559,6 +1562,8 @@ def rerun(have, got, lock=(), step=None, his=()):
     out["points"] = sorted([p for p in out["points"] if not (p["id"] in new and head(p) in was and not own(p))] +
                            keep, key=lambda p: p["s"])
     out["put"] = sorted(set(out["put"]) | locked)
+    for p in out["points"]:  # (from the drop layout back to this one: no pad is a cue's own)
+        p.pop("pad", None)
     start = smartedit.down(have)  # (a cue of yours on the song's start, as "1.1Bars", is no cue of yours for the
     # empty pads (smartedit.none_own()): "Capochino - Tipsy"'s redo left its Drop 2 Hit off with 3 pads free, Dec 19)
     mid = [k for k in keep if k["s"] - start > smartedit.start_tol(have.get("bar")) + 0.05]  # (as none_own() counts one)
@@ -1820,6 +1825,17 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
                 have["tries"] = have.get("tries", 0) + 1
                 changed = True
                 continue
+            if again and step.get("layout") == "drops":  # (the drop layout: droplayout.lay puts it on the song after
+                # this run when it's sure of every drop; else every cue stays as it is and the song is listed)
+                have["found"] = (got or {}).get("found") or {}
+                have.pop("lay", None)
+                if have["found"].get("sure"):
+                    have["lay"] = True
+                have["re"], have["rst"] = VERSION, tag
+                have.pop("again", None), have.pop("tries", None)
+                songs[rel] = have
+                changed = True
+                continue
             if again:
                 new = rerun(have, got, lock, step, his) if got and got["points"] else None
                 if new is None:  # (nothing found, or every cue The Crate put is yours now: it stays exactly as it is)
@@ -1875,6 +1891,10 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             changed = True
             continue
         keep = {k: v for k, v in have.items() if k in KEEP}
+        if step.get("layout") == "drops":  # (a new song: as above; not sure of its drops, it gets no auto cues)
+            got["points"] = []
+            if (got.get("found") or {}).get("sure"):
+                got["lay"] = True
         songs[rel] = {**keep, **got, "v": VERSION, "size": st.st_size, "rb": rb, "gs": gs, "pgs": gs, "pst": tag,
                       "re": VERSION}  # (worked out now: no redo for this VERSION)
         if (mine.failed or got.get("unread")) and got["points"] and n < TRIES:  # (a new song: kept, on no deck till

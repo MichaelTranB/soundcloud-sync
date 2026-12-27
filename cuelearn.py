@@ -754,6 +754,9 @@ def learnt(dir, rel=None):
         st["nine"] = True
     if style.get("up") == 16:  # (your Build-ups 16 bars before their Drops; 8, STEP's, adds nothing to the tag)
         st["up"] = 16
+    import smartedit
+    if smartedit.layout(dir) == "drops":  # (picked in the cue settings; nothing for the other, so no tag changes)
+        st["layout"] = "drops"
     return st
 
 

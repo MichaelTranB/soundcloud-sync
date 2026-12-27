@@ -1349,6 +1349,14 @@ def smart_fill(points, have, to_ms, bar_ms, memory, put=None, named=lambda p: p.
     import smartcues
     taken = {k for k, _ in have}
     hot = [v["ms"] for k, v in have if k.startswith("hot:")]
+    if any(p.get("pad") for p in points):  # (the drop layout: each on its own pad or not at all)
+        go = [p for p in points if p.get("pad") and "hot:" + p["pad"] not in taken
+              and all(abs(to_ms(p["s"]) - h) >= bar_ms for h in hot)]
+        if put is not None:
+            put.extend(p["id"] for p in go if "id" in p)
+        return {"hot:" + p["pad"]: {"ms": to_ms(p["s"]), "name": named(p), "color": colored(p) if colored else
+                                    smartcues.COLORS.get(p["label"].split(" ")[0], "#28e214")} for p in go}, \
+            len(points) - len(go)
     every = [v["ms"] for _, v in have]
     free = [f"hot:{x}" for x in LETTERS if f"hot:{x}" not in taken]
     add, left = {}, 0
@@ -2249,6 +2257,8 @@ def smart_order(song, kind, rel, cues, named=None, lift=False):
     took Build-ups off B and H, and its Drop 3 and Outro stayed memory cues). cues: {key: cue}. Returns {key: cue}
     for the pads that change, None for a memory cue taken off."""
     import smartedit
+    if smartedit.laid(song):  # (each on the pad the layout gives it)
+        return {}
     pts = {p["id"]: p for p in smartedit.ids(song)}
     mine = {k: pid for k, pid in smart_ours(smart_put(song), kind, rel, cues, named).items()
             if cues.get(k) and pid in pts and not smartedit.his(song, pts[pid])}
@@ -3915,6 +3925,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                      rel in p.failed for p in places), state, claim)
         songs = data["songs"]
         twins_of, me = smart_copies(songs), YOURS
+        for r, new in ((mend or {}).get("songs") or {}).items():  # (the drop layout's auto cues, droplayout.lay: the
+            if keep and r in rels and r not in pads and r not in me.his:  # song's record with them, in the same save)
+                songs[r] = new
+            else:  # (yours since)
+                mend["fix"].pop(r, None)
         mine = set(songs) if full else set(rels)  # (a run on some songs leaves the others' redo marks as they are)
         redone = {r: songs[r].pop("redid") for r in list(songs)
                   if r in mine and isinstance(songs[r], dict) and "redid" in songs[r]}
@@ -4161,7 +4176,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             if gone:  # (for Undo: they come back with their cues)
                 names[rel] = gone
             redid -= force.get(rel, set())  # (the redo's own changes, for Undo: not a pad you set in the Cue Editor)
-            redids[rel] = redid
+            redids[rel] = redid | (set(mwant.get(rel) or ()) if mend.get("auto") else set())
             for h in hist[n:]:
                 if h["key"] in redid:
                     h["redo"] = True
@@ -4175,7 +4190,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 keep_pads = force.get(rel, set())
                 if keep_pads:
                     hist[n0:] = [h for h in hist[n0:] if h.get("lost") or h["key"] not in keep_pads]
-                pre[rel] = redtruth.get(rel, before)
+                pre[rel] = redtruth.get(rel, mpre[rel] if rel in mpre and mend.get("auto") else before)
                 old_truth[rel] = {k: v for k, v in {**pre[rel], **{k: truth.get(k) for k in keep_pads}}.items()
                                   if v is not None}
             elif truth != before:  # (a cue added to an empty slot stays there too: Undo leaves it on the decks, so the
@@ -4356,7 +4371,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                          **({"labels": labels} if labels else {}), **({"renamed": renamed} if renamed else {}),
                          **({"nameless": names} if names else {}), **({"tinted": tinted} if tinted else {}),
                          **({"mend": {"run": mend.get("run"), "cues": mcues, "notes": mnotes,
-                                      **({"drops": True} if mend.get("drops") else {})}} if mfix else {})})
+                                      **({"drops": True} if mend.get("drops") else {})}}
+                            if mfix and not mend.get("auto") else {})})
             save(os.path.join(dir, "cues-history.json"), runs[-50:])
         if namer:  # (a library with no cues yet is known from now on too: the next ones there are new)
             state["read"] = sorted(known | {p.name for p in places})
@@ -4980,5 +4996,11 @@ if __name__ == "__main__":
             print("YOURS: " + got["yours"])
         if got["line"]:
             print(got["line"])
+        import cues as lib, droplayout  # (the drop layout, for the songs sure of their drops: a run of its own)
+        lib.FOLLOW, lib.LABEL, lib.OTHERS[:] = FOLLOW, LABEL, OTHERS
+        said = job.get("smart") and droplayout.lay(job["dir"], job["src"], job.get("usb") or "", **{
+            k: v for k, v in chosen(job).items() if k in ("rels", "keep", "bars", "look")})
+        if said:
+            print(said)
         for u in got["unmapped"][:20]:
             print(u, file=sys.stderr)

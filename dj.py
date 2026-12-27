@@ -48,7 +48,9 @@ DEFAULTS = {"cues": True,        # cue points kept in step between the decks' li
             "vdj": True}         # ...and VirtualDJ's database
 TEXTS = {"commentText": "\U0001f525"}  # options that are a line of text (one line, at most 140 characters)
 BAR_STYLES = (*bartag.STYLES, "custom")  # "Bar number in cue names": (25.1), / 25.1, - 25.1, 25.1, your own
-CHOICES = {"helper": ("claude", "codex")}  # Claude or Codex does the clicking (index.html); "" until picked
+CHOICES = {"helper": ("claude", "codex"),  # Claude or Codex does the clicking (index.html); "" until picked
+           "cueLayout": ("parts", "drops")}  # auto cues: each part in song order (also until picked), or counted
+#                                              back from the two drops (droplayout.py)
 MAIN_APPS = ("rekordbox", "engine", "serato")  # "Main app": the DJ app whose beat grids every other app plays
 #                                                (gridedit.carry); until picked, the one this Mac has (main_app)
 

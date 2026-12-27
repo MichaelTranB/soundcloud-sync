@@ -424,6 +424,126 @@ def run(dir, src, usb, rels, sync=None, keep=True, bars=True, look=None, mac_db=
     return (f"Cues filled in on {n} song{'s' * (n != 1)}" if n else "Nothing to fill in."), True, got
 
 
+GRID_MS = 15  # how far a drop the auto cues found may be off a bar line of rekordbox's grid and still be that bar
+
+
+def lays(rec, here, crates, own, grid, tpl=None, look=None):
+    """A song's cues by the layout from the two drops the auto cues found (dropfind.py): {pad: cue or None} for every
+    pad and memory cue that changes, or why not. here: its shared cues; crates: the keys that are The Crate's; own: your
+    cues in it anywhere (seconds)."""
+    import smartedit
+    found, drops = rec.get("found") or {}, {}
+    if not found.get("sure"):
+        return "not sure of its drops"
+    if not smartedit.none_own(own, rec.get("points") or [], rec.get("down"), rec.get("bar")):
+        return "cues of yours"
+    if not grid:
+        return "no beat grid in rekordbox"
+    for d in "DH":
+        if found.get(d):
+            i, off = grid.near(found[d][0] * 1000)
+            if abs(off) > GRID_MS or not grid.on_bar(grid.ms[i]):
+                return "its drop isn't on a bar line of rekordbox's grid"
+            drops["hot:" + d] = {"ms": int(grid.ms[i])}
+    got = song(drops, set(), grid, (), tpl, look)
+    if got["why"]:
+        return got["why"]
+    yours_ = {k for k, v in here.items() if v and k not in crates}  # (one cue at most, on the song's start: it stays)
+    if yours_ & {"hot:D", "hot:H"} & set(drops):
+        return "a cue of yours on the drop's pad"
+    want = {**{"hot:" + p: None for p in "ABCDEFGH"}, **{k: None for k in here if k in crates}, **got["fix"]}
+    return {k: v for k, v in want.items() if k not in yours_ and (v or here.get(k))}
+
+
+def laid(rec, cues, places=()):
+    """The song's record with the layout's cues ({pad: cue}) as its auto cues, and the one before it for Undo."""
+    import smartcues, smartedit
+    was = json.loads(json.dumps({k: v for k, v in rec.items() if k not in ("redid", "again", "lay", "found")
+                                 and k not in smartcues.LATE}))
+    new = json.loads(json.dumps({k: v for k, v in was.items() if k not in ("fill", "filled", "pst", "pgs", "noroom")}))
+    n = max([int(p["id"]) for p in smartedit.ids(new) if str(p["id"]).isdigit()] + [-1]) + 1
+    mine = smartedit.placed(new)
+    new["gone"] = (new.get("gone") or []) + [w for p in new.get("points") or [] if p["id"] in mine
+                                             for w in smartedit.gone_names(new, p)]
+    new["points"] = [{"s": v["ms"] / 1000, "label": PARTS[k[4:]], "id": str(n + i), "pad": k[4:], "said": v["name"]}
+                     for i, (k, v) in enumerate(sorted((k, v) for k, v in cues.items() if v and k.startswith("hot:")))]
+    new["put"] = sorted(p["id"] for p in new["points"])
+    new["placed"] = len(new["put"])
+    new["done"] = sorted(set(new.get("done") or []) | {"truth"})
+    new.setdefault("deck_at", int(time.time()))
+    new["rev"] = new.get("rev", 0) + 1  # (Serato's copies on the USB are looked at again)
+    new["redid"] = was if smartcues.cued(rec) else rec.get("redid") or was
+    return new
+
+
+def lay(dir, src, usb, rels=None, sync=None, keep=True, bars=True, look=None, mac_db=None, is_open=None,
+        deck_open=None, backups=None):
+    """The layout as auto cues: the songs whose drops the auto cues are sure of (smartcues.find: "lay") get it, in a
+    run of their own its Undo takes back whole; a song with cues of yours, or whose grid says another bar, keeps what
+    it has. Returns one line, "" for nothing done."""
+    import cueedit, cues, smartcues, smartedit
+    data = smartedit.load(dir)
+    due = [r for r, s in (data.get("songs") or {}).items() if isinstance(s, dict) and s.get("lay") and not s.get("off")
+           and (rels is None or r in set(rels))]
+    if not due or not keep or cues.FOLLOW or smartedit.layout(dir) != "drops" or (is_open or cues.running)() or \
+            (deck_open or _engine)():
+        return ""
+    state, tpl, pads = cues.load(os.path.join(dir, "cues-state.json"), {}), bartag.chosen(dir), set(cueedit.pending(dir))
+    ready = bool(usb) and os.path.isdir(usb)
+    twins, more = cues.smart_copies(data["songs"]), cues.serato_reader(dir, usb, due)
+    unread, fix, new, no = set(), {}, {}, []
+    places, closers, _ = cues.gather(src, usb, due, mac_db, lambda: True, [], dir=dir, budget=0, unread=unread)
+    try:
+        for r in due:
+            rec = data["songs"][r]
+            if r in pads or unread or any(r in p.failed for p in places) or smartcues.cued(rec) and not ready or \
+                    all(p.cues(r) is None for p in places):  # (not now: cues of yours may be where it can't look)
+                continue
+            truth = {k: v for k, v in (((state.get("tracks") or {}).get(r) or {}).get("truth") or {}).items() if v}
+            own = cues.smart_own(r, rec, places, truth, more(r), twins=twins(r), state=state)
+            if r in more.failed:
+                continue
+            crates = cues.smart_crates(r, rec, twins(r), "mac", truth, state)
+            mine = r in (data.get("yours") or {}) or rec.get("touched") or smartcues.cued(rec) and (
+                any(smartedit.his(rec, p) for p in smartedit.ids(rec)) or rec.get("cut") or
+                cues.smart_lock(r, rec, places, truth, more(r)))  # (one of The Crate's you changed)
+            got = "cues of yours" if mine else lays(rec, truth, crates, own, pick(grids(places, r), "usb"), tpl,
+                                                    look or data.get("look"))
+            if isinstance(got, str):
+                no.append((r, got))
+                continue
+            cues_ = {k: got.get(k, truth.get(k)) for k in {*got, *truth} if k in got or k in crates}
+            fix[r], new[r] = got, laid({k: v for k, v in rec.items()}, cues_)
+    finally:
+        for c in closers:
+            try:
+                c()
+            except Exception:
+                pass
+    if no:
+        for r, why in no:  # (it keeps its cues; one with none of yours is on the list of songs to check)
+            data["songs"][r].pop("lay", None)
+            if why == "cues of yours":
+                data["songs"][r].pop("found", None)
+            else:
+                data["songs"][r].setdefault("found", {})["sure"] = False
+        smartcues.save(dir, data)
+    if not fix:
+        return ""
+    got = (sync or cues.sync)(dir, src, usb, mac_db=mac_db, rels=list(fix), is_open=is_open or cues.running,
+                              backups=backups, smart=False, keep=True, bars=bars, look=look,
+                              mend={"run": "auto drops " + time.strftime("%Y-%m-%d %H:%M:%S"), "drops": True,
+                                    "auto": True, "fix": fix, "songs": new})
+    bad = next((x[:200] for x in got.get("problems") or () if any(w in x for w in cues.FAILS)), "")
+    n = len(fix)
+    return f"PROBLEM: {bad}" if bad else f"cues from the drops on {n} song{'s' * (n != 1)}"
+
+
+def _engine():
+    import cuemend
+    return cuemend.engine_open()
+
+
 def astray(src, usb, dir, mac_db, state, got):
     """The songs just filled where a library, read again, has your D or H anywhere else than you set it (state)."""
     import cues
