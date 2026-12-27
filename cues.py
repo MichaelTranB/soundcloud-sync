@@ -4554,6 +4554,11 @@ def undo(dir, src, usb, mac_db=None, is_open=running, backups=None, only=None, s
         out, ok = undo_run(dir, src, usb, last, mac_db, is_open, backups)
         if ok:
             last["undone"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            first = ((last.get("mend") or {}).get("was") or {}).get("first") or ()  # (its first half went back with it)
+            i = next(i for i, r in enumerate(runs) if r is last)
+            for r in runs[max(0, i - len(first)):i]:
+                if r.get("time") in first and not r.get("mend"):
+                    r.setdefault("undone", last["undone"])
             save(path, runs)
             if at is not None and last.get("mend") and not last["mend"].get("drops"):  # (the page's alert says it: what went back, what stays)
                 import cuemend
@@ -4686,6 +4691,41 @@ def run_since(run, since):
         return False
 
 
+def mend_notes_back(dir, mend, kept):
+    """An Undo of asked-for changes: the parts of the songs' smart cue notes they changed, where still as they left them
+    (a redo, a rename or a mark since stays: its song goes to kept)."""
+    if not mend.get("notes"):
+        return
+    import smartedit
+    data, no = smartedit.load(dir), object()
+    for rel, parts in mend["notes"].items():
+        song = data["songs"].get(rel)
+        if not isinstance(song, dict):
+            kept.add(rel)
+            continue
+        for f, d in parts.items():
+            if song.get(f, no) != d.get("now", no):
+                kept |= {rel} if song.get(f, no) != d.get("was", no) else set()
+            elif "was" in d:
+                song[f] = d["was"]
+            else:
+                song.pop(f, None)
+    save(os.path.join(dir, "smart-cues.json"), data)
+
+
+def put_back_line(n, left, kept):
+    """What an Undo says: how many cues went back (None: said already), how many wait, and the songs where something was
+    set since."""
+    out = "" if n is None else f"{n} cue{'s' * (n != 1)} put back as they were"
+    if left:
+        out += f"; {left} wait until their library can be written (rekordbox closed, the USB in)"
+    if kept:
+        names = [os.path.splitext(os.path.basename(r))[0] for r in sorted(kept)]
+        out += "; what you set since stays on " + (names[0] if len(names) == 1 else
+                                                    f"{len(names)} songs ({', '.join(names[:3])}{', …' if len(names) > 3 else ''})")
+    return out
+
+
 def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     """undo() of one run (last: its record in cues-history.json). Returns (one line, True once all of it went back:
     every place written)."""
@@ -4694,6 +4734,9 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     backups = backups or os.path.join(dir, "dj-backups")
     mend = last.get("mend") if isinstance(last.get("mend"), dict) else None  # (Put them back's: its own cues alone;
     redone = {} if mend is not None else last.get("redone") or {}  # a redo that ended that run is no part of it)
+    if mend is not None and mend.get("was"):  # (Fill in from my drops: each library as it was before)
+        import droplayout
+        return droplayout.put_back(sys.modules[__name__], dir, src, usb, last, mac_db, is_open, backups)
     kept = set()  # (its songs where something was set since: as they are, named in the line)
     rels = sorted({c["rel"] for c in last["changes"]} | set(last.get("truth", {})) | set(redone))
     problems = []
@@ -4831,23 +4874,8 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                     yours = {"touched": 1} if (data["songs"].get(rel) or {}).get("touched") else {}
                     data["songs"][rel] = {**was, **yours, "re": smartedit.VERSION, "rst": learnt[rel]}
                 save(os.path.join(dir, "smart-cues.json"), data)
-            if mend is not None and mend.get("notes"):  # (the parts of the songs' smart cue notes it changed, where
-                import smartedit  # still as it left them: a redo, a rename or a mark since stays)
-                data = smartedit.load(dir)
-                no = object()
-                for rel, parts in mend["notes"].items():
-                    song = data["songs"].get(rel)
-                    if not isinstance(song, dict):
-                        kept.add(rel)
-                        continue
-                    for f, d in parts.items():
-                        if song.get(f, no) != d.get("now", no):
-                            kept |= {rel} if song.get(f, no) != d.get("was", no) else set()
-                        elif "was" in d:
-                            song[f] = d["was"]
-                        else:
-                            song.pop(f, None)
-                save(os.path.join(dir, "smart-cues.json"), data)
+            if mend is not None:
+                mend_notes_back(dir, mend, kept)
             ok = True
         if renamed:  # (and never taken for one of The Crate's own cues: smart_ours)
             import smartedit
@@ -4865,7 +4893,7 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
             except Exception:
                 pass
     n = sum(len(k) for name in done for k in writes[name].values()) + tags
-    out = f"{n} cue{'s' * (n != 1)} put back as they were" if n or left else "nothing was replaced (new cues stay)"
+    out = put_back_line(n, 0, ()) if n or left else "nothing was replaced (new cues stay)"
     if last.get("chain") and n:  # (where: each library's own count)
         by = {}
         for p in places:
@@ -4873,13 +4901,7 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
                 by[PLACES.get(p.kind, p.kind)] = by.get(PLACES.get(p.kind, p.kind), 0) + \
                     sum(len(k) for k in writes[p.name].values())
         out += " (" + ", ".join(f"{k} {v}" for k, v in by.items() if v) + ")"
-    if left:
-        out += f"; {len(left)} wait until their library can be written (rekordbox closed, the USB in)"
-    if kept:  # (Put them back's Undo: what was set since, by name)
-        names = [os.path.splitext(os.path.basename(r))[0] for r in sorted(kept)]
-        out += "; what you set since stays on " + (names[0] if len(names) == 1 else
-                                                    f"{len(names)} songs ({', '.join(names[:3])}{', …' if len(names) > 3 else ''})")
-    return ", ".join([out] + problems[:1]), ok
+    return ", ".join([out + put_back_line(None, len(left), kept)] + problems[:1]), ok
 
 
 def chosen(job):

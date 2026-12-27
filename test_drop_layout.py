@@ -3,7 +3,7 @@ drops never move, to the millisecond, in any library; on a song with other cues 
 Libraries are in memory, songs invented.
 
     ~/.local/share/crate-dj/python/bin/python3 -m unittest test_drop_layout"""
-import copy, json, os, re, shutil, struct, subprocess, tempfile, unittest
+import copy, json, os, re, shutil, struct, subprocess, tempfile, time, unittest
 from unittest import mock
 
 import numpy as np
@@ -487,6 +487,165 @@ class Four(test_yourwork.Base):
         self.undo()
         self.assertEqual(self.now_on(), was)
         self.assertEqual(droplayout.last(self.dir), "")
+
+    def as_before(self, go=None):
+        """go, Undo: each library holds what it held (they weren't the same), the state too; go again comes to the same,
+        and an update after an Undo brings what it would have brought without them. Returns the run's answer."""
+        go, path = go or self.go, os.path.join(self.dir, "cues-state.json")
+        self.ask()
+        was, state = self.now_on(), cues.load(path, {})
+        self.assertGreater(len({json.dumps(v, sort_keys=True) for v in was.values()}), 1)  # (or it proves nothing)
+        kept = {f: v for f, v in self.files().items() if f in ("cues-state.json", "cues-history.json", "smart-cues.json")}
+        self.sync(self.places, smart="off")
+        update = self.now_on()
+        for p in self.places:
+            p.have[SONG]["cues"] = copy.deepcopy(was[p.name])
+        for f, v in kept.items():
+            with open(os.path.join(self.dir, f), "wb") as h:
+                h.write(v)
+        got = go()
+        self.assertTrue(got[1], got)
+        done = self.now_on()
+        for p in self.places:  # (each is newer once written, the stick no longer the newest)
+            p.have[SONG]["time"] = time.time() + (p.kind == "engine")
+        for _ in range(2):
+            self.assertNotEqual(self.now_on(), was)
+            self.undo()
+            self.assertEqual(self.now_on(), was)
+            now = cues.load(path, {})
+            self.assertEqual(now["tracks"][SONG]["truth"], state["tracks"][SONG]["truth"])
+            self.assertEqual((now.get("labels") or {}).get(SONG), (state.get("labels") or {}).get(SONG))
+            self.assertEqual([r for r in self.runs()[-2:] if not r.get("undone")], [])
+            self.age()
+            self.assertTrue(go()[1])
+            self.assertEqual(self.now_on(), done)
+            self.age()
+        self.undo()
+        self.sync(self.places, smart="off")
+        self.assertEqual(self.now_on(), update)
+        return got
+
+    def test_undo_of_drops_set_on_the_stick_alone(self):
+        """(The others still have The Crate's old cues.)"""
+        self.crates()
+        self.only(**self.DH)
+        self.as_before()
+
+    def test_undo_of_drops_set_on_the_mac_with_others_on_the_deck(self):
+        self.crates()
+        self.places = self.places[:2]
+        self.set(1, B={"ms": ms(13), "name": "Deck"})
+        self.age()
+        self.only(0, **self.DH)
+        self.as_before()
+
+    def test_undo_of_a_short_songs_outro(self):
+        self.crates()
+        self.only(D={"ms": ms(37)}, H={"ms": ms(85)})
+        self.sound = {85.1: "outro"}
+        self.as_before()
+
+    def test_undo_of_names_the_libraries_hadnt_alike(self):
+        self.mapped(**self.MINE)
+        path = os.path.join(self.dir, "cues-state.json")
+        state = cues.load(path, {})
+        for i, k in ((1, "E"), (0, "F")):  # (named in one library alone, and known so)
+            p = self.places[i]
+            for at in (p.have[SONG]["cues"], state["tracks"][SONG][p.name]):
+                at[PAD % k] = {**at[PAD % k], "name": "Old"}
+        self.places[2].have[SONG]["cues"].pop("hot:G")
+        state["tracks"][SONG]["usbdb@X"].pop("hot:G")
+        cues.save(path, state)
+        self.age()
+        self.assertEqual(self.as_before()[0], "Missing names on 1 song")
+
+    def test_undo_of_the_bar_number_leaves_the_sticks_pad_unnamed(self):
+        """(An update had named the pad in Engine alone.)"""
+        self.mapped(**self.HIS)
+        path = os.path.join(self.dir, "cues-state.json")
+        state = cues.load(path, {})
+        said = "Drop 2 (25.1)"
+        for at in (self.places[1].have[SONG]["cues"], state["tracks"][SONG]["engine@X"], state["tracks"][SONG]["truth"]):
+            at["hot:C"] = {**at["hot:C"], "name": said}
+        state["labels"] = {SONG: {"gave": {"hot:C": [ms(25), said]}}}
+        cues.save(path, state)
+        self.age()
+        self.assertEqual([self.names_on(p).get("C") or "" for p in self.places], ["", said, "", ""])
+        self.as_before(self.bars)
+
+    def test_undo_with_a_full_history(self):
+        """(It keeps the last 50 runs: the first half is undone with it there too.)"""
+        self.crates()
+        cues.save(os.path.join(self.dir, "cues-history.json"),
+                  [{"time": "2026-01-01 00:00:%02d" % i, "usb": "", "changes": [], "truth": {}} for i in range(50)])
+        self.only(**self.DH)
+        self.go()
+        self.assertEqual((len(self.runs()), len(self.runs()[-1]["mend"]["was"]["first"])), (50, 1))
+        self.undo()
+        self.assertEqual([bool(r.get("undone")) for r in self.runs()[-3:]], [False, True, True])
+
+    def test_undo_puts_seratos_pads_back_too(self):
+        """(In the song files on the USB: The Crate's old ones there, your drops only on the stick.)"""
+        import place, serato
+        self.crates()
+        usb = os.path.join(self.dir, "usb")
+        os.makedirs(os.path.join(usb, "_Serato_"))
+        open(os.path.join(usb, "_Serato_", "database V2"), "wb").close()
+        os.makedirs(place.folder(usb, self.dir), exist_ok=True)
+        f = os.path.join(place.folder(usb, self.dir), SONG)
+        sound = b"SSND" + struct.pack(">I", 4008) + b"\0" * 4008
+        body = b"AIFFCOMM" + struct.pack(">IhIh", 18, 2, 1000, 16) + b"\x40\x0e\xac\x44" + b"\0" * 6 + sound
+        with open(f, "wb") as h:
+            h.write(b"FORM" + struct.pack(">I", len(body)) + body)
+        serato.add_cues(f, {})
+        self.ask()
+        cues.sync(self.dir, self.src, usb, rels=self.rels, smart="off", keep=True, is_open=lambda: False)
+        self.age()
+        self.only(**self.DH)
+        was, tags = self.now_on(), serato.cues(f)
+        self.assertEqual(len(tags), 7)
+        ask = {**self.ask(), "usb": usb}
+        for _ in range(2):
+            self.assertTrue(droplayout.run(**ask, is_open=lambda: False, deck_open=lambda: False)[1])
+            self.assertEqual({v["name"] for v in serato.cues(f).values()}, set(self.NAMES.values()))
+            for can in (False, True):  # (the Mac's can't be written at first: the rest is as it was already then)
+                self.places[0].writable = can
+                said = cues.undo(self.dir, self.src, usb, is_open=lambda: False, at=droplayout.last(self.dir))
+                self.assertNotIn("what you set since", said)
+                self.assertEqual(serato.cues(f), tags)
+            self.assertEqual((self.now_on(), serato.cues(f), droplayout.last(self.dir)), (was, tags, ""))
+            self.age()
+
+    def test_undo_keeps_what_you_set_since(self):
+        self.crates()
+        self.only(**self.DH)
+        self.ask()
+        was = self.now_on()
+        self.go()
+        self.age()
+        yours = {"ms": ms(9), "name": "Yours", "color": RED}
+        self.set(B=yours)
+        said = cues.undo(self.dir, self.src, "", is_open=lambda: False, at=droplayout.last(self.dir))
+        self.assertIn("what you set since stays on " + os.path.splitext(SONG)[0], said)
+        self.assertEqual(self.now_on(), {**was, "usbanlz@X": {**was["usbanlz@X"], "hot:B": yours}})
+        self.sync(self.places, smart="off")
+        for p in self.places:
+            self.assertEqual(p.cues(SONG)["hot:B"]["name"], "Yours", p.name)
+            self.assertEqual(self.spots(p)["D"], ms(37))
+
+    def test_undo_with_a_library_that_cant_be_written_waits_for_it(self):
+        self.crates()
+        self.only(**self.DH)
+        self.ask()
+        was = self.now_on()
+        self.go()
+        self.places[0].writable = False
+        self.undo()
+        self.assertTrue(droplayout.last(self.dir))
+        self.assertEqual([n for n, v in self.now_on().items() if v != was[n]], ["mac"])
+        self.places[0].writable = True
+        self.undo()
+        self.assertEqual((self.now_on(), droplayout.last(self.dir)), (was, ""))
 
     def test_a_grid_you_moved_in_the_same_session(self):
         self.crates()
