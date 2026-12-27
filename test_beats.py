@@ -99,6 +99,56 @@ class Analysis(unittest.TestCase):
         self.assertEqual(len(cols["loops"]), 192)
 
 
+def pulses(bpm, secs=196, every=0.5, off=0.0):
+    """Hits (beats.hits summed) as sharp as a song's, one each `every` beats: 0.5, as in dubstep, says little of the
+    beat itself. off: a second, quieter pattern at another tempo beside it (a vocal, a build)."""
+    e = np.random.default_rng(3).random(int(secs * beats.FPS)) * 0.2
+    for b, step, loud in ((bpm, every, 1.0), *(((off, 1, 0.12),) if off else ())):
+        for at in np.arange(0.37, secs - 1, 60 / b * step):
+            e[int(round(at * beats.FPS))] += loud
+    return e
+
+
+class Tempo(unittest.TestCase):
+    """The tempo found is where the hits line up over the whole song. The beat's own line alone can be weak and lean
+    to a side: Pinky Up (147) was drawn at 146.84, its grid half a beat off at the end."""
+
+    def test_eighths_beside_another_tempo(self):
+        for bpm, off in ((147, 146.8), (130, 129.8), (126, 126.2), (150, 149.8), (125, 124.8)):
+            self.assertEqual(beats.tempo(pulses(bpm, off=off)), bpm, (bpm, off))
+
+    def test_a_half_stays_a_half(self):
+        self.assertEqual(beats.tempo(pulses(97.5)), 97.5)
+        self.assertEqual(beats.tempo(pulses(123.5, every=1)), 123.5)
+
+    def test_a_song_between_two_tempos_stays_there(self):
+        for bpm in (154.53, 144.12, 178.9, 95.69, 161.2):  # (slowed, or played by hand: never rounded to a whole one)
+            self.assertAlmostEqual(beats.tempo(pulses(bpm, every=1)), bpm, delta=0.011)
+
+
+class First(unittest.TestCase):
+    """Between two beats as loud as on them (an off-beat bass): the beat is where the file starts, as an export does."""
+
+    def at(self, bpm, start, off, secs=120):
+        e, P = np.full(int(secs * beats.FPS), 0.1), 60 / bpm
+        for t0, loud in ((start, 1.0), (start + P / 2, off)):
+            for t in np.arange(t0 % P, secs - 1, P):
+                e[int(round(t * beats.FPS))] += loud
+        return beats.first(e, bpm), P
+
+    def test_the_beat_the_file_starts_on(self):
+        t0, P = self.at(147, -beats.LATE, 1.15)
+        self.assertLess(abs((t0 + beats.LATE + P / 2) % P - P / 2), 0.006)
+
+    def test_a_clearly_louder_beat_stays(self):
+        t0, P = self.at(147, -beats.LATE, 1.6)
+        self.assertGreater(abs((t0 + beats.LATE + P / 2) % P - P / 2), 0.19)
+
+    def test_a_file_that_starts_elsewhere_goes_by_the_loudest(self):
+        t0, P = self.at(147, 0.1, 1.15)
+        self.assertLess(abs(t0 - 0.1 - P / 2), 0.006)
+
+
 class Rules(unittest.TestCase):
     def test_check_tempo(self):
         self.assertFalse(tempo.check({"bpm_from": "grid", "bpm": 128.0, "own_bpm": 128.0}))

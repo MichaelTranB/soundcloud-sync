@@ -17,6 +17,7 @@ from multiprocessing import Pool
 
 VERSION = 2  # raise it to listen to everything again after a change to how tempo or key is found
 GRID_VERSION = 1  # raise it to draw every beat grid and waveform again (beats.py, anlz.py)
+FINE = 1  # a grid drawn since beats.tempo goes by the whole song ("fine" in a song's note: coarse())
 GRIDS = "dj-grids"
 WAS = "was"  # in a song's folder there: its rekordbox files from before its grid was drawn again (keep())
 FLAT = {"Db": "C#", "D#": "Eb", "Gb": "F#", "G#": "Ab", "A#": "Bb"}
@@ -203,7 +204,7 @@ def draw(path, rate, home, gid, near=False):
             f.write(data)
     for at, _ in files:
         os.replace(at + ".tmp", at)
-    out = {"grid": {**g, "v": GRID_VERSION}, "grid_id": gid}
+    out = {"grid": {**g, "v": GRID_VERSION}, "grid_id": gid, "fine": FINE}
     try:
         b3 = third(path)
         if b3:
@@ -221,6 +222,14 @@ def early(path, c):
     """Was this song's grid drawn without its MP3's start? (One with a big cover, before beats.lead read past it.)"""
     import beats
     return gridded(c) and not c["grid"].get("lead") and beats.lead(path) > 0
+
+
+def coarse(c, note):
+    """Is this song's grid The Crate's own, between two tempos, and from before beats.tempo went by the whole song (it
+    leaned to a side: 147 drawn as 146.84)? note: the song's in dj-tempo.json; one that goes by rekordbox's grid, a
+    deck's or yours stays as it is."""
+    return gridded(c) and c.get("fine") != FINE and isinstance(note, dict) and note.get("from") == "grid" \
+        and (c["grid"].get("bpm") or 0) * 2 % 1 != 0
 
 
 def holds(cache):
@@ -314,7 +323,7 @@ def keep(folder):
 
 
 def one(job):
-    root, rel, had, home, gid, redo, near = job  # (redo: its grid is there, and is drawn again: early(); near: draw())
+    root, rel, had, home, gid, redo, near = job  # (redo: its grid is there, and is drawn again: early(), coarse(); near: draw())
     path = os.path.join(root, rel)
     gid = gid or uuid.uuid4().hex[:16]
     if had:  # listened to before: only what's missing is added (the second count, the beat grid)
@@ -383,6 +392,11 @@ def main():
     except Exception:
         cache = {}
     home = os.path.join(os.path.dirname(os.path.abspath(cache_path)), GRIDS)
+    try:
+        with open(os.path.join(os.path.dirname(home), "dj-tempo.json")) as f:
+            tempos = dict(json.load(f))
+    except (OSError, ValueError, TypeError):
+        tempos = {}
     jobs = []
     for rel in rels:
         try:
@@ -392,7 +406,7 @@ def main():
         c = cache.get(rel)
         rest = bool(c) and "grid_error" in c and time.time() - c.get("grid_at", 0) < 86400  # (tried again a day on)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and ("bpm" in c or "listen_error" in c) and "tag_error" not in c and c.get("v") == VERSION:
-            redo = not rest and early(os.path.join(root, rel), c)
+            redo = not rest and (coarse(c, tempos.get(rel)) or early(os.path.join(root, rel), c))
             if ("bpm" not in c or "bpm2" in c) and (gridded(c) and not redo or rest):
                 continue
             jobs.append((root, rel, c, home, c.get("grid_id", ""), redo, False))

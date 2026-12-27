@@ -109,8 +109,11 @@ def even(e):
 
 
 def tempo(e):
-    """The beat spacing the hits repeat at most strongly, as BPM in [90, 180)."""
-    spec = np.abs(np.fft.rfft(even(e), M))
+    """The beat spacing the hits repeat at most strongly, as BPM in [90, 180). Its fine place goes by the double and
+    quadruple too: the beat's own line can be weak, and lean to a side. A whole number (or a half) only where the hits
+    of the whole song line up as well on it (fit)."""
+    x = even(e)
+    spec = np.abs(np.fft.rfft(x, M))
     step = FPS / M * 60
 
     def at(b):
@@ -118,28 +121,48 @@ def tempo(e):
         i0 = np.minimum(np.floor(i).astype(int), len(spec) - 2)
         fr = i - i0
         return spec[i0] * (1 - fr) + spec[i0 + 1] * fr
-    grid = np.arange(70, 180, 0.05)
-    score = at(grid) + 0.5 * at(grid * 2) + 0.25 * at(grid * 4)
-    b0 = grid[int(np.argmax(score))]
-    lo, hi = int((b0 - 0.15) / step), int((b0 + 0.15) / step) + 1
-    b = (lo + int(np.argmax(spec[lo:hi]))) * step
+
+    def best(bs):
+        return float(bs[int(np.argmax(at(bs) + 0.5 * at(bs * 2) + 0.25 * at(bs * 4)))])
+    b = best(np.arange(70, 180, 0.05))
+    b = best(np.arange(b - 0.15, b + 0.15, step / 4))
     while b < 90:
         b *= 2
     while b >= 180:
         b /= 2
-    return float(round(b)) if abs(b - round(b)) < 0.15 else round(float(b), 2)
+    for near, far in ((round(b), 0.15), (round(b * 2) / 2, 0.05)):
+        if abs(b - near) < 0.025 or abs(b - near) < far and fit(x, near) > 0.95 * fit(x, b):  # (0.02: as fine as it's found)
+            return float(near)
+    return round(b, 2)
 
 
-def first(e, bpm):
-    """Where in a beat the hits pile up, in seconds after the start (0 to one beat)."""
+def fold(e, bpm):
+    """The hits of the whole song folded onto one beat: how many fall on each part of it (about 2 ms each)."""
     P = 60 / bpm
     nb = max(8, int(P / 0.002))
     ph = (np.arange(len(e)) / FPS) % P
     j = (ph / P * nb).astype(int) % nb
     h = np.bincount(j, weights=e, minlength=nb) / np.maximum(np.bincount(j, minlength=nb), 1)
     k = np.exp(-0.5 * (np.arange(-5, 6) / 2.0) ** 2)
-    hs = np.convolve(np.concatenate([h[-5:], h, h[:5]]), k / k.sum(), "same")[5:-5]
-    return (int(np.argmax(hs)) + 0.5) / nb * P
+    return np.convolve(np.concatenate([h[-5:], h, h[:5]]), k / k.sum(), "same")[5:-5]
+
+
+def fit(e, bpm):
+    """How well a tempo holds from start to end: how high the hits pile up when folded (1: they run through it)."""
+    hs = fold(e, bpm)
+    return float(hs.max() / (hs.mean() + 1e-9))
+
+
+def first(e, bpm):
+    """Where in a beat the hits pile up, in seconds after the start (0 to one beat). Where they pile up nearly as high
+    half a beat on (an off-beat bass), it's the one of the two the file itself starts on, as an exported song does."""
+    hs = fold(e, bpm)
+    n, P = len(hs), 60 / bpm
+    top = int(np.argmax(hs))
+    half = max(((top + n // 2 + k) % n for k in range(-6, 7)), key=lambda i: hs[i])
+    a, b = ((i + 0.5) / n * P for i in (top, half))
+    start = lambda t: abs((t + LATE + P / 2) % P - P / 2) < 0.015  # noqa: E731  (-LATE: a hit on the file's first sample)
+    return b if hs[half] > 0.8 * hs[top] and start(b) and not start(a) else a
 
 
 def bar(F, t0, bpm):
