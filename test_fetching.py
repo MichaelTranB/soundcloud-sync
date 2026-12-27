@@ -57,6 +57,25 @@ class Server(unittest.TestCase):
         self.assertNotIn(A, app.freedl.claims(self.dir))  # past CLAIM_MINS: can't pick up a file
         self.assertIn(A, app.freedl.kept(self.dir))       # but the page can still say it timed out
 
+    def test_a_dash_before_the_version_still_has_a_title(self):
+        # "KAROL G - BbY WOW - (BIG FLORIDA REMIX)" (Dec 26): the version was read as the title, the title came out
+        # empty, and the song's download was never looked at.
+        for name, key in (("BIG FLORIDA - KAROL G - BbY WOW - (BIG FLORIDA REMIX)", "bbywow"),
+                          ("A - Song Name - [Free] (VIP)", "songname"), ("Label - Artist - Song (Extended Mix)", "song"),
+                          ("Artist - Song", "song")):
+            self.assertEqual(app.freedl.song_key(name)[0], key)
+        dl = os.path.join(self.dir, "Downloads")
+        os.mkdir(dl)
+        f = os.path.join(dl, "KAROL G BBY WOW - BIG FLORIDA REMIX.wav")
+        open(f, "wb").write(b"x" * 100)
+        os.utime(f, (time.time() - 30, time.time() - 30))
+        with open(os.path.join(self.dir, "to-buy.tsv"), "w") as t:
+            t.write("BIG FLORIDA - KAROL G - BbY WOW - (BIG FLORIDA REMIX)\t%s\thttps://hypeddit.com/x\t141\n" % A)
+        looked = []
+        with mock.patch.object(app.freedl, "best_audio", lambda *a: (looked.append(a), (None, None))[1]):
+            app.freedl.inbox_(self.dir, self.dir, dl, 30)
+        self.assertEqual(len(looked), 1)
+
     def test_only_the_pickup_window_takes_a_file(self):
         # A click kept a day for the page (kept) never lets an unnamed file in Downloads count as the song after
         # CLAIM_MINS: inbox_ looks only at claims().

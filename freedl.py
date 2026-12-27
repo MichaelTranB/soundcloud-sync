@@ -93,6 +93,8 @@ def best_audio(tmp, name, secs=None):
 def song_key(name):
     """The song's own title, squeezed: "Label - Artist - Song (Extended Mix)" -> "song"."""
     title = name.partition(" - ")[2] or name
+    # "Song - (Remixer Remix)": what's after that dash is only the version, never the song's own title
+    title = re.sub(r"\s+-\s+(?=(?:[(\[][^)\]]*[)\]]\s*)+$)", " ", title)
     return norm(re.sub(r"[(\[][^)\]]*[)\]]", "", title.rsplit(" - ", 1)[-1])), norm(title.rsplit(" - ", 1)[-1])
 
 

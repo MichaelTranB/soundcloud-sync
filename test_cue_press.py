@@ -31,8 +31,11 @@ def run(code):
 
 # a player as the browser's: a place set before the sound has loaded is kept, play() waits for it, pause() calls it off
 AUDIO = """
-const player = (secs, src = 'song') => ({ src, paused: true, currentTime: 0, duration: secs, plays: 0, refuse: false,
-  play() { this.plays++; if (this.refuse) return Promise.reject(new Error('NotAllowedError'));
+// (its src set to '' reads back as the page's own address, and play() then refuses)
+const player = (secs, src = 'song') => ({ attr: src, get src() { return this.attr || 'https://crate.test/m'; },
+  set src(v) { this.attr = v; }, getAttribute() { return this.attr; }, paused: true, currentTime: 0, duration: secs, plays: 0, refuse: false,
+  play() { this.plays++; if (!this.attr) return Promise.reject(Object.assign(new Error(), { name: 'NotSupportedError' }));
+    if (this.refuse) return Promise.reject(new Error('NotAllowedError'));
     this.paused = false; return Promise.resolve(); }, pause() { this.paused = true; } });
 const at = a => [a.paused ? 'paused' : 'playing', a.currentTime];
 """
@@ -156,7 +159,7 @@ FONE = AUDIO + """
 let sets = 0, menus = []; const draw = () => {}, loopShow = () => {}, quant = false, per = g => 60 / g.bpm;
 const change = f => { sets++; f(); }, loopCue = () => ({}), menu = o => menus.push(o), addMem = () => {};
 const said = [], toast = t => said.push(t), enc = encodeURIComponent, API = '', HOME = 'the Mac', macAway = false;
-const soundUp = () => true; let isOn = true, url = null;
+let sent = true; const soundUp = () => sent; let isOn = true, url = null;
 let hold = null; const setTimeout = f => { hold = f; return 1; }, clearTimeout = () => { hold = null; };
 const els = {}, $ = id => els[id] = els[id] || { on: {}, addEventListener(k, f) { this.on[k] = f; } };
 const A = player(NaN);
@@ -169,7 +172,7 @@ const fire = (id, k, data) => { const f = $(id).on[k];  // (a page without that 
 const tap = (id, data) => { fire(id, 'pointerdown', data); fire(id, 'pointerup', data); };
 """ + cut(PHONE, "function seek(t) {", "function jump(n)") + cut(PHONE, "function holdable(", "const sortMem =") + \
     cut(PHONE, "function playCue(c) {", "function loopShow()") + \
-    cut(PHONE, "const noSound =", "A.onplay =") + \
+    cut(PHONE, "const noSound =", "async function cloudWhy(") + \
     "const open = s => {" + cut(PHONE, "  const up = soundUp(s);", "  $('#state').textContent = hit") + "};\n"
 
 
@@ -218,16 +221,24 @@ A.pause(); open({ f: 'b' });  // (a player keeps a place set before its sound ca
 console.log(JSON.stringify([first, at(A)]));""")
         self.assertEqual(out, [["playing", 90], ["paused", 0]])
 
-    def test_a_pad_with_no_sound_on_the_phone_says_so(self):
+    def test_a_pad_or_play_with_no_sound_says_why_once(self):
         out = self.phone("""
-isOn = false; open({ f: 'a' }); tap('#pads', { i: 1 }); const none = [A.plays, said.splice(0)];
-$('#play').onclick(); const button = said.splice(0);
-isOn = true; open({ f: 'a' }); A.duration = 200; tap('#pads', { i: 1 }); const sound = said.splice(0);
-A.pause(); isOn = false; A.play = () => Promise.reject(Object.assign(new Error(), { name: 'NotSupportedError' }));
-tap('#pads', { i: 1 });  // (opened online, the signal lost before its sound came)
-setImmediate(() => console.log(JSON.stringify([none, button, sound, said])));""")
-        words = ["This song isn't saved on your phone."]
-        self.assertEqual(out, [[0, words], words, [], words])
+const turn = () => new Promise(go => setImmediate(go)), all = [];
+const press = async () => { for (const go of [() => tap('#pads', { i: 1 }), () => $('#play').onclick()]) {
+  A.paused = true; go(); await turn(); all.push(said.splice(0)); } };
+(async () => {
+  cur.s = { f: 'a' };
+  sent = false; open(cur.s); A.onerror(); await press();  // (online, still only on the Mac)
+  sent = true; isOn = false; open(cur.s); A.onerror(); await press();  // (offline, not saved)
+  const plays = A.plays, state = $('#state').textContent || '';
+  url = 'blob:a'; open(cur.s); await press();  // (offline, saved)
+  url = null; isOn = true; open(cur.s); await press();  // (online, still loading)
+  isOn = false; A.play = () => Promise.reject(Object.assign(new Error(), { name: 'NotSupportedError' }));
+  await press();  // (opened online, the signal lost before its sound came)
+  console.log(JSON.stringify([all, plays, state]));
+})();""")
+        mac, phone = ["Still coming from your Mac. Keep the Mac on."], ["This song isn't saved on your phone."]
+        self.assertEqual(out, [[mac, mac, phone, phone, [], [], [], [], phone, phone], 0, ""])
 
 
 class Words(unittest.TestCase):
