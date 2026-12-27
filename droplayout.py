@@ -1,0 +1,427 @@
+"""Fill in from my drops: you set Drop 1 on pad D and Drop 2 on pad H, the other pads are counted back from them on
+the song's own beat grid, 8, 16 and 32 bars, each named after its part and its bar ("Buildup (17.1)"):
+
+    A 32 before Drop 1   B Intro       C Buildup   D Drop 1
+    E 32 before Drop 2   F Breakdown   G Buildup   H Drop 2
+
+D and H never move. A pad you set yourself stays where it is (its name, bar and colour only); an empty one, or one with
+a cue The Crate put there, gets the layout's cue, or none where there's no room (before bar 1, or not after Drop 1).
+A half whose drop isn't yours is left as it is. songs() works it out and writes nothing; run() does it through
+cues.sync's own way for asked-for changes ("mend"), the one that is allowed on a song of yours (yourwork.py), and its
+Undo takes back exactly that. name() is the only place a pad of this layout gets its name. No numpy: the page's own
+Python may import this."""
+import json, os, re, shutil, struct, time
+
+import bartag
+
+HALVES = {"D": (("A", 32), ("B", 16), ("C", 8)), "H": (("E", 32), ("F", 16), ("G", 8))}
+PARTS = {"A": "Start", "B": "Intro", "C": "Build-up", "D": "Drop", "E": "Start", "F": "Breakdown", "G": "Build-up",
+         "H": "Drop"}  # (smartedit's parts: their colours, green for the 32s)
+SAID = {"B": "Intro", "C": "Buildup", "D": "Drop 1", "F": "Breakdown", "G": "Buildup", "H": "Drop 2"}
+OFF_MS = 3  # a drop this near a beat is on it (rekordbox and a player round differently)
+OLD = re.compile(r"(?:Intro|Build-up|Breakdown|Drop|Outro)(?: \d+)?(?: Hit)?|1\.1 Bars")
+NOTE = "drops"  # smart-cues.json: {rel: {pad: [ms, name]}}, what this put on, so a drop moved later moves them along
+
+
+def name(pad, at, gap=None, tpl=None, look=None):
+    """The name of a pad in this layout: its part, or how many bars before its drop (A and E: gap), and its bar.beat
+    at. look: your own part names win (Options)."""
+    if pad in "AE":
+        nm = f"{gap:g} before Drop {1 if pad == 'A' else 2}"
+    else:
+        own = str(((look or {}).get(PARTS[pad]) or {}).get("name") or "").strip()
+        nm = SAID[pad] if not own else f"{own} {1 if pad == 'D' else 2}" if pad in "DH" else own
+    return bartag.tag(nm, at, tpl)
+
+
+def color(pad, look=None):
+    import smartedit
+    return smartedit.color({"label": PARTS[pad]}, look)
+
+
+def beats_of(dat):
+    """The beat grid in a rekordbox analysis file (.DAT), as rekordbox has it now: [(ms, beat of the bar 1-4)], []
+    when there's none."""
+    try:
+        with open(dat, "rb") as f:
+            d = f.read()
+    except OSError:
+        return []
+    if d[:4] != b"PMAI" or len(d) < 12:
+        return []
+    o = struct.unpack(">I", d[4:8])[0]
+    while 12 <= o and o + 12 <= len(d):
+        four, head, whole = d[o:o + 4], *struct.unpack(">II", d[o + 4:o + 12])
+        if four == b"PQTZ" and head >= 24 and o + 24 <= len(d):
+            n, at = struct.unpack(">I", d[o + 20:o + 24])[0], o + head
+            n = min(n, max(0, (len(d) - at) // 8))
+            return [(ms, b) for b, _, ms in struct.iter_unpack(">HHI", d[at:at + 8 * n])]
+        if whole < 12:
+            break
+        o += whole
+    return []
+
+
+class Grid:
+    """A song's beats, counted in bars from its first downbeat, as rekordbox does."""
+
+    def __init__(self, beats):
+        self.ms = [m for m, _ in beats]
+        self.beat = [b for _, b in beats]
+        self.one = next((i for i, b in enumerate(self.beat) if b == 1), None)
+
+    def __bool__(self):
+        return self.one is not None and len(self.ms) > 4
+
+    def near(self, ms):
+        """(the nearest beat's number, how many ms the spot is after it)"""
+        i = min(range(len(self.ms)), key=lambda i: abs(self.ms[i] - ms))
+        return i, ms - self.ms[i]
+
+    def at(self, i):
+        """Its bar.beat"""
+        n = i - self.one
+        return f"{n // 4 + 1}.{n % 4 + 1}"
+
+    def on_bar(self, ms):
+        i, off = self.near(ms)
+        return (i - self.one) % 4 == 0 and self.beat[i] == 1 and abs(off) <= OFF_MS
+
+
+def pick(grids, drops):
+    """The grid to count on, of the ones rekordbox has for the song ({"usb": Grid, "mac": Grid}; the stick's first):
+    the one your drops are on a bar line of. Returns (Grid or None, True when they count its bars differently)."""
+    have = [g for g in (grids.get("usb"), grids.get("mac")) if g]
+    if not have:
+        return None, False
+    apart = len(have) > 1 and any(have[0].at(have[0].near(ms)[0]) != have[1].at(have[1].near(ms)[0])
+                                  or abs(have[0].near(ms)[1] - have[1].near(ms)[1]) > OFF_MS for ms in drops)
+    return max(have, key=lambda g: sum(g.on_bar(ms) for ms in drops)), apart  # (as good: the stick's)
+
+
+def fresh(pad, nm, ours, tpl):
+    """True when a pad's name is none you typed: blank, one The Crate gave (ours), the layout's own for that pad, or
+    one of The Crate's names left over from an older spot."""
+    base, _ = bartag.split(nm, tpl)
+    base = " ".join(base.split())
+    mine = r"[\d.]+ before Drop [12]" if pad in "AE" else r"Drop \d+" if pad in "DH" else re.escape(SAID[pad])
+    return not base or nm in ours or bool(re.fullmatch(mine, base)) or bool(OLD.fullmatch(base))
+
+
+def song(truth, crates, grid, ours=(), tpl=None, look=None, drops="DH"):
+    """What the layout changes on one song. truth: its cues; crates: the pads whose cue is The Crate's own; ours: the
+    names it gave there; drops: which of D and H are known to be a drop you set. Returns {"fix": {key: cue or None}, "why": why it's left alone or "", "notes": [...]}."""
+    hot = {k[4:]: v for k, v in truth.items() if k.startswith("hot:") and v}
+    his = {p for p in hot if "hot:" + p not in crates}
+    out = {"fix": {}, "why": "", "notes": [], "halves": [], "his": sorted(his)}
+    mine = [d for d in "DH" if d in his and hot[d].get("end") is None
+            and d in drops]
+    if not mine:
+        return {**out, "why": "no drop of yours on D or H"}
+    if not grid:
+        return {**out, "why": "no beat grid in rekordbox"}
+    if "D" in hot and "H" in hot and hot["D"]["ms"] >= hot["H"]["ms"]:
+        return {**out, "why": "Drop 1 isn't before Drop 2"}
+    where = {p: grid.near(v["ms"]) for p, v in hot.items()}
+    for d in mine:
+        base, bar = bartag.split(hot[d].get("name"), tpl)
+        if base and not re.search("drop", base, re.I) and not fresh(d, hot[d]["name"], ours, tpl):
+            return {**out, "why": f"your own layout ({d} is \"{base}\")"}
+    own = [(p, n, d) for d in mine for p, n in HALVES[d] if p in his]
+    if len(own) > 1 and not any(where[d][0] - where[p][0] == 4 * n for p, n, d in own):
+        return {**out, "why": "your own layout (" + ", ".join(p for p, _, _ in own) + " aren't 32, 16 or 8 bars before)"}
+
+    def put(p, cue):
+        cue = {k: v for k, v in cue.items() if v is not None}
+        if cue != hot.get(p):
+            out["fix"]["hot:" + p] = cue
+
+    def said(p, at, gap=None):
+        """Its name: yours when you typed one (the bar added when it has none), else the layout's."""
+        nm = hot[p].get("name") or ""
+        if re.fullmatch(r"\d+\.\d ?Bars?", nm):  # (its bar is its name)
+            return nm
+        if fresh(p, nm, ours, tpl):
+            return name(p, at, gap, tpl, look)
+        return nm if bartag.split(nm, tpl)[1] else bartag.add(nm, at, tpl)
+    for d in mine:
+        i, off = where[d]
+        at = grid.at(i)
+        off = 0 if abs(off) <= OFF_MS else off
+        if not grid.on_bar(hot[d]["ms"]):
+            out["notes"].append(f"{d} at {at}" + (f" {off:+d} ms" if off else "") + ", not on a bar line")
+        put(d, {**hot[d], "name": said(d, at), "color": color(d, look)})
+        for p, n in HALVES[d]:
+            j = i - 4 * n
+            if p in his:
+                k, _ = where[p]
+                gap = (i - k) / 4
+                if hot[p].get("end") is not None or gap <= 0:
+                    out["notes"].append(f"{p} is yours, " + ("a loop" if gap > 0 else f"after Drop {1 if d == 'D' else 2}")
+                                        + ": left as it is")
+                    continue
+                if gap != n:
+                    out["notes"].append(f"{p} is yours, {gap:g} bars before, not {n}")
+                put(p, {**hot[p], "name": said(p, grid.at(k), gap), "color": color(p, look)})
+                continue
+            room = j >= grid.one and not (d == "H" and "D" in hot and grid.ms[j] + off <= hot["D"]["ms"] + OFF_MS)
+            if room:
+                put(p, {"ms": int(grid.ms[j] + off), "name": name(p, grid.at(j), n, tpl, look), "color": color(p, look)})
+            elif p in hot:
+                out["fix"]["hot:" + p] = None
+        out["halves"].append(d)
+    for d in "DH":
+        if d not in mine:
+            out["notes"].append((f"no Drop {1 if d == 'D' else 2} on {d}" if d not in hot else
+                                 f"{d} isn't a drop you set") + f": {'A to C' if d == 'D' else 'E to H'} left as they are")
+    return out
+
+
+def grids(places, rel):
+    """The beat grids rekordbox has for a song now: the stick's and this Mac's, read from its analysis files."""
+    import cues
+    out = {}
+    for p in places:
+        if p.kind == "usbanlz" and p.have.get(rel):
+            out["usb"] = Grid(next((beats_of(f) for f in p.have[rel]["files"] if f.endswith(".DAT")), []))
+        elif p.kind == "mac":
+            dat = cues.analyses(p).get(rel)
+            out["mac"] = Grid(beats_of(dat) if dat else [])
+    return out
+
+
+def yours(rel, here, crates, data, runs):
+    """(keys of a song's hot cues that are The Crate's, the ones of D and H you set as a drop). A pad is yours when you
+    set it where it is (yourwork.PADS). For what you set before those were kept, the history (runs) tells: a change
+    that reached Engine and not rekordbox came from rekordbox, unless both its name and its colour are ones The Crate
+    gives. crates: the cues at a spot and under a name The Crate gave the song, on whatever pad."""
+    import smartedit, yourwork
+    noted, ours, drops = (data.get(yourwork.PADS) or {}).get(rel) or {}, set(), set()
+    given = {*smartedit.COLORS.values(), "#28e214", "#ff127b"} | {  # (the start's, a switch-up's, and those you chose)
+        v["color"] for v in (data.get("look") or {}).values() if isinstance(v, dict) and v.get("color")}
+    for k, v in here.items():
+        if not k.startswith("hot:"):
+            continue
+        p, by = k[4:], ""
+        old = bool(v.get("name") and OLD.fullmatch(bartag.split(v["name"])[0]))  # (a name of The Crate's own)
+        if abs(noted.get(p, -99) - v["ms"]) <= OFF_MS:
+            by = "you"
+        else:
+            rows = first(runs, rel, k, v["ms"])
+            on = {str(c.get("place")).split("@")[0] for c in rows if moved(c, v["ms"])}
+            if any(c.get("redo") or c.get("mend") for c in rows) or {"mac", "engine"} <= on:
+                by = "crate" if old else ""
+            elif "engine" in on and "mac" not in on and (not old or v.get("color") not in given):
+                by = "you"  # (The Crate's name on it in a colour The Crate gives none: typed in rekordbox)
+        if v.get("end") is None and by != "you" and (k in crates or by == "crate"):
+            ours.add(k)
+        elif p in "DH" and (by == "you" or "drop" in (v.get("name") or "").lower() and not old):
+            drops.add(p)
+    return ours, drops
+
+
+def owned(rel, here, state, data, twins, runs):
+    """yours() for a song with the shared cues here, and the names The Crate gave its cues."""
+    import cues, smartcues, smartedit
+    rec, put = (data.get("songs") or {}).get(rel) or {}, (data.get(NOTE) or {}).get(rel) or {}
+    crates = cues.smart_crates(rel, rec, twins, "mac", here, state) if smartcues.cued(rec) or twins else set()
+    crates |= {k for k, v in here.items() if k[4:] in put and k[4:] not in "DH" and v.get("end") is None
+               and abs(v["ms"] - put[k[4:]][0]) <= smartedit.NEAR_MS and v.get("name") == put[k[4:]][1]}
+    names = {n for r in [rec, *twins] if r for n in cues.smart_names(r)} | {v[1] for v in put.values()}
+    names |= {g[1] for g in (((state.get("labels") or {}).get(rel) or {}).get("gave") or {}).values()}
+    return *yours(rel, here, crates, data, runs), names
+
+
+def claim(dir, rels):
+    """The songs where you set a drop on D or H, by what the last run left: yours before the first step, or that step
+    could put The Crate's old cue back on a pad you set before what you change was kept (yourwork.py)."""
+    import cues, smartedit
+    state, data = cues.load(os.path.join(dir, "cues-state.json"), {}), smartedit.load(dir)
+    twins, runs, out = cues.smart_copies(data.get("songs") or {}), cues.load(os.path.join(dir, "cues-history.json"), []), set()
+    for rel in rels:
+        here = {k: v for k, v in (((state.get("tracks") or {}).get(rel) or {}).get("truth") or {}).items() if v}
+        if here and owned(rel, here, state, data, twins(rel), runs)[1]:
+            out.add(rel)
+    return out
+
+
+def first(runs, rel, k, ms):
+    """The history's rows of the run that put a pad's cue at ms, where it has been since: a library that got it from
+    another in a later run says nothing about who set it."""
+    out = []
+    for run in reversed(runs):
+        rows = [c for c in run.get("changes") or () if c.get("rel") == rel and c.get("key") == k and not run.get("undone")]
+        if any(moved(c, ms) for c in rows):
+            out = rows
+        elif any(abs((c.get("new") or {}).get("ms", ms) - ms) > OFF_MS or not c.get("new") for c in rows):
+            break
+    return out
+
+
+def moved(c, ms):
+    """True for a change in the history that put its cue at ms, where it wasn't."""
+    new, was = c.get("new") or {}, c.get("old") or {}
+    return abs(new.get("ms", -99) - ms) <= OFF_MS < abs(was.get("ms", -99) - ms)
+
+
+def songs(dir, src, usb, rels, state, data, mac_db=None, look=None, skip=(), unsure=(), asked=(),
+          taken=()):
+    """{rel: song()'s answer, with "apart" when the Mac and the stick count its bars differently}, from the shared
+    cues in state and each song's grid as rekordbox has it now. Reads only."""
+    import cueedit, cues, smartcues, smartedit
+    tpl, pads, out = bartag.chosen(dir), set(cueedit.pending(dir)) - set(taken), {}
+    twins, runs = cues.smart_copies(data.get("songs") or {}), cues.load(os.path.join(dir, "cues-history.json"), [])
+    places, closers, _ = cues.gather(src, usb, rels, mac_db, lambda: True, [], dir=dir, budget=0)
+    try:
+        look = look or data.get("look")
+        for rel in rels:
+            truth = ((state.get("tracks") or {}).get(rel) or {}).get("truth") or {}
+            rec = (data.get("songs") or {}).get(rel) or {}
+            low = os.path.basename(rel).lower()
+            if any(s and s.lower() in low for s in skip):
+                out[rel] = {"fix": {}, "why": "left out, as asked", "notes": [], "halves": [], "his": []}
+                continue
+            if rel in pads or rel in unsure or rel in asked:
+                out[rel] = {"fix": {}, "notes": [], "halves": [], "his": [], "why": "an edit in the Cue Editor is still on its way"
+                            if rel in pads else "it can't be told which library is newer" if rel in unsure else
+                            "a cue changed in two apps waits for your Go"}
+                continue
+            here = {k: v for k, v in truth.items() if v}
+            crates, set_, ours = owned(rel, here, state, data, twins(rel), runs)
+            have = grids(places, rel)
+            drops = [here["hot:" + d]["ms"] for d in "DH" if here.get("hot:" + d) and "hot:" + d not in crates]
+            grid, apart = pick(have, drops)
+            out[rel] = song(here, crates, grid, ours, tpl, look, set_)
+            if apart and not out[rel]["why"]:
+                out[rel]["notes"].append("the Mac and the USB have different grids")
+    finally:
+        for c in closers:
+            try:
+                c()
+            except Exception:
+                pass
+    return out
+
+
+def lines(got, order):
+    """One line per song: what goes on it, or why not."""
+    out = []
+    for n, rel in enumerate(order, 1):
+        g = got.get(rel)
+        if g is None:
+            continue
+        nm = os.path.splitext(os.path.basename(rel))[0]
+        said = [f"{k[4:]} {v.get('name') if v else 'off'}" for k, v in sorted(g["fix"].items())]
+        out.append(f"{n}. {nm}: " + ("left alone, " + g["why"] if g["why"] else "; ".join(
+            ([", ".join(said)] if said else ["nothing to change"]) + g["notes"])))
+    return out
+
+
+def count(got):
+    done = [g for g in got.values() if not g["why"]]
+    return {"songs": len(got), "fill": sum(bool(g["fix"]) for g in done), "same": sum(not g["fix"] for g in done),
+            "left": sum(bool(g["why"]) for g in got.values()), "cues": sum(len(g["fix"]) for g in done)}
+
+
+def asking(guard, found):
+    """The songs with a cue that waits for your Go (safesync.Guard), of the conflicts found."""
+    return {f["rel"] for f in found if guard is not None and guard.ask and f["sig"] not in guard.ok}
+
+
+def plan(dir, src, usb, rels, keep=True, bars=True, look=None, mac_db=None, skip=(), guard=None):
+    """What run() would do now, {rel: song()'s answer}: the same first step, dry, then songs(). Writes nothing."""
+    import cues
+    seen = cues.dry(dir, src, usb, rels, mac_db=mac_db, keep=keep, bars=bars, look=look, claim=claim(dir, rels))
+    return songs(dir, src, usb, rels, seen["state"], seen["data"], mac_db, look, skip, seen["unsure"], asking(guard, seen["yours"]), seen["taken"])
+
+
+def run(dir, src, usb, rels, sync=None, keep=True, bars=True, look=None, mac_db=None, skip=(), is_open=None,
+        deck_open=None, backups=None, guard=None):
+    """Does it: what you set in rekordbox goes to every library first, as in any update, then the layout's cues. One
+    run in the history, taken back whole by its Undo. Returns (one line, True once done, {rel: song()'s answer})."""
+    import cuemend, cues, smartcues, smartedit, yourwork
+    sync, is_open, deck_open = sync or cues.sync, is_open or cues.running, deck_open or cuemend.engine_open
+    if is_open() or deck_open():
+        return "Close rekordbox and Engine DJ first.", False, {}
+    if usb and not os.path.isdir(usb):
+        return "Plug in your USB first.", False, {}
+    if not keep:
+        return "Turn on keeping cues in step in Options first.", False, {}
+    at = os.path.join(backups or os.path.join(dir, "dj-backups"), "cue-drops-" + time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(at, exist_ok=True)
+    for f in ("cues-state.json", "smart-cues.json", "cues-history.json"):  # (the libraries: sync backs each up)
+        if os.path.exists(os.path.join(dir, f)):
+            shutil.copy2(os.path.join(dir, f), os.path.join(at, f))
+    ask = dict(mac_db=mac_db, rels=rels, is_open=is_open, backups=backups, smart=False, keep=True, bars=bars, look=look)
+    failed = lambda got: next((x[:200] for x in got.get("problems") or ()  # noqa: E731
+                               if any(w in x for w in cues.FAILS)), "")
+    cues.GUARD = guard  # (as any update: a cue changed in two apps waits for your Go)
+    try:
+        bad = failed(sync(dir, src, usb, **ask, claim=claim(dir, rels)))
+    finally:
+        cues.GUARD = None  # (what follows writes only the cues asked for)
+    if bad:
+        return bad, False, {}
+    unsure, asked = set(cues.YOURS.unsure), {r for r, _ in guard.held} if guard is not None else set()
+    state, data = cues.load(os.path.join(dir, "cues-state.json"), {}), smartedit.load(dir)
+    got = songs(dir, src, usb, rels, state, data, mac_db, look, skip, unsure, asked)
+    fix = {r: g["fix"] for r, g in got.items() if g["fix"]}
+    if fix:
+        stamp = "drops " + time.strftime("%Y-%m-%d %H:%M:%S")
+        bad = failed(sync(dir, src, usb, **{**ask, "rels": list(fix)}, mend={"run": stamp, "drops": True, "fix": fix}))
+        if bad:
+            return bad, False, got
+        off = astray(src, usb, dir, mac_db, state, got)
+        if off:  # (never seen; said rather than trusted)
+            return f"A drop you set moved on {len(off)} song{'s' * (len(off) != 1)}: press Undo.", False, got
+    data = smartedit.load(dir)
+    marks, put, was = data.setdefault("yours", {}), data.setdefault(NOTE, {}), json.dumps(data, sort_keys=True)
+    state = cues.load(os.path.join(dir, "cues-state.json"), {})
+    for r, g in got.items():
+        if g["why"]:
+            continue
+        marks.setdefault(r, time.time())  # (his from now on: no redo of The Crate's touches it)
+        note, pads = put.setdefault(r, {}), data.setdefault(yourwork.PADS, {}).setdefault(r, {})
+        truth = ((state.get("tracks") or {}).get(r) or {}).get("truth") or {}
+        pads.update({d: truth["hot:" + d]["ms"] for d in g["halves"] if truth.get("hot:" + d)})
+        for k, v in g["fix"].items():
+            if v is None:
+                note.pop(k[4:], None)
+            elif truth.get(k) and k[4:] not in g["his"]:
+                note[k[4:]] = [truth[k]["ms"], truth[k].get("name") or ""]
+    if json.dumps(data, sort_keys=True) != was:
+        smartcues.save(dir, data)
+    n = len(fix)
+    return (f"Cues filled in on {n} song{'s' * (n != 1)}" if n else "Nothing to fill in."), True, got
+
+
+def astray(src, usb, dir, mac_db, state, got):
+    """The songs just filled where a library, read again, has your D or H anywhere else than you set it (state)."""
+    import cues
+    out, (places, closers, _) = set(), cues.gather(src, usb, list(got), mac_db, lambda: True, [], dir=dir, budget=0)
+    try:
+        for rel, g in got.items():
+            for k in ("hot:" + d for d in g["halves"] if g["fix"]):
+                want = state["tracks"][rel]["truth"][k]
+                for p in places:
+                    have = p.cues(rel) if p.kind not in cues.OTHER else None
+                    to = cues.project(p.kind, k, want, rel) if have is not None else None
+                    if to and not cues.near(p.kind, rel, (have.get(k) or {}).get("ms"), to["ms"]):
+                        out.add(rel)
+    finally:
+        for c in closers:
+            try:
+                c()
+            except Exception:
+                pass
+    return out
+
+
+def last(dir):
+    """The time of the last run of it not undone, "" when there's none."""
+    try:
+        with open(os.path.join(dir, "cues-history.json")) as f:
+            runs = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    return next((r["time"] for r in reversed(runs) if not r.get("undone") and (r.get("mend") or {}).get("drops")), "")
