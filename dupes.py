@@ -607,6 +607,9 @@ def merge(d, src, songs, keep_rel, gone_rel, say=print, measure=None, grid=False
     mine = grid_of(d, keep_rel, gone_rel)
     was = {"cues": {k: cues.clean(v) for k, v in view_of(d, gone_rel).items() if isinstance(v, dict)},
            "grid": mine if isinstance(mine, list) and not isinstance(gridedit.load(d).get(gone_rel), dict) else None}
+    import extras
+    if extras.problem(d):  # (its places in the synced playlists couldn't be handed on)
+        return extras.problem(d)
     if not twins.merge(d, src, keep, gone, say, yes=True):
         return "The other copy couldn't go to the Trash. Both stay."
     done = dict(put(d, keep["rel"], p), was=was)

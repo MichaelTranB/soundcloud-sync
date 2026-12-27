@@ -596,8 +596,9 @@ def _smart_ctx(d, v, songs):
 
 
 def _came(songs):
-    """Every playlist a song here came from (the sync's, another USB's, a SoundCloud one brought in)."""
-    return {nfc(x) for s in songs or () for x in [*(s.get("lists") or []), s.get("playlist") or "", *(s.get("extra") or {})] if x}
+    """Every playlist a song here came from (the sync's, another USB's, a SoundCloud one brought in). Never by a song
+    you put in one yourself (extras.py): that stays noted when the playlist is gone."""
+    return {nfc(x) for s in songs or () for x in [*(s.get("lists") or []), s.get("playlist") or ""] if x}
 
 
 GONE = "A tag in its rules is gone. Edit its rules."

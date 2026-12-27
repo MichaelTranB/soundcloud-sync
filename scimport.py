@@ -376,7 +376,7 @@ def lists(d):
         name, n = i["title"], 2
         while name.lower() in {k.lower() for k in out}:
             name, n = f"{i['title']} ({n})", n + 1
-        out[name] = {"from": "soundcloud", "url": i["url"], "rels": rels}
+        out[name] = {"from": "soundcloud", "id": i["id"], "url": i["url"], "rels": rels}
     return out
 
 

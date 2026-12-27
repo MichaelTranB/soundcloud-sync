@@ -26,6 +26,18 @@ class Base(Lists):
     def two(self):  # 1-15 in one playlist, 16-20 in another
         self.listing(range(1, 16), two=range(16, 21))
 
+    def imports(self, *lists):  # [(id, title, [the songs' numbers])]
+        self.put("sc-imports.json", json.dumps({"imports": [
+            {"id": i, "url": f"https://soundcloud.com/x/sets/{i}", "title": t,
+             "tracks": [{"url": url(n), "rel": self.rels[n - 1]} for n in ns]} for i, t, ns in lists]}))
+
+    def lists(self):
+        songs = dj.library(self.d, self.src)
+        return {n: [s["rel"] for s in l] for n, l in dj.playlists(songs, dj.genres.load(self.d), dj.came_lists(self.d))}
+
+    def titled(self, title, id="77", ids=range(1, 21)):  # (the listing as yt-dlp gives it: with the playlist's id)
+        self.put(".listing", "".join(json.dumps(dict(json.loads(row(i, title)), playlist_id=id)) + "\n" for i in ids))
+
 
 class Stays(Base):
     def test_it_stays_at_the_end_run_after_run(self):
@@ -86,13 +98,107 @@ class Stays(Base):
         self.assertEqual(self.said, [])
 
     def test_a_playlist_brought_in_by_its_link(self):
-        with open(os.path.join(self.d, "sc-imports.json"), "w") as f:
-            json.dump({"imports": [{"id": "1", "url": "https://soundcloud.com/x/sets/y", "title": "Rooftop",
-                                    "tracks": [{"url": url(1), "rel": self.rels[0]}]}]}, f)
+        self.imports(("1", "Rooftop", [1]))
         extras.add(self.d, "Rooftop", [MINE])
+        self.assertEqual(self.lists()["Rooftop"], [self.rels[0], MINE])
+
+
+class Left(Base):
+    """The songs you added are all that is left of a playlist on the USB, or the listing was cut short."""
+
+    def deck_of(self, off):  # (dj._once's own lists for the USB)
         songs = dj.library(self.d, self.src)
-        lists = dict(dj.playlists(songs, dj.genres.load(self.d), dj.came_lists(self.d)))
-        self.assertEqual([s["rel"] for s in lists["Rooftop"]], [self.rels[0], MINE])
+        deck = [s for s in songs if s["rel"] not in off]
+        return {n: [s["rel"] for s in l] for n, l in
+                dj.playlists(deck, dj.genres.load(self.d), dj.came_lists(self.d), every=songs)}
+
+    def test_a_playlist_with_only_added_songs_left_on_the_usb_stays_there(self):
+        self.two()
+        self.imports(("1", "Rooftop", [1]))
+        extras.add(self.d, PL2, [MINE]), extras.add(self.d, "Rooftop", [MINE2])
+        got = self.deck_of({self.rels[0], *self.rels[15:]})
+        self.assertEqual((got[PL2], got["Rooftop"]), ([MINE], [MINE2]))
+        self.assertEqual(got[dj.SOUNDCLOUD], self.rels[1:15] + [MINE])
+        got = self.deck_of(set(self.rels[15:]) | {MINE})  # (nothing of it left: no empty list, and none of all of them)
+        self.assertNotIn(PL2, got)
+        self.assertNotIn(dj.SOUNDCLOUD, got)
+
+    def test_the_run_and_the_plan_say_what_the_whole_library_is(self):
+        import inspect
+        for f in (dj._once, dj.plan):
+            self.assertRegex(inspect.getsource(f), r"playlists\(deck, [^\n]*(\n[^\n]*)?liked\.folder\(dir\), songs\)")
+
+    def test_an_added_song_soundcloud_lost_still_counts_as_lost(self):
+        self.playlist(range(1, 11)), self.listing(range(1, 11))
+        extras.add(self.d, PL, [self.rels[8]])
+        self.run_once()
+        self.listing(range(1, 9)), self.put(".playlist", "")  # (9 and 10 lost: 2 of 10)
+        for _ in range(2):  # (and it is still remembered as SoundCloud's while the list is held)
+            self.assertEqual(self.run_once()[PL], self.rels[:10])
+        self.assertIn(PL, keeplists.songs(keeplists.load(self.d))[self.rels[8]]["in"])
+        self.assertEqual(len(self.said), 1)
+
+    def test_the_list_of_all_of_them_keeps_them_when_it_is_held(self):
+        self.two()
+        extras.add(self.d, PL, [MINE]), extras.add(self.d, PL2, [MINE2, MINE])
+        before = self.run_once()[dj.SOUNDCLOUD]
+        self.assertEqual(before, self.rels + [MINE, MINE2])
+        self.listing(range(1, 16)), self.put(".playlist", "")  # (cut short: the second playlist isn't in it)
+        got = self.run_once()
+        self.assertEqual(got[PL2], self.rels[15:] + [MINE2, MINE])
+        self.assertEqual(sorted(got[dj.SOUNDCLOUD]), sorted(before))
+        self.assertEqual(set(got[dj.SOUNDCLOUD][-2:]), {MINE, MINE2})
+        self.assertIn(MINE2, self.deck[dj.SOUNDCLOUD])
+
+
+class SamePlaylist(Base):
+    """The songs you added belong to the playlist, whatever it is called now."""
+
+    def test_two_brought_in_with_one_title(self):
+        self.imports(("a", "Rooftop", [1]), ("b", "Rooftop", [2]))
+        extras.add(self.d, "Rooftop", [MINE]), extras.add(self.d, "Rooftop (2)", [MINE2])
+        got = self.lists()
+        self.assertEqual((got["Rooftop"], got["Rooftop (2)"]), ([self.rels[0], MINE], [self.rels[1], MINE2]))
+        self.imports(("b", "Rooftop", [2]))  # (the first one forgotten: the second takes its name)
+        self.assertEqual(self.lists()["Rooftop"], [self.rels[1], MINE2])
+        self.assertEqual(extras.remove(self.d, "Rooftop", [MINE, MINE2]), 1)
+        self.imports(("b", "Rooftop", [2]), ("a", "Rooftop", [1]))  # (and the first one back)
+        self.assertEqual(self.lists()["Rooftop (2)"], [self.rels[0], MINE])
+
+    def test_one_brought_in_and_renamed(self):
+        self.imports(("a", "Rooftop", [1]))
+        extras.add(self.d, "Rooftop", [MINE])
+        self.imports(("a", "Terrace", [1]))
+        self.assertEqual(self.lists()["Terrace"], [self.rels[0], MINE])
+
+    def test_the_main_one_renamed_on_soundcloud(self):
+        self.titled(PL)
+        extras.add(self.d, PL, [MINE])
+        self.titled("Later Night Set")
+        songs = dj.library(self.d, self.src)
+        self.assertEqual(self.lists()["Later Night Set"], self.rels + [MINE])
+        extras.refresh(self.d, songs)
+        self.assertEqual(extras.load(self.d), {"list:77:Later Night Set": [MINE]})
+        self.put(".listing", "")  # (a listing that came back empty: by its last name)
+        self.assertEqual(extras.places(self.d), {MINE: {"Later Night Set": 0}})
+        self.titled("Later Night Set", id="78")  # (another playlist with that name isn't it)
+        self.assertEqual(extras.places(self.d), {})
+
+    def test_one_kept_by_its_name_gets_its_id(self):
+        self.put(extras.FILE, json.dumps({PL: [MINE], "Rooftop": [MINE2], "Gone": ["x.wav"]}))
+        self.titled(PL), self.imports(("a", "Rooftop", [1]))
+        self.assertEqual((self.lists()[PL][-1], self.lists()["Rooftop"][-1]), (MINE, MINE2))
+        extras.refresh(self.d, dj.library(self.d, self.src))
+        self.assertEqual(extras.load(self.d), {"Gone": ["x.wav"], f"list:77:{PL}": [MINE], "import:a": [MINE2]})
+
+    def test_a_smartlist_never_goes_by_a_playlist_that_is_gone(self):
+        import myplaylists
+        self.imports(("a", "Rooftop", [1]))
+        extras.add(self.d, "Rooftop", [MINE])
+        self.assertIn("Rooftop", myplaylists._came(dj.library(self.d, self.src)))
+        self.imports()
+        self.assertNotIn("Rooftop", myplaylists._came(dj.library(self.d, self.src)))
+        self.assertNotIn("Old", myplaylists._came([{"extra": {"Old": 0}}]))
 
 
 class Files(Base):
@@ -130,14 +236,34 @@ class Files(Base):
         extras.add(self.d, PL, [rel])
         self.assertEqual(len(self.run_once()[PL]), self.N + 1)
 
+    def merge(self, trash=lambda d, path, why: "/trash/x"):
+        with mock.patch.object(twins.soulseek, "trash", trash):
+            return twins.merge(self.d, self.src, {"rel": MINE2, "key": "k"}, {"rel": MINE, "key": "g"}, self.said.append, yes=True)
+
     def test_a_merged_duplicate_hands_its_place_on_and_undo_puts_it_back(self):
         extras.add(self.d, PL, [MINE, "x.wav"])
         extras.add(self.d, PL2, [MINE, MINE2])
         before = extras.load(self.d)
-        took = twins.carry(self.d, {"rel": MINE2, "key": "k"}, {"rel": MINE, "key": "g"})
+        self.assertTrue(self.merge())
         self.assertEqual(extras.load(self.d), {PL: [extras.nfc(MINE2), "x.wav"], PL2: [extras.nfc(MINE2)]})
-        twins.uncarry(self.d, {"keep": MINE2, "gone": MINE, "took": json.loads(json.dumps(took))})
-        self.assertEqual(extras.load(self.d), before)
+        m = twins.load(self.d)["merged"][-1]
+        self.titled(PL), extras.refresh(self.d, [])  # (its playlist got its id meanwhile)
+        twins.uncarry(self.d, m)
+        self.assertEqual(extras.load(self.d), {f"list:77:{PL}": before[PL], PL2: before[PL2]})
+
+    def test_a_duplicate_stays_when_its_places_cant_be_handed_on(self):
+        extras.add(self.d, PL, [MINE])
+        trashed = []
+        with mock.patch.object(extras.os, "replace", side_effect=OSError("disk full")):
+            self.assertFalse(self.merge(lambda *a: trashed.append(a) or "/trash/x"))
+        self.put(extras.FILE, "{oops")
+        self.assertFalse(self.merge(lambda *a: trashed.append(a) or "/trash/x"))
+        self.assertEqual((trashed, twins.load(self.d)["merged"], len(self.said)), ([], [], 2))
+
+    def test_a_duplicate_that_couldnt_go_keeps_its_places(self):
+        extras.add(self.d, PL, [MINE])
+        self.assertFalse(self.merge(lambda *a: ""))
+        self.assertEqual(extras.load(self.d), {PL: [MINE]})
 
     def test_a_file_that_wont_read_is_never_written_over(self):
         self.put(extras.FILE, "{oops")

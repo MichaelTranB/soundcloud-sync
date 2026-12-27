@@ -406,6 +406,7 @@ def listing(dir):
                      "title": r.get("title") or "",
                      "uploader": r.get("uploader") or "", "genre": r.get("genre") or "", "tags": r.get("tags") or [],
                      "playlist": r.get("playlist_title") or r.get("playlist") or "",
+                     "playlist_id": str(r.get("playlist_id") or ""),
                      "index": r.get("playlist_index") or len(rows) + 1})
     return rows
 
@@ -496,10 +497,11 @@ def library(dir, src):
     settled = tempo.load(dir)  # the tempo each song is shown and written with (tempo.py)
     tapped = tempo.taps(dir)  # your x2, /2 and Keep on the "check tempo" list
     came, lists_of = friend.load(dir), {}  # what was copied in from another USB (friend.py)
-    for n, l in came_lists(dir).items():  # (and the SoundCloud playlists brought in, scimport.py)
+    brought = came_lists(dir)
+    for n, l in brought.items():  # (and the SoundCloud playlists brought in, scimport.py)
         for r in l.get("rels", []):
             lists_of.setdefault(r, []).append(n)
-    added = extras.places(dir)  # the synced playlists you put a song in yourself (extras.py)
+    added = extras.places(dir, rows=rows, came=brought)  # the synced playlists you put a song in yourself (extras.py)
     out = []
     for rel in rels:
         a, row = cache.get(rel, {}), pairs.get(rel)
@@ -592,31 +594,35 @@ def spelt_as(songs, mine):
     return [(i, n, [spelt.get(unicodedata.normalize("NFC", r), r) for r in rels]) for i, n, rels in mine]
 
 
-def playlists(songs, g, came=None, other=None, liked_name=""):
+def playlists(songs, g, came=None, other=None, liked_name="", every=()):
     """The playlists the decks get, in order: [(name, [songs])]. All inside one "The Crate" folder there.
     came: the playlists copied in from another USB (friend.py's record): {name: {"rels": [...]}}.
     other: the genres that aren't EDM (layout.py's, unless you changed them).
     liked_name: what the list of your Spotify Liked Songs is called (their folder's name). One you haven't given a
-    genre ("apart") is on that list and "All songs" only."""
+    genre ("apart") is on that list and "All songs" only.
+    every: the whole library, when `songs` is only part of it (a USB without the songs taken off it): a playlist
+    left with only the songs you put in it yourself is still that playlist."""
     free = [s for s in songs if not s.get("apart")]
     lists = [("All songs", songs), ("Newest 50", sorted(free, key=lambda s: -s["mtime"])[:50])]
-    mine = list(dict.fromkeys(s["playlist"] for s in songs if s["playlist"]))
+    mine = list(dict.fromkeys(s["playlist"] for s in [*songs, *every] if s["playlist"]))
     # (after what SoundCloud lists: the songs you put in it yourself, extras.py; never one that is in it already)
     plus = lambda items, *names: list({s["rel"]: s for s in items + [s for n in names for s in extras.tail(songs, n)]}.values())
-    if len(mine) > 1:  # every SoundCloud playlist of yours in one, playlist after playlist
+    own = [(n, plus(sorted((s for s in songs if s["playlist"] == n), key=lambda s: s["index"]), n)) for n in mine]
+    own = [(n, items) for n, items in own if items]
+    if len(own) > 1:  # every SoundCloud playlist of yours in one, playlist after playlist
         spot = {n: i for i, n in enumerate(mine)}
         lists.append((SOUNDCLOUD, plus(sorted((s for s in songs if s["playlist"]),
                                               key=lambda s: (spot[s["playlist"]], s["index"])), *mine)))
-    for name in mine:
-        lists.append((name, plus(sorted((s for s in songs if s["playlist"] == name), key=lambda s: s["index"]), name)))
+    lists += own
     fav = sorted((s for s in songs if "liked" in s), key=lambda s: (s["liked"], -s["mtime"]))
     if fav:  # as on Spotify: the newest like first
         lists.append((liked_name or liked.DEFAULTS["folder"], fav))
     by = {s["rel"]: s for s in songs}
     for name, l in (came or {}).items():  # in the order they had on the other USB
         items = [by[r] for r in l.get("rels", []) if r in by]
+        items = items if name in mine else plus(items, name)
         if items:
-            lists.append((name, items if name in mine else plus(items, name)))
+            lists.append((name, items))
     cfg = {"other": layout.OTHER if other is None else other}
     for name, items in ((EDM_ALL, [s for s in songs if layout.edm(s["genres"], cfg)]),  # then genre by genre
                         (REST_ALL, [s for s in songs if s["genres"] and not layout.edm(s["genres"], cfg)])):
@@ -1065,12 +1071,14 @@ def _once(dir, src, volumes, usb, keep, stick):
     except Exception as e:  # (None: each deck's folder of them is left exactly as it is, never emptied)
         mine = None
         log(dir, f"LIST PROBLEM: your playlists couldn't be read ({e!r})"[:300])
-    if extras.problem(dir):
-        log(dir, "LIST PROBLEM: " + extras.problem(dir))
+    try:
+        extras.refresh(dir, songs + kept)
+    except (extras.Damaged, extras.Refused) as e:
+        log(dir, f"LIST PROBLEM: {e}")
     lists = playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
     deck = [s for s in songs if unicodedata.normalize("NFC", s["rel"]) not in off] + kept
     deck_lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"],
-                           liked.folder(dir)) if off or kept else lists
+                           liked.folder(dir), songs) if off or kept else lists
     on_deck = {unicodedata.normalize("NFC", s["rel"]) for s in deck}
     deck_mine = None if mine is None else [(i, n, [r for r in rels if unicodedata.normalize("NFC", r) in on_deck])
                                            for i, n, rels in mine]
@@ -1964,7 +1972,7 @@ def plan(dir, src, volumes):
         mine = spelt_as(songs, myplaylists.deck(dir, songs, remember=False))
     except Exception:
         mine = None
-    lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir))
+    lists = playlists(deck, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir), songs)
     other_lists = 0
     for kind in otherdj.active(dir):  # (Traktor, VirtualDJ on this Mac: what their run would add, dry)
         try:
