@@ -1269,7 +1269,11 @@ def points(path, pssi=None, step=None, grid=None, own=None, mine=False, lead=Non
         out["down"] = round(d, 3)  # (bar numbers count from it: smartedit.bar)
     if (step or {}).get("layout") == "drops":
         import dropfind
-        out["found"] = dropfind.note(song, step, bool(heard.get("gridoff") or heard.get("unread")))
+        out["found"] = got = dropfind.note(song, step, bool(heard.get("gridoff") or heard.get("unread")))
+        for d in "DH":  # (and the bar it's on: the songs to check say it, droplayout.to_check)
+            if got.get(d):
+                at = smartedit.bar({"points": [0], "bar": song["bar"], "down": out.get("down", 0)}, got[d][0])
+                got[d].append(int(at.split(".")[0]) if at else 0)
     return out
 
 

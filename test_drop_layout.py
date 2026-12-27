@@ -422,7 +422,25 @@ class Auto(Four):
         was = self.now_on()
         self.note(D=at(37) + .1, H=at(85))
         self.assertEqual((self.lay(), self.now_on()), ("", was))
-        self.assertIs(self.rec()["found"]["sure"], False)
+        self.assertEqual([x["f"] for x in droplayout.to_check(self.dir, smartcues.load(self.dir), [SONG])], [SONG])
+
+    def test_the_drops_to_check_in_order_each_with_its_best_guess(self):
+        self.pick("drops")
+        one = {"D": [10.5, True, 25], "H": [70.5, False, 73], "sure": False}
+        data = {"songs": {"sure.mp3": {"found": {**one, "sure": True}}, "h.mp3": {"found": one},
+                          "d.mp3": {"found": {"D": [10.5, False, 25], "H": [70.5, True, 73], "sure": False}},
+                          "none.mp3": {"found": {"sure": False}}, "off.mp3": {"found": one, "off": True},
+                          "unread.mp3": {"found": {}}, "old.mp3": {"points": []}, "filled.mp3": {"found": one},
+                          "four.mp3": {"found": one}, "three.mp3": {"found": one}, "nobar.mp3": {"found": {"D": [3.5, False, 0], "sure": False}}},
+                droplayout.NOTE: {"filled.mp3": 1}}
+        seen = {"four.mp3": [[1, "", ""]] * 4, "three.mp3": [[1, "", ""]] * 3}
+        order = ["three.mp3", "none.mp3", "gone.mp3", "d.mp3", "h.mp3"] + sorted(set(data["songs"]) - {"three.mp3", "none.mp3", "d.mp3", "h.mp3"})
+        got = droplayout.to_check(self.dir, data, order, seen)
+        self.assertEqual([(x["f"], x["say"], x["s"]) for x in got], [
+            ("three.mp3", "Drop 2 around bar 73?", 70.5), ("none.mp3", "Drop 1?", 0), ("d.mp3", "Drop 1 around bar 25?", 10.5),
+            ("h.mp3", "Drop 2 around bar 73?", 70.5), ("nobar.mp3", "Drop 1?", 3.5)])
+        self.pick("parts")  # (another layout: nothing to check)
+        self.assertEqual(droplayout.to_check(self.dir, data, order, seen), [])
 
     def test_a_cue_of_yours_anywhere_keeps_the_song(self):
         for i in range(4):
@@ -701,6 +719,19 @@ class Button(unittest.TestCase):
                 "left": [{"name": "two", "why": "no drop of yours on D or H"}]})
         self.assertIsNone(self.app.drop_count({}))
 
+    def test_a_layout_picked_starts_no_run(self):
+        self.assertLessEqual({"cueLayout"}, self.app.NOT_DECKS)
+
+    def test_drops_to_check_go_in_the_playlists_order_on_the_players_clock(self):
+        found = lambda s: {"found": {"D": [s, False, 25], "sure": False}}
+        with mock.patch.object(self.app.smartedit, "view", lambda d: {"songs": {f: found(s) for f, s in (("lib", 5), ("own", 6), ("two", 7), ("one", 0.01))}}), \
+             mock.patch.object(self.app.smartedit, "layout", lambda d: "drops"), \
+             mock.patch.object(self.app.dj, "library", lambda *a: [{"rel": f} for f in ("lib", "one", "own", "two")]), \
+             mock.patch.object(self.app, "pad_shift", lambda f: 0.026), mock.patch.object(self.app, "jload", lambda *a: {}):
+            got = self.app.drops_to_check([{"name": "All songs", "files": ["lib"]}, {"name": "x", "mine": "m1", "files": ["own"]}],
+                                          [{"items": [{"t": "to come"}, "one", "two"]}])
+        self.assertEqual([(r["f"], r["s"]) for r in got], [("one", 0), ("two", 6.974), ("own", 5.974), ("lib", 4.974)])
+
     def test_what_a_run_came_to(self):
         import dj
         for got, said in ((("Cues filled in on 1 song", True, {"a": {"fix": {"hot:C": 1}}}), "done"),
@@ -734,7 +765,7 @@ class Pages(unittest.TestCase):
     def test_the_pages_scripts_parse(self):
         """(A name used twice in dj.html left the whole page blank.)"""
         with tempfile.TemporaryDirectory() as tmp:
-            for page in ("dj.html", "m.html", "cueplaylist.js"):
+            for page in ("dj.html", "m.html", "cueplaylist.js", "cueeditor.js"):
                 t = self.read(page)
                 for js in re.findall(r"<script(?![^>]*(?:src|json))[^>]*>(.*?)</script>", t, re.S) if page.endswith("html") else [t]:
                     with open(os.path.join(tmp, "x.js"), "w") as f:
@@ -749,6 +780,28 @@ class Pages(unittest.TestCase):
         for page in (mac, phone):
             self.assertIn("Serato follows at the next update", page)
             self.assertIn("yours, stays put", page)
+        for page in (phone, lists):
+            self.assertIn("Drops to check", page)
+        for page in (mac, phone):
+            for word in ("Cue layout", "Parts in order", "From the drops"):
+                self.assertIn(word, page)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_phones_list_in_its_order_each_with_its_guess(self):
+        t = self.read("m.html")
+        def cut(a, b):
+            return t[t.index(a):t.index(b, t.index(a))]
+        js = """
+const esc = x => x, enc = x => x, API = '', taken = {}, tagChips = () => '', needs = () => false;
+const songs = ['a', 'b', 'c'].map(f => ({f, t: 'T' + f, a: 'Artist'}));
+let lists = null, checks = new Map([['c', {say: 'Drop 1 around bar 25?', s: 9}], ['gone', {say: '', s: 0}], ['a', {say: 'Drop 2 around bar 73?', s: 99}]]);
+""" + cut("const songRow =", "function render()") + cut("function inOrder(", "\n}\n") + """
+}
+const v = inOrder('check'); console.log(JSON.stringify([v.map(s => s.f), v.map(s => songRow(s, 0, 0, checks.get(s.f).say)).map(h => [h.includes('Drop'), h.includes('Artist')]), songRow(songs[1], 0).includes('Artist')]));
+"""
+        r = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), [["c", "a"], [[True, False], [True, False]], True])
 
 
 if __name__ == "__main__":

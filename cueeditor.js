@@ -424,7 +424,8 @@
     const a = D.audio = deckAudio('/play?f=' + encodeURIComponent(s.file));
     if (D.keylock) a.setLock(true);
     a.onplay = a.onpause = a.onended = () => { drawTrans(D); loop(); };
-    a.onloadedmetadata = () => { D.dirty = true; drawTrans(D); };
+    const spot = window.cratePlaylist && cratePlaylist.spot(s.file);  // (from Drops to check: at its best guess)
+    a.onloadedmetadata = () => { if (spot != null && D.audio === a) goAt(D, spot); D.dirty = true; drawTrans(D); };
     a.onerror = () => { D.note.textContent = 'This kind of file doesn\'t play here.'; };
     drawHead(D); drawPads(D); drawTools(D); drawTrans(D); busy();  // (a Fill on the song before isn't going now)
     document.dispatchEvent(new CustomEvent('crate:deckload', { detail: { n: D.n, file: s.file } }));  // (the playlist box marks it)
@@ -436,6 +437,7 @@
     if (D.stale && D.stale.s === s || D.gridStale && D.gridStale.s === s) stale(D);
     follow(); drawSync(D);
   }
+  function goAt(D, s) { D.cue = s; seek(D, s); }
   async function refresh(D, still) {  // still(): checked when the answer comes; false leaves the deck as it is
     const s = D.song; if (!s) return false;
     try {
@@ -1815,7 +1817,7 @@
   window.crateBar = { tpl: barTpl, add: addBar, split: splitBar, custom: barCustom };  // (Settings' example, dj.html)
   window.crateDeckAudio = deckAudio;  // (tests)
   // the playlist box (cueplaylist.js): which deck a song goes to, and putting it there
-  window.crateCue = { load: (n, s) => { const D = decks[n]; active = n; D.gone = null; load(D, s); }, song: n => decks[n].song,
+  window.crateCue = { load: (n, s) => { const D = decks[n]; active = n; D.gone = null; load(D, s); }, song: n => decks[n].song, at: (n, s) => goAt(decks[n], s),
     playing: n => !!(decks[n].audio && !decks[n].audio.paused),
     get active() { return active; }, set active(n) { active = n; } };
   build();

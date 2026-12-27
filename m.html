@@ -217,7 +217,7 @@
   #plRows .tag.tg { flex: 0 1 auto; min-width: 1.5rem; }  /* (long tags give way: the song's name stays readable) */
   .row.way .cov, .row.way .grow { opacity: .45; } .row.way:active { background: none; }
   .row.was { background: var(--panel); }
-  #plAll[hidden], #plTop button[hidden], #plMenu button[hidden] { display: none; }
+  #plAll[hidden], #plTop button[hidden], #plMenu [hidden] { display: none; }
   #plAll { padding-top: 0; }
   #plTop { gap: 6px; } #plTop > button { padding: 6px 10px; min-width: 40px; }
   .row .x, .row .grip { flex: none; background: none; border: 0; color: var(--dim); min-height: 40px; padding: 0 10px; font-size: 1.125rem; }
@@ -331,7 +331,7 @@
   <form class="arow" id="plAskF"><input id="plAskIn" autocomplete="off" enterkeyhint="done" required><button class="go" id="plAskGo">Make</button></form>
   <div class="dim" id="plAskSay" role="status" aria-live="polite"></div></dialog>
 <dialog id="plMenu" aria-labelledby="plMenuT"><div class="dim one" id="plMenuT" style="padding:6px 8px"></div>
-  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plDrops">Fill in from my drops</button><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
+  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plDrops">Fill in from my drops</button><label id="plLayoutR" class="arow" hidden><span class="grow">Cue layout</span><select id="plLayout"><option value="parts">Parts in order</option><option value="drops">From the drops</option></select></label><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
 <dialog id="plTo" class="sheet" aria-label="Add to playlist"><div class="top"><b>Add to playlist</b><button id="plToNew">New playlist</button><button data-close aria-label="Close">✕</button></div><div id="plToRows"></div></dialog>
 <dialog id="plFind" class="sheet" aria-label="Add songs"><div class="top"><b>Add songs</b><button data-close aria-label="Close">✕</button></div>
   <div class="arow"><input id="plFindIn" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search" aria-label="Search your songs"></div><div id="plFindRows"></div></dialog>
@@ -553,6 +553,7 @@ const cap = w => w[0].toUpperCase() + w.slice(1);
 let songs = [], view = [], likedName = 'Liked Songs', taken = {}, idx = -1, cur = null;
 let tagNames = {};  // {tag id: "Mood: Dark"}, sent once with the playlists: a song carries only its tags' ids (ti)
 let imports = null;  // the SoundCloud playlists as they are there: [{id, name, url, items: [a song's path, or {t, a} while it's on the way]}]
+let checks = new Map();  // Drops to check: each song's best guess {say, s: where to listen} (droplayout.py to_check)
 let lists = null;  // the decks' playlists in their order, songs in each list's order (as the Cue Editor's box; kept for offline)
 const needs = s => s.smart && !s.ok;
 async function loadSongs() {
@@ -579,6 +580,7 @@ async function takeSongs(d) {
 // the playlists as the server (or this phone, offline) has them; ones kept for another account are never this one's
 function takeLists(d) {
   if (!d || !Array.isArray(d.lists) || (d.who !== undefined && d.who !== acct)) return false;
+  checks = new Map((d.check || []).map(x => [x.f, x]));
   imports = Array.isArray(d.imports) ? d.imports : null; lists = globalThis.ownLists ? ownLists.over(d.lists) : d.lists;
   return true;
 }
@@ -731,7 +733,7 @@ async function dropsNote(got) {
     : esc(M.done || M.undone || M.failed) + (M.serato ? '<br><span class="dim">Serato follows at the next update</span>' : '') + '</span>' + (M.done ? '<button data-drops="undo">Undo</button>' : '') + x) + '</div>';
   clearTimeout(dropsNote.t);
   if (M && 'doing' in M) { dropsNote.on = true; dropsNote.t = setTimeout(dropsNote, 2500); }
-  else if (dropsNote.on) { dropsNote.on = false; if (M && !$('#drops').offsetParent) toast(M.done || M.undone || M.failed); }
+  else if (dropsNote.on) { dropsNote.on = false; if (M && !$('#drops').offsetParent) toast(M.done || M.undone || M.failed); loadLists(); }
 }
 async function dropsDo(body, b) {
   if (b) b.disabled = true;
@@ -1088,7 +1090,7 @@ function fillFilter() {
   const sel = $('#filter'), was = localStorage.getItem('crate-filter') || firstView || 'review';
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   if (lists) {  // the decks' own playlists, in their order: All songs, Newest 50, SoundCloud, Liked, genres
-    sel.innerHTML = opt('review', 'Needs review') + opt('phone', 'On this phone') +
+    sel.innerHTML = opt('review', 'Needs review') + (checks.size ? opt('check', `Drops to check (${checks.size})`) : '') + opt('phone', 'On this phone') +
       '<optgroup label="Playlists">' + lists.filter(l => !l.mine).map(l => opt('l:' + l.name, l.name)).join('') + '</optgroup>' +
       (lists.some(l => l.mine) ? '<optgroup label="My playlists">' + lists.filter(l => l.mine).map(l => opt('l:' + l.name, l.label)).join('') + '</optgroup>' : '') + tagGroup(opt);
     const old = {all: 'All songs', liked: likedName}[was] || (/^(pl|g):/.test(was) ? was.slice(was.indexOf(':') + 1) : null);
@@ -1117,7 +1119,7 @@ function pick(f) {
   return () => true;
 }
 function inOrder(f) {  // a deck playlist: its songs in its own order (one not on this list any more is left out)
-  const l = lists && f.startsWith('l:') && lists.find(x => x.name === f.slice(2));
+  const l = f === 'check' ? {files: [...checks.keys()]} : lists && f.startsWith('l:') && lists.find(x => x.name === f.slice(2));
   if (!l) return songs.filter(pick(f));
   const by = new Map(songs.map(s => [s.f, s]));
   return l.files.map(x => by.get(x)).filter(Boolean);
@@ -1140,15 +1142,15 @@ function found(list, q, by) {
   const out = list.filter(s => { const h = hay(s); return words.every(w => nrg(w) ? nrg(w)(s.e) : h.includes(w)); });
   return SORTS[by] ? out.sort(SORTS[by]) : out;
 }
-// one song's row, here and in a playlist (no: its number there)
-const songRow = (s, i, no) => `<div class="row" data-i="${i}">${no ? `<span class="no">${no}</span>` : ''}<span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
-      <div class="one">${esc(s.t)}</div><div class="dim one">${esc(s.a)}${s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : ''}${s.k ? ' · ' + esc(s.k) : ''}</div></div>
+// one song's row, here and in a playlist (no: its number there; say: a line in place of the artist's)
+const songRow = (s, i, no, say) => `<div class="row" data-i="${i}">${no ? `<span class="no">${no}</span>` : ''}<span class="cov"><img src="${esc(API + '/art?f=' + enc(s.f))}" alt="" loading="lazy" decoding="async" onerror="this.remove()"></span><div class="grow">
+      <div class="one">${esc(s.t)}</div><div class="dim one">${say ? esc(say) : esc(s.a) + (s.bpm ? ' · ' + Math.round(s.bpm * 10) / 10 : '') + (s.k ? ' · ' + esc(s.k) : '')}</div></div>
       <div class="tags">${s.e ? `<span class="tag nrg${s.em ? ' mine' : ''}" title="Energy ${s.e}">E${s.e}</span>` : ''}${tagChips(s)}${s.f in taken ? '<span class="tag" title="On this phone">⤓</span>' : ''}${s.ok ? '<span class="tag ok">✓</span>' : s.smart ? '<span class="tag auto">auto</span>' : ''}</div></div>`;
 function render() {
   if (globalThis.plists && plists.draw()) return;  // (the Playlists screen is up: its list is the one shown)
   const f = $('#filter').value, q = $('#q').value.trim().toLowerCase();
   view = found(inOrder(f), q, $('#sort').value);
-  $('#rows').innerHTML = view.length ? view.map((s, i) => songRow(s, i)).join('')
+  $('#rows').innerHTML = view.length ? view.map((s, i) => songRow(s, i, 0, f === 'check' && checks.get(s.f).say)).join('')
     : `<p class="dim" style="padding:16px">${!songs.length ? 'No songs yet.' : f === 'review' && !q ? 'Nothing waiting for a look.' : 'No songs here.'}</p>`;
   storeLine(); keepCues();
 }
@@ -1565,6 +1567,8 @@ async function openIt(i) {
   if (blob) url = URL.createObjectURL(blob);
   const up = soundUp(s);  // (in the cloud with no sound yet: only the Mac can send it, so nothing is asked for)
   A.src = url || (isOn && up ? API + '/play?f=' + enc(s.f) : '');
+  const spot = $('#filter').value === 'check' && !document.body.classList.contains('pls') && checks.get(s.f);  // (from Drops to check: at its best guess)
+  if (spot) A.addEventListener('loadedmetadata', () => { if (cur && cur.s === s) seek(spot.s); }, {once: true});
   $('#state').textContent = hit ? 'On this phone' : !up ? (s.big ? 'Too big for the cloud' : 'Still on your Mac') : isOn ? '' : 'Not on this phone';  // (short: it shares the clock's row)
   $('#title').textContent = s.t; $('#sub').textContent = [s.a, s.bpm && Math.round(s.bpm * 10) / 10 + ' BPM', s.k, s.e && 'E' + s.e].filter(Boolean).join(' · ');
   drawMixes(s);
@@ -2856,7 +2860,8 @@ window.plists = (() => {
   function menu() {
     const p = shown1, yours = p.id && !p.smart; sure = false;
     $('#plMenuT').textContent = p.name; $('#plRename').hidden = $('#plDel').hidden = !yours; $('#plUsb').hidden = !p.id; $('#plDel').textContent = 'Delete';
-    $('#plDrops').hidden = HOME !== 'the Mac';
+    $('#plDrops').hidden = HOME !== 'the Mac'; $('#plLayoutR').hidden = true;
+    if (HOME === 'the Mac') api('/m/api/drops', null, 8000).then(r => { $('#plLayout').value = r.layout; $('#plLayoutR').hidden = false; }, () => {});
     $('#plKeep').hidden = choice === undefined || !me; $('#plKeep').disabled = !!(choice && choice.all);
     pressed($('#plUsb'), p.usb); pressed($('#plKeep'), (choice && choice.all) || kept(p));
   }
@@ -2873,6 +2878,12 @@ window.plists = (() => {
       const r = await api('/api/account/songs', {lists: next}); choice = r.choice; if (me) me.choice = choice; await put('kv', choice, 'choice').catch(() => {});
       b.disabled = false; pressed(b, kept(p)); draw(); fill();
     } catch (e) { b.disabled = false; $('#plMenu').close(); toast(e.status ? e.message : 'No signal. Try again later.'); }
+  };
+  $('#plLayout').onchange = async e => {  // (a pick only sets it: droplayout.py)
+    const b = e.target; b.disabled = true;
+    try { b.value = (await api('/m/api/drops', {layout: b.value})).layout; loadLists(); }
+    catch (x) { $('#plMenu').close(); toast(x.status ? x.message : 'Can\'t reach your Mac. Try again in a moment.'); }
+    finally { b.disabled = false; }
   };
   $('#plDrops').onclick = () => { $('#plMenu').close(); dropsAsk(view.map(s => s.f)); };
   $('#plCopy').onclick = async () => {

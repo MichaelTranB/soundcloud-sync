@@ -424,6 +424,7 @@ def run(dir, src, usb, rels, sync=None, keep=True, bars=True, look=None, mac_db=
     return (f"Cues filled in on {n} song{'s' * (n != 1)}" if n else "Nothing to fill in."), True, got
 
 
+OWN = 4  # with this many cues of your own a song is yours: nothing to check
 GRID_MS = 15  # how far a drop the auto cues found may be off a bar line of rekordbox's grid and still be that bar
 
 
@@ -453,6 +454,27 @@ def lays(rec, here, crates, own, grid, tpl=None, look=None):
         return "a cue of yours on the drop's pad"
     want = {**{"hot:" + p: None for p in "ABCDEFGH"}, **{k: None for k in here if k in crates}, **got["fix"]}
     return {k: v for k, v in want.items() if k not in yours_ and (v or here.get(k))}
+
+
+def to_check(dir, data, order, seen=None):
+    """The songs that keep their old cues because the auto cues weren't sure of every drop, in order's order: [{"f",
+    "say": the best guess ("Drop 1 around bar 25?"), "s": where to listen}]. One leaves it once its pads were filled
+    in, or with 4 cues of yours. data: the smart cues; order: the songs' paths; seen: your cues (cues-seen.json)."""
+    import smartedit
+    out, put = [], data.get(NOTE) or {}
+    if smartedit.layout(dir) != "drops":
+        return out
+    for r in order:
+        rec = (data.get("songs") or {}).get(r)
+        found = rec.get("found") if isinstance(rec, dict) else None
+        if not isinstance(found, dict) or found.get("sure") is not False or rec.get("off") or r in put or \
+                len((seen or {}).get(r) or ()) >= OWN:
+            continue
+        d, h = found.get("D"), found.get("H")
+        n, at = (2, h) if d and d[1] else (1, d)  # (the first one it isn't sure of)
+        bar = at[2] if at and len(at) > 2 else 0
+        out.append({"f": r, "say": f"Drop {n}" + (f" around bar {bar}?" if bar else "?"), "s": (at or d or [0])[0]})
+    return out
 
 
 def laid(rec, cues, places=()):
@@ -526,7 +548,11 @@ def lay(dir, src, usb, rels=None, sync=None, keep=True, bars=True, look=None, ma
             if why == "cues of yours":
                 data["songs"][r].pop("found", None)
             else:
-                data["songs"][r].setdefault("found", {})["sure"] = False
+                found = data["songs"][r].setdefault("found", {})
+                for d in "DH":
+                    if found.get(d):
+                        found[d][1] = False
+                found["sure"] = False
         smartcues.save(dir, data)
     if not fix:
         return ""

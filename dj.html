@@ -1691,6 +1691,10 @@ const namesItem = o => ({ label: 'Name unlabeled cues: ' + namesOf(o) + ' ▸',
     ['All', { cueNames: true, cueNamesAll: true }, 'Every unlabeled cue gets a name at the next update.'],
     ['Off', { cueNames: false }, 'Unlabeled cues stay as they are.'],
   ].map(([name, body, done]) => ({ label: (name === namesOf(o) ? '✓ ' : '') + name, run: () => name !== namesOf(o) && setOpt(body, done) })) });
+// Cue layout (droplayout.py): the song's parts in order, or 8, 16 and 32 bars back from each drop. A pick only sets it
+const layoutOf = o => o.cueLayout === 'drops' ? 'From the drops' : 'Parts in order';
+const layoutItem = o => ({ label: 'Cue layout: ' + layoutOf(o) + ' ▸', sub: () => [['Parts in order', 'parts'], ['From the drops', 'drops']]
+  .map(([name, v]) => ({ label: (name === layoutOf(o) ? '✓ ' : '') + name, run: () => name !== layoutOf(o) && setOpt({ cueLayout: v }, 'Cue layout: ' + name + '.') })) });
 // Smart cues' own row under the decks line: which songs, how many are cued, its few options under ⋯
 function drawSmart() {
   const o = S.options || {}, sm = (S.fix || {}).smart || [0, 0], how = o.smartCues || 'new', bars = o.smartBars !== false;
@@ -1713,14 +1717,16 @@ function drawSmart() {
     }
   }
   if (how !== 'off' && !(R && !R.undone && R.left)) {  // The Crate learnt since: one press redoes the songs you haven't touched
-    const old = (S.fix || {}).older || 0;
+    const old = (S.fix || {}).older || 0, check = (S.fix || {}).check || 0;
+    if (check) $('smSay').append(' ', el('button', { className: 'ghost', id: 'smCheck', textContent: num(check) + ' to check', title: 'Drops to check',
+      onclick: () => { crateTab('cues'); cratePlaylist.check(); } }));
     if (old) $('smSay').append(' ', el('button', { className: 'ghost', id: 'smOlder', textContent: 'Redo ' + num(old) + ' untouched' + (old === 1 ? ' song' : ' songs'),
       title: 'The Crate sets cues better now. Songs with your own cues stay as they are.', onclick: () => redoCues({ scope: 'older' }) }));
   }
   const more = songMenu('smart-cues', 'Smart cues', () => [
     { label: 'Bar number in names: ' + (bars ? 'On' : 'Off'), hint: barEg(o, phrase('Drop').name),
       run: () => setOpt({ smartBars: !bars }, bars ? 'Smart cues lose their bar number at the next update.' : 'Smart cues get their bar number at the next update.') },
-    namesItem(o),
+    namesItem(o), layoutItem(o),
     { label: 'Rename and recolour…', run: customize },
     { label: 'Redo auto cues', run: () => { setTimeout(() => redoCues({ scope: 'all' })); } },
     R && !R.undone ? { label: 'Undo Redo auto cues', run: redoUndo } : null,

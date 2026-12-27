@@ -19,6 +19,7 @@ import searchname
 import download_status, file_convert
 import ejectall
 import safesync
+import droplayout
 import starter
 import signin_first
 
@@ -609,7 +610,7 @@ STARTER_FREE = ("/api/dj/sync-plan", "/api/dj/sync-answer", "/api/dj/sync-cancel
                 "/api/dj/show", "/api/dj/cloud", "/api/dj/owncloud", "/api/dj/recognise", "/api/dj/redo-count", "/api/dj/drop-count",
                 "/m/api/review", "/m/api/sc", "/m/api/sc/clear")  # (What will change; nothing for the decks or USB)
 NOT_DECKS = frozenset(("gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp",
-                       *safesync.ASK.values()))  # (Options that never reach the decks: the free run's, the sheet's asks)
+                       "cueLayout", *safesync.ASK.values()))  # (Options that reach no deck by themselves: the free run's, the sheet's asks)
 
 
 def starter_go_no():
@@ -3396,6 +3397,7 @@ def dj_state():
                     "lastCues": last("cues: ", "cues put back: ", "CUES PROBLEM"),
                     "cuesNote": read("cues-unmapped.txt").splitlines()[:6], "smart": smart_counts(sm), "redo": redo_state(sm, {s["rel"] for s in lib}),
                     "older": redo_older(sm, {s["rel"] for s in lib}, redo_at),
+                    "check": len(droplayout.to_check(DIR, sm, [s["rel"] for s in lib], jload("cues-seen.json"))),
                     "smartBoth": 0 if sm.get("bothAsked") else len([r for r in sm.get("both") or [] if r in smart])},
             "layout": layout.load(DIR), "oneCopy": one_copy(at, plugged),
             "place": place.status(at if plugged else "", DIR), "rbApp": bool(rekordbox_app()), "rbOpen": rb_open,
@@ -3935,14 +3937,21 @@ def cue_mend_post(body):
 
 def drop_state():
     """Fill in from my drops' line on the page (droplayout.status), None when there's nothing to say."""
-    import droplayout
     return droplayout.status(DIR)
+
+
+def drops_to_check(lists, came):
+    """The songs whose drops the auto cues weren't sure of (droplayout.to_check), each at its best guess on the
+    player's clock: the SoundCloud playlists' songs first, in their order, then your own playlists', then the rest."""
+    order = [x for i in came or [] for x in i.get("items") or [] if isinstance(x, str)]
+    order += [f for x in lists if "mine" in x for f in x["files"]] + [s["rel"] for s in dj.library(DIR, OUT)]
+    rows = droplayout.to_check(DIR, smartedit.view(DIR), list(dict.fromkeys(order)), jload("cues-seen.json"))
+    return [{**r, "s": round(max(0, r["s"] - pad_shift(r["f"])), 3)} for r in rows]
 
 
 def drop_count(body):
     """Its confirm: each song with a drop of yours on D or H, and what goes on its other pads, read from the USB and
     this Mac now (droplayout.ask). None: no such songs asked for."""
-    import droplayout
     rels = redo_songs(body)
     if rels is None:
         return None
@@ -3953,7 +3962,6 @@ def drop_count(body):
 def drop_fill(body):
     """Fill in from my drops (go: the songs left ticked in its confirm), its Undo (undo: that run's time), the gray X
     (hide). It runs on its own; the page's line shows it, then the done line with Undo."""
-    import droplayout
     if body.get("hide"):
         droplayout.hide(DIR, body["hide"])
         return None
@@ -4347,7 +4355,8 @@ def redo_key():
             return None
         return st.st_mtime_ns, st.st_size
     return (DIR, smartedit.VERSION) + tuple(at(f) for f in (
-        smartedit.FILE, smartedit.EDITS, "cues-seen.json", cueedit.EDITS, cuelearn.FILE, cuelearn.STYLE, cuelearn.CLOUD))
+        smartedit.FILE, smartedit.EDITS, "cues-seen.json", cueedit.EDITS, cuelearn.FILE, cuelearn.STYLE, cuelearn.CLOUD,
+        "dj-settings.json"))  # (Cue layout)
 
 
 def redo_older(sm, have, key):
@@ -4363,15 +4372,17 @@ def redo_older(sm, have, key):
 def redo_state(sm, have=None):
     """The last Redo auto cues for the page, kept until the next one: songs marked, still to go, done (worked out
     again), left as they are (a cue of yours seen on a deck as it ran: "mine"; its file or deck copy gone: "gone",
-    with any no longer in the library, have), and whether it was undone."""
+    with any no longer in the library, have; its drops to check first: "check"), and whether it was undone."""
     rec = jload(REDO)
     files = [r for r in rec.get("files") or [] if isinstance(r, str)]
     if not files:
         return None
     again = [(sm["songs"].get(r) or {}).get("again") if have is None or r in have else "gone" for r in files]
     left, mine, gone = again.count(True), again.count("mine"), again.count("gone")
-    return {"t": rec.get("t", 0), "n": len(files), "left": left, "mine": mine, "gone": gone,
-            "done": len(files) - left - mine - gone, "skipped": rec.get("skipped", 0) + mine + gone,
+    check = len(droplayout.to_check(DIR, sm, [r for r, a in zip(files, again) if a not in (True, "mine", "gone")],
+                                    jload("cues-seen.json")))
+    return {"t": rec.get("t", 0), "n": len(files), "left": left, "mine": mine, "gone": gone, "check": check,
+            "done": len(files) - left - mine - gone - check, "skipped": rec.get("skipped", 0) + mine + gone,
             "undone": bool(rec.get("undone"))}
 
 
@@ -5787,7 +5798,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):  # another site's page
                 return self.send(403, {"error": "wrong origin"})
             names = tags.name_map(tags.load(DIR))  # (your tags' names by id, as the cloud keeps them: only when some)
-            return self.send(200, {"lists": deck_lists(), **({"tags": names} if names else {}), "imports": cloud._imports(DIR, sc_came)})
+            lists, came = deck_lists(), cloud._imports(DIR, sc_came)
+            return self.send(200, {"lists": lists, **({"tags": names} if names else {}), "imports": came,
+                                   "check": drops_to_check(lists, came)})
         if self.path == "/api/my-playlists":  # your own playlists (myplaylists.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -5927,7 +5940,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/safe":  # the cues of yours waiting, an Undo's pause, at home (the Mac page's)
             return self.send(200, safe_state(dj.options(DIR), True))
         if path == "/m/api/drops":  # Fill in from my drops, at home
-            return self.send(200, {"now": drop_state()})
+            return self.send(200, {"now": drop_state(), "layout": smartedit.layout(DIR) or "parts"})
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -5990,6 +6003,9 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("count"), dict):
                 got = drop_count(body["count"]) or {"error": "bad request"}
                 return self.send(400 if got.get("error") else 200, got)
+            if "layout" in body:  # (Cue layout: a pick only sets it)
+                err = dj.set_options(DIR, {"cueLayout": body["layout"]})
+                return self.send(400, {"error": err}) if err else self.send(200, {"layout": smartedit.layout(DIR) or "parts"})
             err = drop_fill(body)
             return self.send(400, {"error": err}) if err else self.send(200, {"now": drop_state()})
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
