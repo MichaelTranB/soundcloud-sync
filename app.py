@@ -606,7 +606,7 @@ def starter_restarted():
 STARTER_HOLDS = ("/api/copy", "/api/eject-all", "/api/usb", "/api/usb/ok", "/api/my-playlists",
                  "/api/tags")  # (and every /api/dj/ and /m/api/ press but these, so a new one waits too:)
 STARTER_FREE = ("/api/dj/sync-plan", "/api/dj/sync-answer", "/api/dj/sync-cancel", "/api/dj/rekordbox-later",
-                "/api/dj/show", "/api/dj/cloud", "/api/dj/owncloud", "/api/dj/recognise", "/api/dj/redo-count",
+                "/api/dj/show", "/api/dj/cloud", "/api/dj/owncloud", "/api/dj/recognise", "/api/dj/redo-count", "/api/dj/drop-count",
                 "/m/api/review", "/m/api/sc", "/m/api/sc/clear")  # (What will change; nothing for the decks or USB)
 NOT_DECKS = frozenset(("gates", "comment", "commentText", "commentAsked", "helper", "share", "shareSeen", "mainApp",
                        *safesync.ASK.values()))  # (Options that never reach the decks: the free run's, the sheet's asks)
@@ -3418,7 +3418,7 @@ def dj_state():
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
-            "deckCues": deck_cues(), "cueMend": cue_mend(),
+            "deckCues": deck_cues(), "cueMend": cue_mend(), "dropFill": drop_state(),
             "problem": dj_problem(log[-6:])}
     out["safe"] = safe_state(out["options"], True)  # Send to decks' "What will change", Sync history (safesync.py)
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
@@ -3931,6 +3931,64 @@ def cue_mend_post(body):
             cuemend.note(DIR, failed={"run": body["go"], "line": (why or ["That didn't work."])[-1][:200]})
     threading.Thread(target=wait, daemon=True).start()
     return None
+
+
+def drop_state():
+    """Fill in from my drops' line on the page (droplayout.status), None when there's nothing to say."""
+    import droplayout
+    return droplayout.status(DIR)
+
+
+def drop_count(body):
+    """Its confirm: each song with only your drops on D and H and what goes on its other pads, or a pad to name on
+    one with cues of your own, read from the USB and this Mac now (droplayout.ask). None: no such songs asked for."""
+    import droplayout
+    rels = redo_songs(body)
+    if rels is None:
+        return None
+    got = dj.drop_layout(DIR, OUT, os.environ.get("VOLUMES") or "/Volumes", "plan", rels)
+    return droplayout.ask(got["songs"]) if got["ok"] else {"error": got["line"]}
+
+
+def drop_fill(body):
+    """Fill in from my drops (go: the songs left ticked in its confirm), its Undo (undo: that run's time), the gray X
+    (hide). It runs on its own; the page's line shows it, then the done line with Undo."""
+    import droplayout
+    if body.get("hide"):
+        droplayout.hide(DIR, body["hide"])
+        return None
+    undo = str(body.get("undo") or "")
+    rels = [] if undo else redo_songs({"scope": "files", "files": body.get("go")}) or []
+    if not undo and not rels:
+        return "Pick the songs first."
+    if {"rekordbox", "Engine DJ"} & apps_open():
+        return droplayout.OPEN
+    with _drop_lock:
+        if "doing" in (droplayout.status(DIR) or {}):
+            return None  # (under way: the line shows it)
+        if undo and (droplayout.status(DIR) or {}).get("at") != undo:
+            return "Nothing to undo."
+        n = len(rels)
+        p = subprocess.Popen([sys.executable, os.path.join(DIR, "dj.py"), DIR, OUT, "--drop-fill"], stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        droplayout.doing(DIR, p.pid, n, bool(undo))  # (before it's told what to do: it ends by saying what came of it)
+        try:
+            p.stdin.write(json.dumps({"do": "undo", "at": undo} if undo else {"do": "go", "rels": rels}))
+            p.stdin.close()
+        except OSError:
+            pass
+
+    def wait():
+        why = (p.stderr.read() or "").strip().splitlines()
+        p.wait()
+        droplayout.said(DIR, pid=p.pid, failed="That didn't work. Try again in a moment.", at=str(time.time()))
+        if p.returncode:
+            dj.log(DIR, "CUES PROBLEM: filling in from your drops stopped: " + (why or [f"exit {p.returncode}"])[-1][:200])
+    threading.Thread(target=wait, daemon=True).start()
+    return None
+
+
+_drop_lock = threading.Lock()
 
 
 def deck_cues_post(body):
@@ -4899,6 +4957,8 @@ def dj_post(path, body):
         return deck_cues_post(body)
     if path == "/api/dj/cue-mend":  # cues a deck import moved by mistake: Put them back, its Undo, the X (cuemend.py)
         return cue_mend_post(body)
+    if path == "/api/dj/drop-fill":  # Fill in from my drops, its Undo, the X (droplayout.py)
+        return drop_fill(body)
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:3] if isinstance(v, list) and len(v) >= 2 else None
@@ -5866,6 +5926,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"asks": [], "imports": scimport.status(DIR)})
         if path == "/m/api/safe":  # the cues of yours waiting, an Undo's pause, at home (the Mac page's)
             return self.send(200, safe_state(dj.options(DIR), True))
+        if path == "/m/api/drops":  # Fill in from my drops, at home
+            return self.send(200, {"now": drop_state()})
         if path == "/m/api/pack":
             p = song_path(rel)
             if not p:
@@ -5924,6 +5986,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/m/api/safe":  # Go (cues of yours waiting, syncs paused after an Undo), Undo, Redo, at home
             err = safe_op(body)
             return self.send(400, {"error": err}) if err else self.send(200, safe_state(dj.options(DIR), True))
+        if self.path == "/m/api/drops":  # Fill in from my drops at home: count (its confirm), then as the Mac page's
+            if isinstance(body.get("count"), dict):
+                got = drop_count(body["count"]) or {"error": "bad request"}
+                return self.send(400 if got.get("error") else 200, got)
+            err = drop_fill(body)
+            return self.send(400, {"error": err}) if err else self.send(200, {"now": drop_state()})
         if self.path == "/m/api/sc/clear":  # (at home there are no cloud asks to clear)
             return self.send(200, {"ok": True, "asks": [], "imports": scimport.status(DIR)})
         if self.path == "/m/api/sync":
@@ -5982,7 +6050,8 @@ class Handler(BaseHTTPRequestHandler):
             # a pasted song list is ~55 bytes a song; the playlists and folders ticked to copy from another USB; a
             # song's cues as they were and as you left them (Cue Editor: memory cues can be many)
             cap = 600_000 if self.path in ("/api/spotify-songs", "/api/liked", "/api/dj/aiff", "/api/dj/mp3", "/api/dj/details", "/api/dj/naming", "/api/review",
-                                 "/api/dj/redo", "/api/dj/redo-count") else \
+                                 "/api/dj/redo", "/api/dj/redo-count", "/api/dj/drop-count",
+                                 "/api/dj/drop-fill", "/m/api/drops") else \
                 200_000 if self.path in ("/api/dj/copy", "/api/dj/layout", "/api/scpl/start", "/api/dj/padcues",
                                          "/api/my-playlists", "/m/api/my-playlists", "/api/tags", "/m/api/tags",
                                          "/api/dj/genres") else \
@@ -6053,6 +6122,10 @@ class Handler(BaseHTTPRequestHandler):
             got = redo_count(body) if isinstance(body, dict) else None
             return self.send(200, {k: got[k] for k in ("n", "yours", "kept", "skipped", "files", "yours_files",
                                                        "kept_files")}) if got else self.send(400, {"error": "bad request"})
+        if self.path == "/api/dj/drop-count":  # Fill in from my drops' confirm
+            got = drop_count(body) if isinstance(body, dict) else None
+            return self.send(200, got) if got and not got.get("error") else \
+                self.send(400, {"error": (got or {}).get("error") or "bad request"})
         if self.path.startswith("/api/dj/"):
             if not isinstance(body, dict):
                 return self.send(400, {"error": "bad request"})

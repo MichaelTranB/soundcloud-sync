@@ -117,7 +117,12 @@
   #macWhy[hidden] { display: none; }
   #macPick { margin: 6px 0 6px auto; }
   .macRow:has(> #macPick:not([hidden])) > #macLine { white-space: normal; }  /* (two lines beside the button, as in the footer) */
-  #notes, #asks, #joins, #safe { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #notes, #asks, #joins, #safe, #drops { padding: 0 12px; display: flex; flex-direction: column; gap: 6px; }
+  #dropsList { margin: 4px 0; max-height: 56vh; overflow: auto; font-size: 13px; }
+  #dropsList .ds { display: flex; gap: 8px; align-items: flex-start; } #dropsList .ds > input { flex: none; height: 40px; min-height: 0; margin: 0; }
+  #dropsList details { flex: 1; min-width: 0; border-top: 1px solid var(--line); } #dropsList summary { display: flex; gap: 8px; min-height: 40px; align-items: center; }
+  #dropsList ul { margin: 0 0 8px; padding: 0; list-style: none; } #dropsList li { padding: 2px 0; }
+  #dropsList i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; border: 1px solid var(--line); }
   #safeList { margin: 4px 0; max-height: 50vh; overflow: auto; font-size: 13px; }
   #safeList div { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 6px; } #safeList b { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 6px 6px 10px; font-size: 13px; }
@@ -246,6 +251,7 @@
   <div id="asks"></div>
   <div id="joins"></div>
   <div id="safe"></div>
+  <div id="drops" role="status"></div>
   <div id="macFirst" hidden><b>Set up The Crate on your Mac</b><button class="go" id="macGet" type="button">Set up</button></div>
   <div id="rows"></div>
   <div id="pl">
@@ -315,6 +321,9 @@
   <div id="histSay" class="dim" role="status" hidden></div><div id="histList"></div></dialog>
 <dialog id="safeM" class="sheet" aria-label="What will change"><div class="top"><b>What will change</b><button data-close aria-label="Close">✕</button></div>
   <div id="safeList"></div><p class="nudge"><button data-close type="button">Cancel</button><button id="safeGo" class="go grow">Go</button></p></dialog>
+<dialog id="dropsM" class="sheet" aria-labelledby="dropsT"><div class="top"><b id="dropsT">Fill in from my drops</b><button data-close aria-label="Close">✕</button></div>
+  <div id="dropsList"></div><p class="dim" style="font-size:12px;margin:6px 0">Your own cues don't move. Undo puts the old ones back.</p>
+  <p class="nudge"><button data-close type="button">Cancel</button><button id="dropsGo" class="go grow">Fill in</button></p></dialog>
 <dialog id="scSheet" class="sheet" aria-label="SoundCloud to USB"><div class="top"><b>SoundCloud to USB</b><button data-close aria-label="Close">✕</button></div>
   <form class="arow" id="scF"><input id="scIn" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SoundCloud playlist link" aria-label="SoundCloud playlist link" required><button id="scGo">Add</button></form>
   <div class="dim" id="scSay" role="status" aria-live="polite"></div><div id="scRows"></div></dialog>
@@ -322,7 +331,7 @@
   <form class="arow" id="plAskF"><input id="plAskIn" autocomplete="off" enterkeyhint="done" required><button class="go" id="plAskGo">Make</button></form>
   <div class="dim" id="plAskSay" role="status" aria-live="polite"></div></dialog>
 <dialog id="plMenu" aria-labelledby="plMenuT"><div class="dim one" id="plMenuT" style="padding:6px 8px"></div>
-  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
+  <button id="plRename">Rename</button><button id="plUsb" aria-pressed="false">On my USB</button><button id="plKeep" aria-pressed="false">Keep on this phone</button><button id="plDrops">Fill in from my drops</button><button id="plCopy">Make a copy</button><button id="plDel" class="danger">Delete</button><button id="plMenuX">Cancel</button></dialog>
 <dialog id="plTo" class="sheet" aria-label="Add to playlist"><div class="top"><b>Add to playlist</b><button id="plToNew">New playlist</button><button data-close aria-label="Close">✕</button></div><div id="plToRows"></div></dialog>
 <dialog id="plFind" class="sheet" aria-label="Add songs"><div class="top"><b>Add songs</b><button data-close aria-label="Close">✕</button></div>
   <div class="arow"><input id="plFindIn" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search" aria-label="Search your songs"></div><div id="plFindRows"></div></dialog>
@@ -711,6 +720,45 @@ async function safeCancel(b) {  // (the Undo waiting for the Mac: never run; onc
   if (W && await safePost(b, {op: 'cancel', n: W.n})) { safeAsk = null; toast('Cancelled.'); }
 }
 $('#safeGo').onclick = () => { $('#safeM').close(); safeSend((safeAt.held || []).map(x => x.sig)); };
+// ---- Fill in from my drops (at home; droplayout.py): on songs with only your drops, D and H or D alone, the other
+// pads worked out back from them on the Mac. Its sheet lists each song and its pads; then a line: under way, done with Undo, undone
+let dropsNow = null;
+async function dropsNote(got) {
+  if (HOME !== 'the Mac' || !isOn) { dropsNow = null; $('#drops').innerHTML = ''; return; }
+  try { dropsNow = got || (await api('/m/api/drops', null, 8000)).now; } catch (e) { return; }
+  const M = dropsNow, x = '<button data-drops="hide" aria-label="Hide">✕</button>';
+  $('#drops').innerHTML = !M ? '' : '<div class="note"><span class="grow">' + ('doing' in M ? (M.undo ? 'Undoing on your Mac…' : `Filling in cues on ${many(M.doing)} ${M.doing === 1 ? 'song' : 'songs'} on your Mac…`) + '</span>'
+    : esc(M.done || M.undone || M.failed) + (M.serato ? '<br><span class="dim">Serato follows at the next update</span>' : '') + '</span>' + (M.done ? '<button data-drops="undo">Undo</button>' : '') + x) + '</div>';
+  clearTimeout(dropsNote.t);
+  if (M && 'doing' in M) { dropsNote.on = true; dropsNote.t = setTimeout(dropsNote, 2500); }
+  else if (dropsNote.on) { dropsNote.on = false; if (M && !$('#drops').offsetParent) toast(M.done || M.undone || M.failed); }
+}
+async function dropsDo(body, b) {
+  if (b) b.disabled = true;
+  try { const r = await api('/m/api/drops', body); if (r.now) await dropsNote(r.now); else { dropsNow = null; $('#drops').innerHTML = ''; } return true; }
+  catch (e) { toast(e.status ? e.message : 'Can\'t reach your Mac. Try again in a moment.'); return false; }
+  finally { if (b) b.disabled = false; }
+}
+$('#drops').onclick = e => {
+  const b = e.target.closest('[data-drops]'); if (!b || !dropsNow) return;
+  dropsDo({[b.dataset.drops]: dropsNow.at}, b);
+};
+const dropsTicked = () => [...$('#dropsList').querySelectorAll('input:checked')].map(i => i.value);
+async function dropsAsk(files) {
+  let c;
+  toast('Reading your drops…');
+  try { c = await api('/m/api/drops', {count: {scope: 'files', files}}, 60000); }
+  catch (e) { return toast(e.status ? e.message : 'Can\'t reach your Mac. Try again in a moment.'); }
+  if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
+  $('#toast').classList.remove('on');
+  $('#dropsList').innerHTML = c.songs.map(x => `<div class="ds"><input type="checkbox" checked value="${esc(x.rel)}" aria-label="${esc(x.name)}"><details${c.n === 1 ? ' open' : ''}><summary><span class="grow one">${esc(x.name)}</span><span class="dim">${x.cues.length} ${x.cues.length === 1 ? 'cue' : 'cues'}</span></summary><ul>${
+    x.cues.map(q => `<li><i style="${q.color ? 'background:' + esc(q.color) : ''}"></i>${esc(q.pad)} · ${esc(q.name || 'empty')}</li>`).join('')}</ul></details></div>`).join('')
+    + (c.look.length ? `<details><summary><span class="grow">${many(c.look.length)} ${c.look.length === 1 ? 'song' : 'songs'} to look at</span></summary><ul>${c.look.map(x => `<li>${esc(x.name)} <span class="dim">· ${esc(x.why)}</span></li>`).join('')}</ul></details>` : '') + (c.left ? `<p class="dim">${many(c.left)} ${c.left === 1 ? 'song' : 'songs'} left alone</p>` : '');
+  dropsCount(); $('#dropsM').showModal();
+}
+function dropsCount() { const n = dropsTicked().length; $('#dropsGo').disabled = !n; $('#dropsGo').textContent = `Fill in ${many(n)} ${n === 1 ? 'song' : 'songs'}`; }
+$('#dropsList').onchange = dropsCount;
+$('#dropsGo').onclick = async () => { const go = dropsTicked(); if (await dropsDo({go}, $('#dropsGo'))) { $('#dropsM').close(); toast('Filling in on your Mac.'); } };
 $('#asks').onclick = async e => {
   const b = e.target.closest('[data-give]'); if (!b) return;
   try { const r = await api('/api/admin/give', {id: b.dataset.give, ask: true}); asks(r.asks); toast(`Given: ${money(r.cap)} a month now.`); }
@@ -1697,7 +1745,8 @@ function drawPads() {
         ${padName(cueName(c))}</button>`
     : `<button class="pad" data-i="${i}"><b>${LETTERS[i]}</b><span class="dim">${looping() ? 'Loop' : 'Set'}</span></button>`).join('');
   $('#mems').innerHTML = cur.mem.map((c, i) => `<button class="mem" data-m="${i}">${esc(cueName(c))}${c.smart ? ' <span class="dim">auto</span>' : isLoop(c) ? ' <span class="dim">loop</span>' : ''}</button>`).join('') +
-    `<button class="mem add" data-add>${looping() ? '+ Memory loop' : '+ Memory'}</button>`;
+    `<button class="mem add" data-add>${looping() ? '+ Memory loop' : '+ Memory'}</button>` +
+    (HOME === 'the Mac' && (cur.pads[3] && !cur.pads.some((p, i) => p && i !== 3 && i !== 7) || cur.pads.some(p => p && !p.smart && !p.name)) ? '<button class="mem add" data-drops>Fill in from my drops</button>' : '');
   $('#undo').disabled = !(cur.undo && cur.undo.list.length);
 }
 // tap: a set pad or memory cue plays from there, an empty pad is set at the playhead; hold: move, rename, delete
@@ -1710,7 +1759,7 @@ function holdable(box, sel, tap, hold) {
   box.addEventListener('contextmenu', e => e.preventDefault());
 }
 holdable($('#pads'), '.pad', b => tapPad(+b.dataset.i), b => { const i = +b.dataset.i; if (cur.pads[i]) menu({pad: i}); });
-holdable($('#mems'), '.mem', b => b.dataset.add !== undefined ? addMem() : playCue(cur.mem[+b.dataset.m]),
+holdable($('#mems'), '.mem', b => b.dataset.drops !== undefined ? dropsAsk([cur.s.f]) : b.dataset.add !== undefined ? addMem() : playCue(cur.mem[+b.dataset.m]),
   b => { const c = cur.mem[+b.dataset.m]; if (c) menu({mem: c}); });
 function playFrom(t) { seek(t); if (A.src) A.play().catch(() => {}); }
 function cueAt(t) {  // a cue at a time on the player's clock, its rekordbox ms worked out here (as app.pad_keyed)
@@ -2367,11 +2416,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { fl
 setInterval(async () => { if (document.hidden) return;
   if ((await all('edits')).length || Object.keys(await kv('reviews', {})).length) await flush();
   if (!isOn) await ping();
-  keepCues(); macCheck(); fill(); safeNote(); }, 30000);
+  keepCues(); macCheck(); fill(); safeNote(); dropsNote(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/m/sw.js', {scope: '/m/'}).catch(() => {});
 (async () => {
   skew = await kv('skew', 0);
-  await loadSongs(); putBack(); refreshNet(); notes(); flush(); fill(); safeNote(); askReady = true; askPage();
+  await loadSongs(); putBack(); refreshNet(); notes(); flush(); fill(); safeNote(); dropsNote(); askReady = true; askPage();
   const f = decodeURIComponent(location.hash.slice(1));
   if (f) { let i = view.findIndex(s => s.f === f);
     if (i < 0) { if (globalThis.plists) plists.reset(false); $('#filter').value = lists ? 'l:All songs' : 'all'; render(); i = view.findIndex(s => s.f === f); }
@@ -2807,6 +2856,7 @@ window.plists = (() => {
   function menu() {
     const p = shown1, yours = p.id && !p.smart; sure = false;
     $('#plMenuT').textContent = p.name; $('#plRename').hidden = $('#plDel').hidden = !yours; $('#plUsb').hidden = !p.id; $('#plDel').textContent = 'Delete';
+    $('#plDrops').hidden = HOME !== 'the Mac';
     $('#plKeep').hidden = choice === undefined || !me; $('#plKeep').disabled = !!(choice && choice.all);
     pressed($('#plUsb'), p.usb); pressed($('#plKeep'), (choice && choice.all) || kept(p));
   }
@@ -2824,6 +2874,7 @@ window.plists = (() => {
       b.disabled = false; pressed(b, kept(p)); draw(); fill();
     } catch (e) { b.disabled = false; $('#plMenu').close(); toast(e.status ? e.message : 'No signal. Try again later.'); }
   };
+  $('#plDrops').onclick = () => { $('#plMenu').close(); dropsAsk(view.map(s => s.f)); };
   $('#plCopy').onclick = async () => {
     const p = shown1, id = ownLists.newId(), items = p.id ? p.items : p.items.map(x => typeof x === 'string' ? x : {url: x.url, artist: x.a, title: x.t});
     $('#plMenu').close();

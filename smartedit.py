@@ -67,10 +67,12 @@ def color(p, lk=None):
 
 def part_color(nm, lk=None, looks=(), tpl=None):
     """The colour of the part a cue is named after, whatever pad it is on: exactly a name The Crate gives ("Drop 2",
-    "Drop 1 Hit", "Build-up (17.1)", the start cue "1.1 Bars", also written "1.1Bars"), under your phrase names (lk
+    "Drop 1 Hit", "Buildup" and "32 before Drop 2" of droplayout.py, "Build-up (17.1)", the start cue "1.1 Bars", also written "1.1Bars"), under your phrase names (lk
     now, looks earlier ones) or its own; None for any other name (a "Vocal drop" is yours). tpl: the bar's style."""
     nm = " ".join(bartag.strip(nm, tpl).split())
-    if re.fullmatch(r"1\.1 ?Bars", nm):
+    if nm == "Buildup":
+        return color({"label": "Build-up"}, lk)
+    if re.fullmatch(r"1\.1 ?Bars|[\d.]+ before Drop [12]", nm):
         return color({"label": "Start"}, lk)
     for one in [lk] + list(looks or ()) + [None]:
         for head in COLORS:
