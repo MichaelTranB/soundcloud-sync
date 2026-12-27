@@ -377,6 +377,9 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   **Colour follows the name, whatever the pad** (`smartedit.part_color`, `cues.tint`): a deck's own pad colour
   (`DECK_DEFAULT`) or none is nobody's pick; a sync colours The Crate's own cues, yours only in a song you asked to redo.
   `cuecheck.py` counts cues whose name, bar and colour disagree after each sync (`cue-check.json`).
+  **Bar names** count from the grid the Cue Editor shows (`cuebars.shown`), whatever moved it: `cuebars.onto` for a
+  song being worked out or on no deck yet, `smartedit` op "grid" for one moved in the editor or on the phone. Songs on
+  a deck with names off their bar: `cuebars.py plan|go|undo` (run by hand; anything of the user's leaves the song).
 - **The Crate on the iPhone (`phone.py`, `m.html` at `/m/`, `sw.js`, `manifest.webmanifest`):** reached only over
   Tailscale (`python3 phone.py setup`: `tailscale serve` HTTPS to 127.0.0.1, tailnet only; never Funnel, never
   0.0.0.0); the page lets in only its tailnet name (`phone.json`) with Tailscale's own login header, the owner's.

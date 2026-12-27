@@ -3642,7 +3642,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     (state: smart_crates). blind(rel): True when cues of yours in the song may be somewhere that can't be read just
     now. A kept stick's run (FOLLOW) never does the redo: your main USB's cues can't be seen in it, so the move waits
     for it, as with the USB away."""
-    import bartag, smartcues, smartedit
+    import bartag, cuebars, gridedit, smartcues, smartedit
     how = "all" if smart is True else smartedit.mode(smart) if smart else "off"
     data = smartcues.load(dir)
     TWINS.clear()
@@ -3741,6 +3741,18 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
         smartcues.save(dir, data)
     grid = smartcues.grids(dir)  # (a song not cued yet whose grid moved, not worked out again this run: it waits, so
     # points from the old grid, or from before the downbeat fix, never go in)
+    edits, sat, mac = gridedit.load(dir), False, next((p for p in places if p.kind == "mac"), None)
+    for r in want:  # (one worked out before its grid was moved, on any of them: onto the bars shown now)
+        song = data["songs"].get(r) or {}
+        if song.get("points") and not smartedit.on_deck(song) and not song.get("touched") and \
+                not any(smartedit.his(song, p) for p in song["points"]):
+            now = cuebars.onto(r, song, grid, edits, lambda: cuebars.phrases(analyses(mac).get(r) or ""),  # noqa: B023
+                               os.path.join(src, r))
+            if now is not song:
+                song.clear(), song.update(now)
+                sat = True
+    if sat and not DRY:
+        smartcues.save(dir, data)
     wanted -= {r for r in want if smartedit.waiting(data["songs"].get(r) or {}, grid.get(r), os.path.join(src, r))
                or smartedit.due(data["songs"].get(r) or {}) or (data["songs"].get(r) or {}).get("old")}  # (a move not done this run: no deck gets the old ones)
     return data, wanted
@@ -3830,7 +3842,8 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     "unmapped": [plain words], "waiting": n songs not analysed on the Prime 4 yet, "problems": [...],
     "smart": (songs with smart cues, songs where some had no free pad)}. mend: cuemend.py's {"run", "fix": {rel:
     {key: cue or None}}, "fill": {rel: [ids]}, "order": [rel]}: those cues put back first, then synced as any edit
-    (kept in step only), one run in the history whose Undo takes all of it back, the songs' smart cue notes too."""
+    (kept in step only), one run in the history whose Undo takes all of it back, the songs' smart cue notes too; or
+    cuebars.py's {"run", "fit"}: fit(...) gives the songs' new smart cue records, the only songs this run is for."""
     import bartag, cueedit, smartcues, smartedit
     src = nfc(src).rstrip("/")
     refill = smart is True or bool(smart) and smartedit.mode(smart) != "off"  # (smart cues off: a redo's new parts
@@ -3862,17 +3875,21 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             namer = cuename.Namer(dir, src, rels, look, bars, every=names == "all", dry=DRY)
         pads, taken, force = cueedit.pending(dir), {}, {}  # the Cue Editor tab's edits
         serato_of = serato_reader(dir, usb, rels)
+        blind = lambda r: bool(unread) or r in serato_of.failed or any(r in p.failed for p in places)  # noqa: E731
         data, want = smart_start(dir, src, rels, places, smart, budget, bars, look, serato_of,
                                  lambda r: (state["tracks"].get(r) or {}).get("truth") or {} if keep else {},
                                  bool(usb) and os.path.isdir(usb), unread & {"mac", "usb"},  # (a Serato-only
                                  # USB is in too)
                                  (lambda rel, song, twins, lead=None: smart_vote(
                                      dir, rel, song, places, state, pads, serato_of(rel), usb, twins, lead))
-                                 if keep else None, lambda rel: bool(unread) or rel in serato_of.failed or any(
-                                     rel in p.failed for p in places), state)
+                                 if keep else None, blind, state)
         songs = data["songs"]
         twins_of = smart_copies(songs)
-        redone = {r: songs[r].pop("redid") for r in list(songs) if isinstance(songs[r], dict) and "redid" in songs[r]}
+        halfway = {r for r, s in songs.items() if isinstance(s, dict) and "redid" in s and
+                   (r not in rels or (mend or {}).get("fit"))}  # (a redo of a song this run leaves out stays marked:
+        # the run that finishes it is the one whose Undo takes it back)
+        redone = {r: songs[r].pop("redid") for r in list(songs) if isinstance(songs[r], dict) and "redid" in songs[r]
+                  and r not in halfway}
         redkeys = {r: set(songs[r].pop("redkeys", None) or ()) for r in redone}  # (the redo's own keys, from a run
         # that couldn't write every place: they're still the redo's where they go now, for Undo)
         redtruth = {r: songs[r].pop("redtruth") for r in redone if isinstance(songs[r].get("redtruth"), dict)}
@@ -3880,10 +3897,18 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         rednames = {r: songs[r].pop("rednames", None) or {} for r in redone}  # (nameless_note's, dropped by then)
         names = {}
         mend = mend or {}
+        fits = {}
+        if mend.get("fit"):  # (cuebars.py: auto cues put on the bar their name says, worked out on what every library
+            fits = mend["fit"](songs, places, state, {*pads, *halfway}, serato_of, blind, rels) if keep else {}
+            rels = [r for r in rels if r in fits]  # holds now; a song it leaves is no part of this run at all)
+            mend = {**mend, "fix": {r: {} for r in rels}}
         mfix = {r: f for r, f in (mend.get("fix") or {}).items() if keep and r in rels and r not in pads}
         mnames = next((h["nameless"] for h in reversed(load(os.path.join(dir, "cues-history.json"), []) if mfix else [])
                        if h.get("time") == mend.get("run") and h.get("nameless")), {})
         mwas = {r: json.loads(json.dumps(songs[r])) for r in mfix if isinstance(songs.get(r), dict)}
+        for r in mfix:  # (in place: a twin's record is the same one)
+            if r in fits:
+                songs[r].clear(), songs[r].update(fits[r])
         for r, fill in (mend.get("fill") or {}).items():  # (its waiting parts in empty pads: smart_refill)
             if r in mfix and r in mwas and fill:
                 songs[r]["fill"] = list(fill)
@@ -3905,7 +3930,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         # (and, from such a run, the shared cues before the redo and what it changed in the places it did write: the
         # run that finishes it is the one Undo takes back, so it puts back all of the redo)
         for r in list(songs):  # (a song not redone now carries none of it)
-            if isinstance(songs[r], dict) and r not in redone:
+            if isinstance(songs[r], dict) and r not in redone and r not in halfway:
                 songs[r].pop("redtruth", None), songs[r].pop("redhist", None), songs[r].pop("redserato", None)
                 songs[r].pop("redsince", None), songs[r].pop("redsticks", None), songs[r].pop("rednames", None)
         redids, pre = {}, {}
@@ -4204,6 +4229,11 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
             if form != {f"hot:{LETTERS[int(i)]}": v for i, v in (t.get(here) or {}).items() if v}:
                 due[rel] = form  # (pad_serato's)
         sending_note(dir, writes, here, [*redone, *late], due, yours)
+        began = time.strftime("%Y-%m-%d %H:%M:%S")
+        if mfix:  # (on file before any library is written: a run cut off halfway can be undone like a whole one)
+            mend_kept(dir, began, {
+                "usb": os.path.basename(usb), "changes": undoable(hist), "truth": old_truth, "cut": True,
+                "mend": {"run": mend.get("run"), "cues": mcues, "notes": _notes_of(mwas, songs)}})
         done = apply(places, usb, writes, backups, problems, is_open)
         smart_serato(dir, src, usb, rels, data, marks, problems,
                      lambda rel, more: smart_own(rel, songs.get(rel) or {}, places,
@@ -4257,9 +4287,12 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                 songs[rel]["redhist"] = redhist.get(rel, []) + [  # (a kept stick's own: never Main's Undo, Codex)
                     h for h in undoable(hist) if h["rel"] == rel and h.get("redo") and not h.get("lost") and h["place"] in done
                     and h["key"] in (writes.get(h["place"]) or {}).get(rel, {})]
+        mnotes = _notes_of(mwas, songs)  # (its Undo: these parts alone)
+        if mfix:  # (as the songs' notes are kept below: a run cut off right after that can be undone too)
+            mend_kept(dir, began, {
+                "usb": os.path.basename(usb), "changes": undoable(hist), "truth": old_truth, "cut": True,
+                "mend": {"run": mend.get("run"), "cues": mcues, "notes": mnotes}})
         smart_end(dir, data, seen, both)
-        mnotes = {r: _mend_notes(was, songs.get(r)) for r, was in mwas.items()}  # (its Undo: these parts alone)
-        mnotes = {r: d for r, d in mnotes.items() if d}
         # what each place holds now becomes its starting point for next time
         for rel in rels:
             t = state["tracks"][rel]
@@ -4288,8 +4321,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
         hist = undoable(hist + [h for r, hs in redhist.items() for h in hs])  # (a redo finished in this run: what
         # the earlier runs of it did too, so its Undo takes back all of it)
         if hist or old_truth or redone or mfix:
-            runs = load(os.path.join(dir, "cues-history.json"), [])
-            runs.append({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "usb": os.path.basename(usb), "changes": hist,
+            runs = [r for r in load(os.path.join(dir, "cues-history.json"), [])
+                    if not (mfix and r.get("cut") and r.get("time") == began)]
+            runs.append({"time": began if mfix else time.strftime("%Y-%m-%d %H:%M:%S"),
+                         "usb": os.path.basename(usb), "changes": hist,
                          "truth": old_truth, **({"redone": redone} if redone else {}),
                          **({"labels": labels} if labels else {}), **({"renamed": renamed} if renamed else {}),
                          **({"nameless": names} if names else {}), **({"tinted": tinted} if tinted else {}),
@@ -4421,6 +4456,19 @@ def _mend_notes(was, now):
     no = object()
     return {f: {**({"was": was[f]} if f in was else {}), **({"now": json.loads(json.dumps(now[f]))} if f in now else {})}
             for f in sorted(set(was) | set(now)) if was.get(f, no) != now.get(f, no)}
+
+
+def _notes_of(before, songs):
+    """_mend_notes of every song that has any ({rel: its record before})."""
+    notes = {r: _mend_notes(was, songs.get(r)) for r, was in before.items()}
+    return {r: d for r, d in notes.items() if d}
+
+
+def mend_kept(dir, began, run):
+    """A run of cuemend's or cuebars' on file while it's still under way ("cut"), in place of what it had there."""
+    path = os.path.join(dir, "cues-history.json")
+    runs = [r for r in load(path, []) if not (r.get("cut") and r.get("time") == began)]
+    save(path, (runs + [{"time": began, **run}])[-50:])
 
 
 def smart_end(dir, data, seen, both):
@@ -4823,7 +4871,7 @@ def chosen(job):
 
 
 def preview(dir, src, usb, rels=None, mac_db=None, is_open=running, smart=False, keep=True, bars=True, look=None,
-            names=False):
+            names=False, mend=None):
     """What a sync would do to the cues now (safesync's "What will change"): the same run as sync() with the same
     choices, dry (DRY: every write left out, so nothing is written, taken or let go; no MP3 timed, no song worked
     out or listened to for a name), so the sheet and the sync can't differ. {"cues": cues to change, "songs": on how
@@ -4835,7 +4883,8 @@ def preview(dir, src, usb, rels=None, mac_db=None, is_open=running, smart=False,
     smartcues.save = mp3clock.save = lambda *a, **k: None  # (and, for safety, anything that still would write)
     seratoswap.write = lambda *a, **k: None
     try:
-        sync(dir, src, usb, mac_db, rels, is_open, smart=smart, keep=keep, budget=0, bars=bars, look=look, names=names)
+        sync(dir, src, usb, mac_db, rels, is_open, smart=smart, keep=keep, budget=0, bars=bars, look=look, names=names,
+             mend=mend)
         return {"cues": len(WROTE), "songs": len({r for r, _ in WROTE}), "yours": GUARD.found}
     finally:
         GUARD, smartcues.save, mp3clock.save, seratoswap.write = was

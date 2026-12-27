@@ -109,32 +109,32 @@ def boundaries(F, step=None):
 
 def anchor(parts):
     """The bar 1.1 counts from: where rekordbox's first phrase starts when it starts half a bar before the first
-    downbeat (rekordbox put its grid half a bar off the music and you count from the music: your cues sit there,
-    though its later phrases follow its own grid), else bar 1."""
+    downbeat, else bar 1. Only a song whose own cues of yours sit there still has such a phrase after by_yours()."""
     if parts and -0.7 < parts[0][0] < -0.3:
         return float(parts[0][0])
     return 0.0
 
 
 def by_yours(song, own):
-    """Where rekordbox's first phrase starts half a bar early (anchor()), your own cues say which 1.1 is right: more
-    of them on rekordbox's bars than half a bar off them, and its bars are the song's, so bar 1 is its first downbeat
-    (Michael, Dec 24: "Postman", "Ur Alive" and 90 more had your 1.1 cue there and auto cues two beats before it and
-    before the drop). None of yours, or as many each way: as anchor() has it. own(lead): gives your cues' seconds
-    on rekordbox's clock, asked for only then (lead: the song's, as just heard)."""
+    """Bar 1 is the grid's first downbeat, also where rekordbox's first phrase starts half a bar before it (anchor()):
+    where you have cues of your own in such a song they are on the grid's bars (Dec 24: "Postman", "Ur Alive" and 90
+    more), and every auto cue counted from that phrase sat two beats before its bar line (Dec 26: "You Make Me Feel"
+    and 100 more). Only where more of your own cues sit half a bar off its bars than on them is the phrase right.
+    own(lead): gives your cues' seconds on rekordbox's clock, asked for only then (lead: the song's, as just heard);
+    None, or not readable just now: the grid's bars."""
     parts, at = song.get("parts") or [], song["at"]
-    if own is None or not anchor(parts) or len(at) < 2 or song.get("rb") is False:  # (not on rekordbox's own bars)
+    if not anchor(parts) or len(at) < 2:
         return song
-    try:
-        if not on_bars(own(song.get("lead")), song.get("rbat") or at):  # (as same_one() asks it)
+    try:  # (another grid than rekordbox's own: same_one() has only rekordbox's to go by, so yours aren't asked)
+        if own is not None and song.get("rb") is not False and half_off(own(song.get("lead")), song.get("rbat") or at):
             return song
     except Exception:  # (your cues can't be read just now)
-        return song
+        pass
     return carried(dict(song, parts=[(0.0, parts[0][1])] + [q for q in parts[1:] if q[0] > 0]))
 
 
-def on_bars(own, at):
-    """True when more of your cues (seconds) are on these downbeats than half a bar off them, each within half a beat
+def half_off(own, at):
+    """True when more of your cues (seconds) are half a bar off these downbeats than on them, each within half a beat
     (as smartedit.start_tol) of the bars around it: a song whose tempo drifts has bars of other lengths later on. One
     cue seen in several libraries (within 60 ms) counts once."""
     import cuelearn
@@ -143,7 +143,7 @@ def on_bars(own, at):
         if last is None or ms - last > 60:
             near.append(cuelearn.barno(ms / 1000, at) % 1)
             last = ms
-    return sum(x <= 0.125 or x >= 0.875 for x in near) > sum(0.375 <= x <= 0.625 for x in near)
+    return sum(0.375 <= x <= 0.625 for x in near) > sum(x <= 0.125 or x >= 0.875 for x in near)
 
 
 def yours_at(dir, rel):
@@ -181,9 +181,10 @@ def same_one(have, pssi, own):
     """True when points worked out before (a song's saved entry) still count from the bar 1 by_yours() would take now:
     a cue you set, or took off, since can change it. None: it couldn't be told just now (rekordbox's files of the
     song, or your cues, can't be read). have["early"] says which it was: "" (rekordbox's first phrase
-    starts on a bar: your cues change nothing), "yours" or "music"; an entry from before it was kept is "music", and
-    gets "" here when that's what it is. pssi: rekordbox's two files of the song, or a function that finds them (only
-    asked when they're needed). Reads those two small files at most, never the song's sound."""
+    starts on a bar: your cues change nothing), "yours" (on the grid's bars) or "music" (from the phrase, half a bar
+    before them); an entry from before it was kept is "music", and gets "" here when that's what it is. pssi:
+    rekordbox's two files of the song, or a function that finds them (only asked when they're needed). Reads those two
+    small files at most, never the song's sound."""
     if one_bar(have):
         return True
     was = have.get("early")
@@ -192,11 +193,9 @@ def same_one(have, pssi, own):
         if not pssi:
             return None
         mine = list(own(have.get("lead")))
-        if not mine:
-            return was != "yours"
         rb = rb_grid(pssi[1])
         at = [t for t, k in rb if k == 1]
-        if len(at) <= 8:  # (analyse() goes by another grid then, and by_yours() leaves its bar 1 alone)
+        if len(at) <= 8:  # (analyse() goes by another grid then, and bar 1 is always its first downbeat)
             have["early"] = "" if was != "yours" else was
             return was != "yours"
         if was is None:
@@ -204,7 +203,7 @@ def same_one(have, pssi, own):
             if not anchor([(barpos(t, at), None)]):
                 have["early"] = ""
                 return True
-        return (was == "yours") == on_bars(mine, at)
+        return (was == "yours") != half_off(mine, at)
     except Exception:  # (not readable just now)
         return None
 
@@ -1390,9 +1389,7 @@ def ruled(have, got, step=None):
     # one of yours leads to that drop)
     if size <= 0 or not pts:
         return None
-    first = smartedit.down(have)
-    while first - size >= -0.02:
-        first -= size
+    first, size = have.get("heard") or (smartedit.first(have), size)  # (cuebars.fit: its bars, off the grid's)
     x = lambda p: (p["s"] - first) / size  # noqa: E731 (0 = 1.1)
     head = lambda p: p["label"].split(" ")[0]  # noqa: E731
     drops = sorted((p for p in pts if head(p) == "Drop" and not p["label"].endswith("Hit")), key=x)
@@ -1480,7 +1477,7 @@ def ruled(have, got, step=None):
     for q in out:  # (never before the song's start, as points() puts them: no deck can hold a cue there)
         q["s"] = max(q["s"], 0.0)
     out = {"points": sorted(out, key=lambda q: q["s"]), "bar": have["bar"], "lead": have.get("lead", 0)}
-    out.update({k: have[k] for k in ("down", "from", "early") if k in have})
+    out.update({k: have[k] for k in ("down", "from", "early", "heard") if k in have})
     return out
 
 
@@ -1597,6 +1594,12 @@ def phrases_later(got, have, pssi):
     return not have.get("points") or have.get("from", "rekordbox" if have.get("rb") else "sound") == "rekordbox"
 
 
+def seen(dir, rel, got):
+    """A song just worked out, on the bars of the grid the Cue Editor shows (cuebars.onto)."""
+    import cuebars, gridedit
+    return cuebars.onto(rel, got, grids(dir), gridedit.load(dir))
+
+
 def redo(dir, src, rel, pssi=None, data=None, hold=False):
     """Works one song out again now, with the settings learnt, because you asked (the Cue Editor, after "are you
     sure"): the smart cues The Crate put move and are renamed to the new parts (remap; ones you edited on the page
@@ -1613,7 +1616,7 @@ def redo(dir, src, rel, pssi=None, data=None, hold=False):
         except Exception:
             step = {}
         mine = Once(yours_at(dir, rel))
-        got = points(path, pssi, step, own=mine, **by(grids(dir).get(rel), path))
+        got = seen(dir, rel, points(path, pssi, step, own=mine, **by(grids(dir).get(rel), path)))
     except Exception:
         return None
     if mine.failed or phrases_later(got, have, pssi):  # (your cues, or rekordbox's phrases, can't be read just now)
@@ -1682,9 +1685,10 @@ def fresh(dir, src, rel):
             raise OSError("your cues can't be read just now")
         if ok or ok is None and not have.get("stale"):  # (known to be from another bar 1: only once they're told to
             # be right again)
-            return {k: have[k] for k in ("points", "bar", "lead", "down") if k in have}
+            return seen(dir, rel, {k: v for k, v in have.items() if k in (
+                "points", "bar", "lead", "down", "heard", "gridoff")})
     mine.failed = False
-    new = points(path, pssi(), step, own=mine, **by(grids(dir).get(rel), path))
+    new = seen(dir, rel, points(path, pssi(), step, own=mine, **by(grids(dir).get(rel), path)))
     if mine.failed or phrases_later(new, have, pssi()):
         raise OSError("your cues can't be read just now" if mine.failed else "rekordbox's phrases can't be read just now")
     return new
@@ -1707,7 +1711,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
     at = rels.index(data["next"]) if data.get("next") in rels else 0
     rels = sorted(rels[at:] + rels[:at], key=lambda r: (r not in first, not due(songs.get(r) or {})))
     grid = grids(dir)
-    import cuelearn, smartedit
+    import cuebars, cuelearn, gridedit, smartedit
+    edits = gridedit.load(dir)
     try:
         of = cuelearn.group_more(dir, src, rels)  # (a song added since the last Learn: its group's style too)
     except Exception:
@@ -1812,7 +1817,8 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             mine.failed = False
             if rb or not phrases:  # (cued from rekordbox's phrases: only with them again, not by ear)
                 try:
-                    got = points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path))
+                    got = cuebars.onto(rel, points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path)),
+                                       grid, edits)  # (on the bars the Cue Editor shows)
                 except Exception:  # (a file that couldn't be read just now)
                     got = None
             if got is not None and (mine.failed or phrases and by_ear(got)):
@@ -1864,7 +1870,7 @@ def find(dir, src, rels, pssi, budget=240.0, data=None, before=None, ahead=None,
             continue
         mine.failed = False
         try:
-            got = points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path))
+            got = cuebars.onto(rel, points(path, pssi.get(rel), step, own=mine, **by(grid.get(rel), path)), grid, edits)
         except Exception as e:  # a file that can't be decoded: said once, tried again when it changes
             got = {"points": [], "bar": 0, "lead": 0, "from": "", "error": str(e)[:200]}
         phrased = have.get("points") and have.get("size") == st.st_size and \

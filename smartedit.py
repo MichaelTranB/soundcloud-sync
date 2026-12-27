@@ -105,11 +105,16 @@ def bar(song, s):
     pts, size = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or size <= 0:
         return ""
-    first = down(song)
-    while first - size >= -0.02:  # (as the Cue Editor counts: cueeditor.js firstDown)
-        first -= size
-    beats = max(int(round((s - first) / size * 4)), 0)
+    beats = max(int(round((s - first(song)) / size * 4)), 0)
     return f"{beats // 4 + 1}.{beats % 4 + 1}"
+
+
+def first(song):
+    """The downbeat bar 1 starts on: the first one of the song (as the Cue Editor counts, cueeditor.js firstDown)."""
+    at, size = down(song), float(song.get("bar") or 0)
+    while size > 0 and at - size >= -0.02:
+        at -= size
+    return at
 
 
 def down(song):
@@ -244,6 +249,12 @@ def apply(data, ops):
             d %= size  # (bar() counts back to the first downbeat itself)
             if abs(d - float(song.get("down") or -1)) < 0.0005 and abs(size - float(song.get("bar") or 0)) < 0.00001:
                 continue
+            if on_deck(song):  # (its cues there still have the old numbers: known by them, they get the new ones)
+                for p in ids(song):
+                    p["was"] = gone_names(song, p)
+                song["rev"] = song.get("rev", 0) + 1
+                if "moved" in song:  # (no edit of the cues: his())
+                    song["moved"] += 1
             song["down"], song["bar"] = round(d, 4), round(size, 6)
             n += 1
         elif kind == "since":  # "New songs only" picked: songs from now on
