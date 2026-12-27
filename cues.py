@@ -2692,10 +2692,15 @@ def held_note(state, rels, places, songs, writes, done, had=None):
                 state.setdefault("starts", {}).setdefault(p.name, {}).setdefault(rel, first(rel))
             late = -started(state, p, rel)
             put = (writes.get(p.name) or {}).get(rel) or {} if p.name in done else {}
+            was = ((state.get("rows") or {}).get(rel) or {}).get(p.name)
             now, put = ({k: _later(v, late) for k, v in cs.items()} for cs in (cues, put))
             _hold(state, p.name, rel, {**(((had or {}).get(p.name) or {}).get(rel) or now), **put})
             base = {k for k, v in smart_base(state, rel, p.name).items() if v}
-            if not base or base & {k for k, v in {**now, **put}.items() if v}:
+            filled = {k for k, v in {**now, **put}.items() if v}
+            sent = {k for k, v in (((state.get("tracks") or {}).get(rel) or {}).get(p.name) or {}).items() if v}
+            if not base or base & filled if not sent or was is None else \
+                    row == was or sent <= filled or sent & {k for k, v in put.items() if v}:  # (still without what
+                # was in step there: the next run must know it's another row, not cues you took out, yourwork.find)
                 state.setdefault("rows", {}).setdefault(rel, {})[p.name] = row
 
 
