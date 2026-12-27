@@ -10,6 +10,8 @@ import os
 import tempfile
 import time
 
+from ledger import copy_of, moved
+
 FILE = "dj-list-order.json"  # {"lists": {name: {"order": [rels], "t": when, "by": where}}, "seen": {library: when it
 # was last read with no new order of his}, "first": {library: {name: [its new order, when]}}}
 
@@ -31,19 +33,11 @@ def save(d, data):
     os.replace(tmp, os.path.join(d, FILE))
 
 
-def moved(now, last):
-    """He put the songs in another order: the ones The Crate last left stand differently, or one it didn't put there
-    stands among them (its own new songs always go at the end)."""
-    have, was = set(now), set(last)
-    if [k for k in now if k in was] != [k for k in last if k in have]:
-        return True
-    known = [i for i, k in enumerate(now) if k in was]
-    return bool(known) and any(k not in was for k in now[:known[-1]])
-
-
 def read(rec, current, rel_of, when):
     """One library's lists: {name: {"order": [rels], "moved": bool, "his": bool, "t": when}}, only the lists The Crate
-    made. rec: its record (ledger.py); current: [(name, [keys])]; rel_of: {key: rel}; when: {name: time} (or 0)."""
+    made. rec: its record (ledger.py); current: [(name, [keys])]; rel_of: {key: rel}; when: {name: time} (or 0).
+    rekordbox's own second copy of one ("Pop (1)") gives the order only when the list itself stands as The Crate left
+    it and the copy was put in a new one: not the order that list had before (an old copy), nor one seen before."""
     out = {}
     for name, keys in current:
         e = (rec.get("lists") or {}).get(name)
@@ -52,6 +46,16 @@ def read(rec, current, rel_of, when):
         keys, last = [str(k) for k in keys], [str(k) for k in e.get("last") or []]
         out[name] = {"order": list(dict.fromkeys(rel_of[k] for k in keys if k in rel_of)),
                      "moved": bool(last) and moved(keys, last), "his": bool(e.get("his")), "t": when.get(name) or 0}
+    for name, keys in current:
+        base = copy_of(name)
+        if base not in out or name in rec.get("made", []) or out[base]["moved"]:
+            continue
+        e, keys = rec["lists"][base], [str(k) for k in keys]
+        seen = (e.get("copies") or {}).get(name)
+        olds = [seen] if seen else [e.get("last") or [], e.get("was") or []]
+        if any(olds) and all(moved(keys, o) for o in olds if o):
+            out[base].update(order=list(dict.fromkeys(rel_of[k] for k in keys if k in rel_of)), moved=True,
+                             t=when.get(name) or 0)
     return out
 
 

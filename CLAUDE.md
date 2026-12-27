@@ -295,8 +295,11 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
 - **His playlist edits stick (`ledger.py`, `dj-lists-written.json` under `.lists.lock`, per library id and stick):** what The
   Crate last wrote to each playlist in its folder (JL, genre lists, All songs) is kept; a song he adds, removes or
   reorders there in rekordbox (Mac, `exportLibrary.db`), Engine DJ or Serato stays, a list he deleted isn't remade,
-  only songs new to the library are added; when unsure it is his. `export.pdb` with his edits is left alone (PROBLEM:
-  re-export from rekordbox). Gone rows go only when The Crate took the file off; a moved file is re-pointed
+  only songs new to the library are added; when unsure it is his. A new order he gives a list in one library reaches
+  every other (`listorder.py`, `dj-list-order.json`; the newest wins). Lists he changed in `export.pdb` alone are taken
+  over into `exportLibrary.db` (`rekordbox_usb.from_older`), so the two always list the same (rekordbox keeps both as
+  "Pop (1)" when they differ); one it can't take over is left alone (PROBLEM). A "Pop (1)" copy never goes by itself:
+  one alert with Remove it and Undo, only when it holds the same songs (`listcopies.py`, `dj-list-copies.json`). Gone rows go only when The Crate took the file off; a moved file is re-pointed
   (`dj.moved`, renames too). The USB: only The Crate's own copies (`usbcopy.py`, `usb-copied.json`) are swapped,
   trashed or filed, and a song he deleted there isn't copied back (keyed per stick by its `.thecrate` mark, a
   reformatted or same-named stick is a new one; `usbcopy.follow` carries Mac moves). A library made anew (another
@@ -449,7 +452,7 @@ Not Almari work; nothing here touches Almari's repo, board or accounts.
   or a library listing only the one that would go: they stay, listed with why. Try a change on copies first:
   `tools/rehearse_usb_doubles.py`. Analysis files no USB library
   names, untouched an hour, go to the USB's Trash ("Stray analysis files"); The Crate's lists must hold the same
-  count in every deck library and no "Pop (1)" copy may be left ("Playlists", fixed by the next deck run). `gig` in
+  count in every deck library ("Playlists", fixed by the next deck run). `gig` in
   health.json sums up the USB alone ("gig ready", the line and one Put it right on the card).
 - **A damaged song gets a good copy (`swap.py`, `dj-replaced.tsv`):** a Mac song the health check finds doesn't play
   through (a timeout isn't damage), with no good twin, goes on `better.tsv` (column 2 `damaged`, the length its

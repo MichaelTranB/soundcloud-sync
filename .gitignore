@@ -237,6 +237,10 @@ liked-filed.json.tmp
 usb-copied.json
 .usb-copied-*.json
 dj-lists-written.json
+dj-list-order.json
+.list-order-*
+dj-list-copies.json
+.list-copies*
 .lists-*.json
 .written-*.json
 .lists.lock

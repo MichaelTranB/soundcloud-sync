@@ -12,7 +12,7 @@ import autodecks, backup, cloud, cuelearn, cueedit, edition, energy, gridedit, m
 import slskshare
 import scimport
 import streamcues
-import listsync, myplaylists
+import listcopies, listsync, myplaylists
 import tags
 import oneflight
 import searchname
@@ -3418,7 +3418,7 @@ def dj_state():
             "backup": {**backup.status(DIR, at if usb else ""), "last": last("backup: ", "BACKUP PROBLEM")},
             "health": health_state(), "rbDead": rb_dead(), "usbCopy": usb_copy(),
             "others": friend.plugged_in(DIR), "copy": friend.progress(DIR), "lastFriend": last("USB copy from", "COPY PROBLEM"),
-            "deckCues": deck_cues(), "cueMend": cue_mend(),
+            "deckCues": deck_cues(), "cueMend": cue_mend(), "listCopies": list_copies(),
             "problem": dj_problem(log[-6:])}
     out["safe"] = safe_state(out["options"], True)  # Send to decks' "What will change", Sync history (safesync.py)
     out["plain"] = plains(out)  # every PROBLEM line above, as the page says it
@@ -3930,6 +3930,34 @@ def cue_mend_post(body):
         if p.returncode and (cuemend.status(DIR, dj.options(DIR)["smartCues"]) or {}).get("run") == body["go"]:
             cuemend.note(DIR, failed={"run": body["go"], "line": (why or ["That didn't work."])[-1][:200]})
     threading.Thread(target=wait, daemon=True).start()
+    return None
+
+
+def list_copies():
+    """The Library page's "rekordbox made an extra copy of a playlist on your USB" (listcopies.py), None without one."""
+    usb = usb_plugged()
+    try:
+        import usbcopy
+        return listcopies.view(DIR, usbcopy.ident(place.folder(usb))) if usb else None
+    except Exception as e:  # (never the whole page: logged once each, as the page asks every few seconds)
+        if repr(e) not in _deck_said:
+            _deck_said.add(repr(e))
+            dj.log(DIR, f"PLAYLISTS: couldn't look for extra copies on the USB ({e!r})"[:300])
+        return None
+
+
+def list_copies_post(body):
+    """Its buttons: Remove it, Undo, the gray X (listcopies.press). The next deck run does the first two, at once."""
+    how, usb = body.get("do"), usb_plugged()
+    if how not in ("remove", "undo", "hide"):
+        return "Nothing to do."
+    if not usb:
+        return "Plug in your USB first."
+    if how != "hide" and rb_running():
+        return "Close rekordbox first, then press it again."
+    import usbcopy
+    if listcopies.press(DIR, usbcopy.ident(place.folder(usb)), how):
+        dj_run(0, press=main_press())  # (your press: it reaches Main even with its Syncs when plugged in off)
     return None
 
 
@@ -4899,6 +4927,8 @@ def dj_post(path, body):
         return deck_cues_post(body)
     if path == "/api/dj/cue-mend":  # cues a deck import moved by mistake: Put them back, its Undo, the X (cuemend.py)
         return cue_mend_post(body)
+    if path == "/api/dj/list-copies":  # a playlist rekordbox kept twice on the USB: Remove it, Undo, X (listcopies.py)
+        return list_copies_post(body)
     if path == "/api/dj/dupes":  # the Duplicates list (dupes.py): Merge one, Merge all safe ones, Keep both
         import dupes
         pair = lambda v: [str(x) for x in v][:3] if isinstance(v, list) and len(v) >= 2 else None

@@ -30,7 +30,7 @@ library was already in step.
   Analysis files sit where rekordbox itself would put them (spot()): the CDJ-3000 looks there without asking."""
 import copy, glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata, zlib
 
-import dj_analyze, energy, layout, ledger, naming, place, tempo, usbcopy
+import dj_analyze, energy, layout, ledger, listcopies, naming, place, tempo, usbcopy
 
 FOLDER, RECORD = "The Crate", "dj-rekordbox-usb.json"
 MARKS = "dj-rekordbox-anlz.json"  # fingerprints of the analysis files The Crate put on USBs (ours())
@@ -656,6 +656,43 @@ def genres_there(job):
         lib.close()
 
 
+def from_older(app, usb, created, lists, path):
+    """What he changed in The Crate's lists in the USB's older library alone (export.pdb: an older rekordbox, a
+    deck) since The Crate last left both the same, taken over into the newer one: a list's order, songs in or out, a
+    list new there or deleted there. (`lists` with that in it, the older library's lists as read here), or (`lists`,
+    None) when there is nothing to take over or it can't all be (a song the newer library hasn't): older() then
+    says so and leaves that file as it is. lists: [(name, [content ids])] in the newer one; path: {content id: its
+    path}."""
+    import rekordbox_pdb
+    left = ledger.one(app, ledger.find(app, f"pdb@{usbcopy.ident(place.folder(usb))}@{created}",
+                                       f"pdb@{os.path.basename(usb)}@{created}")).get("lists")
+    try:
+        with open(os.path.join(usb, "PIONEER", "rekordbox", "export.pdb"), "rb") as f:
+            there = rekordbox_pdb.lists(f.read(), FOLDER) if left else None
+    except (OSError, rekordbox_pdb.Bad):
+        there = None
+    if not there or [[n, ps] for n, ps in there] == left:
+        return lists, None
+    full = {rekordbox_pdb.clip(n): n for n, _ in lists}
+    was = {n: [nfc(p) for p in ps] for n, ps in left}
+    now = {n: [nfc(p) for p in ps] for n, ps in there}
+    here = {rekordbox_pdb.clip(n): [path.get(i, "") for i in ids] for n, ids in lists}
+    row = {p: i for i, p in path.items()}
+    if len(now) != len(there) or len(here) != len(lists) or any(
+            p not in row for n, ps in now.items() for p in set(ps) - set(was.get(n, []))):
+        return lists, None
+    out = {}
+    for n, ps in here.items():
+        if n in now:
+            out[n] = ledger.carry(was[n], now[n], ps) if n in was else ledger.carry(ps, now[n], ps)
+        elif n not in was or ps != was[n]:  # (deleted there: gone here too, but never one changed here since)
+            out[n] = ps
+    out.update({n: ps for n, ps in now.items() if n not in here and n not in was})
+    names = ledger.carry(list(was), list(now), list(here))
+    names = [n for n in names if n in out] + [n for n in out if n not in names]
+    return [(full.get(n, n), [row[p] for p in out[n] if p in row]) for n in names], [[n, list(ps)] for n, ps in there]
+
+
 def orders_there(job):
     """The order of each playlist of The Crate's folder in the USB's library now (listorder.read), read only. None
     without that library."""
@@ -669,7 +706,8 @@ def orders_there(job):
     try:
         run = lambda sql, **p: lib.session.execute(text(sql), p).fetchall()
         music, folder = place.web(usb), place.folder(usb)
-        have = {nfc(p): str(i) for i, p in run("SELECT content_id, path FROM content") if p}
+        path = {str(i): nfc(p) for i, p in run("SELECT content_id, path FROM content") if p}
+        have = {p: i for i, p in path.items()}
         rel_of = {have[at]: s["rel"] for s in job["songs"] for at in [device(s.get("at") or s["rel"], music)]
                   if at in have}
         created = (run("SELECT createdDate FROM property") or [[""]])[0][0] or ""
@@ -682,7 +720,11 @@ def orders_there(job):
                    for i, n in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent = :t "
                                    "ORDER BY sequenceNo", t=top[0][0])] if top else []
         when = max(os.path.getmtime(f) for f in (db_file, db_file + "-wal") if os.path.isfile(f))
-        return listorder.read(rec, current, rel_of, {n: when for n, _ in current})  # (it keeps no time per list)
+        # (a list he changed in the older library beside it alone: read as it will stand in both)
+        both, took = from_older(job["dir"], usb, created, current, path)
+        old = os.path.getmtime(os.path.join(os.path.dirname(db_file), "export.pdb")) if took else 0
+        had = dict(current)  # (neither keeps a time per list: the file's)
+        return listorder.read(rec, both, rel_of, {n: when if had.get(n) == ks else old for n, ks in both})
     finally:
         lib.close()
 
@@ -1387,15 +1429,21 @@ def one(job, master=None, is_open=running):
                   n=FOLDER).scalar()
         kids = [tuple(r) for r in run("SELECT playlist_id, name FROM playlist WHERE playlist_id_parent = :t "
                                       "ORDER BY sequenceNo", t=top)] if top else []
-        current = [(nfc(n), members(pid)) for pid, n in kids]
+        listed = lambda: [(nfc(n), members(pid)) for pid, n in kids]
+        path_of = {i: nfc(p) for i, p in run("SELECT content_id, path FROM content") if p}
+        real = listed()
+        # (a list he changed in the older library beside it alone counts as changed here: both then get it)
+        current, job["older_lists"] = from_older(app, usb, created, real, path_of) if top else (real, None)
+        asked = listcopies.asked(app, usbcopy.ident(folder))  # (a deck's extra copy of a list: Remove, Undo)
+        back = {n: [i for p in ps for i in [own.get(p, {}).get("id")] if i] for n, ps in asked["back"].items()}
         ids = lambda w: [(n, [own[at[r]]["id"] for r in rels if at[r] in own]) for n, rels in w]
         # (the order he gave a list in any library: listorder.py)
         orders = lambda: dict(ids([(nfc(n), [r for r in rels if r in at])
                                    for n, rels in (job.get("order") or {}).items()]))
         # (whether the lists need anything, before the songs new to the library have their rows)
         lists_due = bool(new) or (top is None and "lists" not in rec and bool(wanted)) or (top is not None and (
-            lambda plan: plan[1] or [(n, [str(k) for k in ks]) for n, ks in current] != plan[0])(
-            ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, (), orders=orders())))
+            lambda plan: plan[1] or [(n, [str(k) for k in ks]) for n, ks in real] != plan[0])(
+            ledger.plan(copy.deepcopy(rec), current, ids(wanted), (), hold, (), None, orders(), asked["drop"], back)))
         # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
         # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
         skip_mine = job.get("mine") is None
@@ -1419,6 +1467,8 @@ def one(job, master=None, is_open=running):
         if not (made or new or moved or gone or followed or resite or regenre or fill or fixed or old_covers
                 or lists_due or rename or retempo or recomment):
             ledger.keep(app, key, rec, under)  # (what is missing, and the first look's record)
+            if top is not None:
+                listcopies.settle(app, usbcopy.ident(folder), rec, real, {}, asked)
             keep_copies(job, cp, seen, cp0)
             note(job, name, [s["rel"] for s in songs], sum(bool(own[at[s["rel"]]]["anlz"]) for s in songs))
             waits(job, 0)
@@ -1632,14 +1682,17 @@ def one(job, master=None, is_open=running):
                 fresh_ids = {own[at[s["rel"]]]["id"] for s in new}
                 forget = {own0["id"] for own0 in gone_rows}
                 if passed:  # (the lists as they are now: a copy that stays holds the places just handed to it)
-                    current = [(nfc(n), members(pid)) for pid, n in kids]
-                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed, orders())
+                    current = from_older(app, usb, created, listed(), path_of)[0]
+                final, delete = ledger.plan(rec, current, ids(wanted), fresh_ids, hold, forget, passed, orders(),
+                                            asked["drop"], back)
                 kid = {nfc(n): pid for pid, n in kids}
-                for n in delete:  # a list The Crate made that holds nothing of yours any more
+                there_now = {n for n, _ in final}
+                for n in [n for n in kid if n not in there_now]:  # a list The Crate made that holds nothing of yours
+                    # any more, a deck's extra copy you pressed Remove on, one you deleted in the older library
                     run("DELETE FROM playlist_content WHERE playlist_id = :p", p=kid[n])
                     run("DELETE FROM playlist WHERE playlist_id = :p", p=kid.pop(n))
                 lay(top, final, kid)
-                lists_now = len(final)
+                lists_now, final0 = len(final), final
             own_rec = rec.setdefault("mine", {}) if not skip_mine else {}
             mt, mt_name = own_top(own_rec)
             if mt is None and ledger.makes(mine):
@@ -1682,6 +1735,9 @@ def one(job, master=None, is_open=running):
             raise RuntimeError("the USB's rekordbox library didn't pass its check after the change, so it was put "
                                "back as it was" if saved else "the new rekordbox library on the USB didn't pass its check")
         ledger.keep(app, key, rec, under)  # what The Crate put where, once it is in the library (never before)
+        if top is not None:
+            listcopies.settle(app, usbcopy.ident(folder), rec, final0, {n: [path_of[i] for i in ks if i in path_of]
+                              for n, ks in real if n in asked["drop"] and n not in dict(final0)}, asked)
         energy.mark(app, key, wrote, *was_keys)
         went = [f for f in went if os.path.isfile(f)]
         if went:
@@ -1854,7 +1910,8 @@ def older(job, is_open=running, before=None):
         was, left = rekordbox_pdb.lists(now, FOLDER), ledger.one(app, under)
         # A difference from the record that the newer library shares (now, or before this run wrote it: rekordbox's
         # own export, or his edit made in both) is in step, not a hand change of the older one alone.
-        if "lists" in left and shape(was) not in (left["lists"], shape(lists), shape(before)):
+        if "lists" in left and shape(was) not in (left["lists"], shape(lists), shape(before), job.get("older_lists")
+                                                  or left["lists"]):  # (older_lists: his change there, taken over)
             raise RuntimeError("the older rekordbox library on the USB (export.pdb) has playlist changes made "
                                "outside The Crate (an older rekordbox or a deck); they are kept, so it was left as "
                                "it was. Export the USB from rekordbox once to bring the two libraries together")

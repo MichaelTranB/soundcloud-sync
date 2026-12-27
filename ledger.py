@@ -85,6 +85,16 @@ def keep(d, key, lib, was=None, also=()):
             save(d, data)
 
 
+def moved(now, last):
+    """He put the songs in another order: the ones The Crate last left stand differently, or one it didn't put there
+    stands among them (its own new songs always go at the end)."""
+    have, was = set(now), set(last)
+    if [k for k in now if k in was] != [k for k in last if k in have]:
+        return True
+    known = [i for i, k in enumerate(now) if k in was]
+    return bool(known) and any(k not in was for k in now[:known[-1]])
+
+
 def arrange(ks, order):
     """A list in the order he gave it in another library (listorder.py): its own songs only, each as often as it is
     there now; one the order doesn't name stays where it is, or, when the others have to move, goes after them."""
@@ -141,13 +151,27 @@ def copy_of(name):
     return m.group(1) if m else ""
 
 
-def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None, orders=None):
+def carry(was, there, here):
+    """One list kept in two libraries, changed by hand in the one (`there`) since both held `was`: what the other
+    (`here`) holds with that change in it: what he took out there goes, what he put in comes, in his new order there
+    unless this one was put in another order too. The same change twice is the same as once."""
+    was, there, here = list(was), list(there), list(here)
+    old, now, have = set(was), set(there), set(here)
+    out = [k for k in here if k in now or k not in old]
+    out += [k for k in dict.fromkeys(there) if k not in old and k not in have]
+    turned = lambda ks: [k for k in ks if k in old] != [k for k in was if k in set(ks)]
+    return arrange(out, there) if not turned(here) and (turned(there) or now - old - have) else out
+
+
+def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None, orders=None, drop=(), back=None):
     """The whole folder: (the lists it should hold, in order: [(name, [keys])], the names to delete). `lib` is this
     library's record (updated in place); `current` the lists in The Crate's folder now [(name, [keys])], in their
     order; `wanted` what The Crate would make [(name, [keys])]. `forget`: songs whose rows left the library.
     `swap`: {row that left: row that took its places} (the same song twice, twins.py): the record and the lists
     read it as the same song, at the same spot, so the handover is neither his edit nor taken back.
-    `orders`: {name: [keys]}, the order he gave a list in any library (listorder.py)."""
+    `orders`: {name: [keys]}, the order he gave a list in any library (listorder.py). `drop`: a deck's own second
+    copies he pressed Remove on ("Pop (1)"): each goes only while it holds the same songs as its list; `back`:
+    {copy: [keys]}, the ones his Undo brings back (listcopies.py). No copy ever goes by itself."""
     orders = orders or {}
     forget = {str(k) for k in forget}
     first = "lists" not in lib
@@ -164,17 +188,22 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None, orders=N
             return out
         current = [(n, sub(ks)) for n, ks in current]
         for e in lib.get("lists", {}).values():
-            for f in ("ours", "dropped", "last"):
+            for f in ("ours", "dropped", "last", "was"):
                 if f in e:
-                    e[f] = sub(e[f]) if f == "last" else sorted(set(sub(e[f])))
+                    e[f] = sub(e[f]) if f in ("last", "was") else sorted(set(sub(e[f])))
+            for n, ks in (e.get("copies") or {}).items():
+                e["copies"][n] = sub(ks)
     if forget:
         for e in lib.get("lists", {}).values():
             for f in ("ours", "dropped", "last"):
                 e[f] = [k for k in e.get(f, []) if k not in forget]
+            for n, ks in (e.get("copies") or {}).items():
+                e["copies"][n] = [k for k in ks if k not in forget]
     now = {n: [str(k) for k in ks if str(k) not in forget] for n, ks in current}
     made, rec = set(lib.get("made", [])), lib.setdefault("lists", {})
     out, delete = {}, []
     was = {n: set(e.get("dropped", [])) | set(e.get("ours", [])) for n, e in rec.items()}  # (before this run's)
+    old = dict(rec)
     for name, want in wanted:
         if name in now:
             if first or name in made:
@@ -188,15 +217,37 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None, orders=N
                                           orders.get(name, ()))
             made.add(name)
         # else: The Crate made it and he deleted it: not made again
-    strays = {} if first else {n: base for n, base in ((n, copy_of(n)) for n, _ in current)
-                               if base and n not in made and n not in out and base in made and base in out}
-    for name, base in strays.items():  # a deck's own second copy of a list of The Crate's ("Pop (1)")
+    for name, e in rec.items():  # (the order it had before this one: a deck's copy in it is an old one, listorder.py)
+        o = old.get(name) or {}
+        if e is not o and name in out:
+            before = o["last"] if o.get("last") and moved(out[name], o["last"]) else o.get("was")
+            if before:
+                e["was"] = before
+    strays = {n: base for n, base in ((n, copy_of(n)) for n, _ in current)
+              if base and n not in made and n not in out and base in made and base in out}
+    if first:  # (a library met for the first time: its copies are his lists, noted so none passes for a new order later)
+        for name, base in strays.items():
+            rec[base].setdefault("copies", {})[name] = now[name]
+        strays = {}
+    for name, ks in (back or {}).items():
+        base = copy_of(name)
+        if not first and name not in out and name not in now and base in made and base in out:
+            strays[name], now[name] = base, [str(k) for k in ks if str(k) not in forget]
+    copies = []
+    for name, base in strays.items():  # a deck's own second copy of a list of The Crate's ("Pop (1)"): it stays, and
+        # a song of his only in the copy joins the real list, once
+        seen = ((old.get(base) or {}).get("copies") or {}).get(name) or []
         theirs = set().union(*(set(e.get("ours", [])) | was.get(n, set()) for n, e in rec.items() if n != base))
         skip = set(out[base]) | set((rec.get(base) or {}).get("dropped", [])) | was.get(base, set()) | theirs
-        out[base] = out[base] + [k for k in now[name] if k not in skip and not skip.add(k)]  # (his songs join it)
-        if base in rec:
-            rec[base]["last"] = out[base]
-        delete.append(name)
+        skip |= set(seen)
+        out[base] = out[base] + [k for k in now[name] if k not in skip and not skip.add(k)]
+        rec[base]["last"] = out[base]
+        if name in drop and set(now[name]) == set(out[base]):
+            delete.append(name)
+        else:
+            out[name] = now[name]
+            copies.append(name)
+            rec[base].setdefault("copies", {})[name] = now[name]
     for name, ks in current:
         if name in out or name in strays:
             continue
@@ -213,12 +264,17 @@ def plan(lib, current, wanted, fresh=(), hold=(), forget=(), swap=None, orders=N
     for name in list(rec):
         if name not in out and name not in made:
             rec.pop(name)
-    order = [n for n, _ in current if n in out]
+    order = [n for n, _ in current if n in out and n not in copies]
     names = [n for n, _ in wanted if n in out]
-    if not first and order == [n for n in lib.get("order", []) if n in out]:  # his order untouched: The Crate's
+    if not first and order == [n for n in lib.get("order", []) if n in out and n not in copies]:
+        # his order untouched: The Crate's
         order = names + [n for n in order if n not in names]
     else:
         order += [n for n in names if n not in order]
+    there = [n for n, _ in current]
+    for name in sorted(copies, key=lambda n: there.index(n) if n in there else len(there)):  # (where it stands now)
+        prev = [n for n in there[:there.index(name)] if n in order] if name in there else [strays[name]]
+        order.insert(order.index(prev[-1]) + 1 if prev else 0, name)
     lib["order"], lib["made"] = order, sorted(made)
     return [(n, out[n]) for n in order], delete
 

@@ -927,6 +927,7 @@
   <div class="alert hot deck" id="nrgAlert" role="status" hidden></div>
   <div class="alert hot deck" id="deckAlert" role="status" hidden></div>
   <div class="alert hot deck" id="mendAlert" role="status" hidden></div>
+  <div class="alert hot deck" id="copyAlert" role="status" hidden></div>
   <details class="decksFold" id="deckFold">
   <summary class="strip">
     <div class="stat"><b class="skel" id="sAll">&nbsp;</b><small>songs</small></div>
@@ -1329,6 +1330,22 @@ function mendAlert(M) {
   else a.replaceChildren(row(el('span', { textContent: 'The ' + M.date + ' deck import moved cues on ' + s(M.n) }),
     el('button', { textContent: 'Put them back', onclick: () => mendAsk() }), x(M.run)),
     ...(M.failed ? [el('small', { textContent: M.failed })] : []));
+}
+// a playlist rekordbox kept twice on the USB ("Pop (1)", the same songs: listcopies.py): one line and Remove it, how
+// far it is, then the done line with Undo and its X
+function copyAlert(C) {
+  const a = $('copyAlert'), key = JSON.stringify(C || null);
+  a.hidden = !C;
+  if (a.hidden || a.dataset.k === key) return;
+  a.dataset.k = key;
+  const go = how => () => post('/api/dj/list-copies', { do: how });
+  const x = el('button', { className: 'x', textContent: '×', title: 'Hide', onclick: go('hide') });
+  x.setAttribute('aria-label', 'Hide');
+  const names = C.names || [], what = names.length === 1 ? '“' + names[0] + '”' : names.length + ' playlists';
+  a.replaceChildren(el('div', { className: 'r' }, ...(
+    C.doing ? [el('span', {}, el('span', { className: 'spin' }), 'Removing the extra copy'), el('small', { textContent: 'Keep The Crate open' })]
+    : C.undo ? [el('span', { textContent: 'Extra copy of ' + what + ' removed' }), el('button', { className: 'ghost', textContent: 'Undo', onclick: go('undo') }), x]
+    : [el('span', { textContent: 'Your USB has an extra copy of ' + what }), el('button', { textContent: 'Remove it', onclick: go('remove') }), x])));
 }
 async function mendAsk() {
   let P = null;
@@ -2487,6 +2504,7 @@ function draw() {
   deckAlert(S.deckCues);
   drawSafe();
   mendAlert(S.cueMend);
+  copyAlert(S.listCopies);
   // where the songs stand in each DJ app: the last line each one logged, as a row with a light
   const when = l => { const t = new Date(l.slice(0, 16).replace(' ', 'T')); return isNaN(t) ? '' : t.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
   const what = l => l.replace(/^\S+ \S+\s+/, '').replace(/^[^:]*:\s*/, '');

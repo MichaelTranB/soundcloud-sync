@@ -369,19 +369,18 @@ class Health(unittest.TestCase):
         os.remove(os.path.join(self.dir, "usb.txt"))
         self.assertIsNone(self.go()["gig"])
 
-    def test_a_playlist_not_the_same_in_every_library_or_a_copy_rekordbox_made_is_listed(self):
+    def test_a_playlist_not_the_same_in_every_library_is_listed_and_a_copy_rekordbox_made_is_not(self):
         found = {"rekordbox": {"Pop": 6, "Pop (1)": 6, "JL \U0001f409": 222, "Rock": 2},
                  "Engine DJ": {"Pop": 6, "JL \U0001f409": 222, "Rock": 1}, "Serato": {"Pop": 6, "JL \U0001f409": 222}}
         self.assertEqual(health.list_check(found), [
-            ("a second copy of \u201cPop\u201d rekordbox made while it had the USB open", "Pop (1)"),
             ("not the same in every deck library (2 in rekordbox, 1 in Engine DJ, none in Serato)", "Rock")])
         song(os.path.join(self.crate, "a.wav"))
         with mock.patch.object(health, "crate_lists", lambda usb: found):
             out = self.go()
         lists = [i for i in out["items"] if i["part"] == "Playlists"]
         self.assertEqual([(os.path.basename(i["where"]), i["fix"], i["act"]) for i in lists],
-                         [("Pop (1)", "fixable", "run"), ("Rock", "fixable", "run")])
-        self.assertEqual(out["gig"]["left"], 2)
+                         [("Rock", "fixable", "run")])
+        self.assertEqual(out["gig"]["left"], 1)
 
     def test_the_crates_lists_are_read_from_each_library_on_a_made_up_usb(self):
         import serato, sqlite3
