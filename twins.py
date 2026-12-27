@@ -436,6 +436,13 @@ def carry(d, keep, gone):
                 p["items"] = items
     except (myplaylists.Damaged, myplaylists.Refused):
         pass
+    import extras  # (the synced playlists you put it in yourself)
+    try:
+        got = extras.carry(d, k, g)
+        if got:
+            out["extras"] = got
+    except (extras.Damaged, extras.Refused):
+        pass
     return out
 
 
@@ -473,6 +480,12 @@ def uncarry(d, m):
                     else:
                         p["items"].insert(min(int(n), len(p["items"])), {"rel": g})
         except (myplaylists.Damaged, myplaylists.Refused):
+            pass
+    if took.get("extras"):
+        import extras
+        try:
+            extras.uncarry(d, m["keep"], m["gone"], took["extras"])
+        except (extras.Damaged, extras.Refused):
             pass
 
 

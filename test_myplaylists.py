@@ -808,7 +808,8 @@ class Fixes(Temp):
         self.assertNotIn("open when your Mac is reachable", ph)
         self.assertNotIn("mlSheet", ph)  # (one Playlists screen, not a second list of yours)
         part = ph[ph.index("window.ownLists = "):]
-        self.assertEqual(part.count("'/m/api/my-playlists'"), 1)  # (only a link is read by the Mac itself)
+        # (only a link is read by the Mac itself, and a synced playlist's own songs, offered at home: extras.py)
+        self.assertEqual(part.count("'/m/api/my-playlists'"), 3)
         self.assertIn("api('/m/api/lists', {who, v:", part)
         for id in ("plAdd", "plEdit", "plMore", "plNew", "plRename", "plUsb", "plKeep", "plCopy", "plDel", "addTo", "acctMl"):
             self.assertIn(f'id="{id}"', ph)

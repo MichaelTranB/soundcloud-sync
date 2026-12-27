@@ -9,7 +9,7 @@
     if (!force && lists && Date.now() - got < 5000) return lists;
     if (asking) return asking;
     asking = fetch('/api/my-playlists').then(r => { if (!r.ok) throw new Error("Your playlists didn't load. Try again."); return r.json(); })
-      .then(j => { lists = j.lists || []; got = Date.now(); v = j.v; myLists.busy = j.busy || []; myLists.problem = j.problem || ''; tell(); return lists; })
+      .then(j => { lists = j.lists || []; got = Date.now(); v = j.v; myLists.busy = j.busy || []; myLists.problem = j.problem || ''; myLists.synced = j.synced || []; tell(); return lists; })
       .finally(() => { asking = null; });
     return asking;
   }
@@ -35,6 +35,7 @@
     }
     if (!r.ok) throw new Error(j.error || "That didn't go through. Try again.");
     if (j.v != null) v = j.v;
+    if (j.synced) myLists.synced = j.synced;
     if (j.lists) { lists = j.lists; got = Date.now(); tell(); }
     return j;
   }
@@ -44,11 +45,14 @@
     try { await get(true); return await change(b, true); } catch (e) { myLists.held = b; tell(); throw e; }
   }
   const songs = n => n === 1 ? '1 song' : n + ' songs';
-  // the playlists to put `files` in, and a new one; `done(line)` is told what happened
+  // the playlists to put `files` in (yours, then the ones kept in step with SoundCloud: a song you put in one stays
+  // at its end, and only such a song can be taken out again), and a new one; `done(line)` is told what happened
   function pick(files, done) {
     const say = done || (() => {});
-    return get().then(lists => lists.filter(p => !p.smart)).then(all => [  // (a Smartlist fills itself from its rules)
-      ...all.map(p => ({ label: p.name, hint: songs(p.n), run: () => change({ op: 'add', id: p.id, keys: files })
+    const file = files.length === 1 && files[0].normalize('NFC'), added = p => p.extras && p.extras.includes(file);
+    return get().then(lists => [...lists.filter(p => !p.smart), ...myLists.synced]).then(all => [  // (a Smartlist fills itself from its rules)
+      ...all.map(p => added(p) ? ({ label: 'Remove from ' + p.name, run: () => change({ op: 'remove', id: p.id, keys: files })
+        .then(() => say('Removed from ' + p.name + '.')) }) : ({ label: p.name, hint: songs(p.n), run: () => change({ op: 'add', id: p.id, keys: files })
         .then(j => say(j.n ? (files.length > 1 ? songs(j.n) + ' added to ' : 'Added to ') + p.name + '.' : 'Already in ' + p.name + '.')) })),
       all.length ? '-' : null,
       { label: 'New playlist…', yes: 'Make', form: [{ name: 'name', label: 'Name', value: '' }],
@@ -56,6 +60,6 @@
     ]);
   }
   const menu = (files, done) => ({ label: 'Add to playlist ▸', sub: () => pick(files, done) });
-  window.myLists = { get, change, reload, pick, menu, busy: [], held: null, get now() { return lists; }, seen: () => ({ v, lists }) };
+  window.myLists = { get, change, reload, pick, menu, synced: [], busy: [], held: null, get now() { return lists; }, seen: () => ({ v, lists }) };
   if (window.addEventListener) addEventListener('beforeunload', e => { if (myLists.held) { e.preventDefault(); e.returnValue = ''; } });
 })();

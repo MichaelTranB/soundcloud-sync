@@ -19,6 +19,8 @@ What each song was paired with, and the lists it was in, is kept per song in dj-
 import json
 import os
 
+import extras
+
 FILE = "dj-sc-rows.json"
 HELD = ".held"  # (never a song: a song's key is its file's place in the music folder, with an audio extension)
 SHRINK = 0.10  # a list losing more than this share of its songs in one run is held
@@ -146,6 +148,7 @@ def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print, save
         for name in held:  # a held list that isn't made at all this run (its songs lost their rows)
             items = sorted((pool[r] for r in held[name][0] if r in pool), key=lambda s: order(s["rel"]))
             if name not in seen and items:
+                items += extras.tail(pool.values(), name, {s["rel"] for s in items})  # (and those you added to it)
                 out.insert(2 if len(out) >= 2 else len(out), (name, items))
         return out
 
@@ -168,6 +171,8 @@ def hold(dir, src, songs_now, lists, pools, soundcloud, rows=(), say=print, save
     for n, items in lists:
         if n in sc:
             for s in items:
+                if s.get("playlist") != n and (n in (s.get("extra") or {}) or (n == soundcloud and not s.get("playlist") and s.get("extra"))):
+                    continue  # (there because you added it, extras.py: SoundCloud's list never loses it)
                 inn.setdefault(s["rel"], []).append(n)
     out = {}
     for s in songs_now:

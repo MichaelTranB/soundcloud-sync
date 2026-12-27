@@ -332,6 +332,8 @@ dj-energy-old.json.lock
 .energy-progress.tmp
 tags.json
 tags.json.damaged-*
+playlist-extras.json
+.playlist-extras.lock
 .tags.lock
 .eject-all.json
 .eject-all.lock

@@ -112,8 +112,9 @@ def grid_of(d, keep, gone, f=None, edits=None, counts=None):
 
 def _lists(d):
     """{rel: how many of your playlists hold it} (Smartlists fill themselves: not counted)."""
+    import extras
     import myplaylists
-    out = {}
+    out = {r: len(names) for r, names in extras.places(d).items()}  # (and the synced ones you put it in)
     for p in myplaylists.load(d).get("lists") or []:
         if p.get("rules"):
             continue
