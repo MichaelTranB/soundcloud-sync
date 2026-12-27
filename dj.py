@@ -1888,9 +1888,9 @@ def drop_fill(dir, src, volumes, job):
         droplayout.said(dir, failed=got["line"], at=str(time.time()))
 
 
-def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=()):
+def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=(), these=None):
     """The command: drop_layout() for one playlist by its name, one line per song, then the counts. bars: the file names
-    of songs in it that only get bar numbers."""
+    of songs in it that only get bar numbers; these: a text file with the file names of the only songs it's for."""
     import droplayout, unicodedata
     songs = library(dir, src)
     lists = dict(playlists(songs, genres.load(dir), came_lists(dir), layout.load(dir)["other"], liked.folder(dir)))
@@ -1898,6 +1898,18 @@ def drop_layout_said(dir, src, volumes, do, name, skip=(), bars=()):
         return f'No playlist is called "{name}".'
     order = [s["rel"] for s in lists.get(name) or []]
     n = lambda f: unicodedata.normalize("NFC", os.path.basename(f)).lower()  # noqa: E731
+    if these is not None and do != "undo":
+        try:
+            with open(these, encoding="utf-8") as f:
+                want = [x.strip() for x in f if x.strip()]
+        except (OSError, ValueError):
+            return "That file can't be read."
+        if not want:
+            return "No song is in that file."
+        found = {w: [r for r in order if n(r) == n(w)] for w in want}
+        if bad := next((w for w, r in found.items() if len(r) != 1), None):
+            return f'{"More than one" if found[bad] else "No"} song in that playlist is called "{bad}".'
+        order = [r for r, in found.values()]
     only = {b: [r for r in order if n(r) == n(b)] for b in bars}
     if none := next((b for b, r in only.items() if not r), None):
         return f'No song in that playlist is called "{none}".'
@@ -2124,12 +2136,16 @@ if __name__ == "__main__":
         sys.exit(cues_back(d, s, os.environ.get("VOLUMES") or "/Volumes", at=str(json.load(sys.stdin)["at"])))
     elif "--drop-layout" in sys.argv:  # (Fill in from my drops: plan, go or undo, then the playlist; --skip: part
         # of a song's file name to leave out; --bars-only: a song's file name, it only gets its bar numbers, also on
-        # any later run; both as often as needed)
+        # any later run; both as often as needed; --only: a text file with the file names of the only songs it's for, one
+        # on a line: nothing is written to the playlist's others)
         a = sys.argv[sys.argv.index("--drop-layout") + 1:]
         if not a or a[0] not in ("plan", "go", "undo") or (a[0] != "undo" and len(a) < 2):
-            sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo "<playlist>" [--skip "<file name>"] [--bars-only "<file name>"]')
+            sys.exit('dj.py <folder> <songs> --drop-layout plan|go|undo "<playlist>" [--skip "<file name>"] [--bars-only "<file name>"] [--only "<text file>"]')
+        flag = lambda f: [a[i + 1] for i, x in enumerate(a[:-1]) if x == f]  # noqa: E731
+        if a[-1] in ("--skip", "--bars-only", "--only"):  # (never a wider run than asked for)
+            sys.exit(f"{a[-1]} needs a value.")
         sys.exit(drop_layout_said(d, s, os.environ.get("VOLUMES") or "/Volumes", a[0], a[1] if len(a) > 1 else "",
-                                  *([a[i + 1] for i, x in enumerate(a[:-1]) if x == f] for f in ("--skip", "--bars-only"))))
+                                  flag("--skip"), flag("--bars-only"), *flag("--only")[-1:]))
     elif "--drop-fill" in sys.argv:  # (the page's Fill in from my drops, or its Undo)
         drop_fill(d, s, os.environ.get("VOLUMES") or "/Volumes", json.load(sys.stdin))
     elif "--cues-back-only" in sys.argv:  # (on stdin, {"files", "since"}: Undo of Redo auto cues)

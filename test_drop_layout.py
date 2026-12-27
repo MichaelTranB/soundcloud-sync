@@ -362,11 +362,11 @@ class Four(test_yourwork.Base):
             self.assertEqual(self.spots(p), {k: self.WANT[k] for k in "ABCD"}, p.name)
 
     def test_a_song_with_other_cues_is_left_alone(self):
-        """Every pad named: not one byte, not even in step with the other libraries."""
+        """Every pad named, with its bar: not one byte, not even in step with the other libraries."""
         self.crates()
-        self.set(**self.DH, B={"ms": ms(20), "name": "vocal"})
+        self.set(**self.DH, B={"ms": ms(20), "name": "vocal 20.1"})
         for p in self.places[3].have[SONG]["cues"].values():
-            p.setdefault("name", "mine")
+            p.setdefault("name", "mine (1.1)")
         was = self.now_on(), self.files()
         said, ok, got = self.go()
         self.assertEqual((said, ok, got[SONG]["why"]), ("Nothing to fill in.", True, droplayout.FULL))
@@ -381,9 +381,9 @@ class Four(test_yourwork.Base):
         was, smart = self.now_on(), smartedit.load(self.dir)
         said, ok, got = self.go()
         self.assertEqual((said, ok), ("Missing names on 1 song", True))
-        self.assertEqual(droplayout.told(got), "0 filled, 1 got missing names (3 pads), 0 left alone, 0 to look at")
+        self.assertEqual(droplayout.told(got), "0 filled, 1 got missing names (7 pads), 0 left alone, 0 to look at")
         for name, before in was.items():
-            for k, nm in (("E", "32 before Drop 2 (53.1)"), ("F", "Breakdown (69.1)"), ("G", "Buildup (77.1)")):
+            for k, nm in (("A", "32 before Drop (7.1)"), ("B", "Intro (23.1)"), ("D", "Drop1 (39.1)"), ("H", "Drop2 (85.1)"), ("E", "32 before Drop 2 (53.1)"), ("F", "Breakdown (69.1)"), ("G", "Buildup (77.1)")):
                 before[PAD % k]["name"] = nm
         self.assertEqual(self.now_on(), was)
         now = smartedit.load(self.dir)
@@ -412,13 +412,15 @@ class Four(test_yourwork.Base):
         self.mapped(**self.MINE)
         self.named_by_an_update(F="Breakdown 1 (69.1)", G="Build-up 4 (77.1)")
         got = self.go()[2]
-        self.assertEqual(droplayout.told(got), "0 filled, 1 got missing names (3 pads), 0 left alone, 0 to look at")
+        self.assertEqual(droplayout.told(got), "0 filled, 1 got missing names (7 pads), 0 left alone, 0 to look at")
         for p in self.places:
             self.assertEqual([self.names_on(p)[k] for k in "EFG"], [self.NAMES[k] for k in "EFG"], p.name)
 
     def test_the_same_name_typed_by_you_stays(self):
         self.mapped(**{**self.MINE, "E": (53, "E", BLUE), "F": (69, "Breakdown 1", BLUE), "G": (77, "Build-up 4", BLUE)})
-        self.assertEqual(self.go()[2][SONG]["why"], droplayout.FULL)
+        self.go()
+        for p in self.places:
+            self.assertEqual([self.names_on(p)[k] for k in "EFG"], ["E (53.1)", "Breakdown 1 (69.1)", "Build-up 4 (77.1)"])
 
     def test_the_undo_of_names(self):
         self.mapped(**self.MINE)
@@ -429,7 +431,7 @@ class Four(test_yourwork.Base):
         self.assertEqual(self.now_on(), was)
 
     def test_a_pad_that_fits_nowhere_stays_blank_and_is_said(self):
-        self.mapped(D=(39, "Drop1", RED), F=(50, "", BLUE), H=(85, "Drop2", RED))
+        self.mapped(D=(39, "Drop1 (39.1)", RED), F=(50, "", BLUE), H=(85, "Drop2 (85.1)", RED))
         was = self.now_on()
         got = self.go()[2]
         self.assertEqual((self.now_on(), droplayout.to_see(got[SONG])), (was, ["no name fits F at 50.1"]))
@@ -439,7 +441,7 @@ class Four(test_yourwork.Base):
         self.crates()
         self.only(**self.DH)
         for p in self.places:
-            p.have["b.mp3"] = {"cues": {"hot:A": {"ms": 1234, "name": "x"}, "hot:D": {"ms": ms(9), "name": "y"}}}
+            p.have["b.mp3"] = {"cues": {"hot:A": {"ms": 1234, "name": "x 1.1"}, "hot:D": {"ms": ms(9), "name": "y 9.1"}}}
         self.rels = [SONG, "b.mp3"]
         was = copy.deepcopy([p.cues("b.mp3") for p in self.places])
         got = self.go()[2]
@@ -771,10 +773,45 @@ class Four(test_yourwork.Base):
         for p in self.places:
             self.assertEqual(self.names_on(p), {**self.BARRED, "D": "Quiet (41.1)"}, p.name)
 
-    def test_other_songs_keep_their_typed_names(self):
-        self.mapped(**self.HIS)
+    def test_a_typed_name_on_any_song_you_mapped_gets_its_bar(self):
+        """The words stay, and every pad: a name with a bar isn't touched, a wrong one neither, and the song isn't
+        kept to its bar numbers from then on."""
+        self.mapped(**{**self.HIS, "B": (9, "Drop 1 (8.1)", RED)})
+        was = self.now_on()
         self.bars(only=())
-        self.assertEqual(self.names_on(self.places[3])["D"], "Breakdown")
+        for p in self.places:
+            self.assertEqual({**self.names_on(p), "C": ""}, {**self.BARRED, "B": "Drop 1 (8.1)", "C": ""}, p.name)
+            for k, v in p.cues(SONG).items():
+                self.assertEqual({**v, "name": ""}, {**was[p.name][k], "name": ""}, (p.name, k))
+        self.assertEqual(droplayout.bars_only(self.dir, self.src), set())
+
+    def test_no_bar_on_a_typed_name_with_that_option_off(self):
+        self.mapped(**{**self.MINE, "E": (53, "E", BLUE), "F": (69, "F", BLUE), "G": (77, "G", BLUE)})
+        was = self.now_on()
+        got = droplayout.run(**self.ask(), bars=False, is_open=lambda: False, deck_open=lambda: False)[2]
+        self.assertEqual((got[SONG]["why"], self.now_on()), (droplayout.FULL, was))
+
+    def test_only_these_songs(self):
+        """--only: a text file with the songs' file names; the playlist's others never reach the run."""
+        import dj
+        seen, path = [], os.path.join(self.dir, "these.txt")
+
+        def said(text, skip=(), bars=()):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return dj.drop_layout_said(self.dir, self.src, "", "go", "Set", skip, bars, path)
+        with mock.patch.multiple(dj, library=lambda *a: [], playlists=lambda *a: [("Set", [
+                {"rel": x} for x in ("x/One.mp3", "Two.mp3", "Caf\u00e9.mp3", "a/Same.mp3", "b/Same.mp3")])],
+                drop_layout=lambda *a, **k: seen.append((a[4], k["only"])) or {"ok": True, "songs": {}, "line": ""}):
+            self.assertIsNone(said("cafe\u0301.mp3\n\nOne.mp3\n", bars=["One.mp3"]))
+            self.assertEqual(seen.pop(), (["Caf\u00e9.mp3", "x/One.mp3"], ["x/One.mp3"]))
+            self.assertEqual(said("One.mp3\nThree.mp3"), 'No song in that playlist is called "Three.mp3".')
+            self.assertEqual(said("Same.mp3"), 'More than one song in that playlist is called "Same.mp3".')
+            self.assertEqual(said("One.mp3", bars=["Two.mp3"]), 'No song in that playlist is called "Two.mp3".')
+            self.assertEqual(said("\n"), "No song is in that file.")
+            os.remove(path)
+            self.assertEqual(dj.drop_layout_said(self.dir, self.src, "", "go", "Set", (), (), path), "That file can't be read.")
+        self.assertEqual(seen, [])
 
     def test_plan_of_bar_numbers_writes_and_keeps_nothing(self):
         self.mapped(**self.HIS)
