@@ -105,11 +105,16 @@ def bar(song, s):
     pts, size = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or size <= 0:
         return ""
-    first = down(song)
-    while first - size >= -0.02:  # (as the Cue Editor counts: cueeditor.js firstDown)
-        first -= size
-    beats = max(int(round((s - first) / size * 4)), 0)
+    beats = max(int(round((s - first(song)) / size * 4)), 0)
     return f"{beats // 4 + 1}.{beats % 4 + 1}"
+
+
+def first(song):
+    """The downbeat bar 1 starts on: the first one of the song (as the Cue Editor counts, cueeditor.js firstDown)."""
+    at, size = down(song), float(song.get("bar") or 0)
+    while size > 0 and at - size >= -0.02:
+        at -= size
+    return at
 
 
 def down(song):
@@ -150,7 +155,8 @@ def ids(song):
 
 
 def snap(song, s):
-    """A time moved to the nearest downbeat of the song's bars (bar())."""
+    """A time moved to the nearest downbeat of the song's bars (bar()), on the beat grid it has now ("next")."""
+    song = onto(song)
     pts, bar = song.get("points") or [], float(song.get("bar") or 0)
     if not pts or bar <= 0:
         return round(max(s, 0.0), 3)
@@ -158,6 +164,11 @@ def snap(song, s):
     while first - bar >= 0:
         first -= bar
     return round(max(first + round((s - first) / bar) * bar, first), 3)
+
+
+def onto(song):
+    """The song on the beat grid you moved to since its cues were put on the decks ("next", cuelines.py), else as is."""
+    return {**song, "down": song["next"][0], "bar": song["next"][1]} if song.get("next") else song
 
 
 def gone_names(song, p):
@@ -211,6 +222,8 @@ def apply(data, ops):
                 if abs(s - p["s"]) < 0.0005:
                     continue
                 p["s"] = s
+                if song.get("next") and not p.get("name"):  # (the bar you put it on, not the old grid's)
+                    p["name"] = shown(onto(song), p)
                 p["was"] = was
                 p["you"] = True
                 p.pop("crate", None)
@@ -244,9 +257,17 @@ def apply(data, ops):
             if not song or not song.get("points") or not 20 <= float(op["bpm"]) <= 400:
                 continue
             d %= size  # (bar() counts back to the first downbeat itself)
-            if abs(d - float(song.get("down") or -1)) < 0.0005 and abs(size - float(song.get("bar") or 0)) < 0.00001:
+            new = [round(d, 4), round(size, 6)]
+            if abs(d - first(song)) < 0.0005 and abs(size - float(song.get("bar") or 0)) < 0.00001:
+                new = None  # (the grid its cues are on already)
+            if new == song.get("next"):
                 continue
-            song["down"], song["bar"] = round(d, 4), round(size, 6)
+            if new and not on_deck(song):
+                song["down"], song["bar"] = new
+            elif new:  # (its cues are on the decks, named by the old grid's bars: cuelines.py puts them on these)
+                song["next"] = new
+            else:
+                song.pop("next")
             n += 1
         elif kind == "since":  # "New songs only" picked: songs from now on
             data["since"] = op.get("t", time.time())
