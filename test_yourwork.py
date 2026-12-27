@@ -629,10 +629,10 @@ class Before(Base):
             p.have[SONG]["cues"].update({k: cues.project(p.kind, k, v, SONG) for k, v in his.items()})
         self.now(places[3])
         data = smartcues.load(self.dir)
-        pts = [{"s": v["ms"] / 1000, "label": v["name"], "id": i + 1, "pad": k[4:]} for i, (k, v) in enumerate(crate.items())]
+        pts = [{"s": v["ms"] / 1000, "label": v["name"], "id": str(i + 1), "pad": k[4:]} for i, (k, v) in enumerate(crate.items())]
         data.setdefault("songs", {})[SONG] = {
             "points": pts, "bar": 1.714, "lead": 0, "v": smartcues.VERSION, "size": 0, "rb": False, "hand": 1,
-            "placed": [p["id"] for p in pts], "gone": [[getattr(self, k) / 1000, self.OURS[k]] for k in "DH"]}
+            "put": [p["id"] for p in pts], "placed": len(pts), "gone": [[getattr(self, k) / 1000, self.OURS[k]] for k in "DH"]}
         data.pop("yours", None)
         smartcues.save(self.dir, data)
         state = cues.load(self.file("cues-state.json"), {})
@@ -685,6 +685,64 @@ class Before(Base):
         state["tracks"][SONG]["engine@X"]["hot:D"] = dict(places[1].have[SONG]["cues"]["hot:D"])
         cues.save(self.file("cues-state.json"), state)
         self.stays(places, want)
+
+    def put_back(self, new):
+        """An older run carried your D to Engine, the next one took it out again for this cue of its own (or none)."""
+        places, want = self.older("DH")
+        state, runs = cues.load(self.file("cues-state.json"), {}), cues.load(self.file("cues-history.json"), [])
+        eng, t = places[1].have[SONG]["cues"], state["tracks"][SONG]
+        his = eng.pop("hot:D")
+        t["truth"].pop("hot:D")
+        if new:
+            t["truth"]["hot:D"] = new
+            eng["hot:D"] = cues.project("engine", "hot:D", new, SONG)
+        t["engine@X"] = json.loads(json.dumps(eng))
+        runs.append({"time": 2, "usb": "", "changes": [
+            {"rel": SONG, "key": "hot:D", "place": "engine@X", "old": his, "new": eng.get("hot:D")}]})
+        cues.save(self.file("cues-state.json"), state)
+        cues.save(self.file("cues-history.json"), runs)
+        return places, want
+
+    def test_your_cue_wins_over_the_auto_cue_an_older_run_put_back_in_engine(self):
+        """The auto cue D had, or the one on F given D as well."""
+        auto = {"ms": 1000 + 13714 * 3, "name": "Part D", "color": "#305aff"}
+        for new in (auto, {**auto, "ms": 1000 + 13714 * 5, "name": "Part F"}, None):
+            for smart in ("all", "off"):
+                with self.subTest(new=new, smart=smart):
+                    self.tearDown()
+                    self.setUp()
+                    self.stays(*self.put_back(new), smart=smart)
+
+    def test_nor_does_one_its_points_no_longer_have(self):
+        """The song was worked out again since, so only cues-history.json knows the auto cue D had."""
+        places, want = self.put_back({"ms": 1000 + 13714 * 3, "name": "Part D", "color": "#305aff"})
+        data = smartcues.load(self.dir)
+        song = data["songs"][SONG]
+        song["points"] = [p for p in song["points"] if p["pad"] != "D"]
+        smartcues.save(self.dir, data)
+        self.stays(places, want, smart="off")
+
+    def test_a_pad_you_changed_since_isnt_taken_back_by_the_file_that_lags(self):
+        """Your D of the stick, changed on the deck after: the older run couldn't write the stick's files."""
+        places, want = self.older("D")
+        new = {"ms": 50000, "name": "Mine", "color": "#e62828"}
+        state, runs = cues.load(self.file("cues-state.json"), {}), cues.load(self.file("cues-history.json"), [])
+        for p in places[:3]:
+            p.have[SONG]["cues"]["hot:D"] = cues.project(p.kind, "hot:D", new, SONG)
+            state["tracks"][SONG][p.name] = json.loads(json.dumps(p.have[SONG]["cues"]))
+        state["tracks"][SONG]["truth"]["hot:D"] = new
+        runs.append({"time": 2, "usb": "", "changes": [
+            {"rel": SONG, "key": "hot:D", "place": p.name, "old": None, "new": p.have[SONG]["cues"]["hot:D"]}
+            for p in (places[0], places[2])]})
+        cues.save(self.file("cues-state.json"), state)
+        cues.save(self.file("cues-history.json"), runs)
+        self.stays(places, {**want, "hot:D": new}, smart="off")
+
+    def test_a_pad_you_changed_in_engine_after_the_last_run_still_wins(self):
+        places, want = self.put_back({"ms": 1000 + 13714 * 3, "name": "Part D", "color": "#305aff"})
+        places[1].have[SONG]["cues"]["hot:D"] = {"ms": 50000, "name": "Mine", "color": "#e62828"}
+        places[1].have[SONG]["time"] = time.time() + 5
+        self.stays(places, {**want, "hot:D": {"ms": 50000}})
 
     def test_the_crates_own_cues_are_no_change_of_yours(self):
         places, _ = self.older("")
