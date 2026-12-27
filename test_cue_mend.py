@@ -534,8 +534,8 @@ class Mend(unittest.TestCase):
 
     def test_a_mixed_cue_changed_in_an_app_no_sync_has_seen_stays_as_changed(self):
         """Renamed, looped, moved a little or coloured in rekordbox, on the USB or in Engine DJ, then Put them back
-        before any sync: yours, everywhere. One taken off there comes back as it was (a sync never takes a cue missing
-        in one place for deleted)."""
+        before any sync: yours, everywhere. One you took off in rekordbox, here or on the USB, stays off everywhere
+        (yourwork.py); one missing in an Engine library no deck ever changed is put back in."""
         g = {"hot:G": {"ms": 60000, "name": "Vocals", "color": RED}}
         for at in ("mac", "deck", "eng"):
             for change in ({"name": "My name"}, {"end": 49666}, {"ms": 45690}, {"color": "#305aff"}, None):
@@ -551,6 +551,10 @@ class Mend(unittest.TestCase):
                 self.assertFalse((cuemend.status(self.dir, False) or {}).get("done"), (at, change))
                 got = self.truth("lamp.mp3")
                 self.assertEqual(got.get("hot:G"), g["hot:G"])
+                if change is None and at != "eng":
+                    self.assertIsNone(got.get("hot:F"), at)
+                    self.assertEqual([pl.name for pl in self.places if pl.cues("lamp.mp3").get("hot:F")], [], at)
+                    continue
                 change = change or {}
                 self.assertEqual({k: got["hot:F"].get(k) for k in change}, change, (at, change))
                 self.assertEqual(got["hot:F"]["name"], change.get("name", self.NEW), (at, change))
@@ -788,8 +792,8 @@ class Mend(unittest.TestCase):
         self.assertEqual([s["rel"] for s in p["songs"]], ["bones.mp3"])
 
     def test_a_cue_set_after_the_list_was_made_keeps_its_parts_out(self):
-        """The plan saw Bones with no cue of his; he sets one on the Mac before pressing Put them back: its waiting
-        parts no longer go in as sure (they look again around his cue)."""
+        """The plan saw Bones with no cue of his; he sets one on the Mac before pressing Put them back: the song is
+        his whole from then on (yourwork.py), so its waiting parts don't go in at all, and his cue is everywhere."""
         before, after = self.bones()
         self.seed({"bones.mp3": before})
         self.hurt({"bones.mp3": after})
@@ -803,7 +807,13 @@ class Mend(unittest.TestCase):
             self.assertEqual(cuemend.plan(self.dir, smart=True, fresh=True)["songs"][0]["fill"], ["9"])
             self.put(self.mac, "bones.mp3", {**after, "hot:E": {"ms": 70000, "name": "mine", "color": RED}})
             self.assertTrue(self.mend(smart=True)[1])
-        self.assertEqual(seen, [False])
+        self.assertEqual(seen, [])
+        self.assertEqual([(p.cues("bones.mp3").get("hot:E") or {}).get("name") for p in self.places],
+                         ["mine"] * len(self.places))
+        held = [p.cues("bones.mp3") for p in self.places]  # (nor by a later sync, which drops them)
+        cues.sync(self.dir, self.src, self.usb, rels=["bones.mp3"], is_open=lambda: False, keep=True)
+        self.assertEqual([p.cues("bones.mp3") for p in self.places], held)
+        self.assertFalse(smartcues.load(self.dir)["songs"]["bones.mp3"].get("fill"))
 
     def test_its_waiting_parts_go_in_and_the_pads_in_song_order(self):
         """Bones, Ultraviolet, Let It Rock: smart_refill told the song is yours-free (its cues as put back), and the

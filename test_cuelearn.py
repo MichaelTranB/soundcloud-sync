@@ -129,7 +129,8 @@ class Grid(unittest.TestCase):
 
 class Again(unittest.TestCase):
     """A sync never works a cued song out again (a new version, settings learnt). Asked for (redo), the cues The
-    Crate put move to the new parts; yours, and ones you renamed or moved on a deck, stay."""
+    Crate put move to the new parts; yours, and ones you renamed or moved on a deck, stay. A song you changed there
+    before the redo reached it stays whole (yourwork.py): Add auto cues hands it back, and its other cues move."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir, self.src = self.tmp.name, os.path.join(self.tmp.name, "lib")
@@ -209,10 +210,19 @@ class Again(unittest.TestCase):
         for p in (mac, usb):
             self.assertEqual(sorted((v["ms"], v["name"]) for v in p.cues("a.mp3").values()),
                              [(0, "Intro"), (45000, "Drop")], p.name)
-        self.assertIn((0, "My intro"), [(v["ms"], v["name"]) for v in usb.cues("b.mp3").values()])
-        self.assertNotIn(30000, [v["ms"] for v in usb.cues("b.mp3").values()])
+        for p in (mac, usb) if keep else (usb,):  # (b: yours since the rename, so the redo that waited let it go)
+            self.assertEqual(sorted((v["ms"], v["name"]) for v in p.cues("b.mp3").values()),
+                             [(0, "My intro"), (30000, "Build-up"), (45000, "Drop")], p.name)
         self.run_sync([mac, usb], keep)  # (again: nothing more changes)
         self.assertEqual(sorted(v["ms"] for v in mac.cues("a.mp3").values()), [0, 45000])
+        data = smartcues.load(self.dir)  # Add auto cues on b: The Crate's own cues move again, your intro stays
+        self.assertEqual(smartedit.apply(data, [{"op": "add", "files": ["b.mp3"]}]), 1)
+        smartcues.save(self.dir, data)
+        smartcues.redo(self.dir, self.src, "b.mp3")
+        self.run_sync([mac, usb], keep)
+        got = [(v["ms"], v["name"]) for v in usb.cues("b.mp3").values()]
+        self.assertIn((0, "My intro"), got)
+        self.assertNotIn(30000, [ms for ms, _ in got])
 
     def test_moves_only_ours(self):
         self.check(False)
