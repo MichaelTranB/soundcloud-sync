@@ -459,7 +459,7 @@ def lays(rec, here, crates, own, grid, tpl=None, look=None):
 def to_check(dir, data, order, seen=None):
     """The songs that keep their old cues because the auto cues weren't sure of every drop, in order's order: [{"f",
     "say": the best guess ("Drop 1 around bar 25?"), "s": where to listen}]. One leaves it once its pads were filled
-    in, or with 4 cues of yours. data: the smart cues; order: the songs' paths; seen: your cues (cues-seen.json)."""
+    in, or with 4 cues of yours. A song it couldn't hear has no guess ("Drop 1?"). data: the smart cues; order: the songs' paths; seen: your cues (cues-seen.json)."""
     import smartedit
     out, put = [], data.get(NOTE) or {}
     if smartedit.layout(dir) != "drops":
@@ -467,7 +467,7 @@ def to_check(dir, data, order, seen=None):
     for r in order:
         rec = (data.get("songs") or {}).get(r)
         found = rec.get("found") if isinstance(rec, dict) else None
-        if not isinstance(found, dict) or found.get("sure") is not False or rec.get("off") or r in put or \
+        if not isinstance(found, dict) or found.get("sure") or rec.get("off") or r in put or \
                 len((seen or {}).get(r) or ()) >= OWN:
             continue
         d, h = found.get("D"), found.get("H")

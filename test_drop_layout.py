@@ -438,7 +438,7 @@ class Auto(Four):
         got = droplayout.to_check(self.dir, data, order, seen)
         self.assertEqual([(x["f"], x["say"], x["s"]) for x in got], [
             ("three.mp3", "Drop 2 around bar 73?", 70.5), ("none.mp3", "Drop 1?", 0), ("d.mp3", "Drop 1 around bar 25?", 10.5),
-            ("h.mp3", "Drop 2 around bar 73?", 70.5), ("nobar.mp3", "Drop 1?", 3.5)])
+            ("h.mp3", "Drop 2 around bar 73?", 70.5), ("nobar.mp3", "Drop 1?", 3.5), ("unread.mp3", "Drop 1?", 0)])
         self.pick("parts")  # (another layout: nothing to check)
         self.assertEqual(droplayout.to_check(self.dir, data, order, seen), [])
 
