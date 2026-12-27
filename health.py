@@ -409,6 +409,18 @@ def crate_lists(usb):
     return out
 
 
+def kept_there(dir, crate, found):
+    """A playlist you changed in the older rekordbox library alone stays as it is there (rekordbox_usb.older notes
+    which): no fault, so it is counted as in the newer one."""
+    import ledger
+    old, newer = found.get("rekordbox for older decks", {}), found.get("rekordbox", {})
+    for key, rec in ledger.load(dir).items() if old else ():
+        for n in rec.get("kept") or [] if key.startswith(f"pdb@{usbcopy.ident(crate)}@") else ():
+            old.pop(n, None)
+            old.update({n: newer[n]} if n in newer else {})
+    return found
+
+
 def serato_only_left(usb, found, name, left):
     """Is Serato's crate of this list off from the other libraries only by lines to songs that aren't there which
     the deck run leaves (`left`, full paths)? Then the run can't make the counts meet: those lines are his."""
@@ -1038,7 +1050,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
     # 6. The Crate's playlists hold the same songs in every deck library on the USB, and no second copy of one that
     # rekordbox made is left ("Pop (1)"): the next deck run writes them again and merges that copy (ledger.py)
     if usb and not blind:
-        found = crate_lists(usb)
+        found = kept_there(dir, crate, crate_lists(usb))
         for what, name in list_check(found):
             rep.tick("Playlists")
             if serato_left and what.startswith("not the same in every deck library") and \

@@ -1822,6 +1822,10 @@ def _my_lists_do(body):
         if n is None:
             return None, "That playlist is gone."
         out = {"n": n}
+    elif op in ("folder", "folderName", "folderGone", "putIn"):  # the folders your playlists are in on the decks
+        out, err = _my_folders_do(op, id, body)
+        if err:
+            return None, err
     elif op == "smart":  # a Smartlist: a playlist that fills itself from its rules (myplaylists.clean_rules)
         got, err = myplaylists.smart_create(DIR, str(body.get("name", "")), body.get("rules"))
         if err:
@@ -1839,13 +1843,34 @@ def _my_lists_do(body):
         got, err = my_import(body.get("url"))
         if err:
             return None, err
-        return {"made": got["id"], "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None
+        return {"made": got["id"], "v": oneflight.version(DIR, "lists"), "lists": my_lists_view(),
+                "folders": my_folders_view()}, None
     else:
         return None, "bad request"
     oneflight.bump(DIR, "lists")  # (a tab that still shows the lists from before can't reorder or rename over it)
     if op == "usb" or (myplaylists.find(myplaylists.load(DIR), id) or {}).get("usb") is not False:  # (off the USB: nothing for it)
         dj_change("list", 2)
-    return {**out, "v": oneflight.version(DIR, "lists"), "lists": my_lists_view()}, None  # (the version first)
+    return {**out, "v": oneflight.version(DIR, "lists"), "lists": my_lists_view(),  # (the version first)
+            "folders": my_folders_view()}, None
+
+
+def _my_folders_do(op, id, body):
+    """One change to the folders of your playlists: a new one (with the playlists `ids` in it), another name, gone (its
+    playlists stay), or a playlist put in one, or in none (`folder` ""): (answer, error)."""
+    if op == "folder":
+        ids = body.get("ids") if isinstance(body.get("ids"), list) else []
+        got, err = myplaylists.folder_create(DIR, str(body.get("name", "")), [i for i in ids if isinstance(i, str)])
+        return ({"folder": got["id"], "name": got["name"]}, None) if got else (None, err)
+    if op == "folderName":
+        name = myplaylists.folder_rename(DIR, id, str(body.get("name", "")))
+        if name is None:
+            return None, "That folder is gone." if myplaylists.clean_name(body.get("name")) else "Type a name."
+        return {"name": name}, None
+    if op == "folderGone":
+        return ({}, None) if myplaylists.folder_remove(DIR, id) else (None, "That folder is gone.")
+    if myplaylists.put_in(DIR, id, str(body.get("folder") or "")) is None:
+        return None, "That playlist is gone."
+    return {}, None
 
 
 def phone_lists_do(body):
@@ -1931,6 +1956,11 @@ def my_lists_view():
     only read when there is one."""
     smart = any(p.get("rules") for p in myplaylists.load(DIR)["lists"])
     return myplaylists.view(DIR, library_kept() if smart else None)
+
+
+def my_folders_view():
+    """The folders your playlists are in on the decks, for the pages: [{id, name}] in your order."""
+    return [{"id": f["id"], "name": f["name"]} for f in myplaylists.load(DIR).get("folders") or []]
 
 
 def tags_do(body):
@@ -5732,8 +5762,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
             v = oneflight.version(DIR, "lists")  # (before the lists: never older lists with a newer version)
-            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR),
-                                   "v": v})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy),
+                                   "problem": myplaylists.problem(DIR), "folders": my_folders_view(), "v": v})
         if self.path == "/api/tags":  # your tags (tags.py): the Library Manager, the Cue Editor
             if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
                 return self.send(403, {"error": "wrong origin"})
@@ -5853,7 +5883,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/m/api/songs":
             return self.send(200, phone_songs())
         if path == "/m/api/my-playlists":  # your own playlists, at home (the Mac page's answer)
-            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy), "problem": myplaylists.problem(DIR)})
+            return self.send(200, {"lists": my_lists_view(), "busy": sorted(_mine_busy),
+                                   "problem": myplaylists.problem(DIR), "folders": my_folders_view()})
         if path == "/m/api/lists":  # the same as the cloud gives them (mylists.js): what the Playlists screen reads
             try:
                 got = listsync.look(DIR, library_kept)

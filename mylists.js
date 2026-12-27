@@ -9,7 +9,7 @@
     if (!force && lists && Date.now() - got < 5000) return lists;
     if (asking) return asking;
     asking = fetch('/api/my-playlists').then(r => { if (!r.ok) throw new Error("Your playlists didn't load. Try again."); return r.json(); })
-      .then(j => { lists = j.lists || []; got = Date.now(); v = j.v; myLists.busy = j.busy || []; myLists.problem = j.problem || ''; tell(); return lists; })
+      .then(j => { lists = j.lists || []; got = Date.now(); v = j.v; myLists.folders = j.folders || []; myLists.busy = j.busy || []; myLists.problem = j.problem || ''; tell(); return lists; })
       .finally(() => { asking = null; });
     return asking;
   }
@@ -35,7 +35,7 @@
     }
     if (!r.ok) throw new Error(j.error || "That didn't go through. Try again.");
     if (j.v != null) v = j.v;
-    if (j.lists) { lists = j.lists; got = Date.now(); tell(); }
+    if (j.lists) { lists = j.lists; got = Date.now(); if (j.folders) myLists.folders = j.folders; tell(); }
     return j;
   }
   async function reload() {
@@ -56,6 +56,13 @@
     ]);
   }
   const menu = (files, done) => ({ label: 'Add to playlist ▸', sub: () => pick(files, done) });
-  window.myLists = { get, change, reload, pick, menu, busy: [], held: null, get now() { return lists; }, seen: () => ({ v, lists }) };
+  // "Folder ▸" for a playlist's ⋯: the folder it is in on the decks, none, or a new one
+  const folder = p => ({ label: 'Folder ▸', sub: () => [
+    ...myLists.folders.map(f => ({ label: (p.folder === f.id ? '✓ ' : '') + f.name, run: () => change({ op: 'putIn', id: p.id, folder: f.id }) })),
+    p.folder ? { label: 'No folder', run: () => change({ op: 'putIn', id: p.id, folder: '' }) } : null,
+    myLists.folders.length ? '-' : null,
+    { label: 'New folder…', yes: 'Make', form: [{ name: 'name', label: 'Name', value: '' }], run: v => change({ op: 'folder', name: v.name, ids: [p.id] }) },
+  ] });
+  window.myLists = { get, change, reload, pick, menu, folder, folders: [], busy: [], held: null, get now() { return lists; }, seen: () => ({ v, lists }) };
   if (window.addEventListener) addEventListener('beforeunload', e => { if (myLists.held) { e.preventDefault(); e.returnValue = ''; } });
 })();
