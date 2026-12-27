@@ -234,6 +234,7 @@ def settle(job, master=None):
     import anlz, gridedit
     mine = gridedit.load(dir)  # (a beat grid you set in the Cue Editor: it's the one every library plays)
     main = gridedit.carried(dir)  # (the main app's, when it isn't rekordbox: Options, Main app)
+    back = gridedit.back(dir)  # (its cues sit worse on rekordbox's new analysis: it stays as it was)
     out, starts = {}, {}
     for s in songs:
         rel, now, rb = s["rel"], (0, ""), ""
@@ -257,6 +258,10 @@ def settle(job, master=None):
         if you:
             now = (float(you["bpm"]), "you")
         had = said(old, s)
+        if rel in back and not you and rb and m and rb == m.get("anlz") and grid_said(old, s) and \
+                any(gridedit.reads(rb, g) for g in back[rel].values()):
+            out[rel] = old[rel]
+            continue
         had = (0, "") if had[1] == "you" and not you else had  # (your grid was taken off)
         if had[0] and RANK.get(had[1], 0) > RANK.get(now[1], 0):  # (its source is out of reach just now)
             now = had

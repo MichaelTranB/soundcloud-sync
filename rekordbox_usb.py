@@ -1320,7 +1320,12 @@ def one(job, master=None, is_open=running):
                 and not (own[at[s["rel"]]]["anlz"] and os.path.isfile(usb + own[at[s["rel"]]]["anlz"]))]
         # The Crate's analysis on the USB, where rekordbox (on this Mac, or another USB's) has one now: rekordbox's
         # goes in its place, so what you see in rekordbox and on the decks is rekordbox's own.
+        # (never over a grid the song's cues sit better on: gridedit.back)
+        import gridedit
+        back = {r for r, g in gridedit.back(job["dir"]).items() if any(n.startswith("usb@") for n in g)} \
+            if job.get("dir") else set()
         better = [s for s in songs if at[s["rel"]] in own and own[at[s["rel"]]]["anlz"] and s.get("grid_anlz")
+                  and s["rel"] not in back
                   and known.get(s["rel"], {}).get("anlz") and not known[s["rel"]].get("ours")
                   and ours(usb, own[at[s["rel"]]]["anlz"], s["grid_anlz"], at[s["rel"]], made=mk)]
         fill += better
@@ -1332,7 +1337,7 @@ def one(job, master=None, is_open=running):
                  and not ours(usb, own[at[s["rel"]]]["anlz"], s["grid_anlz"], at[s["rel"]], known[s["rel"]]["grid"], mk)]
         # A beat grid you fixed in rekordbox on this Mac since The Crate copied the song's analysis here, where the
         # USB's copy is still The Crate's (no deck re-analysed it or moved its grid): the new one goes in, cues kept.
-        fixed = [s for s in newer(usb, songs, own, at, known, cp, seen) if s not in fill]
+        fixed = [s for s in newer(usb, songs, own, at, known, cp, seen) if s not in fill and s["rel"] not in back]
         # The tempo a row shows is the one in its own beat grid on this USB (what a deck plays it at), else the
         # one settled for the song (tempo.py), else none: a row left showing an old guess is put right.
         retempo = []

@@ -381,6 +381,36 @@ def pqtz_of(data):
     return norm(bpm, t0 - (q[0][0] - 1) * P)
 
 
+def reads(dat, g):
+    """Is g the grid in this analysis file?"""
+    try:
+        with open(dat, "rb") as f:
+            q = pqtz_of(f.read())
+        return bool(q) and same(q, g)
+    except OSError:
+        return False
+
+
+def analysed(dat):
+    """Is a song's grid the one rekordbox's own analysis made? It keeps that one in the .EXT too (PQT2: its first and
+    last beat), and takes it out, or leaves it empty, when you move the grid; The Crate takes it out as well."""
+    import struct, rekordbox_usb
+    try:
+        with open(dat, "rb") as f:
+            q = rekordbox_usb.part(f.read(), b"PQTZ")
+        with open(dat[:-3] + "EXT", "rb") as f:
+            x = f.read()
+        x = rekordbox_usb.part(x, b"PQT2") if x[:4] == b"PMAI" else b""
+        if len(q) < 40 or len(x) < 40:
+            return False
+        n = min(struct.unpack(">I", q[20:24])[0], (len(q) - 24) // 8)
+        ends = [struct.unpack(">HHI", q[24 + 8 * i:32 + 8 * i]) for i in (0, n - 1)]
+        return n > 1 and all(a[:2] == b[:2] and abs(a[2] - b[2]) <= 2 for a, b in
+                             zip(ends, (struct.unpack(">HHI", x[24:32]), struct.unpack(">HHI", x[32:40]))))
+    except (OSError, ValueError, struct.error):
+        return False
+
+
 def regrid_files(dat, g):
     """The song's analysis files with your grid as their PQTZ, rekordbox's second grid (PQT2) taken out; written
     beside and swapped in once all are made."""
@@ -430,6 +460,8 @@ class Place:
     with what The Crate last saw there (done) on its own clock: a clock measured anew isn't a deck's edit."""
     def __init__(self, name, have, write, open_=True, off=None):
         self.name, self.have, self.write, self.open, self.off = name, have, write, open_, off or {}
+        self.cues = lambda rel: []  # (a song's cues there, in ms on rekordbox's clock)
+        self.auto = lambda rel: False  # (its grid there is the app's own analysis as it made it, not one moved by hand)
 
     def own(self, rel, g):
         """A grid (bpm, ms on rekordbox's clock) on this place's own clock."""
@@ -516,7 +548,10 @@ def mac_place(job, songs, problems, is_open):
                 with open(f, "wb") as h:
                     h.write(data)
             raise
-    return Place("mac", held, write, not is_open()), (db, dats)
+    p = Place("mac", held, write, not is_open())
+    p.auto = lambda rel: analysed(dats[rel])
+    p.cues = lambda rel: [v["ms"] for v in have[rel]["cues"].values()] if rel in have else []
+    return p, (db, dats)
 
 
 def _parts(dat):
@@ -606,7 +641,14 @@ def usb_place(job, songs, problems, is_open):
         finally:
             rekordbox_usb.keep_marks(job, mk, was_m)
             rekordbox_usb.keep_copies(job, made, seen, was_c)
-    return Place("usb@" + label(job, usb), held, write, not is_open()), lib
+    p = Place("usb@" + label(job, usb), held, write, not is_open())
+    p.auto = lambda rel: analysed(usb + have[rel]["anlz"])
+
+    def at(rel):  # (its analysis files have the cues the decks play)
+        got = cues.anlz_read(usb, {rel: have[rel]}).get(rel) if rel in have else None
+        return [v["ms"] for v in (got or have.get(rel) or {"cues": {}})["cues"].values()]
+    p.cues = at
+    return p, lib
 
 
 def engine_off(rel, lead, clock):
@@ -689,6 +731,7 @@ def engine_place(job, songs, problems, clock, apart=()):
             pass
     p = Place("engine@" + label(job, usb), held, write, off=offs)
     p.ours, p.moved = ours, deck_moved
+    p.auto = lambda rel: rel not in deck_moved
     return p
 
 
@@ -740,7 +783,8 @@ def serato_place(job, songs, problems):
 MAIN_APPS = ("rekordbox", "engine", "serato")
 CARRY = "grid-carry.json"  # {rel: {"from": the place its grid came from, "grid": [bpm, ms], "seen": {place: the grid
 #                           last seen or written there, on its own clock}, "was": {place: the grid it held before The
-#                           Crate first wrote one there}}}: songs you set no grid for
+#                           Crate first wrote one there}, "back": {place: the main app's grid that stayed out there
+#                           (back())}}}: songs you set no grid for
 CHECK = "grid-check.json"  # {"at", "usb", "differ": [rel], "both": [{"rel", "places", "kept", "t"}], "match": the
 #                           next run puts the main app's grid over every other app's, asked or not (Match them)}
 
@@ -794,7 +838,8 @@ def carried(dir):
     out = {}
     for rel, h in _read(dir, CARRY).items():
         g = h.get("grid") if isinstance(h, dict) else None
-        if isinstance(g, list) and len(g) == 2 and app_of(str(h.get("from") or "")) in ("engine", "serato"):
+        if isinstance(g, list) and len(g) == 2 and app_of(str(h.get("from") or "")) in ("engine", "serato") and \
+                not h.get("back"):
             out[rel] = (float(g[0]), float(g[1]))
     return out
 
@@ -871,6 +916,21 @@ def fits(ms, a, b):
     return bool(ms) and any(off(ms, a, n) <= FIT and off(ms, b, n) > off(ms, a, n) + FIT for n in (4, 1))
 
 
+def worse(ms, was, new):
+    """Do these cues sit worse on grid new than on grid was: fewer of them on a beat, or as many but fewer on a bar?"""
+    for n in (1, 4):
+        a, b = (sum(off([m], g, n) <= FIT for m in ms) for g in (was, new))
+        if a != b:
+            return a > b
+    return False
+
+
+def back(dir):
+    """{rel: {place: the main app's grid}}: the songs whose grid there stayed, as their cues sit worse on the main
+    app's new analysis (carry): no other step puts that analysis in either (tempo.settle, rekordbox_usb.write)."""
+    return {rel: h["back"] for rel, h in _read(dir, CARRY).items() if isinstance(h, dict) and h.get("back")}
+
+
 def hands(dir, job, every, places, main, problems):
     """{rel: (when, place, [ms])}: where in rekordbox (this Mac's or the USB's) you set, moved or took out a cue last,
     when a song's grids differ between the apps (yourwork.hands): the grid there is the one you placed it on."""
@@ -920,12 +980,13 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
     becomes the song's grid as if set in the Cue Editor (adopted, Undo brings the main app's back) and goes
     everywhere; moved in two apps, the newest wins and the song goes on the check list (CHECK "both"). Returns the
     carry notes (CARRY), saved once the writes are done. What a place held before The Crate first wrote there is
-    kept ("was"), never thrown away."""
+    kept ("was"), never thrown away. An analysis the main app made itself never goes over a grid the song's cues sit
+    better on (worse): both stay, the song goes on the check list, and Match them gives every app the better one."""
     held = _read(dir, CARRY)
     follow = bool(job.get("follow"))
     cdj = usb_moved(job, places, dats) if not follow else None
     match = bool(job.get("match") or _read(dir, CHECK).get("match"))
-    both, kept, hand_of = [], {}, hand_of or {}
+    both, kept, stay, hand_of = [], {}, set(), hand_of or {}
     rows = history(dir) if hand_of else ()
     for rel in sorted(every):
         if rel in edits:
@@ -979,6 +1040,28 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
                 held.pop(rel, None)
                 lines.append(f"grid: {rel} follows the grid moved in {p.name}")
                 continue
+        src = next((p for p in places if p.name == t[2]), None)
+        better = []
+        if src and not set_on and any(p is not src and p.have.get(rel) and not same(p.have[rel][:2], mine)
+                                      for p in places) and src.auto(rel):
+            ms = next((m for p in sorted(places, key=lambda p: (not p.name.startswith("usb@"), p.name != "mac"))
+                       for m in [p.cues(rel)] if m), [])
+            better = [p for p in places if p is not src and p.have.get(rel) and p.name not in (h.get("keep") or {})
+                      and rel not in (getattr(p, "ours", None) or ()) and worse(ms, p.have[rel][:2], mine)]
+        if better and match and not follow:
+            p = better[0]
+            g = p.have[rel]
+            e = dict(put(dir, rel, g[0], g[1], was=mine, why="adopted"), by=p.name)
+            e["done"] = dict(seen, **{p.name: p.own(rel, g)})
+            edits[rel], songs[rel] = e, every[rel]
+            held.pop(rel, None)
+            lines.append(f"grid: {rel} gets the grid its cues sit on, in {p.name}")
+            continue
+        better = {p.name for p in better} if not match else set()
+        h["back"] = {**{n: g for n, g in (h.get("back") or {}).items() if n not in {p.name for p in places}},
+                     **{n: list(mine) for n in sorted(better)}}
+        if not h["back"]:
+            h.pop("back")
         at = h.get("kept_at")
         if h.get("keep") and not (at and len(at) == 2 and same(mine, at)):  # (the main app's grid moved since Undo)
             h.pop("keep", None), h.pop("kept_at", None)
@@ -1000,6 +1083,9 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
                 if not (follow and p.name != "mac"):
                     seen[p.name] = p.own(rel, g[:2] if p.name == t[2] else mine)
                 continue
+            if p.name in better:
+                stay.add(rel)
+                continue
             if not may_write(p, rel, main, places):
                 continue
             if g and not match and not set_on and not known(p, rel, g, seen.get(p.name), h, cdj, every[rel]):
@@ -1013,6 +1099,9 @@ def carry(dir, job, every, edits, songs, places, main, dats, lines, writes, was,
     for name, n in sorted(kept.items()):
         lines.append(f"grid: {n} song{'s' if n != 1 else ''} in {name} kept as {'they are' if n != 1 else 'it is'} "
                      "until you press Match them")
+    if stay:
+        lines.append(f"grid: {len(stay)} song{'s' if len(stay) != 1 else ''} kept the grid {'their' if len(stay) != 1 else 'its'} "
+                     f"cues sit on: the new analysis in {main} doesn't fit them: " + "; ".join(sorted(stay)))
     if both:
         with _lock(dir):
             c = _read(dir, CHECK)

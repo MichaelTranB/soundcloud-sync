@@ -1,9 +1,11 @@
 """The beat grid of a song whose cues you set in rekordbox: the one you had in front of you there is the song's, in every
 library, and your cues stay where you put them (gridedit.hand, yourwork.hands)."""
-import json, os, time, unittest
+import json, os, shutil, struct, tempfile, time, unittest
 from unittest import mock
 
-import cues, gridedit, safesync, smartcues, usbroles
+import numpy as np
+
+import anlz, beats, cues, gridedit, rekordbox_usb, safesync, smartcues, tempo, usbroles
 from test_yourwork import SONG, Base, Before
 
 STICK, MAC = (140.0, 909.1), (140.0, 280.7)
@@ -43,6 +45,7 @@ class Grids:
                 mock.patch.object(usbroles, "guard", lambda *a, **k: True), \
                 mock.patch.object(cues, "gather", lambda *a, **k: (places, [], [])):
             said = gridedit.run(job)
+            gridedit.check(job)
         self.assertFalse([l for l in said if "PROBLEM" in l], said)
         return said
 
@@ -200,6 +203,138 @@ class SetBefore(Grids, Before):
         self.both_runs(MAC, {"hot:D": self.D, "hot:H": self.H})
 
 
+
+
+class Fits(Grids, Base):
+    """Cues The Crate set (none of yours) on the stick's grid, and rekordbox on the Mac analysed the song again."""
+
+    def setUp(self):
+        Base.setUp(self)
+        self.at = [on(STICK, 32 * i) for i in range(1, 8)]
+        self.auto = True
+        self.grids(None)
+
+    def place(self, name):
+        p = super().place(name)
+        p.auto, p.cues = (lambda rel: self.auto), (lambda rel: list(self.at))
+        return p
+
+    def go(self, **more):
+        self.places = []
+        return self.grid_run(**more)
+
+    def held(self):
+        with open(os.path.join(self.dir, gridedit.CARRY)) as f:
+            return json.load(f)[SONG]
+
+    def differ(self):
+        with open(os.path.join(self.dir, gridedit.CHECK)) as f:
+            return json.load(f)["differ"]
+
+    def all_at(self, want):
+        for name, g in self.have.items():
+            self.assertTrue(gridedit.same(g[:2], want), (name, g, want))
+
+    def test_a_new_analysis_never_goes_over_the_grid_the_cues_sit_on(self):
+        for engine in (MAC, STICK):
+            with self.subTest(engine=engine):
+                self.tearDown()
+                self.setUp()
+                self.have["engine@X"] = (*engine, 5)
+                was = json.dumps(self.have)
+                for i in range(3):
+                    said = self.go()
+                    self.assertEqual(json.dumps(self.have), was, (i, said))
+                    self.assertTrue(any(SONG in l and "cues sit on" in l for l in said), said)
+                    self.assertEqual(self.differ(), [SONG])
+                    self.assertEqual(set(self.held()["back"]), {"usb@X"} | ({"engine@X"} if engine == STICK else set()))
+
+    def test_one_stray_cue_makes_no_difference(self):
+        self.at.append(on(STICK, 40) + 130)
+        self.go()
+        self.assertEqual(self.have["usb@X"][:2], STICK)
+
+    def test_a_beat_off_the_bar_is_worse_too(self):
+        self.have["mac"] = (STICK[0], STICK[1] + BEAT, 5)
+        self.go()
+        self.assertEqual(self.have["usb@X"][:2], STICK)
+
+    def test_cues_that_fit_both_or_none_change_nothing_about_it(self):
+        for at in ([], [on(MAC, 32), on(MAC, 64)], [on(STICK, 32) + 100]):
+            with self.subTest(at=at):
+                self.tearDown()
+                self.setUp()
+                self.at = at
+                self.go()
+                self.all_at(MAC)
+                self.assertNotIn("back", self.held())
+
+    def test_a_grid_you_moved_on_the_mac_goes_everywhere(self):
+        self.go()
+        self.auto = False
+        self.have["mac"] = (140.0, 300.0, time.time())
+        self.go()
+        self.all_at((140.0, 300.0))
+        self.assertNotIn("back", self.held())
+
+    def test_match_them_gives_every_app_the_grid_the_cues_sit_on(self):
+        self.go()
+        gridedit.check_put(self.dir, match=True)
+        self.go()
+        self.all_at(STICK)
+        was = json.dumps(self.have)
+        self.go()
+        self.assertEqual((json.dumps(self.have), self.differ()), (was, []))
+        gridedit.undo(self.dir, SONG)
+        self.go()
+        self.assertEqual(self.have["mac"][:2], MAC)
+
+    def test_no_other_step_puts_that_analysis_in(self):
+        self.go()
+        self.assertEqual(list(gridedit.back(self.dir)[SONG]), ["usb@X"])
+        self.assertNotIn(SONG, gridedit.carried(self.dir))
+        dat = os.path.join(self.dir, "ANLZ0000.DAT")
+        new = {"bpm": MAC[0], "first": MAC[1] / 1000 - beats.LATE, "bar": 0, "lead": 0.0, "secs": 200}
+        old = dict(new, first=STICK[1] / 1000 - beats.LATE)
+        with open(dat, "wb") as f:
+            f.write(anlz.files(new, np.zeros((3000, 5), np.float32), "/x/a.wav")[0])
+        s = {"rel": SONG, "size": 5, "mtime": 7, "own_grid": old}
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({SONG: {"bpm": 140.0, "from": "rekordbox", "size": 5, "mtime": 7, "grid": old}}, f)
+
+        def settled():
+            with mock.patch.object(rekordbox_usb, "mac", lambda *a, **k: {SONG: {"anlz": dat, "bpm": 14000}}):
+                tempo.settle({"dir": self.dir, "src": self.src, "usb": "", "songs": [dict(s)]})
+            return tempo.load(self.dir)[SONG]["grid"]["first"]
+        self.assertAlmostEqual(settled(), old["first"], places=3)
+        os.remove(os.path.join(self.dir, gridedit.CARRY))
+        self.assertNotAlmostEqual(settled(), old["first"], places=1)
+
+
+class Analysed(unittest.TestCase):
+    def test_a_grid_rekordbox_analysed_is_told_from_one_moved(self):
+        g = {"bpm": 140.0, "first": 0.25, "bar": 0, "lead": 0.0, "secs": 60}
+        dat, ext = anlz.files(g, np.zeros((3000, 5), np.float32), "/x/a.wav")
+        q = rekordbox_usb.part(dat, b"PQTZ")
+        n = struct.unpack(">I", q[20:24])[0]
+        ends = q[24:32] + q[24 + 8 * (n - 1):32 + 8 * (n - 1)]
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "ANLZ0000.DAT")
+
+        def told(tag, q=dat):
+            for part, data in (("DAT", q), ("EXT", ext + tag)):
+                with open(p[:-3] + part, "wb") as f:
+                    f.write(data)
+            return gridedit.analysed(p)
+        own = b"PQT2" + struct.pack(">II", 56, 56) + b"\0" * 12 + ends + struct.pack(">I", n) + b"\0" * 12
+        self.assertTrue(told(own))
+        self.assertFalse(told(b""))  # (taken out: moved, or The Crate's)
+        self.assertFalse(told(own[:24] + b"\0" * 32))  # (left empty)
+        moved = anlz.files(dict(g, first=0.31), np.zeros((3000, 5), np.float32), "/x/a.wav")[0]
+        self.assertFalse(told(own, moved))  # (moved since: the two say different things)
+        os.remove(p[:-3] + "EXT")
+        self.assertFalse(gridedit.analysed(p))
 
 
 for n in [n for n in dir(Before) if n.startswith("test_")]:
