@@ -824,10 +824,12 @@ def cue_entry(e):
 
 
 def anlz_cues(data, kinds=None):
-    """The cues in one analysis file (DAT or EXT), in the shared form. The newer PCO2 list wins over PCOB. Every cue
-    entry counts, a stray one past its list's end too (rekordbox 7.3's broken files: the count still has it). kinds:
-    a set given here gets the kinds of list the file has ("hot", "mem")."""
-    old, new = {}, {}
+    """The cues in one analysis file (DAT or EXT), in the shared form. The newer PCO2 list wins over PCOB: once a whole
+    one holds hot cues, a hot cue only in the PCOB list is a leftover (rekordbox 7 can rewrite the one and leave the
+    other), which no deck or rekordbox shows. Every cue entry counts, a stray one past its list's end too (rekordbox
+    7.3's broken files: the count still has it). kinds: a set given here gets the kinds of list the file has ("hot",
+    "mem")."""
+    old, new, listed, whole = {}, {}, set(), False
     for name, i, end in parts(data):
         if name in (b"PCOB", b"PCO2"):
             if kinds is not None and i + 16 <= len(data):  # (a list cut off inside its header holds no cue)
@@ -838,6 +840,9 @@ def anlz_cues(data, kinds=None):
                 step = struct.unpack(">I", data[j + 8:j + 12])[0]
                 entries.append(data[j:j + step])
                 j += step
+            if name == b"PCO2" and entries and struct.unpack(">I", data[i + 12:i + 16])[0]:  # (1: hot cues)
+                size = struct.unpack(">I", data[i + 8:i + 12])[0]
+                whole = i + size == end and struct.unpack(">H", data[i + 16:i + 18])[0] == anlz_entries(data, i, size, four)
         elif name in (b"PCPT", b"PCP2"):
             entries, four = [data[i:end]], name
         else:
@@ -848,6 +853,9 @@ def anlz_cues(data, kinds=None):
             got = cue_entry(e)
             if got:
                 (old if four == b"PCPT" else new)[got[0]] = got[1]
+                (listed.add if name == b"PCOB" else listed.discard)(got[0])
+    if whole:
+        old = {k: v for k, v in old.items() if k not in listed or not k.startswith("hot:")}
     old.update(new)
     return old
 
