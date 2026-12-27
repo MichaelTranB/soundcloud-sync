@@ -707,6 +707,8 @@
   #cueEditor .cePlNav .ceMini { padding: 3px 9px; }
   #cueEditor .cePlNav .ceSeg button[aria-pressed="true"] { background: var(--hot); border-color: var(--hot); color: #fff; }
   .cePlHead, .cePlRow, .cePlSkel { display: grid; grid-template-columns: 40px 28px minmax(0, 2fr) minmax(0, 1.3fr) 52px 40px minmax(0, 1fr) 120px; gap: 10px; align-items: center; padding: 0 10px; }
+  @media (min-width: 641px) { .cePl.check :is(.cePlHead, .cePlRow) { grid-template-columns: 40px 28px minmax(0, 2fr) minmax(0, 1.1fr) 52px 40px 158px 120px; } }  /* Drops to check: its guess whole */
+  @media (min-width: 641px) and (max-width: 780px) { .cePl.check :is(.cePlHead, .cePlRow) { grid-template-columns: 30px 28px minmax(0, 2.6fr) minmax(0, 1fr) 46px 34px 146px 64px; } }
   .cePlHead { height: 28px; border-bottom: 1px solid var(--line); background: #111118; font-size: 11px; }
   #cueEditor .cePlHead button { all: unset; display: block; min-width: 0; cursor: pointer; color: var(--dim); font-weight: 600; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #cueEditor .cePlHead button:hover, #cueEditor .cePlHead button.on { color: var(--text); }
@@ -1394,11 +1396,12 @@ function dropAlert(M) {
     : [el('span', { textContent: M.undone || M.failed }), ...(M.serato ? [el('small', { textContent: 'Serato follows at the next update' })] : []), x])));
 }
 async function dropsAsk(scope, then) {
-  let c = null;
+  let c = null; toast('Reading your drops…', 'wait');
   try { const r = await fetch('/api/dj/drop-count', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scope) });
     c = await r.json(); } catch (e) { c = null; }
   if (!c || c.error) return toast((c && c.error) || 'The app didn\'t answer. Try again in a moment.', true);
   if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
+  toast('');
   const L = el('div', { className: 'mendList' }), rows = [];
   const title = () => { const n = rows.filter(r => r.cb.checked).length, h = $('askFirstH'), ok = L.closest('dialog') && L.closest('dialog').querySelector('.ceDanger');
     if (h) h.textContent = 'Fill in ' + nSongs(n) + '?'; if (ok) ok.disabled = !n; };
@@ -1472,10 +1475,11 @@ document.addEventListener('click', e => { const b = e.target.closest && e.target
   if (b) pressed = { b: b.tagName === 'BUTTON' ? b : null, t: Date.now() }; }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Enter') pressed = { b: null, t: Date.now() }; }, true);
 document.addEventListener('change', () => { pressed = { b: null, t: Date.now() }; }, true);
-function toast(text, bad, undo) {
+function toast(text, bad, undo) {  // (bad 'wait': under way, stays until the next one)
+  const wait = bad === 'wait'; if (wait) bad = false;
   const t = $('toast'); if (!t) return; clearTimeout(toast.t); clearTimeout(toast.u);
   t.textContent = ''; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = !text; if (!text) return;
-  t.append((bad ? '' : '✓ ') + text);
+  t.append(...(wait ? [el('span', { className: 'spin' }), text] : [(bad ? '' : '✓ ') + text])); if (wait) return;
   if (undo && undo.run) t.append(el('button', { className: 'tFix', textContent: undo.label, onclick: () => { toast(''); undo.run(); } }));  // (a refusal's fix)
   else if (undo) t.append(link('Undo', () => { toast(''); undo.click(); }));
   toast.t = setTimeout(() => { t.classList.add('out'); toast.u = setTimeout(() => { t.hidden = true; }, 600); }, bad ? 10000 : undo ? 8000 : 4000);

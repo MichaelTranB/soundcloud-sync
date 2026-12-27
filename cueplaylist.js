@@ -154,7 +154,7 @@
   // ---- drawing the rows ------------------------------------------------------------------------------------------
   function fill(fresh) {  // the list again: another playlist, another sort, or the songs changed
     names();
-    const l = items();
+    const l = items(); box.classList.toggle('check', name === CHECK);
     head.querySelectorAll('button').forEach(b => { const on = b.dataset.k === by;
       b.classList.toggle('on', on); b.setAttribute('aria-sort', on ? (dir > 0 ? 'ascending' : 'descending') : 'none');
       b.dataset.arrow = on ? (dir > 0 ? '▲' : '▼') : ''; if (b.dataset.k === 'genre') b.textContent = name === CHECK ? 'Drop' : 'Genre'; });

@@ -748,7 +748,7 @@ $('#drops').onclick = e => {
 const dropsTicked = () => [...$('#dropsList').querySelectorAll('input:checked')].map(i => i.value);
 async function dropsAsk(files) {
   let c;
-  toast('Reading your drops…');
+  toast('Reading your drops…'); clearTimeout(toastTimer);  // (stays until it has them)
   try { c = await api('/m/api/drops', {count: {scope: 'files', files}}, 60000); }
   catch (e) { return toast(e.status ? e.message : 'Can\'t reach your Mac. Try again in a moment.'); }
   if (!c.n) return toast(c.look.length === 1 ? 'Can\'t fill it in: ' + c.look[0].why + '.' : c.look.length ? 'None of these can be filled in.' : c.full === 1 ? 'It has its own full cues.' : c.full ? 'They have their own full cues.' : 'Set your drops on D and H first.');
