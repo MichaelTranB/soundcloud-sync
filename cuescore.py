@@ -50,10 +50,12 @@ def songs(dir, src, cache=None):
     sel = {r: c for r, c in more.items()
            if any(set(KINDS) & set(cuelearn.kinds(x.get("name"), cuelearn.code(x.get("color")))) for x in c)}
     pssi = cuelearn.pssi_of(src, sorted(sel))
-    out = []
+    out, grids = [], smartcues.grids(dir)
     for rel in sorted(sel):
-        try:
-            song = smartcues.analyse(os.path.join(src, rel), pssi.get(rel))
+        path = os.path.join(src, rel)
+        try:  # (on the grid its cues were set on, as cuelearn.examples)
+            song = smartcues.analyse(path, pssi.get(rel), **{k: v for k, v in smartcues.by(grids.get(rel), path).items()
+                                                             if k != "mine"})
         except Exception as e:  # (a song that can't be read is left out, and said so)
             print(f"skipped {rel}: {e}", file=sys.stderr)
             continue

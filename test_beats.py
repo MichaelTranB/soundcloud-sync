@@ -6,6 +6,7 @@ Run with the private Python (it has numpy and pyrekordbox):
 A made-up song (a kick each beat at 128 BPM, louder on each bar's first beat) stands in for music: nothing of yours
 is read or written."""
 import os, sqlite3, struct, tempfile, unittest, wave, zlib
+from unittest import mock
 
 import numpy as np
 
@@ -175,6 +176,18 @@ class First(unittest.TestCase):
     def test_a_file_that_starts_elsewhere_goes_by_the_loudest(self):
         t0, P = self.at(147, 0.1, 1.15)
         self.assertLess(abs(t0 - 0.1 - P / 2), 0.006)
+
+    def test_two_all_but_even_go_by_the_older_reading(self):
+        """146.9 with the beat loud in the first half and an off-beat bass to the end, a hair louder on the whole: the
+        older reading (147) has the beat. Not with the bass clearly over it, nor where that reading is another tempo."""
+        bpm, P = 146.9, 60 / 146.9
+        for bass, older, on in ((1.05, 147, True), (1.2, 147, False), (1.05, 110.2, False)):
+            e = np.full(int(120 * beats.FPS), 0.1)
+            for t0, loud, end in ((0.1, 2.0, 60), (0.1 + P / 2, bass, 119)):
+                for t in np.arange(t0, end, P):
+                    e[int(round(t * beats.FPS))] += loud
+            with mock.patch.object(beats, "leaning", return_value=older):
+                self.assertLess(abs(beats.first(e, bpm) - (0.1 if on else 0.1 + P / 2)), 0.01, (bass, older))
 
 
 class Rules(unittest.TestCase):

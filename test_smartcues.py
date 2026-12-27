@@ -10,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-import cueedit, cuelearn, cues, dj_analyze, serato, smartcues, smartedit
+import beats, cueedit, cuelearn, cues, dj_analyze, serato, smartcues, smartedit
 
 BPM, RATE = 128.0, 44100
 BAR = 4 * 60 / BPM
@@ -2161,7 +2161,7 @@ class Upgrade(unittest.TestCase):
         for kind in ("own", "grid"):
             old, new = ({kind: {**g, "lead": lead}, **at} for lead in (0.0, 0.048))
             self.assertEqual((smartedit.start(old, path), smartedit.start(new, path)), ({"lead": 0.0}, {}))
-            self.assertEqual(smartcues.by(old, path), {**smartedit.on(old, path), "lead": 0.0})
+            self.assertEqual(smartcues.by(old, path), {"grid": old[kind], "lead": 0.0})
         for e in (None, {}, {**at}, {"own": {**g, "lead": 0.0}, **at, "size": 1}):  # (no grid, or another file's)
             self.assertEqual(smartedit.start(e, path), {}, e)
         self.assertEqual(smartedit.start({"own": {**g, "lead": 0.0}, "size": 0, "mtime": int(os.stat(
@@ -2194,12 +2194,13 @@ class Upgrade(unittest.TestCase):
         path = os.path.join(self.src, "a.mp3")
         st = os.stat(path)
         old = {"points": [{"s": 0.025, "label": "Intro"}], "bar": 1.875, "lead": 0.0, "v": smartcues.VERSION, "size": st.st_size,
-               "rb": False, "gs": "", "down": 0}
+               "rb": False, "gs": "", "down": 0.031}
+        known = {**old, "lead": 0.048, "down": 0.079}  # (worked out on the grid as it is now)
         e = {"own": {"first": 0.0, "bpm": 128, "lead": 0.048}, "size": st.st_size, "mtime": int(st.st_mtime)}
         with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
             json.dump({"a.mp3": e}, f)
         self.assertEqual(smartedit.on(smartedit.grids(self.dir)["a.mp3"], path), {})  # (its own: no settled grid)
-        for song, waits in ((old, True), ({**old, "lead": 0.048}, False), ({**old, "points": []}, False),
+        for song, waits in ((old, True), (known, False), ({**old, "points": []}, False),
                             *(({**old, **on}, False) for on in ({"put": ["1"]}, {"done": ["truth"]}, {"placed": 1}))):
             self.assertEqual(smartedit.waiting(song, e, path), waits, song)
         for other in (None, {**e, "own": {**e["own"], "lead": 0.0}}, {**e, "size": 1}):  # (another file's: not told)
@@ -2219,10 +2220,82 @@ class Upgrade(unittest.TestCase):
         smartcues.save(self.dir, {"songs": {"a.mp3": {**old, "put": ["1"]}}, "since": 1})
         song = smartcues.find(self.dir, self.src, ["a.mp3"], {}, own=lambda *a: [])["songs"]["a.mp3"]
         self.assertEqual(([p["s"] for p in song["points"]], len(heard)), ([0.025], 1))
-        for song, s in ((old, 0.073), ({**old, "lead": 0.048}, 0.025)):  # (Replace all cues: on a deck or not)
+        for song, s in ((old, 0.073), (known, 0.025)):  # (Replace all cues: on a deck or not)
             smartcues.save(self.dir, {"songs": {"a.mp3": {**song, "put": ["1"], "rb": True, "pst": "", "pgs": ""}}, "since": 1})
             with mock.patch.object(smartcues, "same_one", lambda *a: True), mock.patch.object(smartcues, "phrases_later", lambda *a: False):
                 self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3")["points"][0]["s"], s)
+
+    def own(self, **g):
+        """A song's note with only The Crate's own grid (dj-tempo.json), saved for a.mp3: its entry."""
+        st = os.stat(os.path.join(self.src, "a.mp3"))
+        e = {"from": "grid", "own": {"first": 0.169, "bpm": 147.0, "bar": 1, "lead": 0.0, "secs": 60.0, **g}, "size": st.st_size,
+             "mtime": int(st.st_mtime)}
+        with open(os.path.join(self.dir, "dj-tempo.json"), "w") as f:
+            json.dump({"a.mp3": e}, f)
+        return e
+
+    def test_worked_out_on_its_own_grid_not_on_a_new_count(self):
+        """A song that keeps the grid The Crate drew earlier (dj_analyze.coarse: a whole tempo) while a new count puts
+        the beat half a beat on (an off-beat bass), or the tempo beside it: its cues go on the grid its decks have."""
+        path, W = os.path.join(self.src, "a.mp3"), np.random.default_rng(1).uniform(0, 1, (60 * 150, 5))
+        e, smartcues.points = self.own(), self.old[2]  # (the real one)
+        on = [t for t, k in beats.times(e["own"], "rekordbox") if k == 1]
+        for new in ({"first": 0.373}, {"first": 0.373, "bpm": 146.87, "bar": 3}):
+            with mock.patch.object(beats, "analyse", lambda p: ({**e["own"], **new}, W)):
+                got = smartcues.analyse(path, **smartcues.by(e, path))
+                self.assertLess(max(min(abs(t - x) for x in on) for t in got["at"]), 0.002, new)
+                self.assertEqual(got["bar"], round(240 / 147, 4))
+                song = smartcues.find(self.dir, self.src, ["a.mp3"], {}, own=lambda *a: [])["songs"]["a.mp3"]
+                self.assertTrue(song["points"])
+                self.assertLess(max(min(abs(p["s"] - x) for x in on) for p in song["points"]), 0.002, new)
+                os.remove(os.path.join(self.dir, smartcues.FILE))
+        mine = {**e, "grid": {"first": 0.3, "bpm": 100}}  # (a settled one is the one it goes by, as ever)
+        self.assertEqual(smartcues.by(mine, path)["grid"], mine["grid"])
+        self.assertNotIn("mine", smartcues.by({**e, "from": "you"}, path))
+        self.assertEqual(smartcues.by({**e, "size": 1}, path), {})  # (another file's)
+
+    def test_not_cued_with_its_own_grid_moved_is_worked_out_again(self):
+        """Points worked out on The Crate's own grid at 146.84, and the grid drawn again at 147: on no deck yet they
+        wait and are worked out on the new one, once, also ones from before that was noted ("gs": ""). A song on a deck
+        stays exactly as it is, and so does one with a cue you changed."""
+        import dj
+        path = os.path.join(self.src, "a.mp3")
+        was = self.own(bpm=146.84, first=0.135)
+        on = lambda e: round(beats.times(e["own"], "rekordbox")[1][0], 3)  # noqa: E731  (bar 1)
+        old = {"points": [{"s": on(was), "label": "Intro", "id": "1"}], "bar": round(240 / 146.84, 4), "lead": 0.0, "down": on(was),
+               "v": smartcues.VERSION, "size": was["size"], "rb": False, "pst": ""}
+        tags = ("", smartcues.gridtag(was, path))
+        self.assertNotEqual(*tags)
+        for tag in tags:
+            song = {**old, "gs": tag, "pgs": tag}
+            self.assertFalse(smartedit.waiting(song, was, path), tag)  # (the grid it has: nothing to do)
+            e = self.own(bpm=147.0, first=0.373)
+            you = {**song, "points": [{**song["points"][0], "you": True, "was": [[1.0, "Intro"]]}]}
+            for s, waits in ((song, True), (you, False), *(({**song, **d}, False) for d in ({"put": ["1"]}, {"done": ["truth"]}, {"placed": 1}))):
+                self.assertEqual(smartedit.waiting(s, e, path), waits, s)
+            for half in ({"first": 0.135 + 30 / 146.84}, {"bar": 3}, {"lead": 0.048}):  # (the same tempo, other beats)
+                self.assertTrue(smartedit.waiting(song, {**was, "own": {**was["own"], **half}}, path), half)
+            smartcues.save(self.dir, {"songs": {"a.mp3": song}, "since": 1})
+            self.assertTrue(dj.smart_due(self.dir, self.src, [{"rel": "a.mp3"}], "all"))
+            heard = []
+
+            def points(p, *a, **k):
+                heard.append(k["grid"]["bpm"])
+                return {"points": [{"s": on(e), "label": "Intro"}], "bar": round(240 / 147, 4), "lead": 0.0, "down": on(e)}
+            with mock.patch.object(smartcues, "points", points):
+                for _ in range(2):
+                    got = smartcues.find(self.dir, self.src, ["a.mp3"], {}, own=lambda *a: [])["songs"]["a.mp3"]
+                    self.assertEqual((got["points"][0]["s"], heard), (on(e), [147.0]))
+                self.assertFalse(dj.smart_due(self.dir, self.src, [{"rel": "a.mp3"}], "all"))
+                for s in (you, {**song, "put": ["1"]}, {**song, "done": ["truth"]}, {**song, "placed": 1}):
+                    smartcues.save(self.dir, {"songs": {"a.mp3": s}, "since": 1})
+                    for _ in range(2):
+                        got = smartcues.find(self.dir, self.src, ["a.mp3"], {}, own=lambda *a: [])["songs"]["a.mp3"]
+                        self.assertEqual((got["points"], got["bar"], got["down"], heard), (s["points"], s["bar"], s["down"], [147.0]))
+                smartcues.save(self.dir, {"songs": {"a.mp3": {**song, "rb": True}}, "since": 1})  # (Replace: on the new one)
+                with mock.patch.object(smartcues, "same_one", lambda *a: True), mock.patch.object(smartcues, "phrases_later", lambda *a: False):
+                    self.assertEqual(smartcues.fresh(self.dir, self.src, "a.mp3")["points"][0]["s"], on(e))
+            was = self.own(bpm=146.84, first=0.135)
 
     def test_not_cued_from_before_the_fix_waits_and_is_due(self):
         """A song not on a deck yet, worked out before the downbeat fix: its old points never go in, and a run is due

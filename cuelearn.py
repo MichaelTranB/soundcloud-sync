@@ -280,11 +280,11 @@ def code(color):
     return next((k for k, v in cues.HOT.items() if v == c), None)
 
 
-def examples(src, rels, pssi, mine, tick=None, used=None):
+def examples(src, rels, pssi, mine, tick=None, used=None, grids=None):
     """The marked songs, analysed, with your cues: [(song, truth)], and all your cue names. pssi: {rel: (ext,
     dat)}, rekordbox's analysis files; mine(rel): your cues in the song, [{"ms" on rekordbox's clock, "name",
     "color"}] (The Crate's smart cues left out). A song that can't be read is left out. tick(done, total): each
-    song read."""
+    song read. grids: each song's grid (smartedit.grids()), the one your cues were set on."""
     import smartcues
     out, names = [], []
     for n, rel in enumerate(rels):
@@ -294,7 +294,9 @@ def examples(src, rels, pssi, mine, tick=None, used=None):
         if not have:
             continue
         try:
-            song = smartcues.by_yours(smartcues.analyse(os.path.join(src, rel), pssi.get(rel)),
+            path = os.path.join(src, rel)
+            grid = {k: v for k, v in smartcues.by((grids or {}).get(rel), path).items() if k != "mine"}
+            song = smartcues.by_yours(smartcues.analyse(path, pssi.get(rel), **grid),
                                       lambda lead: [c["ms"] / 1000 for c in have])
         except Exception:
             continue
@@ -838,12 +840,13 @@ def run(dir, src):
     else:
         progress(dir, "Reading your songs", 0, len(every))
         took, also = [], []
-        pssi = pssi_of(src, every)
+        pssi, grids = pssi_of(src, every), smartedit.grids(dir)
         got, names = examples(src, rels, pssi, lambda rel: yours(dir, rel),
-                              lambda done, most: progress(dir, "Reading your songs", done, len(every)), took)
+                              lambda done, most: progress(dir, "Reading your songs", done, len(every)), took,
+                              grids)
         got2, names2 = examples(src, sorted(more), pssi, lambda rel: more[rel],
                                 lambda done, most: progress(dir, "Reading your songs", len(rels) + done, len(every)),
-                                also)
+                                also, grids)
         progress(dir, "Reading your songs", len(every), len(every))
         if not got and not got2:
             line = "None of the songs has cues of yours to learn from yet"

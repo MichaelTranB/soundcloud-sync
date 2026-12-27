@@ -108,12 +108,8 @@ def even(e):
     return x / (x.std() + 1e-9)
 
 
-def tempo(e):
-    """The beat spacing the hits repeat at most strongly, as BPM in [90, 180). Its fine place goes by the double and
-    quadruple too: the beat's own line can be weak, and lean to a side. A whole number (or a half) only where the hits
-    of the whole song line up as well on it (fit)."""
-    x = even(e)
-    spec = np.abs(np.fft.rfft(x, M))
+def reads(spec):
+    """How strongly the hits repeat at a tempo (spec: even()'s spectrum), between its steps too."""
     step = FPS / M * 60
 
     def at(b):
@@ -121,6 +117,30 @@ def tempo(e):
         i0 = np.minimum(np.floor(i).astype(int), len(spec) - 2)
         fr = i - i0
         return spec[i0] * (1 - fr) + spec[i0 + 1] * fr
+    return at
+
+
+def leaning(e):
+    """The tempo as it was read before Dec 27: its fine place by the beat's own line only, any near a whole number made
+    whole. Off by a hair on some songs (tempo()), and still the better ear for which of two beats is the beat (first())."""
+    spec, step = np.abs(np.fft.rfft(even(e), M)), FPS / M * 60
+    at, bs = reads(spec), np.arange(70, 180, 0.05)
+    b = bs[int(np.argmax(at(bs) + 0.5 * at(bs * 2) + 0.25 * at(bs * 4)))]
+    lo, hi = int((b - 0.15) / step), int((b + 0.15) / step) + 1
+    b = (lo + int(np.argmax(spec[lo:hi]))) * step
+    while b < 90:
+        b *= 2
+    while b >= 180:
+        b /= 2
+    return float(round(b)) if abs(b - round(b)) < 0.15 else round(float(b), 2)
+
+
+def tempo(e):
+    """The beat spacing the hits repeat at most strongly, as BPM in [90, 180). Its fine place goes by the double and
+    quadruple too: the beat's own line can be weak, and lean to a side. A whole number (or a half) only where the hits
+    of the whole song line up as well on it (fit)."""
+    x = even(e)
+    at, step = reads(np.abs(np.fft.rfft(x, M))), FPS / M * 60
 
     def best(bs):
         return float(bs[int(np.argmax(at(bs) + 0.5 * at(bs * 2) + 0.25 * at(bs * 4)))])
@@ -155,7 +175,9 @@ def fit(e, bpm):
 
 def first(e, bpm):
     """Where in a beat the hits pile up, in seconds after the start (0 to one beat). Where they pile up nearly as high
-    half a beat on (an off-beat bass), it's the one of the two the file itself starts on, as an exported song does."""
+    half a beat on (an off-beat bass), it's the one of the two the file itself starts on, as an exported song does.
+    Where that doesn't say and the two are all but even, the one the older reading (leaning()) has at the start of the
+    file (measured on 238 songs with a grid from elsewhere: two more right, none less)."""
     hs = fold(e, bpm)
     n, P = len(hs), 60 / bpm
     top = int(np.argmax(hs))
@@ -164,7 +186,13 @@ def first(e, bpm):
     start = lambda t: abs((t + LATE + P / 2) % P - P / 2) < 0.015  # noqa: E731  (-LATE: a hit on the file's first sample)
     floor = np.median(hs)  # (what lies between the hits is no second one: it has to be one of its own)
     peak = hs[half] >= max(hs[half - 1], hs[(half + 1) % n]) and hs[half] - floor > 0.8 * (hs[top] - floor)
-    return b if peak and start(b) and not start(a) else a
+    if not peak or start(a) or start(b):
+        return b if peak and start(b) and not start(a) else a
+    was = leaning(e) if hs[half] - floor > 0.9 * (hs[top] - floor) else 0
+    if not was or abs(was - bpm) > 0.5:  # (another tempo: its beat says nothing here)
+        return a
+    k = -(int(np.argmax(fold(e, was))) + 0.5) / len(fold(e, was))  # (where in its beat the file starts)
+    return min((a, b), key=lambda t: abs((-t / P - k + 0.5) % 1 - 0.5))
 
 
 def bar(F, t0, bpm):

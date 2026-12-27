@@ -521,7 +521,7 @@ class Sync(unittest.TestCase):
             note = tempo.settle({"dir": self.dir, "src": self.src, "songs": [song]})[0]
         self.assertIsNone(tempo.grid_said(note, song))
         self.assertEqual({r: (smartedit.on(e, path), smartedit.gridtag(e, path)) for r, e in GRIDS(self.dir).items()},
-                         {REL: ({}, "")})  # (no settled one: everything else goes on as before)
+                         {REL: ({}, '{"own": [100.0, -0.027, 2, 0.048]}')})  # (no settled one: the tag says where its own has its beats)
         self.known()
         self.set("hot:D")
         with mock.patch.object(smartedit, "grids", GRIDS):
