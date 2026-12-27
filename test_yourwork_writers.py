@@ -197,7 +197,8 @@ class Copies(unittest.TestCase):
 
 
 def load_tests(loader, tests, pattern):  # (only the tests written here, not those of the classes they build on)
-    return unittest.TestSuite(c(n) for c in (StickGrid, GridIsYours, MacLibrary, Copies)
+    return unittest.TestSuite(c(n) for c in list(globals().values())
+                              if isinstance(c, type) and issubclass(c, unittest.TestCase) and c.__module__ == __name__
                               for n in vars(c) if n.startswith("test_"))
 
 
