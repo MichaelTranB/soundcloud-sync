@@ -87,7 +87,15 @@ class Usb(unittest.TestCase):
                "lists": [["House", [self.rel]]]}
         with mock.patch("usbroles.guard", return_value=True):
             said = rekordbox_usb.write(job, is_open=lambda: False)
-        self.assertTrue(said.endswith("3 songs left out (no file named): Lost One, k9, no name"), said)
+        self.assertEqual(said.splitlines()[-1], "PROBLEM: 3 songs were left out, with no file to play: Lost One, k9, no name")
+        r = mock.Mock(returncode=0, stderr="", stdout=said + "\n")
+        with mock.patch("dj.subprocess.run", return_value=r), mock.patch("dj.PY", __file__):
+            dj.rekordbox_usb(self.d, self.src, [], [], self.usb, "STICK")
+        log = dj.read(self.d, "dj.log")
+        self.assertIn('rekordbox on "STICK": 1 track', log)  # (what was written, still said)
+        self.assertLess(log.index("PROBLEM"), log.index('rekordbox on "STICK"'))  # (app.apps_left reads the last one)
+        import autodecks  # (and the run isn't counted as complete)
+        self.assertEqual(autodecks.problems(log), "3 songs were left out, with no file to play: Lost One, k9, no name")
         self.assertEqual(self.sql("SELECT title FROM content"), [("Song (Extended Mix)",)])  # (the others went on)
 
     def test_title_typed_on_the_usb_stays_when_the_song_is_renamed(self):

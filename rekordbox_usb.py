@@ -1853,7 +1853,7 @@ def usable(job):
     names = [next((" ".join(str(s[k]).split()) for k in ("title", "key") if s.get(k)), "no name") if isinstance(s, dict) else "no name"
              for s in bad]
     return ({**job, "songs": [s for s in job["songs"] if s not in bad]},
-            f"{len(bad)} song{'s' if len(bad) != 1 else ''} left out (no file named): " + ", ".join(names[:5])
+            f"PROBLEM: {len(bad)} song{'s were' if len(bad) != 1 else ' was'} left out, with no file to play: " + ", ".join(names[:5])
             + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
 
 
@@ -1864,7 +1864,7 @@ def write(job, master=None, is_open=running):
                                              "The rekordbox export"):
         return ""
     job, left = usable(job)
-    return "; ".join(x for x in (both(job, master, is_open), left) if x)
+    return "\n".join(x for x in (both(job, master, is_open), left) if x)  # (left: dj.py logs it as a PROBLEM)
 
 
 def both(job, master, is_open):

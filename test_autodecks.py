@@ -195,6 +195,25 @@ class Failure(Folders):
         autodecks.change(self.dir, lambda rec: autodecks.failed(rec, "main", "KeyError: 'rel'"))
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], "Your decks didn't get everything.")
 
+    def test_the_crates_own_sentence_is_said_whole(self):
+        """(it stops with RuntimeError: <sentence>: the page says the sentence, to its end)"""
+        import dj
+        older = ("the older rekordbox library on the USB (export.pdb) has playlist changes made outside The Crate (an "
+                 "older rekordbox or a deck); they are kept, so it was left as it was. Export the USB from rekordbox "
+                 "once to bring the two libraries together")
+        check = "the USB's rekordbox library didn't pass its check after the change, so it was put back as it was"
+        for why in (older, check):
+            err = 'Traceback:\n  File "%s", line 1824, in older\n    x\nRuntimeError: %s\n' % (os.path.join(HERE, "rekordbox_usb.py"), why)
+            r = mock.Mock(returncode=1, stderr=err, stdout="")
+            del dj.SAID[:]
+            with mock.patch("dj.subprocess.run", return_value=r), mock.patch("dj.PY", sys.executable):
+                dj.rekordbox_usb(self.dir, self.dir, [], [], self.vol, "Lexar")
+            self.assertTrue(dj.SAID[-1].endswith(why + " (rekordbox_usb.py:1824)"), dj.SAID[-1])
+            autodecks.result(self.dir, 0, ok=True, why=autodecks.problems("\n".join(dj.SAID)))
+            self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], "Couldn't update your decks: " + why + ".")
+        long = dj.stopped(err.replace(check, "x" * 400 + " Export it once"))
+        self.assertTrue(long.endswith("x Export it once (rekordbox_usb.py:1824)") and len(long) == 300, long)
+
     def test_the_log_says_where_a_step_stopped_and_no_folders(self):
         import dj
         here = os.path.join(HERE, "rekordbox_usb.py")

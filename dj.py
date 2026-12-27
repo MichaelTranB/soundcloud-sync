@@ -183,7 +183,10 @@ def stopped(err, none="stopped"):
     here = os.path.dirname(os.path.abspath(__file__))
     at = [m for m in at if os.path.dirname(os.path.abspath(m[1])) == here] or at  # (not the library it called)
     where = f" ({os.path.basename(at[-1][1])}:{at[-1][2]})" if at else ""
-    return said[:250] + where
+    room = 300 - len(where)
+    if len(said) > room:  # (too long: its middle goes, never its end, where it says what to do)
+        said = said[:room // 2] + "\u2026" + said[len(said) - (room - room // 2 - 1):]
+    return said + where
 
 
 def log(dir, text):
@@ -1558,10 +1561,14 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
     if r.returncode:
         log(dir, f'REKORDBOX USB PROBLEM on "{usb}": ' + stopped(r.stderr)[:300])
     elif r.stdout.strip():
-        said = f'rekordbox on "{usb}": ' + r.stdout.strip().splitlines()[-1]
+        out = r.stdout.strip().splitlines()
+        for l in out:  # (songs left out: a line of its own, before the run's, whose "rekordbox is open" app.apps_left reads)
+            if l.startswith("PROBLEM: "):
+                log(dir, f'REKORDBOX USB PROBLEM on "{usb}": ' + l[9:][:300])
+        said = [f'rekordbox on "{usb}": ' + l for l in out if not l.startswith("PROBLEM: ")]
         last = [l for l in read(dir, "dj.log").splitlines()[-40:] if 'rekordbox on "' in l or "REKORDBOX USB" in l]
-        if not (last and last[-1].endswith(said)):  # (a USB that is left alone says so once, not at every run)
-            log(dir, said)
+        if said and not (last and last[-1].endswith(said[-1])):  # (a USB left alone says so once, not at every run)
+            log(dir, said[-1])
 
 
 def smart_due(dir, src, songs, how="all", bars=None, look=None, usb=False):

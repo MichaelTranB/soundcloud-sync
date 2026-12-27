@@ -1108,7 +1108,9 @@ const $ = id => document.getElementById(id);
 // A PROBLEM line as the page says it (app.plain, sent as S.plain), and what its one button does.
 const plainOf = l => (S.plain || {})[l] || { say: 'Something stopped partway', go: 'decks', label: 'Try again' };
 // A program's own error stays in dj.log: never on the page, not even on hover
-const hoverOf = s => /\w(Error|Exception|Interrupt|Iteration)\b|Traceback|\[Errno|\.py\b/.test(s) ? '' : s;
+// (The Crate's own sentence, RuntimeError: ..., is shown without that word and where it stopped)
+const hoverOf = l => { const s = l.replace(/ \(\w+\.py:\d+\)$/, '').replace(/(^|: )RuntimeError: /, '$1');
+  return /\w(Error|Exception|Interrupt|Iteration)\b|Traceback|\[Errno|\.py\b|during iteration/.test(s) ? '' : s; };
 // Its one button does the fix itself (app.problem_fix: run again, quit rekordbox first, repair, health_fix...).
 async function fixProblem(line) {
   const pl = plainOf(line);

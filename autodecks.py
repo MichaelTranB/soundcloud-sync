@@ -35,7 +35,8 @@ PLAIN = (("REKORDBOX USB PROBLEM", "rekordbox on your USB couldn't be updated"),
          ("USB PROBLEM", "Your USB couldn't be updated"))
 SOME = "Your decks didn't get everything"  # (any other)
 TECH = re.compile(r"\w(?:Error|Exception|Interrupt|Iteration)\b|\bTraceback\b|\[Errno|\.py\b|\bobject has no attribute\b"
-                  r"|\b[a-z_]\w*\.[A-Z]\w+[:(]|^[A-Z]\w+\(.*\)$|^'[^']*'$")
+                  r"|\bduring iteration\b|\b[a-z_]\w*\.[A-Z]\w+[:(]|^[A-Z]\w+\(.*\)$|^'[^']*'$")
+WHERE = re.compile(r" \(\w+\.py:\d+\)$")  # (where it stopped, dj.stopped: for the log)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -117,7 +118,7 @@ def failed(rec, who, why=None):
     if why is None:
         fails.pop(who, None)
     else:
-        fails[who] = {"at": time.time(), "why": why[:200]}
+        fails[who] = {"at": time.time(), "why": why[:300]}
     rec["fails"] = fails
     if fails:
         rec["fail"] = max(fails.values(), key=lambda f: f.get("at") or 0)
@@ -187,7 +188,9 @@ def mac_due(dir):
 
 
 def plain(why, line=""):
-    """why as the page may say it: a program's error is only for dj.log, so its line's plain sentence instead."""
+    """why as the page may say it: a program's error is only for dj.log, so its line's plain sentence instead. What
+    The Crate itself stopped with (RuntimeError: a sentence) is said as it is."""
+    why = WHERE.sub("", why).removeprefix("RuntimeError: ")
     return next((w for tag, w in PLAIN if tag in line), SOME) if TECH.search(why) else why
 
 
