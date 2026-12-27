@@ -401,9 +401,8 @@ class FixClears(dead_rows.DeadRows):
         for lines in after.values():
             self.assertIn(own, lines)
 
-    def test_a_rekordbox_copy_of_a_list_stays_fixable_beside_a_serato_line_left(self):
-        """rekordbox's "Electro (1)" is merged by the run whatever Serato holds: only a count off by a line the run
-        leaves is his."""
+    def test_a_rekordbox_copy_of_a_list_is_no_fault_beside_a_serato_line_left(self):
+        """rekordbox's "Electro (1)" has its own line on the page (listcopies.py): never a fix the run doesn't do."""
         import shutil
         gone, after, before = self._renamed(moved=False)
         sub = os.path.join(self.usb, "_Serato_", "Subcrates")
@@ -413,7 +412,7 @@ class FixClears(dead_rows.DeadRows):
             got = self.check()
         where = lambda n: os.path.join(self.usb, health.FOLDER, n)
         self.assertEqual(got[where("Electro")], ("yours", ""))
-        self.assertEqual(got[where("Electro (1)")], ("fixable", "run"))
+        self.assertNotIn(where("Electro (1)"), got)
 
     def test_playlists_promise_only_what_the_run_does(self):
         """A crate off from the other libraries only by a line The Crate leaves: the Playlists row says so and is

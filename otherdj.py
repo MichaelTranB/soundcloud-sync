@@ -763,7 +763,7 @@ def _vlist_bytes(items):
     return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 
-def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
+def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False, order=None):
     """The Crate's songs and playlists into the app's library, and each song's beat grid, BPM and key where it
     has none. Returns a short line of what it did ("" when it was in step), or with dry: {"adds": songs it would
     add, "lists": lists it would change}, writing nothing."""
@@ -849,7 +849,8 @@ def write_library(kind, lib, dir, src, songs, lists, mine, backups, dry=False):
                 current.append((f[:-len(".vdjfolder")], [to_key(p) for p in got]))
     lseen = set(rec.get("seen", [])) if "seen" in rec else {k for _, ks in current for k in ks}
     fresh = {r for _, rs in want for r in rs if r not in lseen}
-    lists_now, delete = ledger.plan(rec, current, want, fresh, ())
+    lists_now, delete = ledger.plan(rec, current, want, fresh, (), orders={
+        _safe(n): [unicodedata.normalize("NFC", r) for r in rs] for n, rs in (order or {}).items()})
     rec["seen"] = sorted(lseen | {r for _, rs in want for r in rs})
     own_top, own_name = ledger.mine_folder(own, tops) if own is not None else (None, ledger.MINE)
     own_name = own_top or own_name

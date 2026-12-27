@@ -462,11 +462,36 @@ def own_again(app, was, lib, current, want, then):
             e["last"] = [song[k] if song[k] in own else k for k in e["last"]]
 
 
-def write(usb, songs, lists, app=None, src=None, mine=()):
+def orders_there(usb, songs, lists, app):
+    """The order of each of The Crate's crates on this USB now (listorder.read), read only. None without Serato."""
+    import listorder
+    folder = os.path.join(usb, "_Serato_", "Subcrates")
+    if not os.path.isdir(folder):
+        return None
+    music, nf = place.web(usb), lambda p: unicodedata.normalize("NFC", p)
+    _, _, lib, _ = record(os.path.join(app, ""), usb)
+    rel_of = dict(lib.get("paths", {}))  # (where it wrote each song before, then where each sits now)
+    rel_of.update({music + "/" + nf(s.get("at") or s["rel"]).replace(os.sep, "/"): s["rel"] for s in songs})
+    current, when = [], {}
+    for name in lists:
+        f = f"{FOLDER}%%{safe(name)}.crate"
+        try:
+            with open(os.path.join(folder, f), "rb") as fh:
+                keys = [rel_of.get(nf(p)) or "path:" + nf(p) for p in tracks(fh.read())]
+            when[f] = os.path.getmtime(os.path.join(folder, f))
+        except OSError:
+            continue
+        current.append((f, keys))
+    got = listorder.read(lib, current, {k: k for _, ks in current for k in ks if not k.startswith("path:")}, when)
+    return {n: got[f] for n in lists for f in [f"{FOLDER}%%{safe(n)}.crate"] if f in got}
+
+
+def write(usb, songs, lists, app=None, src=None, mine=(), order=None):
     """Returns what it did, or "" when the crates were already in step. `app`: The Crate's own folder, where it keeps
     what it put in each crate (ledger.py), so a crate he made, a song he added to or took out of one of The Crate's
     crates, and a crate of The Crate's he deleted all stay as he left them. `mine`: your own playlists
-    (myplaylists.deck: [(id, name, [rels])]), as crates in their own "My playlists" crate (ledger.mine)."""
+    (myplaylists.deck: [(id, name, [rels])]), as crates in their own "My playlists" crate (ledger.mine).
+    `order`: {list: [rels]}, the order he gave a list in any library (listorder.py)."""
     import usbroles  # only your main USB or one you keep up to date (by its id, never its name)
     if not usbroles.guard(app or os.path.dirname(os.path.abspath(__file__)), usb, "Serato"):
         return ""
@@ -644,7 +669,8 @@ def write(usb, songs, lists, app=None, src=None, mine=()):
     for e in lib.get("lists", {}).values():
         e.pop("alt", None)
     own_again(app, was, lib, current, want, then)
-    lists_now, delete = ledger.plan(lib, current, want, fresh, hold, swap=swaps)
+    lists_now, delete = ledger.plan(lib, current, want, fresh, hold, swap=swaps, orders={
+        f"{FOLDER}%%{safe(n)}.crate": rels for n, rels in (order or {}).items()})
     lib["seen"] = sorted(seen | {r for _, rs in want for r in rs})
     wrote = gone = 0
     for f in delete:  # a crate The Crate made that has nothing left in it, nothing of his

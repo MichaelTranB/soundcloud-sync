@@ -1087,6 +1087,7 @@ def _once(dir, src, volumes, usb, keep, stick):
                                               rows=listing(dir), say=lambda m: log(dir, m))
     except Exception as e:  # never silent: the page shows the last lines of dj.log
         log(dir, f"LIST PROBLEM: the check that keeps playlists from shrinking stopped ({e!r})"[:300])
+    order = list_orders(dir, src, songs + kept, deck, lists, deck_lists, stick, usb)  # (yours, wherever you gave it)
     # Every library's rows follow each song's name, unless you typed the name there yourself (rownames.py)
     shown, left = names_seen(dir, src, songs, deck, stick)
     try:
@@ -1101,7 +1102,7 @@ def _once(dir, src, volumes, usb, keep, stick):
         said = None
         try:
             said = engine.write(stick, rownames.ahead(deck, lib("engine")), deck_lists, os.path.join(dir, "dj-backups"),
-                                deck_mine)
+                                deck_mine, order)
             if said:
                 wrote = True
                 log(dir, f'Engine DJ on "{usb}": {said}')
@@ -1119,23 +1120,23 @@ def _once(dir, src, volumes, usb, keep, stick):
     if stick:  # Serato's crates on the USB: small files of its own, beside the songs
         import serato
         try:
-            said = serato.write(stick, deck, deck_lists, dir, src, deck_mine)
+            said = serato.write(stick, deck, deck_lists, dir, src, deck_mine, order)
             if said:
                 log(dir, f'Serato on "{usb}": {said}')
         except Exception as e:
             log(dir, f'SERATO PROBLEM on "{usb}": {e}')
-    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left, mine) or wrote
+    wrote = rekordbox(dir, src, rownames.ahead(songs, todo.get("rekordbox")), lists, left, mine, order) or wrote
     for kind in otherdj.active(dir) if not keep else ():  # Traktor, VirtualDJ on this Mac: installed, switched on
         try:  # (songs, playlists, a grid, BPM or key where it has none; backed up, never while it's open)
             said = otherdj.write_library(kind, otherdj.library(kind), dir, src, songs, lists, mine,
-                                         os.path.join(dir, "dj-backups"))
+                                         os.path.join(dir, "dj-backups"), order=order)
             up = otherdj.NAMES[kind].upper() + " PROBLEM"
             if said or any(up in l for l in read(dir, "dj.log").splitlines()[-6:]):  # (one that stood: put right)
                 log(dir, f"{otherdj.NAMES[kind]}: {said or 'up to date'}")
         except Exception as e:  # never silent: the page shows the last lines of dj.log
             log(dir, f"{otherdj.NAMES[kind].upper()} PROBLEM: {e}"[:300])
     if stick:  # after the Mac's library: a track rekordbox knows takes its beat grid and waveform along
-        rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb, deck_mine)
+        rekordbox_usb(dir, src, rownames.ahead(deck, lib("rekordbox-usb")), deck_lists, stick, usb, deck_mine, order)
         grid_check(dir, src, songs, stick, usb, follow=keep)  # every app on the USB on the same beat (the page's chip)
     o = options(dir)  # (each yours to switch off on the page)
     if (stick and (o["cues"] or o["smartCues"] != "off")) or (o["cues"] and not keep and otherdj.active(dir)) or \
@@ -1455,7 +1456,7 @@ def clear_dead(dir, undo=False):
     return len(rows)
 
 
-def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
+def rekordbox(dir, src, songs, lists, leftover=(), mine=(), order=None):
     """rekordbox on this Mac, through the private Python (rekordbox.py needs pyrekordbox). Quietly nothing when
     either isn't there, except with rekordbox your main app: then no private Python is a problem the run says (it
     didn't go through). True when it did, or tried, anything. left: rows that are only leftovers of a file that
@@ -1486,6 +1487,7 @@ def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
     job = {"src": src, "backups": os.path.join(dir, "dj-backups"), "songs": songs, "forget": asked + list(leftover),
            "handover": hand, "renamed": renamed(dir, src), "steps": steps(dir, src), "dead": os.path.join(dir, DEAD), "coming": coming(dir),
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
+           "order": order or {},
            "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine],
            "dir": dir, "facts": os.path.join(dir, twins.FACTS), "sure": twins.sure(dir, src),
            "twins": [g for g in hand if g in twinned], "revive": reviving(dir)}
@@ -1543,7 +1545,50 @@ def names_seen(dir, src, songs, deck, stick):
         return {}, []
 
 
-def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
+def list_orders(dir, src, songs, deck, lists, deck_lists, stick, usb):
+    """{playlist: [rels]}: the order you gave it in rekordbox, on the USB or in Engine DJ, for every library alike
+    (listorder.py). Each is read before anything is written; one that can't be read keeps its lists as they are."""
+    import listorder
+    here, libs = os.path.dirname(os.path.abspath(__file__)), {}
+
+    def ask(prog, job):
+        r = subprocess.run([PY, os.path.join(here, prog), "--orders"], capture_output=True, text=True, timeout=300,
+                           input=json.dumps(job))
+        if r.returncode:
+            raise RuntimeError((r.stderr.strip().splitlines() or ["stopped"])[-1])
+        return json.loads(r.stdout or "null")
+    asks = [("rekordbox", lambda: ask("rekordbox.py", {"dir": dir, "src": src, "rels": [s["rel"] for s in songs]}))] \
+        if os.path.exists(PY) else []
+    if stick:
+        import engine
+        import serato
+        uid, at = usbroles.info(stick, os.path.dirname(stick))["id"], [{"rel": s["rel"], "at": s.get("at")} for s in deck]
+        if os.path.exists(PY):
+            asks.append((f"rekordbox@{uid}", lambda: ask("rekordbox_usb.py", {"dir": dir, "usb": stick, "songs": at})))
+        asks += [(f"engine@{uid}", lambda: engine.orders_there(stick, deck, dir)),
+                 (f"serato@{uid}", lambda: serato.orders_there(stick, deck, [n for n, _ in deck_lists], dir))]
+    for name, look in asks:
+        try:
+            got = look()
+        except Exception as e:  # never silent: the page shows the last lines of dj.log
+            log(dir, f"LIST PROBLEM: the playlists' order in {name.split('@')[0]} couldn't be read ({e})"[:300])
+            continue
+        if got is not None:
+            libs[name] = got
+    try:
+        order, took = listorder.agree(dir, libs, [(n, [s["rel"] for s in items]) for n, items in lists])
+    except Exception as e:
+        log(dir, f"LIST PROBLEM: the playlists' order couldn't be worked out ({e!r})"[:300])
+        return {}
+    named = {"rekordbox": "rekordbox on this Mac", "engine": f'Engine DJ on "{usb}"', "serato": f'Serato on "{usb}"'}
+    for n, by in took:
+        kind = by.split("@")[0]
+        log(dir, f"{n}: put in the order you gave it in " + (
+            f'rekordbox on "{usb}"' if by.startswith("rekordbox@") else named[kind]))
+    return order
+
+
+def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=(), order=None):
     """The USB's own rekordbox library (rekordbox_usb.py, through the private Python): what rekordbox shows under
     the USB itself and the newest club decks read. Quietly nothing when the private Python isn't there."""
     if not os.path.exists(PY):
@@ -1551,6 +1596,7 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
     here = os.path.dirname(os.path.abspath(__file__))
     job = {"usb": stick, "src": src, "dir": dir, "backups": os.path.join(dir, "dj-backups"), "songs": songs,
            "lists": [[n, [s["rel"] for s in items]] for n, items in lists],
+           "order": order or {},
            "mine": None if mine is None else [[i, n, list(rels)] for i, n, rels in mine]}
     try:
         r = subprocess.run([PY, os.path.join(here, "rekordbox_usb.py")], input=json.dumps(job), capture_output=True,

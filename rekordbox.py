@@ -133,6 +133,45 @@ def genres_there(job, db_file=None):
         db.close()
 
 
+def orders_there(job, db_file=None):
+    """The order of each playlist of The Crate's folder now (listorder.read), read only. None without rekordbox."""
+    import datetime
+    import ledger
+    import listorder
+    from sqlalchemy import text
+    db = opened(db_file)
+    if db is None:
+        return None
+    try:
+        run = lambda sql, **p: db.session.execute(text(sql), p).fetchall()
+        live = "(rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
+        rel_of, path = {}, {nfc(os.path.join(job["src"], r)): r for r in job["rels"]}
+        for i, p in run(f"SELECT ID, FolderPath FROM djmdContent WHERE {live}"):
+            if p and nfc(p) in path:
+                rel_of[str(i)] = path[nfc(p)]
+        prop = run("SELECT DBID FROM djmdProperty")
+        rec = ledger.one(job["dir"], "rekordbox@" + str(prop[0][0]) if prop and prop[0][0] else "rekordbox")
+        top = run(f"SELECT ID FROM djmdPlaylist WHERE Name = :n AND ParentID = 'root' AND Attribute = 1 AND {live}",
+                  n=FOLDER)
+        current, when = [], {}
+
+        def at(s):
+            try:
+                t = datetime.datetime.fromisoformat(str(s).replace(" +", "+"))
+                return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+            except ValueError:
+                return 0
+        for i, n, t in run(f"SELECT ID, Name, updated_at FROM djmdPlaylist WHERE ParentID = :t AND {live} ORDER BY Seq",
+                           t=top[0][0]) if top else ():
+            rows = run(f"SELECT ContentID, updated_at FROM djmdSongPlaylist WHERE PlaylistID = :p AND {live} "
+                       "ORDER BY TrackNo", p=i)
+            current.append((nfc(n), [str(k) for k, _ in rows]))
+            when[nfc(n)] = max([at(t)] + [at(u) for _, u in rows])
+        return listorder.read(rec, current, rel_of, when)
+    finally:
+        db.close()
+
+
 def art(path):
     """The cover picture a music file carries (its bytes), or None."""
     try:
@@ -451,6 +490,9 @@ def sync(db, job, models, running, db_file):
     key = "rekordbox@" + str(prop.DBID) if prop is not None and prop.DBID else "rekordbox"  # another, and starts fresh)
     rec = ledger.one(app, key)
     look = copy.deepcopy(rec)
+
+    def orders():  # (the order he gave a list in any library: listorder.py)
+        return dict(ids([(nfc(n), [r for r in rels if r in path]) for n, rels in (job.get("order") or {}).items()]))
     # energy (energy.py): "Energy N" in a row's Comment, as Lexicon writes it, only where the Comment is empty or still
     # holds exactly what The Crate wrote there last, and the song's own file has no comment (one you cleared in
     # rekordbox stays clear); one you typed (an "Energy N" of yours becomes your rating) stays
@@ -466,7 +508,7 @@ def sync(db, job, models, running, db_file):
     looked.keep()
     current = [(nfc(p.Name), members(p)) for p in kids]
     plan = ledger.plan(look, current, ids(wanted), (), (), {str(c.ID) for c in gone} | {str(d.ID) for d, _ in merges},
-                       {str(d.ID): str(l.ID) for d, l in merges}) if top else ([], [])
+                       {str(d.ID): str(l.ID) for d, l in merges}, orders()) if top else ([], [])
     # your own playlists (myplaylists.py): their own folder, "My playlists", the same as in The Crate
     # (None: your playlists couldn't be read this time, so their folder is left exactly as it is)
     skip_mine = job.get("mine") is None
@@ -670,7 +712,7 @@ def sync(db, job, models, running, db_file):
             current = [(nfc(p.Name), members(p)) for p in kids]
             final, delete = ledger.plan(rec, current, ids(wanted), {str(have[nfc(path[s["rel"]])].ID) for s in new},
                                         (), {str(c.ID) for c in gone} | {str(d.ID) for d, _ in merges},
-                                        {**passed, **{str(d.ID): str(l.ID) for d, l in merges}})
+                                        {**passed, **{str(d.ID): str(l.ID) for d, l in merges}}, orders())
             kid = {nfc(p.Name): p for p in kids}
             for n in delete:  # a list The Crate made that holds nothing of yours any more
                 db.delete_playlist(kid.pop(n))
@@ -1292,7 +1334,9 @@ def have_crate(have, path):
 
 if __name__ == "__main__":
     job = json.load(sys.stdin)
-    if "--genres" in sys.argv:
+    if "--orders" in sys.argv:
+        print(json.dumps(orders_there(job, os.environ.get("REKORDBOX_DB") or None)))
+    elif "--genres" in sys.argv:
         print(json.dumps(genres_there(job, os.environ.get("REKORDBOX_DB") or None)))
     else:
         print(write(job, os.environ.get("REKORDBOX_DB") or None))

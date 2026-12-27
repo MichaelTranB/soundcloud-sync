@@ -424,16 +424,11 @@ def serato_only_left(usb, found, name, left):
 
 
 def list_check(found):
-    """What doesn't agree among The Crate's lists on the USB: [(what, list name)]. A second copy rekordbox made of a
-    list ("Pop (1)", made while it had the USB open: ledger.copy_of) is one; so is a list whose song count isn't the
-    same in every library (Serato's crate names can't hold some signs: serato.safe)."""
+    """What doesn't agree among The Crate's lists on the USB: [(what, list name)]: a list whose song count isn't the
+    same in every library (Serato's crate names can't hold some signs: serato.safe). A second copy rekordbox made of
+    one ("Pop (1)") is no fault: it stays until you press Remove it on its own line (listcopies.py)."""
     import ledger, serato
     out = []
-    rb = found.get("rekordbox", {})
-    for name in sorted(rb):
-        base = ledger.copy_of(name)
-        if base and base in rb:
-            out.append((f"a second copy of \u201c{base}\u201d rekordbox made while it had the USB open", name))
     names = sorted({n for got in found.values() for n in got if not (ledger.copy_of(n) and ledger.copy_of(n) in got)})
     for name in names:
         have = {lib: got.get(serato.safe(name) if lib == "Serato" else name) for lib, got in found.items()}
@@ -1035,8 +1030,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
             rep.bad("Songs twice on the USB", f"{len(new):,} song{'' if len(new) == 1 else 's'} on it twice", usb,
                     "yours", "", "twins")
 
-    # 6. The Crate's playlists hold the same songs in every deck library on the USB, and no second copy of one that
-    # rekordbox made is left ("Pop (1)"): the next deck run writes them again and merges that copy (ledger.py)
+    # 6. The Crate's playlists hold the same songs in every deck library on the USB: the next deck run writes them again
     if usb and not blind:
         found = crate_lists(usb)
         for what, name in list_check(found):
@@ -1050,9 +1044,7 @@ def run(dir, src, volumes="/Volumes", read_only=False, master_db=None, rb_open=N
                         "rows): in Serato, find the file again or remove the line.", "")
                 continue
             rep.bad("Playlists", what, os.path.join(usb, FOLDER, name), "fixable",
-                    "The Crate's next deck run takes it off, any song of yours in it moved into the list it copies."
-                    if what.startswith("a second copy") else "The Crate's next deck run writes it again in every "
-                                                             "library.")
+                    "The Crate's next deck run writes it again in every library.")
     # 7. a USB that keeps getting damaged songs: rebuilt (rebuild.py), and one that still does after that is worn out
     worn, fixed, broken = "", [], []
     if usb and damaged:  # (each damaged song by name, what's wrong in a few words, and its one button)
