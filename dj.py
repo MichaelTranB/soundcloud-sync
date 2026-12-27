@@ -829,10 +829,10 @@ def run(dir, src, volumes="/Volumes", wait=False):
 
 
 def rb_open():
-    try:
-        return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode == 0
+    try:  # (only pgrep's 1 says it isn't running: any other answer can't tell, so as if open)
+        return subprocess.run(["/usr/bin/pgrep", "-x", "rekordbox"], capture_output=True).returncode != 1
     except OSError:
-        return False
+        return True
 
 
 def reading(lock):

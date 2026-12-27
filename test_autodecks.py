@@ -1090,7 +1090,7 @@ class HealthOnce(Folders):
         import dj
         started = []
         quiet = dict(follow=None, better=None, analyse=None, convert=None, fetched_names=None, place=None, grids=None,
-                     settle=None, grid_check=None,
+                     settle=None, grid_check=None, rb_open=False,
                      smart_due=False, cues=None, rekordbox=False, playlists=[], rekordbox_usb=None, library=[],
                      seen={})
         with mock.patch.multiple(dj, **{k: (lambda *a, v=v, **k: v) for k, v in quiet.items()}), \
