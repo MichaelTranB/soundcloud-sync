@@ -80,7 +80,8 @@ class Mixed(Case):
                 self.assertEqual(at["1.1 Bars"], 1, (rel, at))
                 self.assertEqual((at["Drop 1"], at["Drop 2"]), drops, (rel, at))
                 for k in (1, 2):
-                    self.assertIn(at[f"Drop {k}"] - at[f"Build-up {k}"], (8, 16), (rel, at))
+                    # (10: a drop 2 bars late, its build on the song's own line: smartcues.build(), Dec 26)
+                    self.assertIn(at[f"Drop {k}"] - at[f"Build-up {k}"], (8, 10, 16), (rel, at))
         self.assertEqual({w: self.file(cuecheck.FILE)[w] for w in ("crate", "yours")},
                          {w: {"songs": 0, "bar": 0, "color": 0} for w in ("crate", "yours")})
 
