@@ -3795,7 +3795,7 @@ def smart_start(dir, src, rels, places, smart, budget, bars=True, look=None, mor
     global YOURS  # (a song you changed in a library since the last run is yours, whole: none of the steps below)
     YOURS = me = yourwork.find(dir, state or {}, places, rels, data, lambda r: (
         ((state or {}).get("tracks") or {}).get(r) or {}).get("truth"), sending(dir), copies)
-    if (me.new or me.dropped) and not DRY:
+    if (me.new or me.dropped or me.left) and not DRY:
         smartcues.save(dir, data)
     want, fix = [r for r in want if r not in me.his], [r for r in fix if r not in me.his]
     wanted = set(want)
@@ -3923,7 +3923,7 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
     backups = backups or os.path.join(dir, "dj-backups")
     full = rels is None
     rels = [nfc(r) for r in (crate(src) if full else rels)]
-    state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+    state = yourwork.records(dir)
     problems = []
     unread = set()
     WROTE.clear()
@@ -3931,6 +3931,10 @@ def sync(dir, src, usb, mac_db=None, rels=None, is_open=running, backups=None, s
                                       **({"budget": 0} if DRY else {}))  # (a dry run times no MP3)
     if keep:
         resaved(dir, places, state["tracks"], starts=state.get("starts"))
+    apart = yourwork.unnoted(dir, state, places, rels, smartcues.load(dir), keep)
+    if apart:
+        problems.append(f"The Crate's own notes on your cues were missing or damaged: {apart} song{'s' if apart != 1 else ''} "
+                        "with different cues in your libraries stayed exactly as each has them")
     if FOLLOW or not (bool(usb) and os.path.isdir(usb) or any(p.kind not in ("mac",) + OTHER for p in places)):
         refill = False  # (the USB away: a worked-out part waits for it, as cues of yours only there can't be seen;
         # the same wait as smart_start's)
@@ -4748,7 +4752,7 @@ def undo_run(dir, src, usb, last, mac_db=None, is_open=running, backups=None):
     try:
         writes, left = {}, []
         import yourwork
-        state = load(os.path.join(dir, "cues-state.json"), {"tracks": {}})
+        state = yourwork.records(dir)
         did = yourwork.undone(last, places, state) if mend is None else {}
         lost = {}  # an edit that lost to a newer one in a library: Undo puts it in wherever the newer one still is
         known = []  # (the smart cues' notes, read once: each MP3's lead, for Engine's cues kept apart)

@@ -991,5 +991,136 @@ class Undo(Base):
                 self.stays(places, want)
 
 
+class Lost(Base):
+    """The Crate's record of the last run is damaged or gone: nothing tells who changed what, so where the libraries
+    differ each stays as it is, and what you change afterwards goes everywhere again."""
+    OURS = {"ms": 60000, "name": "Drop 1 (33.1)", "color": "#e62828"}
+
+    def file(self, name):
+        return os.path.join(self.dir, name)
+
+    def damaged(self):
+        with open(self.file("cues-state.json")) as f:
+            half = f.read()
+        with open(self.file("cues-state.json"), "w") as f:
+            f.write(half[:len(half) // 2])
+
+    def gone(self, *names):
+        for name in names or ("cues-state.json", "cues-history.json", "smart-cues.json"):
+            if os.path.exists(self.file(name)):
+                os.replace(self.file(name), self.file(name + ".was"))
+
+    def differ(self, *lose):
+        """You moved B and took C out on the stick; an older cue of The Crate's is on the Mac's pad D."""
+        places = self.four()
+        self.sync(places, smart="off")
+        for p in places[2:]:
+            p.have[SONG]["cues"]["hot:B"]["ms"] += 700
+            del p.have[SONG]["cues"]["hot:C"]
+        places[0].have[SONG]["cues"]["hot:D"] = dict(self.OURS)
+        self.now(*places)
+        points = [{"s": 5.0 * i, "label": f"Part {i}", "id": i, "pad": k} for i, k in enumerate("ABCDEFGH", 1)]
+        cues.save(self.file("smart-cues.json"), {"songs": {SONG: {
+            "points": points, "bar": 2.0, "lead": 0, "v": smartcues.VERSION, "size": 0, "rb": False, "hand": 1}}})
+        cues.save(self.file("cues-history.json"), [{"time": 1, "usb": "", "changes": [
+            {"rel": SONG, "key": "hot:B", "place": p.name, "old": None, "new": cues.project(p.kind, "hot:B", B, SONG)}
+            for p in places]}])
+        return places
+
+    def left(self, places, line=True):
+        was = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+        for i in range(3):
+            got = self.sync(places, smart="all")
+            self.assertEqual([p.cues(SONG) for p in places], was, i)
+            if line is not None:
+                self.assertEqual(any("1 song with different cues" in x for x in got["problems"]), line and not i, got["problems"])
+        self.age(5)
+
+    def test_a_half_written_record_changes_nothing_where_they_differ(self):
+        places = self.differ()
+        self.damaged()
+        self.left(places)
+
+    def test_nor_does_one_that_is_gone(self):
+        places = self.differ()
+        self.gone("cues-state.json")
+        self.left(places)
+
+    def test_nor_do_no_records_at_all(self):
+        places = self.differ()
+        self.gone()
+        self.left(places)
+
+    def test_a_cue_you_set_later_goes_everywhere_the_rest_stays(self):
+        for i in (0, 1, 3):
+            with self.subTest(place=i):
+                self.tearDown()
+                self.setUp()
+                places = self.differ()
+                self.damaged()
+                self.left(places)
+                was = [json.loads(json.dumps(p.cues(SONG))) for p in places]
+                new = {"ms": 91000, "name": "Mine"}
+                places[i].have[SONG]["cues"]["hot:B"] = cues.project(places[i].kind, "hot:B", new, SONG)
+                self.now(places[i])
+                for _ in range(2):
+                    self.sync(places, smart="all")
+                    self.assertEqual([p.cues(SONG)["hot:B"]["ms"] for p in places],
+                                     [cues.project(p.kind, "hot:B", new, SONG)["ms"] for p in places])
+                    for p, w in zip(places, was):
+                        self.assertEqual({k: v for k, v in p.cues(SONG).items() if k != "hot:B"},
+                                         {k: v for k, v in w.items() if k != "hot:B"})
+
+    def test_a_stick_that_was_out_then_is_left_too(self):
+        places = self.differ()
+        self.damaged()
+        self.sync(places[:1], smart="all")
+        self.left(places)
+
+    def test_an_undo_first_does_not_make_it_whole(self):
+        places = self.differ()
+        self.damaged()
+        cues.undo(self.dir, self.src, "", is_open=lambda: False)
+        self.left(places)
+
+    def test_an_empty_stick_still_gets_them(self):
+        places = self.four()
+        self.damaged()
+        for p in places[2:]:
+            p.have[SONG]["cues"].clear()
+        self.sync(places, smart="off")
+        self.assertEqual([sorted(p.cues(SONG)) for p in places], [["hot:A", "hot:B", "hot:C"]] * 4)
+
+    def test_the_same_everywhere_stays_so_and_no_line(self):
+        places = self.four()
+        self.damaged()
+        self.left(places, line=False)
+
+    def test_a_song_you_emptied_stays_empty_without_any_record(self):
+        places = self.differ()
+        for p in places:
+            p.have[SONG]["cues"].clear()
+        places[0].have[self.rels[0]] = {"cues": {"hot:D": dict(self.OURS)}, "time": 1}
+        self.gone()
+        cues.save(self.file("smart-cues.json"), {"songs": {}})
+        self.left(places, line=None)
+
+    def test_damaged_notes_on_the_auto_cues_bring_none_back(self):
+        places = self.differ()
+        self.sync(places, smart="off")
+        with open(self.file("smart-cues.json"), "w") as f:
+            f.write('{"songs": {"')
+        self.left(places, line=False)
+        self.assertIn(SONG, smartcues.load(self.dir)["yours"])
+
+    def test_a_new_install_still_brings_them_together(self):
+        places = self.four({})
+        self.gone()
+        places[0].have[SONG]["cues"]["hot:A"] = dict(A)
+        places[2].have[SONG]["cues"]["hot:B"] = dict(B)
+        self.sync(places, smart="off")
+        self.assertEqual([sorted(p.cues(SONG)) for p in places], [["hot:A", "hot:B"]] * 4)
+
+
 if __name__ == "__main__":
     unittest.main()

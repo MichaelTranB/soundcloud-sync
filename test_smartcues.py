@@ -1487,9 +1487,9 @@ class Aim(unittest.TestCase):
         def run(keep, missing=(), failed=()):
             got.clear()
             self.seed()
-            state = os.path.join(self.dir, "cues-state.json")
-            if os.path.exists(state):  # (each case on its own)
-                os.remove(state)
+            for name in ("cues-state.json", "cues-history.json"):  # (each case on its own)
+                if os.path.exists(os.path.join(self.dir, name)):
+                    os.remove(os.path.join(self.dir, name))
             mac = Fake("mac", "mac", {"a.mp3": {"hot:A": {"ms": 1020, "name": "1.1Bars", "color": ""}}, "b.mp3": {}})
             def gather(src, usb, rels, mac_db, is_open, problems, dir=None, unread=None, **k):
                 unread |= set(missing)
@@ -1779,7 +1779,9 @@ class Aim(unittest.TestCase):
             with open(os.path.join(self.dir, "cues-state.json")) as f:
                 truth = json.load(f)["tracks"]["a.mp3"]["truth"]
             self.assertEqual({k: v["ms"] for k, v in truth.items()}, {"hot:B": 9000}, list(songs))
-            os.remove(os.path.join(self.dir, "cues-state.json"))
+            for name in ("cues-state.json", "cues-history.json"):
+                if os.path.exists(os.path.join(self.dir, name)):
+                    os.remove(os.path.join(self.dir, name))
 
     def test_a_replace_never_takes_points_known_to_be_from_another_bar_1(self):
         path = os.path.join(self.src, "a.mp3")

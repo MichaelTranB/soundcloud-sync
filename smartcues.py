@@ -1288,8 +1288,10 @@ def load(dir):
     try:
         with open(os.path.join(dir, FILE)) as f:
             got = json.load(f)
-        return got if isinstance(got, dict) and isinstance(got.get("songs"), dict) else {"songs": {}}
-    except (OSError, ValueError):
+        return got if isinstance(got, dict) and isinstance(got.get("songs"), dict) else {"songs": {}, "lost": 1}
+    except ValueError:  # (damaged: which songs are yours was in it, yourwork.unnoted)
+        return {"songs": {}, "lost": 1}
+    except OSError:
         return {"songs": {}}
 
 

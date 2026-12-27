@@ -62,6 +62,37 @@ class StickGrid(test_gridedit.UsbRekordbox):
             self.assertIn(rekordbox_usb.OPEN, rekordbox_usb.one(dict(self.job, songs=[song]), is_open=lambda: True))
 
 
+class MacGrid(unittest.TestCase):
+    """The beat grids' write into rekordbox's library on this Mac: only what was read a moment ago."""
+
+    def put(self, meanwhile=lambda db: None, is_open=lambda: False):
+        import cues, rekordbox
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        file = os.path.join(d, "master.db")
+        with open(file, "wb") as f:
+            f.write(b"x")
+        db, copied = mock.MagicMock(), []
+        db.session.execute.return_value.scalar.return_value = 1
+        have = {"a.aiff": {"id": "1", "cues": {}}}
+        with mock.patch.object(cues, "mac_open", lambda *a: db), mock.patch.object(cues, "mac_file", lambda *a: file), \
+                mock.patch.object(cues, "mac_read", lambda *a, **k: have), \
+                mock.patch.object(cues, "analyses", lambda *a: {"a.aiff": os.path.join(d, "ANLZ0000.DAT")}), \
+                mock.patch.object(rekordbox, "backup", lambda *a, **k: copied.append(a)), \
+                mock.patch.object(gridedit, "newer", lambda *a: None), mock.patch.object(gridedit, "_parts", lambda *a: []):
+            p, _ = gridedit.mac_place({"master": file, "src": d}, {"a.aiff": {"rel": "a.aiff"}}, [], is_open)
+            meanwhile(file)
+            grids = {"a.aiff": {"bpm": 121.5, "ms": 333.0}}
+            p.write(grids, d)
+        self.assertEqual(bool(grids), bool(copied))
+        return bool(grids)
+
+    def test_only_while_nothing_changed_since_it_was_read(self):
+        self.assertTrue(self.put())
+        self.assertFalse(self.put(lambda file: os.utime(file, (1, 1))))
+        self.assertFalse(self.put(is_open=first_open()))
+
+
 class GridIsYours(test_grid_main.Main):
     """A grid you move in rekordbox makes the whole song yours (yourwork.find takes it at the cue run)."""
 
