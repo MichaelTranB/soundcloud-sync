@@ -125,6 +125,25 @@ class Tempo(unittest.TestCase):
         for bpm in (154.53, 144.12, 178.9, 95.69, 161.2):  # (slowed, or played by hand: never rounded to a whole one)
             self.assertAlmostEqual(beats.tempo(pulses(bpm, every=1)), bpm, delta=0.011)
 
+    def test_one_close_to_a_whole_or_a_half_stays_there_too(self):
+        """However close: 0.02 off is 58 ms at the end of six minutes. Also in a song with a lot between its hits."""
+        for bpm in (123.52, 123.48, 140.02, 146.84, 146.87, 127.95):
+            for floor in (0, 5):
+                self.assertAlmostEqual(beats.tempo(pulses(bpm, secs=360, every=1) + floor), bpm, delta=0.0101, msg=(bpm, floor))
+
+    def test_it_stays_under_180(self):
+        """Counted in [90, 180): a tempo found a hair under 180 isn't rounded up out of it."""
+        for bpm, want in ((90, 90), (180, 90), (90.01, 90.01), (89.99, 179.98), (179.99, 179.99), (179.5, 179.5)):
+            got = beats.tempo(pulses(bpm, secs=360))
+            self.assertTrue(90 <= got < 180, (bpm, got))
+            self.assertAlmostEqual(got, want, delta=0.0101)
+
+    def test_silence_and_a_few_seconds(self):
+        for e in (np.zeros(2), np.zeros(5000), np.ones(5000), pulses(128, secs=3)):
+            got = beats.tempo(e)
+            self.assertTrue(90 <= got < 180, got)
+            self.assertTrue(0 <= beats.first(e, got) < 60 / got)
+
 
 class First(unittest.TestCase):
     """Between two beats as loud as on them (an off-beat bass): the beat is where the file starts, as an export does."""
@@ -143,6 +162,15 @@ class First(unittest.TestCase):
     def test_a_clearly_louder_beat_stays(self):
         t0, P = self.at(147, -beats.LATE, 1.6)
         self.assertGreater(abs((t0 + beats.LATE + P / 2) % P - P / 2), 0.19)
+
+    def test_one_hit_a_beat_is_the_beat(self):
+        """What lies between the hits is no second one, however loud it is beside them."""
+        P = 0.5
+        for start in (0.25 - beats.LATE, 0.25):
+            e = np.ones(int(120 * beats.FPS))
+            for t in np.arange(start, 119, P):
+                e[int(round(t * beats.FPS))] += 0.3
+            self.assertLess(abs(beats.first(e, 120) - start), 0.006, start)
 
     def test_a_file_that_starts_elsewhere_goes_by_the_loudest(self):
         t0, P = self.at(147, 0.1, 1.15)

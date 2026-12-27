@@ -130,10 +130,9 @@ def tempo(e):
         b *= 2
     while b >= 180:
         b /= 2
-    for near, far in ((round(b), 0.15), (round(b * 2) / 2, 0.05)):
-        if abs(b - near) < 0.025 or abs(b - near) < far and fit(x, near) > 0.95 * fit(x, b):  # (0.02: as fine as it's found)
-            return float(near)
-    return round(b, 2)
+    b = next((float(near) for near, far in ((round(b), 0.15), (round(b * 2) / 2, 0.05))
+              if abs(b - near) < far and fit(x, near) > 0.95 * fit(x, b)), round(b, 2))
+    return b / 2 if b >= 180 else b  # (rounded up to it)
 
 
 def fold(e, bpm):
@@ -148,9 +147,10 @@ def fold(e, bpm):
 
 
 def fit(e, bpm):
-    """How well a tempo holds from start to end: how high the hits pile up when folded (1: they run through it)."""
+    """How well a tempo holds from start to end: how high the hits pile up when folded, over what lies between them
+    (0: they run through it)."""
     hs = fold(e, bpm)
-    return float(hs.max() / (hs.mean() + 1e-9))
+    return float((hs.max() - np.median(hs)) / (hs.mean() + 1e-9))
 
 
 def first(e, bpm):
@@ -162,7 +162,9 @@ def first(e, bpm):
     half = max(((top + n // 2 + k) % n for k in range(-6, 7)), key=lambda i: hs[i])
     a, b = ((i + 0.5) / n * P for i in (top, half))
     start = lambda t: abs((t + LATE + P / 2) % P - P / 2) < 0.015  # noqa: E731  (-LATE: a hit on the file's first sample)
-    return b if hs[half] > 0.8 * hs[top] and start(b) and not start(a) else a
+    floor = np.median(hs)  # (what lies between the hits is no second one: it has to be one of its own)
+    peak = hs[half] >= max(hs[half - 1], hs[(half + 1) % n]) and hs[half] - floor > 0.8 * (hs[top] - floor)
+    return b if peak and start(b) and not start(a) else a
 
 
 def bar(F, t0, bpm):
