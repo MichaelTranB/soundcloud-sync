@@ -177,6 +177,40 @@ class Failure(Folders):
         self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], "")
         self.assertEqual(autodecks.load(self.dir)["n"], 0)
 
+    def test_a_programs_error_never_reaches_the_page(self):
+        for line, said in (
+                ("REKORDBOX USB PROBLEM on \"A: B\": KeyError: 'rel'", "rekordbox on your USB couldn't be updated."),
+                ("REKORDBOX USB PROBLEM on \"Lexar\": KeyError: 'rel' (rekordbox_usb.py:1394)",
+                 "rekordbox on your USB couldn't be updated."),
+                ("REKORDBOX USB PROBLEM: the minute's check stopped (OSError(5, 'x'))", "rekordbox on your USB couldn't be updated."),
+                ("ENGINE PROBLEM on \"Lexar\": 'NoneType' object has no attribute 'get'", "Engine DJ couldn't be updated."),
+                ("ENGINE PROBLEM on \"Lexar\": 'rel'", "Engine DJ couldn't be updated."),
+                ("SERATO PROBLEM on \"Lexar\": [Errno 28] No space left on device: '/Volumes/x'", "Serato couldn't be updated."),
+                ("USB PROBLEM on \"Lexar\": sqlite3.OperationalError: disk I/O error", "Your USB couldn't be updated."),
+                ("CUES PROBLEM on \"Lexar\": sqlalchemy.exc.NoResultFound: No row (cues.py:9)", "Your decks didn't get everything."),
+                ("GRID PROBLEM on \"Lexar\": ZeroDivisionError: division by zero", "Your decks didn't get everything.")):
+            autodecks.result(self.dir, 0, ok=True, why=autodecks.problems("2026-12-26 10:00  " + line))
+            self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], said, line)
+        # one kept from before this, as it was written then
+        autodecks.change(self.dir, lambda rec: autodecks.failed(rec, "main", "KeyError: 'rel'"))
+        self.assertEqual(autodecks.status(self.dir, True, "Lexar")["fail"], "Your decks didn't get everything.")
+
+    def test_the_log_says_where_a_step_stopped_and_no_folders(self):
+        import dj
+        here = os.path.join(HERE, "rekordbox_usb.py")
+        err = ('Traceback (most recent call last):\n  File "%s", line 1877, in <module>\n    x\n  File "%s", line 1394, in one\n'
+               '    y\n  File "/x/lib/python3/site-packages/sqlalchemy/base.py", line 5, in go\n    z\n' % (here, here))
+        self.assertEqual(dj.stopped(err + "KeyError: 'rel'\n"), "KeyError: 'rel' (rekordbox_usb.py:1394)")
+        said = dj.stopped(err + "FileNotFoundError: [Errno 2] No such file: \"/Users/ann/It's here/a b.mp3\"\n")
+        self.assertEqual(said, 'FileNotFoundError: [Errno 2] No such file: "a b.mp3" (rekordbox_usb.py:1394)')
+        self.assertTrue(dj.stopped(err + "ValueError: " + "x" * 900).endswith("(rekordbox_usb.py:1394)"))
+        self.assertEqual(dj.stopped("the library is locked\n"), "the library is locked")  # (its own words: as they are)
+        self.assertEqual(dj.stopped("", "it stopped"), "it stopped")
+        r = mock.Mock(returncode=1, stderr=err + "KeyError: 'rel'\n", stdout="")
+        with mock.patch("dj.subprocess.run", return_value=r), mock.patch("dj.PY", sys.executable):
+            dj.rekordbox_usb(self.dir, self.dir, [], [], self.vol, "Lexar")
+        self.assertIn('REKORDBOX USB PROBLEM on "Lexar": KeyError: \'rel\' (rekordbox_usb.py:1394)', dj.read(self.dir, "dj.log"))
+
     def test_a_grid_problem_is_a_problem(self):
         self.assertEqual(autodecks.problems("x  GRID PROBLEM: on Lexar: the grid couldn't be set"),
                          "the grid couldn't be set")

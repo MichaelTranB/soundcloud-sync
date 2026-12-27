@@ -141,9 +141,7 @@ SAID = []  # every line this run logged, a repeat too (once() reads its own for 
 # What a pass's own lines say didn't go through, in plain words for Set it up's line (the first one counts). The
 # lines only telling you something (ANALYSER, TEMPO, ENERGY, SYNC HISTORY, LEARN, TAG...) are not on it
 MISSED = (("DJ tools aren't on this Mac", "The DJ tools aren't on this Mac"),  # (its Try again sets them up first)
-          ("REKORDBOX USB PROBLEM", "rekordbox on your USB couldn't be updated"),
-          ("ENGINE PROBLEM", "Engine DJ couldn't be updated"), ("SERATO PROBLEM", "Serato couldn't be updated"),
-          ("REKORDBOX PROBLEM", "rekordbox couldn't be updated"), ("USB PROBLEM", "Your USB couldn't be updated"),
+          *autodecks.PLAIN, ("REKORDBOX PROBLEM", "rekordbox couldn't be updated"),
           *((n.upper() + " PROBLEM", n + " couldn't be updated") for n in otherdj.NAMES.values()),
           *((t + " PROBLEM", "Your decks didn't get everything")
             for t in ("CUES", "GRID", "LIST", "NAMES", "COPY", "TWINS", "DECKS")))
@@ -171,6 +169,21 @@ def outcome(got, lines):
     why, apps = missed(lines)
     got = got if isinstance(got, dict) else {}
     return {"why": why or got.get("why") or "", "fix": "" if why else got.get("fix") or "", "open": apps}
+
+
+def stopped(err, none="stopped"):
+    """What a step that stopped left on stderr, for dj.log: its last line, and where in The Crate it stopped (the
+    file's name and line, never the folders above it)."""
+    lines = err.strip().splitlines()
+    if not lines:
+        return none
+    said = re.sub(r"""(['"])/(?:(?!\1).)*/(?=(?:(?!\1)[^/])+\1)""", r"\1", lines[-1])  # (a path in it: its name only)
+    said = said.replace(os.path.expanduser("~"), "~")
+    at = [m for m in (re.match(r'\s+File "(.+)", line (\d+)', l) for l in lines) if m]
+    here = os.path.dirname(os.path.abspath(__file__))
+    at = [m for m in at if os.path.dirname(os.path.abspath(m[1])) == here] or at  # (not the library it called)
+    where = f" ({os.path.basename(at[-1][1])}:{at[-1][2]})" if at else ""
+    return said[:250] + where
 
 
 def log(dir, text):
@@ -657,7 +670,7 @@ def analyse(dir, src, volumes=None):
         log(dir, f"ANALYSER PROBLEM: no beat grid for {unsure} track{'s' if unsure != 1 else ''} (the decks analyse "
                  f"{'them' if unsure != 1 else 'it'} on load)")
     if r.returncode:
-        log(dir, "ANALYSER PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, "ANALYSER PROBLEM: " + stopped(r.stderr)[:300])
 
 
 def grids(dir, src, songs, stick, usb, follow=False):
@@ -682,7 +695,7 @@ def grids(dir, src, songs, stick, usb, follow=False):
         log(dir, f"GRID PROBLEM {where}: took over 15 minutes and was stopped")
         return
     if r.returncode:
-        log(dir, f"GRID PROBLEM {where}: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, f"GRID PROBLEM {where}: " + stopped(r.stderr)[:300])
     for line in r.stdout.strip().splitlines():
         log(dir, line.replace("PROBLEM:", f"GRID PROBLEM {where}:")[:300])
 
@@ -707,7 +720,7 @@ def grid_check(dir, src, songs, stick, usb, follow=False):
         log(dir, f'GRID PROBLEM on "{usb}": the check of its beat grids couldn\'t run: {e!r}'[:300])
         return
     if r.returncode:
-        log(dir, f'GRID PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["the check stopped"])[-1][:300])
+        log(dir, f'GRID PROBLEM on "{usb}": ' + stopped(r.stderr, "the check stopped")[:300])
     for line in r.stdout.strip().splitlines():
         log(dir, line[:300])
 
@@ -727,7 +740,7 @@ def settle(dir, src, songs, stick, follow=False):
         log(dir, "TEMPO PROBLEM: took over 15 minutes and was stopped; the tempos are as they were")
         return
     if r.returncode:
-        log(dir, "TEMPO PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, "TEMPO PROBLEM: " + stopped(r.stderr)[:300])
     elif r.stdout.strip():
         log(dir, r.stdout.strip().splitlines()[-1])
     said_tempos(dir, songs)
@@ -881,7 +894,7 @@ def convert(dir, src):
         # a WAV's own notes gets it too)
         r = subprocess.run([PY, os.path.join(here, job), "auto", dir, src], capture_output=True, text=True)
         if r.returncode:
-            log(dir, f"{name} PROBLEM: {(r.stderr.strip().splitlines() or ['it stopped'])[-1]}"[:300])
+            log(dir, f"{name} PROBLEM: {stopped(r.stderr, 'it stopped')}"[:300])
 
 
 HELD = ".usb-held"  # how many songs wait to move on the USB until rekordbox closes (told once per change)
@@ -1480,7 +1493,7 @@ def rekordbox(dir, src, songs, lists, leftover=(), mine=()):
         log(dir, "REKORDBOX PROBLEM: took over 15 minutes and was stopped; its library is as it was")
         return True
     if r.returncode:
-        log(dir, "REKORDBOX PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, "REKORDBOX PROBLEM: " + stopped(r.stderr)[:300])
     elif r.stdout.strip():
         log(dir, "rekordbox: " + r.stdout.strip().splitlines()[-1])
     if asked and not r.returncode and "rekordbox is open" not in r.stdout:
@@ -1508,7 +1521,7 @@ def fetched_names(dir, src):
         log(dir, "NAMES PROBLEM: putting fetched songs' names right took over 15 minutes and was stopped")
         return
     if r.returncode:
-        log(dir, "NAMES PROBLEM: " + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, "NAMES PROBLEM: " + stopped(r.stderr)[:300])
         return
     try:
         n = json.loads(r.stdout.strip().splitlines()[-1])["tidied"]
@@ -1543,7 +1556,7 @@ def rekordbox_usb(dir, src, songs, lists, stick, usb, mine=()):
         log(dir, f'REKORDBOX USB PROBLEM on "{usb}": took over 15 minutes and was stopped')
         return
     if r.returncode:
-        log(dir, f'REKORDBOX USB PROBLEM on "{usb}": ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, f'REKORDBOX USB PROBLEM on "{usb}": ' + stopped(r.stderr)[:300])
     elif r.stdout.strip():
         said = f'rekordbox on "{usb}": ' + r.stdout.strip().splitlines()[-1]
         last = [l for l in read(dir, "dj.log").splitlines()[-40:] if 'rekordbox on "' in l or "REKORDBOX USB" in l]
@@ -1614,7 +1627,7 @@ def relearn(dir, src, songs):
         failed[str(smartedit.VERSION)] = failed.get(str(smartedit.VERSION), 0) + 1
         cuelearn.save(dir, got)
         log(dir, "LEARN PROBLEM: " + ("took over 15 minutes and was stopped" if r is None else
-                                      (r.stderr.strip().splitlines() or ["its style wasn't learnt"])[-1][:300])
+                                      stopped(r.stderr, "its style wasn't learnt")[:300])
             + "; smart cues go by the settings there are")
         return
     try:
@@ -1777,7 +1790,7 @@ def cues(dir, src, stick, usb, rels=None, undo=False, smart=False, keep=True, ba
         log(dir, f'CUES PROBLEM {where}: took over 15 minutes and was stopped')
         return "That took too long."
     if r.returncode:
-        log(dir, f'CUES PROBLEM {where}: ' + (r.stderr.strip().splitlines() or ["stopped"])[-1][:300])
+        log(dir, f'CUES PROBLEM {where}: ' + stopped(r.stderr)[:300])
         return "The cues couldn't be read. Nothing was changed."
     out = r.stdout.strip().splitlines()
     bad = [l for l in out if l.startswith("PROBLEM:")]

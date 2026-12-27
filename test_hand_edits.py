@@ -68,6 +68,28 @@ class Usb(unittest.TestCase):
         self.assertEqual(self.sql("SELECT g.name FROM content c JOIN genre g ON g.genre_id = c.genre_id"),
                          [("Techno",)])
 
+    def test_a_new_name_waits_for_rekordbox_to_close(self):
+        """(a rename due while rekordbox was open stopped the whole update: KeyError 'rel')"""
+        import waiting
+        self.song.update(title="Song (Extended Mix)")
+        job = {"usb": self.usb, "src": self.src, "dir": self.d, "backups": os.path.join(self.d, "dj-backups"),
+               "songs": [dict(self.song)], "lists": [["House", [self.rel]]]}
+        self.assertEqual(rekordbox_usb.one(job, is_open=lambda: True), rekordbox_usb.OPEN)
+        self.assertEqual(waiting.load(self.d)["parts"]["usb"], 1)
+        self.assertEqual(self.sql("SELECT title FROM content"), [("Song",)])  # (open: nothing written)
+        self.run_once()
+        self.assertEqual(self.sql("SELECT title FROM content"), [("Song (Extended Mix)",)])
+
+    def test_a_row_with_no_file_is_left_out_and_named(self):
+        self.song.update(title="Song (Extended Mix)")
+        job = {"usb": self.usb, "src": self.src, "dir": self.d, "backups": os.path.join(self.d, "dj-backups"),
+               "songs": [{"title": "Lost\nOne"}, dict(self.song), {"rel": None, "key": "k9"}, None],
+               "lists": [["House", [self.rel]]]}
+        with mock.patch("usbroles.guard", return_value=True):
+            said = rekordbox_usb.write(job, is_open=lambda: False)
+        self.assertTrue(said.endswith("3 songs left out (no file named): Lost One, k9, no name"), said)
+        self.assertEqual(self.sql("SELECT title FROM content"), [("Song (Extended Mix)",)])  # (the others went on)
+
     def test_title_typed_on_the_usb_stays_when_the_song_is_renamed(self):
         self.sql("UPDATE content SET title = 'My Edit'")
         self.song.update(title="Song (Extended Mix)", named={"title": ["Song"], "artist": ["Maker"]})

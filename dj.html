@@ -1107,6 +1107,8 @@
 const $ = id => document.getElementById(id);
 // A PROBLEM line as the page says it (app.plain, sent as S.plain), and what its one button does.
 const plainOf = l => (S.plain || {})[l] || { say: 'Something stopped partway', go: 'decks', label: 'Try again' };
+// A program's own error stays in dj.log: never on the page, not even on hover
+const hoverOf = s => /\w(Error|Exception|Interrupt|Iteration)\b|Traceback|\[Errno|\.py\b/.test(s) ? '' : s;
 // Its one button does the fix itself (app.problem_fix: run again, quit rekordbox first, repair, health_fix...).
 async function fixProblem(line) {
   const pl = plainOf(line);
@@ -2478,7 +2480,7 @@ function draw() {
   if (K.fail) {  // the automatic update didn't go through: its one line and Try again
     if (a.dataset.p !== key) a.dataset.p = key, a.title = '', a.replaceChildren(el('span', { textContent: K.fail }),
       el('button', { textContent: 'Try again', onclick: () => $('run').click() }));
-  } else if (a.dataset.p !== key) a.dataset.p = key, a.title = S.problem ? S.problem.replace(/^\S+ \S+\s+/, '') : '',
+  } else if (a.dataset.p !== key) a.dataset.p = key, a.title = hoverOf((S.problem || '').replace(/^\S+ \S+\s+/, '')),
     a.replaceChildren(el('span', { textContent: S.pressed ? 'Putting it right: ' + pl.say.charAt(0).toLowerCase() + pl.say.slice(1) : pl.say }),
       S.pressed ? '' : el('button', { textContent: pl.label || 'Put it right', onclick: () => fixProblem(S.problem) }));
   usbAlert(S.health);
@@ -2495,7 +2497,7 @@ function draw() {
   const dk = $('decks'); dk.textContent = '';
   const deck = (name, where, l, idle, dot, extra) => { const r = el('div', { className: 'row' },
     el('span', { className: 'dot' + (l ? light(l) : dot || '') }), el('b', {}, name, el('small', { textContent: where })),
-    el('span', { className: 'say', title: l ? what(l) : '' }, l ? short(l) : idle, extra || '',
+    el('span', { className: 'say', title: l ? hoverOf(what(l)) : '' }, l ? short(l) : idle, extra || '',
       // a problem on a deck's row: its own one button, the same as the banner's (app.problem_fix)
       l && /PROBLEM/.test(l) && plainOf(l).label ? el('span', {}, '  ', el('button', { className: 'ghost mini', textContent: plainOf(l).label, onclick: () => fixProblem(l) })) : ''),
     el('time', { textContent: l ? when(l) : '' })); dk.append(r); return r; };
